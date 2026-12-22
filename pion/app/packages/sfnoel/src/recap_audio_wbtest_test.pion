@@ -1,0 +1,165 @@
+import "mp3"
+import "ui"
+
+// The recap's sound fed as the picture goes: packets a little ahead of the film, started again after a jump, stopped
+// when nothing should be heard.
+
+fn ra_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("recap audio: " + msg)
+  }
+}
+
+fn ra_track_of(seconds : Double) -> RecapTrack {
+  let total = (seconds * ra_rate).to_int()
+  RecapTrack::{
+    data: Bytes::new(0),
+    dec: mp3::Decoder::new(),
+    scratch: Bytes::new(16),
+    pcm: Bytes::new(total * 4),
+    total,
+    skip: 0,
+    off: 0,
+    seen: 0,
+    ready: total,
+    ended: true,
+  }
+}
+
+fn ra_count(lines : Array[String], line : String) -> Int {
+  let mut n = 0
+  for l in lines {
+    if l == line {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "recap audio: packets run ahead of the film, start again after a jump and stop in silence" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.tracks.set("film", ra_track_of(2.0))
+  a.pump("film", 0.0, false)
+  let id = a.stream.id()
+  let first = t.stream_fed(id)
+  let pkts = ra_count(first, "audio bytes=3840")
+  ra_check(pkts >= 6 && pkts <= 8, "about 120 ms queued ahead, got \{pkts} packets")
+  // (the picture moved on 40 ms: two more packets, no restart)
+  a.pump("film", 0.04, false)
+  ra_check(ra_count(t.stream_fed(id), "audio bytes=0") == 0, "no stop while the film runs on")
+  // (a seek of a second: what was queued is dropped and the sound starts again there)
+  a.pump("film", 1.0, false)
+  ra_check(ra_count(t.stream_fed(id), "audio bytes=0") == 1, "a jump stops what was queued")
+  // (paused: nothing is heard)
+  a.pump("", 0.0, false)
+  ra_check(ra_count(t.stream_fed(id), "audio bytes=0") == 2, "silence stops the sound")
+  // (no packet past the track's end)
+  let before = ra_count(t.stream_fed(id), "audio bytes=3840")
+  a.pump("film", 2.5, false)
+  ra_check(ra_count(t.stream_fed(id), "audio bytes=3840") == before, "nothing queued past the end")
+  a.close()
+  t.dispose()
+}
+
+test "recap audio: a track not fetched leaves the film silent" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.pump("film", 0.5, false)
+  ra_check(a.stream.id() == 0 || ra_count(t.stream_fed(a.stream.id()), "audio bytes=3840") == 0, "no packets without a track")
+  a.close()
+  t.dispose()
+}
+
+fn ra_track_samples(total : Int) -> RecapTrack {
+  RecapTrack::{
+    data: Bytes::new(0),
+    dec: mp3::Decoder::new(),
+    scratch: Bytes::new(16),
+    pcm: Bytes::new(total * 4),
+    total,
+    skip: 0,
+    off: 0,
+    seen: 0,
+    ready: total,
+    ended: true,
+  }
+}
+
+test "recap audio: the host asking a deeper queue (Windows' 100 to 300 ms) never drops what plays" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.tracks.set("film", ra_track_of(10.0))
+  let wants = [100.0, 300.0, 100.0]
+  let mut at = 0.0
+  for i = 0; i < 180; i = i + 1 {
+    t.set_stream_audio_wanted(0, wants[i / 60])
+    if a.stream.id() != 0 {
+      t.set_stream_audio_wanted(a.stream.id(), wants[i / 60])
+    }
+    a.pump("film", at, false)
+    at = at + 1.0 / 60.0
+  }
+  let fed = t.stream_fed(a.stream.id())
+  ra_check(ra_count(fed, "audio bytes=0") == 0, "a film playing on is never stopped, got \{ra_count(fed, "audio bytes=0")} stops")
+  // (each 20 ms queued once, up to 100 ms past the picture's last frame at 2.98 s: none twice, none dropped)
+  let pkts = ra_count(fed, "audio bytes=3840")
+  ra_check(pkts >= 155 && pkts <= 156, "3.08 s queued once, got \{pkts} packets")
+  // (a seek forward and one back each drop what was queued and start again there)
+  a.pump("film", at + 5.0, false)
+  ra_check(ra_count(t.stream_fed(a.stream.id()), "audio bytes=0") == 1, "a seek of +5 s drops the queue")
+  a.pump("film", at + 3.0, false)
+  ra_check(ra_count(t.stream_fed(a.stream.id()), "audio bytes=0") == 2, "a seek of -2 s drops the queue")
+  a.close()
+  t.dispose()
+}
+
+test "recap audio: the track's last packet, shorter than 20 ms, goes out padded" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.tracks.set("film", ra_track_samples(1000))
+  a.pump("film", 0.0, false)
+  ra_check(ra_count(t.stream_fed(a.stream.id()), "audio bytes=3840") == 2, "960 samples and the last 40 padded")
+  a.close()
+  t.dispose()
+}
+
+test "recap audio: what is heard is where the host's count of samples played says" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.tracks.set("film", ra_track_of(10.0))
+  a.pump("film", 2.0, false)
+  ra_check(a.heard() is None, "nothing played yet: the picture keeps its clock")
+  t.set_stream_audio_clock(a.stream.id(), 4800.0, 0.0)
+  match a.heard() {
+    Some(h) => ra_check((h - 2.1).abs() < 1.0e-9, "0.1 s played from 2 s, got \{h}")
+    None => panic("recap audio: expected what is heard")
+  }
+  a.pump("", 0.0, false)
+  ra_check(a.heard() is None, "silence: nothing heard")
+  a.close()
+  t.dispose()
+}
+
+test "recap audio: a count of samples played that stops says nothing more is heard" {
+  let t = ui::Tester::tree(fn(_r) { () }, w=64.0, h=64.0)
+  t.set_stream_audio(true)
+  let a = recap_audio_new()
+  a.tracks.set("film", ra_track_of(10.0))
+  a.pump("film", 0.0, false)
+  t.set_stream_audio_clock(a.stream.id(), 4800.0, 0.0)
+  ra_check(a.heard() is Some(_), "the count moved: what is heard")
+  ra_check(a.heard() is None, "the same count again: nothing more heard, the picture keeps its clock")
+  t.set_stream_audio_clock(a.stream.id(), 9600.0, 0.0)
+  match a.heard() {
+    Some(h) => ra_check((h - 0.2).abs() < 1.0e-9, "0.2 s played from 0, got \{h}")
+    None => panic("recap audio: the count moved on again")
+  }
+  a.close()
+  t.dispose()
+}

@@ -165,7 +165,7 @@ fn over_tape(src : sfbase::Source) -> (ui::Tester, view::Tree, Double) {
 /// it, as a link in a message, nor the sidebar's row of it).
 fn over_x(t : ui::Tester, title : String) -> Double {
   // (in its bar: the tape's, as far down as its keys stand concentric in the panel's corner, tape_bar_over)
-  match collections::arr_iter(t.locate(title)).filter(fn(p) { p.1 < sf::wide_bar_h + sf::tape_bar_over() }).collect() {
+  match collections::arr_iter(t.locate(title)).filter(fn(p) { p.1 < sf::wide_bar_h() + sf::tape_bar_over() }).collect() {
     xs if (xs).length() >= 1 && (match xs[0] { p => true, _ => false }) => match xs[0] { p => p.0, _ => panic("unreachable") }
     arr if (arr).length() == 0 => -1.0
     _ => panic("unreachable")

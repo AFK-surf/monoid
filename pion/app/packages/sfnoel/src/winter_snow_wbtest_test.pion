@@ -1,0 +1,441 @@
+// White-box tests of the winter snow overlay: its shaders' portability, the snow's wind in the window's top-down
+// coordinates, the crests' snow, the frost's wipe and melt, and nothing at all while it is off.
+
+import "sfbase"
+import "signals"
+import "ui"
+
+fn ws_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("winter_snow test failed: " + msg)
+  }
+}
+
+test "winter_snow_shaders_pass_portable_lint" {
+  for pair in ws_all_shader_srcs() {
+    let (name, src) = pair
+    let diags = ui::ShaderSource::lint_portable(src)
+    if !diags.is_empty() {
+      panic("portable shader '" + name + "' lint failed: " + diags.join("; "))
+    }
+  }
+}
+
+test "winter_snow_falls_down_the_window_in_gusts_and_wraps" {
+  let sim = WsSim::new(1.6)
+  ws_check(sim.flakes.length() == ws_flake_count(1.6), "flake count")
+  // (over ten seconds of gusts: y is up in the sim, drawn at (1 - y) * H, so falling is vy < 0)
+  let mut sum_vy = 0.0
+  let mut sum_vx = 0.0
+  let mut falling_steps = 0
+  for _k in 0..<600 {
+    sim.step(None)
+    let mut vy = 0.0
+    for d in sim.flakes {
+      vy = vy + d.vy
+      sum_vx = sum_vx + d.vx
+      ws_check(d.x >= -0.0901 && d.x <= 1.6 + 0.0901, "wrapped across")
+      ws_check(d.y >= -0.0901 && d.y <= 1.0901, "wrapped top to bottom")
+    }
+    sum_vy = sum_vy + vy
+    if vy < 0.0 {
+      falling_steps += 1
+    }
+  }
+  ws_check(sum_vy < 0.0, "falling down the window on the whole")
+  ws_check(falling_steps > 300, "falling most of the time, a gust lifting it now and then")
+  ws_check(sum_vx != 0.0, "the wind carries them across")
+  ws_check((ws_gust(1.0) - ws_gust(3.0)).abs() > 0.01, "gusts vary")
+}
+
+test "winter_snow_pointer_wake_pushes_nearby_flakes" {
+  let a = WsSim::new(1.0)
+  let b = WsSim::new(1.0)
+  for _k in 0..<30 {
+    a.step(None)
+    b.step(Some((0.5, 0.5, 3.0, 0.0)))
+  }
+  let mut differs = false
+  for i in 0..<a.flakes.length() {
+    if (a.flakes[i].vx - b.flakes[i].vx).abs() > 1.0e-6 {
+      differs = true
+    }
+  }
+  ws_check(differs, "the hand's wake moves flakes")
+}
+
+test "winter_snow_crest_rests_is_brushed_off_and_fills_back_in_only_by_falling_snow" {
+  let c = WsCrest::new("card-1")
+  c.fit(300.0)
+  let cap = c.cap
+  ws_check(cap >= 8.0 && cap <= 14.0, "depth bounded")
+  ws_check((c.h[10] - cap * ws_crest_rest).abs() < 1.0e-9, "a soft layer already there")
+  ws_check(!c.moving(), "at rest, still")
+  let mid = c.h[24]
+  let lifted = c.brush(0.5, 4.0, 1.0)
+  ws_check(lifted > 0.0, "brushing lifts snow")
+  ws_check(c.h[24] < mid, "less snow where brushed")
+  ws_check(c.moving(), "brushed thin: waiting to be filled back in")
+  // (settling alone never grows it: it only slumps between neighbours)
+  let mut before = 0.0
+  for i in 0..<ws_cells {
+    before = before + c.h[i]
+  }
+  for _k in 0..<600 {
+    c.settle(1.0 / 60.0)
+  }
+  let mut after = 0.0
+  for i in 0..<ws_cells {
+    after = after + c.h[i]
+  }
+  ws_check(after <= before + 1.0e-6, "no snow from nowhere: it only slumps")
+  ws_check(c.moving(), "still thin")
+  for i in 0..<ws_cells {
+    ws_check(c.h[i] <= cap + 1.0e-9 && c.h[i] >= 0.0, "held under its depth")
+  }
+  // (snow falling on it fills it back in, never past where it rests)
+  let rest = cap * ws_crest_rest
+  let mut n = 0
+  while c.moving() && n < 2000 {
+    c.catch_flake_to((n % 48).to_double() / 47.0, 0.6, rest)
+    c.settle(1.0 / 60.0)
+    n += 1
+  }
+  ws_check(!c.moving(), "filled back in, then still")
+  for i in 0..<ws_cells {
+    ws_check(c.h[i] <= rest + 1.0e-9, "never past where it rests")
+  }
+}
+
+test "winter_snow_frost_one_stroke_opens_a_window_the_card_comes_away_only_wiped_past_its_share" {
+  let f = WsFrost::new("k", 1)
+  // (one stroke across a 300 x 100 card: wipes a local window in the shared mask while unwiped texels stay 0.0)
+  f.rub(0.0, 0.0, 300.0, 100.0, 20.0, 50.0, 280.0, 50.0, 22.0) |> ignore
+  let part = f.count()
+  ws_check(part > 0.05 && part < ws_melt_at, "one stroke wipes part of it")
+  let mid_idx = (ws_mask_tile_h / 2) * ws_mask_tile_w + ws_mask_tile_w / 2
+  let corner_idx = 0
+  ws_check(f.mask[mid_idx] > 0.7, "wiped center texel opens sharp window")
+  ws_check(f.mask[corner_idx] == 0.0, "unwiped texel stays frosted and blurred")
+  ws_check(!f.melting, "one stroke never takes it all")
+  f.count() |> ignore
+  ws_check(!f.melting, "nor once let go of")
+  // (wiped on past its share: the rest comes away, all of it in time)
+  for y in [12.0, 30.0, 70.0, 88.0] {
+    f.rub(0.0, 0.0, 300.0, 100.0, 0.0, y, 300.0, y, 22.0) |> ignore
+  }
+  ws_check(f.count() > ws_melt_at, "wiped past its share")
+  ws_check(f.melting, "the rest comes away")
+  for _k in 0..<40 {
+    f.thaw_shed(1.0 / 60.0, []) |> ignore
+  }
+  ws_check(f.count() > 0.999, "all of it gone within its time")
+}
+
+test "winter_snow_a_finger_stroke_in_one_frame_is_all_taken_and_opens_a_window" {
+  let f = WsFrost::new("recap|h1", 4)
+  let frosts = [f]
+  let events : Array[(String, Int, Double, Double)] = [
+    ("recap|h1", 0, 110.0, 150.0),
+    ("recap|h1", 1, 150.0, 152.0),
+    ("recap|h1", 1, 190.0, 150.0),
+    ("recap|h1", 2, 190.0, 150.0),
+  ]
+  let wiped : Array[(Double, Double, Double, Double)] = []
+  let released : Array[String] = []
+  // (the layer stands at (10, 100) in the window; the card at (0, 0, 300, 100) in the layer)
+  let take = fn(evs : Array[(String, Int, Double, Double)]) -> Option[(Double, Double)] {
+    ws_touch_drain(evs, None, 10.0, 100.0, fn(ax, ay, bx, by) {
+      wiped.push((ax, ay, bx, by))
+      f.rub(0.0, 0.0, 300.0, 100.0, ax, ay, bx, by, 26.0) |> ignore
+    }, fn(key) {
+      released.push(key)
+      for g in frosts {
+        if g.key == key {
+          g.count() |> ignore
+        }
+      }
+    })
+  }
+  let held = take(events)
+  ws_check(held is None, "let go")
+  ws_check(wiped.length() == 3, "down, both moves, none lost")
+  ws_check(wiped[0].0 == 100.0 && wiped[0].1 == 50.0, "in the layer's own points")
+  ws_check(released.length() == 1 && released[0] == "recap|h1", "let go of once")
+  ws_check(f.wiped > 0.0 && f.wiped < ws_melt_at, "a window wiped in it")
+  ws_check(!f.melting, "one stroke, let go of, never takes it all")
+  // (more strokes, wiping it past its share: the rest comes away)
+  for y in [112.0, 128.0, 172.0, 188.0] {
+    take([("recap|h1", 0, 10.0, y), ("recap|h1", 1, 310.0, y), ("recap|h1", 2, 310.0, y)]) |> ignore
+  }
+  ws_check(f.melting, "wiped past its share, it comes away")
+  for _k in 0..<40 {
+    f.thaw(1.0 / 60.0)
+  }
+  ws_check(f.count() > 0.999, "all of it gone")
+}
+
+test "winter_snow_cards_draw_clear_unless_the_frost_is_up_and_motion_free" {
+  ws_check(ws_card_blur_active(true, false, false), "masked blur active when snapshot ready and motion free")
+  ws_check(!ws_card_blur_active(false, false, false), "fallback clear when blur snapshot not ready or failed")
+  ws_check(!ws_card_blur_active(true, true, false), "fallback clear with motion reduced")
+  ws_check(!ws_card_blur_active(true, false, true), "fallback clear with a screen reader on")
+  ws_check(!ws_card_blur_active(true, true, true), "fallback clear with both reduced motion and screen reader")
+}
+
+test "winter_snow_scrolled_card_uses_full_box_for_wipe_area_and_clips_to_seen" {
+  let bx = 0.0
+  let by = -50.0
+  let bw = 300.0
+  let bh = 100.0
+  let seen = (0.0, 0.0, 300.0, 50.0)
+  let f = WsFrost::new("recap|scrolled", 7)
+  // 1. Stroke completely in the hidden top half clips to None and wipes 0.0
+  ws_check(ws_clip_segment(20.0, -25.0, 280.0, -25.0, seen.0, seen.1, seen.2, seen.3) is None, "hidden stroke clips to None")
+  ws_check(f.count() == 0.0, "no wipe from hidden stroke")
+  // 2. Stroke hugging visible top edge with large radius must never bleed into hidden top half (py < 0.0)
+  let c2 = ws_clip_segment(20.0, 4.0, 280.0, 4.0, seen.0, seen.1, seen.2, seen.3)
+  ws_check(c2 is Some(_), "visible top-edge stroke stays inside seen")
+  match c2 {
+    Some((ax, ay, cx, cy)) => f.rub(bx, by, bw, bh, ax, ay, cx, cy, 26.0, clip=seen) |> ignore
+    None => ()
+  }
+  let sy = (ws_mask_tile_h - 1).to_double() / bh
+  for j in 0..<ws_mask_tile_h {
+    let py = by + j.to_double() / sy
+    if py < 0.0 {
+      for i in 0..<ws_mask_tile_w {
+        ws_check(f.mask[j * ws_mask_tile_w + i] == 0.0, "hidden top half texel strictly 0.0 after top-edge stroke")
+      }
+    }
+  }
+  // 3. Wiping half of the visible half (~25% of full box) must stay well below ws_melt_at (0.45) and not melt
+  let f_half = WsFrost::new("recap|scrolled-half", 8)
+  for y in [8.0, 20.0] {
+    f_half.rub(bx, by, bw, bh, 0.0, y, 300.0, y, 10.0, clip=(0.0, 0.0, 300.0, 25.0)) |> ignore
+  }
+  let w_half = f_half.count()
+  ws_check(w_half >= 0.18 && w_half <= 0.30 && w_half < ws_melt_at, "half of visible half is ~25% of full box")
+  ws_check(!f_half.melting, "does not prematurely melt at ~25% full box")
+  // 4. Wiping the entire visible half still keeps every hidden top-half texel strictly 0.0
+  for y in [6.0, 18.0, 30.0, 42.0, 48.0] {
+    f.rub(bx, by, bw, bh, 0.0, y, 300.0, y, 22.0, clip=seen) |> ignore
+  }
+  for j in 0..<ws_mask_tile_h {
+    let py = by + j.to_double() / sy
+    if py < 0.0 {
+      for i in 0..<ws_mask_tile_w {
+        ws_check(f.mask[j * ws_mask_tile_w + i] == 0.0, "hidden top half texel strictly 0.0 after wiping whole seen")
+      }
+    }
+  }
+}
+
+test "winter_snow_is_off_without_its_env" {
+  sfbase::christmas_recap_feature.set(false)
+  ws_check(!winter_snow_on(), "off by default")
+}
+
+test "winter_snow_knocked_loose_pieces_fall_far_and_near" {
+  let rng = WsRng::{ s: 4242 }
+  let mut small = 1.0e9
+  let mut big = 0.0
+  let mut swaying = 0
+  let mut far_n = 0
+  let mut near_n = 0
+  let mut far_size = 0.0
+  let mut near_size = 0.0
+  let mut far_grav = 0.0
+  let mut near_grav = 0.0
+  let mut far_alpha = 0.0
+  let mut near_alpha = 0.0
+  let count = 200
+  for k in 0..<count {
+    let b = ws_bit_new(rng, 100.0, 50.0, 1.0, k % 2 == 0)
+    small = small.min(b.size)
+    big = big.max(b.size)
+    ws_check(b.size >= 0.9 && b.size <= 5.2 && b.grav >= 280.0 && b.grav <= 960.0, "sizes and falls kept")
+    ws_check(b.cell >= 0 && b.cell < 64 && b.alpha > 0.3 && b.alpha <= 1.0, "a flake of the atlas, its own clearness")
+    if b.sway_amp > 0.0 {
+      swaying += 1
+    }
+    if b.depth < 0.35 {
+      far_n += 1
+      far_size = far_size + b.size
+      far_grav = far_grav + b.grav
+      far_alpha = far_alpha + b.alpha
+    } else if b.depth >= 0.72 {
+      near_n += 1
+      near_size = near_size + b.size
+      near_grav = near_grav + b.grav
+      near_alpha = near_alpha + b.alpha
+    }
+    if k < 40 {
+      let y0 = b.y
+      for _f in 0..<24 {
+        b.fall(1.0 / 60.0)
+      }
+      // (0.4 s on: falling, whether flicked up a little or not; 0.8 s on, well below where it came loose)
+      ws_check(b.vy > 0.0, "falling by 0.4 s")
+      for _f in 0..<24 {
+        b.fall(1.0 / 60.0)
+      }
+      ws_check(b.vy > 0.0 && b.y > y0 + 4.0, "well below where it came loose by 0.8 s")
+    }
+  }
+  ws_check(far_n > 0 && near_n > 0, "far ones and near ones both")
+  let fn_ = far_n.to_double()
+  let nn = near_n.to_double()
+  ws_check(far_size / fn_ < near_size / nn, "far ones smaller")
+  ws_check(far_grav / fn_ < near_grav / nn, "far ones slower")
+  ws_check(far_alpha / fn_ < near_alpha / nn, "far ones fainter")
+  let share = swaying.to_double() / count.to_double()
+  ws_check(share >= 0.1 && share <= 0.45, "only a few sway")
+  ws_check(big / small >= 3.0, "sizes spread wide")
+}
+
+test "winter_snow_budget_lets_less_fall_on_smaller_or_slower_machines" {
+  let desk = WsBudget::for_platform(0, false)
+  let phone = WsBudget::for_platform(1, false)
+  let web = WsBudget::for_platform(4, false)
+  let low = WsBudget::for_platform(0, true)
+  ws_check(desk.max_bits() > phone.max_bits() && phone.max_bits() > low.max_bits(), "fewer pieces")
+  ws_check(desk.emit_scale() > phone.emit_scale() && phone.emit_scale() > low.emit_scale(), "less let fall")
+  ws_check(desk.shed_max() > phone.shed_max() && phone.shed_max() > low.shed_max(), "less shed")
+  // (frames coming slow, one after another, take it down; a lone slow one does not)
+  let slow = WsBudget::for_platform(0, false)
+  slow.observe(80.0, false)
+  ws_check(slow.tier == 0, "a lone slow frame changes nothing")
+  for _k in 0..<60 {
+    slow.observe(45.0, true)
+  }
+  ws_check(slow.tier == 2, "slow frames, least")
+}
+
+test "winter_snow_melting_frost_sheds_from_the_top_down" {
+  let f = WsFrost::new("k", 5)
+  for y in [12.0, 30.0, 50.0, 70.0, 88.0] {
+    let mut x = 0.0
+    while x <= 300.0 {
+      f.stamp(0.0, 0.0, 300.0, 100.0, x, y, 6.0) |> ignore
+      x = x + 4.0
+    }
+  }
+  f.melting = true
+  let mut shed_all = 0
+  let mut first_v = -1.0
+  let mut last_v = -1.0
+  for _k in 0..<40 {
+    let spots : Array[(Double, Double)] = []
+    let shed = f.thaw_shed(1.0 / 60.0, spots)
+    shed_all = shed_all + shed
+    if spots.length() > 0 {
+      let mut v = 0.0
+      for sp in spots {
+        v = v + sp.1
+      }
+      v = v / spots.length().to_double()
+      if first_v < 0.0 {
+        first_v = v
+      }
+      last_v = v
+    }
+  }
+  ws_check(shed_all > 0, "frost comes away as it melts")
+  ws_check(first_v >= 0.0 && last_v > first_v, "from the top down")
+  ws_check(f.count() > 0.999, "all of it gone within its time")
+}
+
+fn ws_lane_sites(lane : String) -> Int {
+  let mut n = 0
+  for s in ws_world.untracked().sites {
+    if s.lane == lane && !s.gone && s.frost is Some(_) {
+      n += 1
+    }
+  }
+  n
+}
+
+test "winter_snow_an_exported_poster_is_never_frosted" {
+  sfbase::christmas_recap_feature.set(true)
+  let summary = recap_data_of(recap_test_source([]))
+  let live = signals::ref_new(0)
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_poster_canvas_node(root, summary, false, frosted=true)
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion:330@stillfail",
+  )
+  t.draw()
+  live.v = ws_lane_sites(ws_lane_recap)
+  snow_lane_reset(ws_lane_recap)
+  let e = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) {
+      recap_poster_canvas_node(root, summary, true, frosted=true)
+    },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion:342@stillfail",
+  )
+  e.draw()
+  let exported = ws_lane_sites(ws_lane_recap)
+  sfbase::christmas_recap_feature.set(false)
+  ws_check(live.v > 0, "the live summary's cards are frosted")
+  ws_check(exported == 0, "the exported poster's are not")
+}
+
+test "winter_snow_overlay_creates_zero_nodes_while_off_and_mounts_on_toggle" {
+  sfbase::christmas_recap_feature.set(false)
+  recap_reset()
+  let work_made = fn() -> Int {
+    match ui::view_tree() {
+      Some(vt) => vt.work().made
+      None => -1
+    }
+  }
+  let empty = ui::Tester::new(
+    fn(_) { },
+    tree=fn(_) { },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion:410@stillfail",
+  )
+  empty.draw()
+  let empty_made = work_made()
+  ws_check(empty_made >= 0, "baseline tree reports work")
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { winter_snow_overlay_node(root) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion:421@stillfail",
+  )
+  t.draw()
+  let off_made = work_made()
+  ws_check(off_made == empty_made, "creates zero extra nodes while snow is off")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(true)
+  t.draw()
+  let mut on_made = 0
+  for f in t.tree_frames() {
+    on_made = on_made + f.made
+  }
+  ws_check(on_made > 0, "mounts overlay nodes once toggled on")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  let mut off_let_go = 0
+  for f in t.tree_frames() {
+    off_let_go = off_let_go + f.let_go
+  }
+  ws_check(off_let_go > 0, "unmounts overlay cleanly when toggled back off")
+  ws_check(!winter_snow_on(), "snow remains off after cleanup")
+}

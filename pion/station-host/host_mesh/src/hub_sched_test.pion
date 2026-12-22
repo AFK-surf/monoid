@@ -1,3 +1,4 @@
+import "station_sys"
 // The workspaces' scheduling policies on the hub (hub_sched.pion): real `Plane`s through the in-process hub of
 // hub_sync_scale_parity_test.pion (`HssHub`: a put answered and told to the others as a state event), made-up stations.
 
@@ -38,7 +39,8 @@ fn hsc_puts(frames : Array[base_codec::Json]) -> Array[base_codec::Json] {
   out
 }
 
-test "a full station puts the policy that stands there under its own key; the others hand a newer one on once and put their own, with no loop" {
+test "a full station puts the policy that stands there under its own key; the others hand a newer one on once and put their own, with no loop" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(41),hss_hex_id(42),hss_hex_id(43)]
   let peers = hsc_peers(ids)
   let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-a","resident",false,true)
@@ -114,7 +116,8 @@ fn hsc_put_err(p : Plane, put : base_codec::Json, code : String, now : Int64) ->
   p.hub_peer_frame(base_codec::json_obj([("type",base_codec::json_str("state.put.err")),("id",base_codec::json_str(hub_text(put,"id"))),("code",base_codec::json_str(code)),("error",base_codec::json_str(code))]),now,now)
 }
 
-test "a hub connection is put the policy once as it welcomes and asks for the others'; a put refused for good is not put again on it, one that failed for now is put again with a backoff" {
+test "a hub connection is put the policy once as it welcomes and asks for the others'; a put refused for good is not put again on it, one that failed for now is put again with a backoff" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(51),hss_hex_id(52)]
   let peers = hsc_peers(ids)
   let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-w","resident",false,true)
@@ -199,7 +202,8 @@ test "a hub connection is put the policy once as it welcomes and asks for the ot
   hsc_must(a.hub.sched.kept.length() == 1,"no policy is no record")
 }
 
-test "the sessions actor says every workspace's policy without waiting on the plane, which takes them in at its next round" {
+test "the sessions actor says every workspace's policy without waiting on the plane, which takes them in at its next round" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(81),hss_hex_id(82)]
   let peers = hsc_peers(ids)
   let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-n","resident",false,true)
@@ -225,7 +229,8 @@ test "the sessions actor says every workspace's policy without waiting on the pl
   hsc_must(!a.inbox.set_sched_policy("",1L,hash,"{}") && !a.inbox.set_sched_policy(HSC_WS,0L,"",""),"no workspace or no policy says nothing")
 }
 
-test "a task-only station puts no policy record, and a record heard before its part can take it is handed on after a backoff" {
+test "a task-only station puts no policy record, and a record heard before its part can take it is handed on after a backoff" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(61),hss_hex_id(62)]
   let peers = hsc_peers(ids)
   let rig_ws = "01HXXXXXXXXXXXXXXXXXXXXXXX"
@@ -270,7 +275,8 @@ fn hsc_describes(frames : Array[base_codec::Json], ws : String) -> Array[base_co
   out
 }
 
-test "describe says the asking workspace's account summary alone, and the same summary said again tells nobody" {
+test "describe says the asking workspace's account summary alone, and the same summary said again tells nobody" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(71),hss_hex_id(72)]
   let peers = hsc_peers(ids)
   let other_ws = "01HWWWWWWWWWWWWWWWWWWWWWWW"
@@ -313,7 +319,8 @@ test "describe says the asking workspace's account summary alone, and the same s
   hsc_must(base_codec::json_stringify(sched_of(other_ws)) == "{\"accountSummary\":[]}","the summary with no scheduling set: " + base_codec::json_stringify(sched_of(other_ws)))
 }
 
-test "a change of the description that leaves a workspace's describe as it was puts nothing on the hub, its load alone none; a welcome puts it again" {
+test "a change of the description that leaves a workspace's describe as it was puts nothing on the hub, its load alone none; a welcome puts it again" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(73),hss_hex_id(74)]
   let peers = hsc_peers(ids)
   let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-same","resident",false,true)
@@ -345,7 +352,8 @@ test "a change of the description that leaves a workspace's describe as it was p
   hsc_must(hsc_describes(hp_drain_outbox(a),HSC_WS).length() == 1,"a welcome puts the describe again")
 }
 
-test "a describe put as the hub welcomed the station before its first sample is put again once the sample comes, whatever else it says" {
+test "a describe put as the hub welcomed the station before its first sample is put again once the sample comes, whatever else it says" (w : World) {
+  station_sys::set_world(w)
   let ids = [hss_hex_id(75),hss_hex_id(76)]
   let peers = hsc_peers(ids)
   let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-first","resident",false,true)

@@ -1,0 +1,35 @@
+import "host_runtime"
+
+test "serve_routes writes the admin snapshot at shutdown and returns the writer error" (w : World) {
+  for fail in [false, true] {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    debug_assert(listener >= 0, "listen")
+    let token = host_runtime::CancelToken::new()
+    let opened : Result[host_runtime::Mailbox[Publication], String] = host_runtime::Mailbox::new(4)
+    let inbox = match opened { Ok(b) => b; Err(e) => panic(e) }
+    let ready : Channel[Bool] = Channel::new(1)
+    let path = "carry-test-" + tcp_local_port(w, listener).to_string() + "/admin-events.json"
+    let calls = AtomicInt::new(0)
+    let write = fn(target : String, data : Bytes) -> Result[Unit, String] {
+      debug_assert(target == path, "carry path")
+      debug_assert(data.to_string() == "[]" && from_snapshot(data.to_string()).is_ok(), "empty JSON snapshot")
+      let _ = calls.fetch_add(1)
+      if fail { Err("carry refused") } else { Ok(()) }
+    }
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        debug_assert(ready.recv() == Some(true), "admin ready")
+        host_runtime::cancel(token)
+      })
+      let result = serve_routes(w, Some(path), token, listener, Door::Admin, inbox, fn() -> String { "" }, ready, Routes::new(), write_carry=write)
+      match result {
+        Ok(_) => debug_assert(!fail, "expected writer error")
+        Err(e) => debug_assert(fail && e == "carry refused", "original writer error")
+      }
+    })
+    tcp_close(w, listener)
+    inbox.stop()
+    inbox.release(w)
+    debug_assert(calls.load() == 1, "one snapshot per shutdown")
+  }
+}

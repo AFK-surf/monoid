@@ -107,7 +107,7 @@ fn codex_line(line : Bytes) -> CodexLine {
     Some(js_json::JValue::Str(u)) => (u16_key(u), u)
     _ => return CodexLine::Drop
   }
-  if method == "error" && !jval_is_true(params, "willRetry") {
+  if method == "error" {
     return CodexLine::Node
   }
   CodexLine::Notice(method, params, thread_key, thread_u16)

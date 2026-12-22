@@ -1,20 +1,46 @@
 // 1:1 port of `station/mb/src/readops/sessions_sql.mbt`.
 // The statements a session's summary and the session list read by, as the TypeScript station makes them.
 
-/// read/store.ts SESSION_STATS.
-pub let SESSION_STATS_SQL : String = "SELECT s.key,\n" +
+// SESSION_STATS reads `g` once a statement: the pending probes (readops_core::SESSION_PENDING_PROBES_SQL) and whether
+// any turn ended by `session_work_from` at all, so with none (as once every old turn ended) no session seeks
+// `turns_by_end`. A NULL `work_from` (none kept) matches no turn either way. The probe seeks `turns_ended` without
+// naming it, as a store from before may have none.
+let SESSION_STATS_HEAD_SQL : String = "WITH g AS MATERIALIZED (SELECT " + readops_core::SESSION_PENDING_PROBES_SQL + ",\n" +
+"    (SELECT f.at FROM session_work_from f WHERE f.id = 1) AS work_from,\n" +
+"    EXISTS (SELECT 1 FROM turns WHERE ended_at <= (SELECT f.at FROM session_work_from f WHERE f.id = 1)) AS has_old_work)\n" +
+"SELECT s.key,\n" +
 "       COALESCE((SELECT c.n FROM session_turns c WHERE c.session = s.key),\n" +
 "         (SELECT CASE WHEN COUNT(*) <= 64 THEN COUNT(*) END FROM\n" +
 "           (SELECT 1 FROM turns old INDEXED BY turns_by_session WHERE old.session_key = s.key LIMIT 65))) AS turns,\n" +
 "       -- How long its turns ran, where every one ended since that was kept (schema.ts SESSION_WORK); else none.\n" +
-"       CASE WHEN NOT EXISTS (SELECT 1 FROM turns o INDEXED BY turns_by_end WHERE o.session_key = s.key AND o.ended_at <= (SELECT f.at FROM session_work_from f WHERE f.id = 1))\n" +
+"       CASE WHEN NOT g.has_old_work OR NOT EXISTS (SELECT 1 FROM turns o INDEXED BY turns_by_end WHERE o.session_key = s.key AND o.ended_at <= g.work_from)\n" +
 "         THEN COALESCE((SELECT w.ms FROM session_work w WHERE w.session = s.key), 0) END AS work_ms,\n" +
-"       ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +\n" +
-"         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending,\n" +
+"       " + readops_core::SESSION_PENDING_SQL + ",\n" +
 "       (SELECT substr(m.text, 1, 300) FROM session_first f JOIN merged m ON m.thread = f.thread AND m.n = f.n WHERE f.session = s.key) AS first_text,\n" +
-"       l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at\n" +
-"     FROM sessions s\n" +
-"     LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+"       " + readops_core::SESSION_LAST_TURN_FIELDS_SQL + "\n"
+
+/// read/store.ts SESSION_STATS: every session's.
+pub let SESSION_STATS_SQL : String = SESSION_STATS_HEAD_SQL + "     FROM g CROSS JOIN sessions s" + readops_core::SESSION_LAST_TURN_JOIN_SQL
+
+/// SESSION_STATS of the sessions `readops_core::key_set_json` lists (?1), driven from json_each.
+pub let SESSION_STATS_OF_SQL : String = SESSION_STATS_HEAD_SQL +
+"     FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" + readops_core::SESSION_LAST_TURN_JOIN_SQL
+
+// A summary's reads of its sessions' other rows, each of the sessions `readops_core::key_set_json` lists (?1) sought
+// by its key from json_each.
+pub let SESSION_THREADS_OF_SQL : String = "SELECT ts.session, ts.connect, t.id, t.surface FROM json_each(?1) j\n" +
+"  CROSS JOIN thread_sessions ts ON ts.session = j.value JOIN threads t ON t.id = ts.thread"
+
+pub let TRANSCRIPT_LENGTHS_OF_SQL : String = "SELECT tl.session, tl.n FROM json_each(?1) j CROSS JOIN transcript_lengths tl ON tl.session = j.value"
+
+pub let SESSION_USAGE_OF_SQL : String = "SELECT u.session, u.usage FROM json_each(?1) j CROSS JOIN session_usage u ON u.session = j.value"
+
+/// SESSION_USAGE_OF of the sessions whose usage is whole where usage totals are kept as they come.
+pub let SESSION_USAGE_COUNTED_OF_SQL : String = SESSION_USAGE_OF_SQL + "\n  JOIN usage_totals_source_sessions c ON c.session = u.session AND c.done = 1"
+
+pub let SESSION_COMPACTIONS_OF_SQL : String = "SELECT sc.session, sc.times FROM json_each(?1) j CROSS JOIN session_compactions sc ON sc.session = j.value"
+
+pub let SESSION_STATIONS_OF_SQL : String = "SELECT ss.session, ss.auto, ss.stations FROM json_each(?1) j CROSS JOIN session_stations ss ON ss.session = j.value"
 
 /// station/test/reference/backfill/session-list-index.ts SESSION_LIST_CONNECT.
 pub let SESSION_LIST_CONNECT_SQL : String = "SELECT s.* FROM session_list_rows i INDEXED BY session_list_connect\n" +
@@ -41,3 +67,8 @@ pub let SESSION_BINDINGS_SELECTED_SQL : String = "SELECT i.session, i.connect FR
 
 /// store/rows.ts PEOPLE_AT.
 pub let PEOPLE_AT_SQL : String = "SELECT p.author, e.at FROM thread_people p JOIN entries e ON e.thread = p.thread AND e.n = p.first_n WHERE p.thread = ?"
+
+/// PEOPLE_AT of many threads at once (a JSON array of their ids): each thread's rows as PEOPLE_AT gives them, by its key.
+pub let PEOPLE_AT_THREADS_SQL : String = "SELECT p.thread, p.author, e.at FROM json_each(?1) j\n" +
+"  CROSS JOIN thread_people p ON p.thread = j.value\n" +
+"  JOIN entries e ON e.thread = p.thread AND e.n = p.first_n"

@@ -432,9 +432,10 @@ fn queue_password_card_in_tx(
     }
   }
   station_store::install_card_outbox(t)?
-  let _ = t.run(
+  let _ = t.run_thread_entry(
     "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,'',?1 FROM entries WHERE thread=?2 AND ts=?3 AND kind='message' AND author_kind='agent' AND author=?4 AND card IS NOT NULL",
     [base_codec::json_int64(now_ms), base_codec::json_int64(thread), base_codec::json_str(stamp), base_codec::json_str(session)],
+    thread,
   )?
   let outcome = base_codec::json_stringify(base_codec::json_obj(fields))
   let _ = station_store::enqueue_card_outcome(t, thread, stamp, session, "password", true, outcome)?
@@ -485,29 +486,47 @@ fn post_password_card(
   }
 }
 
+let PERSON_FOR_MEMBERS_SQL : String = " FROM thread_sessions ts CROSS JOIN threads t ON t.id = ts.thread CROSS JOIN entries e ON e.thread = ts.thread WHERE ts.session = ?1 AND t.surface = 'chat' AND e.kind = 'message' AND e.author_kind = 'person' AND e.author IS NOT NULL AND e.author <> ''"
+
 /// P2-3: Resolve the person who approves a request, matching `station/src/sessions/starter.ts`
 /// and `station/src/passwords/passwords.ts` `#personFor`:
 /// - Named `person` (email) is accepted if they wrote in this chat from still.fail (or match starter).
 /// - External platform starter (`slack:...`) without a mapped email returns `PLATFORM_STARTER_UNKNOWN`.
 fn person_for(db : sql_db::Db, session : String, person : String) -> Result[String, String] {
-  let members_sql = " FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread JOIN threads t ON t.id = e.thread WHERE ts.session = ?1 AND t.surface = 'chat' AND e.kind = 'message' AND e.author_kind = 'person' AND e.author IS NOT NULL AND e.author <> ''"
-  let mut starter = match db.first("SELECT created_by FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => jscase::lower(row_text(r, "created_by").trim())
+  let members_sql = PERSON_FOR_MEMBERS_SQL
+  let raw_created_by = match db.first("SELECT created_by FROM sessions WHERE key = ?1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => row_text(r, "created_by")
     _ => ""
   }
+  let mut starter = jscase::lower(raw_created_by.trim())
   if starter == "" {
     match db.first("SELECT e.author" + members_sql + " ORDER BY e.at, e.n LIMIT 1", [base_codec::json_str(session)]) {
       Ok(Some(r)) => starter = jscase::lower(row_text(r, "author").trim())
       _ => ()
     }
   }
+  // (a platform's starter: their account's by the app first, else the email their platform said of them, as host_sessions
+  // asked it: sessions/starter.ts `starterOf`)
+  match station_store::session_platform_starter(db, session, raw_created_by) {
+    Some((cid, raw_user)) => {
+      match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+        Ok(Some(r)) => { let known = jscase::lower(row_text(r, "email_lower").trim()); if known != "" { starter = known } }
+        _ => ()
+      }
+      if !starter.contains("@") || starter.contains(":") {
+        // (the platform's user id as it was kept: ids are told apart by case)
+        match station_store::platform_email_get(cid, raw_user) { Some(e) => starter = e; None => () }
+      }
+    }
+    None => ()
+  }
   let named = jscase::lower(person.trim())
   if named == "" || (starter != "" && named == starter) {
-    if starter.starts_with("slack:") {
-      return Err(PLATFORM_STARTER_UNKNOWN)
-    }
-    if starter == "" || !starter.contains("@") || starter.contains(":") {
+    if starter == "" {
       return Err("cannot determine who should approve this request; pass person (their email)")
+    }
+    if !starter.contains("@") || starter.contains(":") {
+      return Err(PLATFORM_STARTER_UNKNOWN)
     }
     return Ok(starter)
   }

@@ -1,0 +1,100 @@
+import "base_codec"
+import "protocol"
+import "views"
+
+fn hread_context() -> HistoryContext {
+  let cx = stream_context()
+  HistoryContext::{ ..cx, offset_min: 0, md_of: fn(text : String) -> (base_codec::Json, String) {
+    let tree = views::parse_md_ast(text)
+    (tree, md_line_of(tree, text))
+  } }
+}
+
+fn hread_check(m : HistoryMemo, log : TimelineLog, cx : HistoryContext, before : base_codec::Json) -> base_codec::Json {
+  let old = base_codec::json_stringify(before)
+  let live = base_codec::json_obj([("loaded", base_codec::json_bool(true))])
+  let fresh = present_history(live, cx, log=Some(log))
+  let raw = present_history(live, cx, memo=Some(m), log=Some(log))
+  if base_codec::json_stringify(raw) != base_codec::json_stringify(fresh) { panic("history diverged at " + log.entries.length().to_string()) }
+  let expected = as_shaped("HistoryView", fresh)
+  let got = m.shaped_history(raw)
+  if got is base_codec::Json::Null || base_codec::json_stringify(got) != base_codec::json_stringify(expected) { panic("shaped history") }
+  for spec in [None, protocol::spec_for_topic("history")] {
+    let ops = protocol::diff_keyed(before, got, spec)
+    let ref_ops = protocol::diff_keyed(before, expected, spec)
+    if base_codec::json_stringify(base_codec::json_arr(ops)) != base_codec::json_stringify(base_codec::json_arr(ref_ops)) { panic("different history delta") }
+    let applied = if spec.is_some() { protocol::apply_keyed(before, ops) } else { protocol::apply(before, ops) }
+    if !protocol::json_equal(applied, expected) { panic("history delta did not replay") }
+  }
+  if base_codec::json_stringify(before) != old { panic("published history changed") }
+  got
+}
+
+test "history checkpoints stop at independent turns and recheck both directions of pairing" {
+  let cx = hread_context()
+  let user = hi_index_entry("user", "", "", "next")
+  let call = hi_index_entry("tool_call", "a", "Bash", "{\"command\":\"ls\"}")
+  let result = hi_index_entry("tool_result", "a", "", "ok")
+  let script = hi_index_entry("tool_call", "x", "exec", "await tools.x({})")
+  let child = hi_index_entry("tool_call", "x#0", "read_file", "{\"path\":\"a\"}")
+  let post = hi_index_entry("tool_call", "p", "chat_post", "{\"text\":\"echo\"}")
+  let echo = hi_index_entry("text", "", "", "echo")
+  let held = hi_index_entry("tool_result", "p", "", "Not posted: write. Held as held-9")
+  let send = hi_index_entry("tool_call", "s", "chat_post", "{\"send\":\"held-9\"}")
+  let waiting = hi_index_entry("tool_call", "w", "chat_state", "{\"kind\":\"waiting\",\"seconds\":5}")
+  let missing = base_codec::json_obj([("kind", base_codec::json_str("tool_result"))])
+  let cases = [
+    [call, user, result, call, missing], [result, user, call], [call, user, missing],
+    [script, user, child, cj_with(hi_index_entry("tool_result", "x#0", "", "done"), "ok", base_codec::json_bool(true)), cj_with(hi_index_entry("tool_result", "x", "", "error"), "ok", base_codec::json_bool(false))],
+    [cj_with(script, "text", base_codec::json_str("for (const x of xs) await tools.x(x)")), child, user, hi_index_entry("tool_call", "x#1", "edit_file", "bad")],
+    [echo, post, echo, user, post, held, send], [held, send, user, post], [post, held, user, send],
+    [waiting, echo, user, waiting, post, call], [user, hi_index_entry("thinking", "", "", "**look**"), call, result, user, echo],
+    [user, hi_index_entry("tool_call", "t", "MCP Tool read_file", "{\"Arguments\":{\"path\":\"x\"}}"), hi_index_entry("tool_call", "q", "File x", "{\"Content\":\"abc\n… (5 more characters)"), user, echo],
+  ]
+  for rows in cases {
+    let m = HistoryMemo::new(fixed_markdown=true)
+    let log = TimelineLog::new(0)
+    let mut shown = base_codec::Json::Null
+    for e in rows {
+      let _ = log.put(log.entries.length(), e)
+      shown = hread_check(m, log, cx, shown)
+    }
+    let same = hread_check(m, log, cx, shown)
+    if !physical_equal(hw_arr(shown, "items"), hw_arr(same, "items")) { panic("unchanged items walked twice") }
+    let _ = log.put(0, hi_index_entry("text", "", "", "corrected"))
+    shown = hread_check(m, log, cx, same)
+    let _ = hread_check(m, log, HistoryContext::{ ..cx, turn_open: true, lang: "en", offset_min: 480 }, shown)
+  }
+}
+
+test "history prepends keep absolute dependencies and recompute the first visible clock" {
+  let m = HistoryMemo::new(fixed_markdown=true)
+  let cx = hread_context()
+  let user = hi_index_entry("user", "", "", "now")
+  let tail = TimelineLog::new(2)
+  let full = TimelineLog::new(0)
+  let _ = full.put(0, cj_with(user, "at", base_codec::json_str("2026-12-15T23:59:00Z")))
+  let _ = full.put(1, cj_with(user, "at", base_codec::json_str("2026-12-16T00:01:00Z")))
+  let entries = [cj_with(user, "at", base_codec::json_str("2026-12-16T00:02:00Z")), hi_index_entry("tool_call", "id", "read_file", "{}"), hi_index_entry("tool_result", "id", "", "ok"), cj_with(user, "at", base_codec::json_str("2026-12-16T00:07:00Z"))]
+  for i in 0..<entries.length() {
+    let _ = tail.put(i, entries[i])
+    let _ = full.put(i + 2, entries[i])
+  }
+  let old = hread_check(m, tail, cx, base_codec::Json::Null)
+  let made = m.made
+  let grown = hread_check(m, full, cx, old)
+  if m.made != made + 2 || m.prefix.is_none() { panic("unchanged tail rebuilt") }
+  let bad = cj_with(grown, "items", base_codec::json_arr([base_codec::json_int(1)]))
+  if !base_codec::json_eq(m.shaped_history(bad), as_shaped("HistoryView", bad)) { panic("invalid item accepted") }
+  let _ = hread_check(m, tail, cx, grown)
+}
+
+test "history does not depend on live activity" {
+  let cx = hread_context()
+  let v = LiveView::new()
+  v.loaded = true
+  let full = live_topic_value(0, [], 0, Some(v), None, true, [], "en")
+  let lean = live_topic_value(0, [], 0, Some(v), None, true, [], "en", include_activity=false)
+  if base_codec::json_get(full, "activity").is_none() || base_codec::json_get(lean, "activity").is_some() { panic("activity field") }
+  if base_codec::json_stringify(present_history(full, cx)) != base_codec::json_stringify(present_history(lean, cx)) { panic("activity changed history") }
+}

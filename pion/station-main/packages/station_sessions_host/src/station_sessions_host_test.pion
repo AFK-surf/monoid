@@ -743,7 +743,7 @@ test "Handover: unified <data>/run/handover.json roundtrip, legacy migration, an
     ("runtime", base_codec::json_str("claude")),
     ("agent", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runnerId", base_codec::json_str("r-1"))])),
   ])
-  let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [] })
+  let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [], account_leases: [] })
   expect(handover_file_path("/data", "/") == "/data/run/handover.json", "canonical handover.json path")
   match decode_handover_json(encoded_ho) {
     Ok(hf) => expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
@@ -959,7 +959,7 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
         reply(Ok(base_codec::json_int64(now_ms)))
         return
       }
-      if op == "runningJobsAtLeast" {
+      if op == "jobsHeldFull" {
         reply(Ok(base_codec::json_bool(false)))
         return
       }

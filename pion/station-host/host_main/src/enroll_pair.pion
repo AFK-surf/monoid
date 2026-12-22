@@ -1,0 +1,213 @@
+// `enroll <cloud> <code>`: joining by the code of six characters an app shows (cloud/src/pairing.ts, pion/rules'
+// packages/pair station_pair.pion). The machine's end: it proves the code to the app and the app to it, through the
+// cloud, which hears only the code's first two characters; the app then gives it the one-time token there always was,
+// with the lock to pin (`--lock`, `--rig`) said under the key the two came to, so no word of the cloud's is taken for
+// the app's. The enrollment itself is station_cli's, unchanged; the app is told how it ended, and signs for it.
+import "host_connects"
+import "json"
+import "pair"
+import "station_cli"
+import "station_cloud"
+import "station_ops"
+import "station_rules_bridge"
+import "station_sys"
+
+/// How joining by a code ended before there was a token, as the installer reads it: `PAIR_ASK_AGAIN`, the code is not
+/// one that waits (mistyped, used or too old), and another can be given; `PAIR_OVER`, a person said no or went away.
+let PAIR_ASK_AGAIN : Int = 3
+let PAIR_OVER : Int = 4
+
+/// Nothing heard for so long, the socket is nudged; between the machine's word and the app's own (no person in it).
+let PAIR_NUDGE_MS : Int = 25000
+let PAIR_ANSWER_MS : Int = 30000
+
+/// The way to the app: a message said, the next one heard (None: over).
+struct PairLine {
+  say : (String) -> Bool
+  hear : (Int) -> Option[json::JsonValue]
+}
+
+/// What the machine says of itself.
+struct PairFacts {
+  station : String
+  host : String
+  os : String
+  /// Its chip and memory, and who runs this on it: what the installer read of it (none by hand).
+  about : String
+  user : String
+  version : String
+}
+
+struct PairGrant {
+  token : String
+  lock : String
+  rig : String
+  key : Bytes
+}
+
+/// Why there is no token: the exit code, and the catalog's key of its words.
+struct PairEnd {
+  code : Int
+  words : String
+  /// The app's own words of why, said in place of the catalog's.
+  why : String
+}
+
+fn pair_message(kind : String, fields : Array[(String, String)]) -> String {
+  let out = [json::field("t", json::JsonValue::JStr(kind))]
+  for f in fields { out.push(json::field(f.0, json::JsonValue::JStr(f.1))) }
+  json::stringify(obj(out))
+}
+
+/// The machine's end of the pairing over `line`: `waiting` is called once, as the app began waiting on its person.
+fn pair_machine(line : PairLine, slot : String, secret : String, facts : PairFacts, random : (Int) -> Bytes, waiting : () -> Unit) -> Result[PairGrant, PairEnd] {
+  let gone = PairEnd::{ code: PAIR_OVER, words: "station.cli.pair.gone", why: "" }
+  let wrong = PairEnd::{ code: PAIR_ASK_AGAIN, words: "station.cli.pair.wrong", why: "" }
+  let mine = pair::pake_start(secret, pair::station_pair_session(facts.station, slot), random)
+  let started = pair_message("start", [
+    ("station", facts.station), ("share", pair::share_hex(mine.share())), ("host", facts.host), ("os", facts.os), ("about", facts.about), ("user", facts.user), ("version", facts.version),
+  ])
+  if !(line.say)(started) { mine.forget(); return Err(gone) }
+  let answer = match (line.hear)(PAIR_ANSWER_MS) {
+    Some(m) => m
+    None => { mine.forget(); return Err(gone) }
+  }
+  if string_field(answer, "t") != "share" { mine.forget(); return Err(PairEnd::{ code: PAIR_ASK_AGAIN, words: "station.cli.pair.used", why: "" }) }
+  let key = match pair::share_of_hex(string_field(answer, "share")) {
+    Some(theirs) => pair::pake_key_v2(mine, theirs, pair::Side::New)
+    None => None
+  }
+  mine.forget()
+  let key = match key {
+    Some(k) if pair::station_pair_said(k, "share", [], string_field(answer, "mac")) => k
+    _ => {
+      let _ = (line.say)(pair_message("wrong", []))
+      return Err(wrong)
+    }
+  }
+  if !(line.say)(pair_message("proof", [("mac", pair::station_pair_mac(key, "proof", [facts.host, facts.os, facts.about, facts.user, facts.version]))])) { return Err(gone) }
+  let mut told = false
+  while true {
+    // (a person may take their time: the cloud ends the pairing when it is too old)
+    let m = match (line.hear)(0) { Some(m) => m; None => return Err(gone) }
+    match string_field(m, "t") {
+      "wait" => if !told { told = true; waiting() }
+      "grant" => {
+        let grant = PairGrant::{ token: string_field(m, "token"), lock: string_field(m, "lock"), rig: string_field(m, "rig"), key: key }
+        let hash_ok = fn(h : String) -> Bool { h == "" || station_rules_bridge::is_hex32(h) }
+        if grant.token == "" || !hash_ok(grant.lock) || !hash_ok(grant.rig) || !pair::station_pair_said(key, "grant", [grant.token, grant.lock, grant.rig], string_field(m, "mac")) {
+          return Err(gone)
+        }
+        return Ok(grant)
+      }
+      "refused" => {
+        let why = string_field(m, "why")
+        let theirs = why != "" && pair::station_pair_said(key, "refused", [why], string_field(m, "mac"))
+        return Err(PairEnd::{ code: PAIR_OVER, words: "station.cli.pair.refused", why: if theirs { why } else { "" } })
+      }
+      _ => ()
+    }
+  }
+  Err(gone)
+}
+
+/// This machine's name as people know it: what its host name says before a network's own ending.
+fn pair_host_name(name : String) -> String {
+  let mut out = name
+  for ending in [".local", ".lan", ".localdomain", ".home"] {
+    if out.ends_with(ending) { out = out.slice(0, out.length() - ending.length()) }
+  }
+  if out == "" { "station" } else { out }
+}
+
+/// The code among `enroll`'s arguments, where its token would be: its index, slot and secret.
+fn pair_code_in(cli_args : Array[String]) -> Option[(Int, String, String)] {
+  let pos = station_ops::positionals(cli_args, station_cli::CLI_VALUED_FLAGS.to_array())
+  if pos.length() < 3 { return None }
+  match pair::typed_station_code(pos[2]) {
+    Some((slot, secret)) => {
+      for i in 0..<cli_args.length() {
+        if cli_args[i] == pos[2] { return Some((i, slot, secret)) }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// A connected socket's messages, nudged while nothing is said (`hear` 0: for as long as it takes).
+fn pair_socket_line(ws : Int64) -> PairLine {
+  PairLine::{
+    say: fn(text : String) -> Bool { host_connects::ws_say(ws, text) },
+    hear: fn(ms : Int) -> Option[json::JsonValue] {
+      while true {
+        match host_connects::ws_hear(ws, if ms > 0 { ms } else { PAIR_NUDGE_MS }) {
+          host_connects::WsHeard::Said(text) => match json::parse(text) { Ok(j) => return Some(j); Err(_) => return None }
+          host_connects::WsHeard::Ended => return None
+          host_connects::WsHeard::Quiet => {
+            if ms > 0 { return None }
+            if !host_connects::ws_nudge(ws) { return None }
+          }
+        }
+      }
+      None
+    },
+  }
+}
+
+/// `enroll` with a code: paired, then enrolled by `enroll` with the token and locks the app gave in the code's place.
+fn enroll_by_code(w : World, cli_args : Array[String], env : Map[String, String], data : String, ports : station_cli::CliPorts, at : (Int, String, String), enroll : (Array[String]) -> station_cli::CliResult) -> station_cli::CliResult {
+  let (index, slot, secret) = at
+  let i18n = station_cli::resolve_i18n(data, env, ports)
+  let failed = fn(end : PairEnd) -> station_cli::CliResult { station_cli::CliResult::err(end.code, (if end.why != "" { end.why } else { i18n.tr(i18n.lang, end.words, []) }) + "\n") }
+  let key = match station_cloud::load_key(data, ports.key_fs, sep=ports.sep) {
+    Ok(k) => k
+    Err(e) => return station_cli::CliResult::err(1, "Error: " + e + "\n")
+  }
+  let pos = station_ops::positionals(cli_args, station_cli::CLI_VALUED_FLAGS.to_array())
+  let mut origin = pos[1]
+  while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+  if !origin.starts_with("http") { return station_cli::CliResult::err(2, station_cli::cli_usage() + "\n") }
+  // (http and https become ws and wss)
+  let url = "ws" + origin.slice(4, origin.length()) + "/v1/pair/connect?slot=" + slot
+  let ws = match host_connects::ws_connect_headers(url, [], 20000) {
+    Ok(ws) => ws
+    Err((404, _)) => return failed(PairEnd::{ code: PAIR_ASK_AGAIN, words: "station.cli.pair.wrong", why: "" })
+    Err((429, _)) => return failed(PairEnd::{ code: PAIR_OVER, words: "station.cli.pair.tries", why: "" })
+    Err((_, why)) => return station_cli::CliResult::err(1, i18n.tr(i18n.lang, "station.cli.pair.unreached", [("why", why)]) + "\n")
+  }
+  let line = pair_socket_line(ws)
+  let facts = PairFacts::{
+    station: key.id,
+    host: pair_host_name(station_sys::hostname()),
+    os: match env.get("STILLFAIL_HERE_OS") {
+      Some(said) if said.trim() != "" => said.trim()
+      _ => match station_sys::os_name() { "darwin" => "macOS"; "win32" => "Windows"; _ => "Linux" }
+    },
+    about: env.get("STILLFAIL_HERE_ABOUT").unwrap_or(""),
+    user: env.get("STILLFAIL_HERE_USER").unwrap_or(""),
+    version: station_ops::resolve_version(ports.fs, cli_args, ports.default_app, sep=ports.sep),
+  }
+  let random = fn(n : Int) -> Bytes { match station_sys::random_bytes(n) { Ok(b) => b; Err(_) => panic("no randomness from the system") } }
+  let paired = pair_machine(line, slot, secret, facts, random, fn() { io_println(w, i18n.tr(i18n.lang, "station.cli.pair.waiting", [("host", facts.host)])) })
+  let grant = match paired {
+    Ok(g) => g
+    Err(end) => {
+      host_connects::ws_let_go(ws)
+      return failed(end)
+    }
+  }
+  let given : Array[String] = []
+  for i in 0..<cli_args.length() { given.push(if i == index { grant.token } else { cli_args[i] }) }
+  given.push("--paired")
+  if grant.lock != "" { given.push("--lock"); given.push(grant.lock) }
+  if grant.rig != "" { given.push("--rig"); given.push(grant.rig) }
+  let res = enroll(given)
+  let ended = if res.exit_code == 0 { "done" } else { "failed" }
+  let _ = (line.say)(pair_message(ended, [("mac", pair::station_pair_mac(grant.key, ended, []))]))
+  // (what was said is on its way before the socket goes)
+  let _ = (line.hear)(3000)
+  host_connects::ws_let_go(ws)
+  pair::forget_key(grant.key)
+  res
+}

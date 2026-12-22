@@ -512,38 +512,6 @@ pub fn format_log_stderr_line(line : LogLine) -> String {
   sb.to_string()
 }
 
-pub fn is_closed_stream_error(code : String) -> Bool {
-  code == "EIO" ||
-  code == "EPIPE" ||
-  code == "EBADF" ||
-  code == "ERR_STREAM_DESTROYED" ||
-  code == "ERR_STREAM_WRITE_AFTER_END"
-}
-
-/// Safe stderr writer matching Node `writeStderr` (station/src/ops/log.ts:30-45):
-/// swallows closed-stream errors (`EIO`, `EPIPE`, `EBADF`, ...) and marks the stream broken so
-/// subsequent writes stop pounding it, while transient errors (e.g. `ENOSPC`) do not silence it.
-pub struct StderrWriter {
-  mut broken : Bool
-  write_fn : (String) -> Result[Unit, String]
-}
-
-pub fn StderrWriter::new(write_fn : (String) -> Result[Unit, String]) -> StderrWriter {
-  StderrWriter::{ broken: false, write_fn }
-}
-
-pub fn StderrWriter::write(self : StderrWriter, text : String) -> Unit {
-  if self.broken { return }
-  match (self.write_fn)(text) {
-    Ok(_) => ()
-    Err(code) => if is_closed_stream_error(code) { self.broken = true }
-  }
-}
-
-pub fn StderrWriter::is_broken(self : StderrWriter) -> Bool {
-  self.broken
-}
-
 pub fn build_otlp_logs_body(
   lines : Array[LogLine],
   station : String,

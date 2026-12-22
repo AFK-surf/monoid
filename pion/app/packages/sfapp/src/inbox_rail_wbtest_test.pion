@@ -1,0 +1,380 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// 收件箱 on: 待处理 every workspace's, one bell over the rail's places and a 20×1 hairline under it, never added at their
+// foot as it opens; off, the rail as it was. In 待处理, a row's hover offers in the meta's place at the title line's
+// end, the title cut before them and the row as tall as before; a system item answered elsewhere opens nothing and never
+// leaves the inbox.
+
+///|
+/// `mode`'s fixture with 收件箱 on or off.
+fn ir_inbox_src(mode : String, on : Bool) -> sfbase::Source {
+  let base = sffixture::fixture(mode)
+  let ver = signals::signal(1, same=fn(a, b) { a == b })
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        let orig = (base.topic_read)(name, params).value
+        let m : collections::OrderedMap[String, codec::Json] = match orig {
+          Some(codec::Json::Object(o)) => o.copy()
+          _ => collections::ordered_map_new()
+        }
+        m.set("features", codec::Json::Object(collections::ordered_map_from_array([("inbox", if on { codec::Json::True } else { codec::Json::False })])))
+        return sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: Option::None, version: ver.get() }
+      }
+      (base.topic_read)(name, params)
+    },
+  }
+}
+
+///|
+/// The rail's 待处理 keys (left of the list, drawn): 收件箱 while the inbox is on.
+fn ir_bells(t : ui::Tester) -> Array[(Double, Double, Double, Double)] {
+  collections::arr_map(collections::arr_filter(t.semantics(), fn(b) { b.role == .Button && (b.label == "待处理" || b.label == "收件箱") && b.rect.0 < 80.0 && b.rect.2 > 0.0 }), fn(b) { b.rect })
+}
+
+///|
+test "inbox rail: 收件箱 on draws one 待处理 over the places with a hairline under it, kept one as it opens; off, no hairline" {
+  for on in [true, false] {
+    new_run()
+    let src = ir_inbox_src("triage-place", on)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/inbox_rail_wbtest_test.pion@stillfail")
+    t.host_says_finger(Some(false))
+    t.run_for(ui::move_most_ms)
+    let bells = ir_bells(t)
+    if bells.length() != 1 { panic("on " + on.to_string() + ": bells " + bells.length().to_string()) }
+    let bell = bells[0]
+    let rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 == 20.0 && r.3 == 1.0 && r.0 < 80.0 })
+    if on {
+      if rules.length() != 1 { panic("on: hairlines " + rules.length().to_string()) }
+      let rule = rules[0]
+      if rule.1 < bell.1 + bell.3 { panic("on: the hairline over the bell") }
+      // (centred under the bell)
+      let mid = bell.0 + bell.2 / 2.0
+      if (rule.0 + 10.0 - mid).abs() > 0.5 { panic("on: the hairline off the bell's middle") }
+      // (every other place of the workspace under it, settings and what is at the foot aside)
+      for b in t.all(.Button) {
+        if b.rect.0 >= bell.0 - 1.0 && b.rect.0 < bell.0 + bell.2 && b.rect.2 > 0.0 && b.rect.1 > bell.1 && b.rect.1 < rule.1 { panic("on: a place between bell and hairline: " + b.label) }
+      }
+      t.tap(bell.0 + bell.2 / 2.0, bell.1 + bell.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+      if sfdesk::lit_place() != "attention" { panic("on: the bell pressed opens " + sfdesk::lit_place()) }
+      if ir_bells(t).length() != 1 { panic("on: 待处理 added at the places' foot as it opens") }
+    } else if rules.length() != 0 {
+      panic("off: a hairline in the rail")
+    }
+    let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+    if !(audits == []) { panic("on " + on.to_string() + ": audit faults " + audits.join("; ")) }
+  }
+}
+
+///|
+test "inbox rail: a long title's hover offers at its line's end, the title cut before them, the row as tall; a pairing answered elsewhere opens nothing" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="triage-phase2", w=1280.0, h=800.0, platform=0)
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  let bell = ir_bells(t)[0]
+  t.tap(bell.0 + bell.2 / 2.0, bell.1 + bell.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let long = "very.long.agent.workflow.review.session.title@example.com（测试）"
+  let row = collections::opt_unwrap(t.query(.Button, label=long)).rect
+  let inside = fn(r : (Double, Double, Double, Double)) { r.0 >= row.0 && r.1 >= row.1 && r.0 + r.2 <= row.0 + row.2 + 0.5 && r.1 + r.3 <= row.1 + row.3 + 0.5 }
+  let snoozes = fn() { collections::arr_filter(collections::arr_map(t.all(.Button, label="延后 1 小时"), fn(b) { b.rect }), fn(r) { r.2 > 0.0 && inside(r) }) }
+  if snoozes().length() != 0 { panic("an offer shown before the hand is on the row") }
+  t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let after = collections::opt_unwrap(t.query(.Button, label=long)).rect
+  if after.3 != row.3 { panic("the row's height moved on hover: " + row.3.to_string() + " -> " + after.3.to_string()) }
+  let offers = snoozes()
+  if offers.length() != 1 { panic("offers on hover: " + offers.length().to_string()) }
+  let offer = offers[0]
+  let titles = collections::arr_filter(t.words(), fn(w) { w.0.starts_with("very.long") && w.5 > 0.5 && inside((w.1, w.2, w.3, w.4)) })
+  if titles.length() != 1 { panic("the title's words: " + titles.length().to_string()) }
+  let title = titles[0]
+  if title.1 + title.3 > offer.0 + 0.01 { panic("the title under the offer: ends " + (title.1 + title.3).to_string() + ", offer at " + offer.0.to_string()) }
+  // (the pairing's prompt gone from lockPrompts: pressed, nothing opens and 待处理 stays)
+  let pair = collections::opt_unwrap(t.query(.Button, label="新设备配对")).rect
+  t.tap(pair.0 + pair.2 / 2.0, pair.1 + pair.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::lit_place() != "attention" { panic("a pairing answered elsewhere left 待处理 for " + sfdesk::lit_place()) }
+  if !(sfbase::app.nav.pages()[0] == .Place("attention")) { panic("a pairing answered elsewhere left 待处理's page") }
+  let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits == []) { panic("audit faults " + audits.join("; ")) }
+}
+
+///|
+fn ir_item(kind : String, title : String, what : String, session : String, thread : Double, seq : Double, failure? : String) -> codec::Json {
+  let fields : Array[(String, codec::Json)] = [
+    ("kind", codec::Json::String(kind)),
+    ("workspace", codec::Json::String("ws1")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("stationName", codec::Json::String("Maple")),
+    ("session", codec::Json::String(session)),
+    ("thread", codec::Json::Number(thread, Option::None)),
+    ("seq", codec::Json::Number(seq, Option::None)),
+    ("title", codec::Json::String(title)),
+    ("what", codec::Json::String(what)),
+  ]
+  match failure {
+    Some(f) if f != "" => fields.push(("failure", codec::Json::String(f)))
+    _ => ()
+  }
+  codec::Json::Object(collections::ordered_map_from_array(fields))
+}
+
+///|
+fn ir_marks(items : Array[codec::Json], is_summary : Bool) -> codec::Json {
+  let n = fn(x : Double) { codec::Json::Number(x, Option::None) }
+  let mut alerts = 0
+  let mut waits = 0
+  let mut unreads = 0
+  for it in items {
+    match settings::text(Some(it), "kind") {
+      "alert" => alerts += 1
+      "wait" => waits += 1
+      _ => unreads += 1
+    }
+  }
+  let tone = if alerts > 0 { "alert" } else if waits > 0 { "wait" } else if unreads > 0 { "done" } else { "" }
+  let fields : Array[(String, codec::Json)] = [
+    ("workspaceName", codec::Json::String("示例工作区")),
+    ("alert", n(alerts.to_double())),
+    ("wait", n(waits.to_double())),
+    ("unread", n(unreads.to_double())),
+    ("actionCount", n((alerts + waits).to_double())),
+    ("badge", n((alerts + waits + unreads).to_double())),
+    ("items", codec::Json::Array(if is_summary { [] } else { items })),
+  ]
+  if tone != "" {
+    fields.push(("tone", codec::Json::String(tone)))
+  }
+  if is_summary {
+    fields.push(("itemCount", n(items.length().to_double())))
+    if tone != "" {
+      fields.push(("itemTone", codec::Json::String(tone)))
+    }
+  }
+  let mark = codec::Json::Object(collections::ordered_map_from_array(fields))
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("workspaces", codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))),
+    ("badge", n((alerts + waits + unreads).to_double())),
+  ]))
+}
+
+///|
+fn ir_legacy_src(items_sig : signals::Signal[Array[codec::Json]], long_lit : signals::Signal[Bool], trouble_sig : signals::Signal[Bool], dismiss_calls : Array[codec::Json]) -> sfbase::Source {
+  let base = sffixture::fixture("home")
+  let prefs_ver = signals::signal(1, same=fn(a, b) { a == b })
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" {
+        let orig = (base.topic_read)(name, params).value
+        let m : collections::OrderedMap[String, codec::Json] = match orig {
+          Some(codec::Json::Object(o)) => o.copy()
+          _ => collections::ordered_map_new()
+        }
+        m.set("features", codec::Json::Object(collections::ordered_map_from_array([("inbox", codec::Json::False)])))
+        return sfbase::Topic::{ value: Some(codec::Json::Object(m)), error: Option::None, version: prefs_ver.get() }
+      }
+      if name == "workspaceMarks" {
+        let is_summary = match collections::ordered_map_get_mapkey(params, "summary") {
+          Some(codec::Json::True) => true
+          _ => false
+        }
+        return sfbase::Topic::{ value: Some(ir_marks(items_sig.get(), is_summary)), error: Option::None, version: 1 }
+      }
+      if name == "longJobs" {
+        let lit = long_lit.get()
+        let v = codec::Json::Object(collections::ordered_map_from_array([
+          ("groups", codec::Json::Array([])),
+          ("lit", if lit { codec::Json::True } else { codec::Json::False }),
+          ("ids", codec::Json::Array(if lit { [codec::Json::String("ws1/st1/j-demo")] } else { [] })),
+        ]))
+        return sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
+      }
+      if name == "chats" && trouble_sig.get() {
+        let orig = (base.topic_read)(name, params)
+        match orig.value {
+          Some(codec::Json::Object(o)) => {
+            let m = o.copy()
+            m.set("trouble", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("Maple 离线"))])))
+            return sfbase::Topic::{ ..orig, value: Some(codec::Json::Object(m)) }
+          }
+          _ => return orig
+        }
+      }
+      (base.topic_read)(name, params)
+    },
+    call: fn(name, params, done) {
+      if name == "decision.dismiss" {
+        dismiss_calls.push(params)
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+          ("queued", codec::Json::True),
+          ("action", codec::Json::String("reply")),
+        ]))))
+        return
+      }
+      (base.call)(name, params, done)
+    },
+  }
+}
+
+///|
+test "legacy attention: resting desktop rows show 忽略 for clearable items without hovering, truncate long titles, and omit it for done items" {
+  new_run()
+  let long_title = "超长测试会话标题用于验证旧版待处理浮层忽略按钮常驻显示且不换行不挤压也不被截断"
+  let wait1 = ir_item("wait", "发布清单确认", "请确认虚构发布窗口", "s-c1", 7.0, 12.0)
+  let wait_long = ir_item("wait", long_title, "请确认虚构长标题配置", "s-c2", 8.0, 13.0)
+  let alert1 = ir_item("alert", "夜间备份示例", "示例任务未完成", "s-c3", 9.0, 14.0, failure="fail-demo-1")
+  let done1 = ir_item("done", "每周汇总草稿", "写好了", "s-c4", 11.0, 30.0)
+  let items_sig = signals::signal([wait1, wait_long, alert1, done1])
+  let long_lit = signals::signal(false)
+  let trouble_sig = signals::signal(false)
+  let dismiss_calls : Array[codec::Json] = []
+  let src = ir_legacy_src(items_sig, long_lit, trouble_sig, dismiss_calls)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/inbox_rail_wbtest_test.pion@stillfail")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+
+  // Open legacy attention popover without hovering any row.
+  let bell = ir_bells(t)[0]
+  t.tap(bell.0 + bell.2 / 2.0, bell.1 + bell.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+
+  let inside = fn(r : (Double, Double, Double, Double), box : (Double, Double, Double, Double)) {
+    r.0 >= box.0 - 0.5 && r.1 >= box.1 - 0.5 && r.0 + r.2 <= box.0 + box.2 + 0.5 && r.1 + r.3 <= box.1 + box.3 + 0.5
+  }
+  let visible_dismiss = fn() {
+    collections::arr_filter(collections::arr_map(t.all(.Button, label="忽略"), fn(b) { b.rect }), fn(r) { r.2 > 0.0 && r.3 > 0.0 })
+  }
+  let all_d = visible_dismiss()
+  if all_d.length() != 3 { panic("expected 3 resting 忽略 buttons (2 wait + 1 alert), got " + all_d.length().to_string()) }
+
+  let wait1_row = collections::opt_unwrap(t.query(.Button, label="发布清单确认")).rect
+  let long_row = collections::opt_unwrap(t.query(.Button, label=long_title)).rect
+  let alert_row = collections::opt_unwrap(t.query(.Button, label="夜间备份示例")).rect
+  let done_row = collections::opt_unwrap(t.query(.Button, label="每周汇总草稿")).rect
+  let count_in = fn(box : (Double, Double, Double, Double)) {
+    collections::arr_filter(all_d, fn(r) { inside(r, box) })
+  }
+  let d_wait1 = count_in(wait1_row)
+  let d_long = count_in(long_row)
+  let d_alert = count_in(alert_row)
+  let d_done = count_in(done_row)
+  if d_wait1.length() != 1 || d_long.length() != 1 || d_alert.length() != 1 {
+    panic("clearable rows must each show one resting 忽略 button")
+  }
+  if d_done.length() != 0 { panic("done row must not show 忽略") }
+
+  // 忽略 keeps exact single-line width/height next to a very long title, and the long title truncates before 忽略.
+  let nw = d_wait1[0]
+  let lw = d_long[0]
+  if (lw.2 - nw.2).abs() > 0.5 || (lw.3 - nw.3).abs() > 0.5 {
+    panic("long title squeezed or wrapped 忽略: normal=(\{nw.2}x\{nw.3}), long=(\{lw.2}x\{lw.3})")
+  }
+  let long_words_before = collections::arr_filter(t.words(), fn(w) { w.0.starts_with("超长测试") && w.5 > 0.5 && inside((w.1, w.2, w.3, w.4), long_row) })
+  if long_words_before.length() != 1 { panic("expected 1 rendered long title word run, got " + long_words_before.length().to_string()) }
+  let tw0 = long_words_before[0]
+  if tw0.1 + tw0.3 > lw.0 + 0.01 { panic("long title overlaps 忽略: title ends at \{tw0.1 + tw0.3}, dismiss starts at \{lw.0}") }
+  let long_runs = collections::arr_filter(t.text_runs(), fn(r) { r.text.starts_with("超长测试") && r.base > long_row.1 && r.base < long_row.1 + long_row.3 && r.x1 > long_row.0 && r.x0 < long_row.0 + long_row.2 })
+  if long_runs.length() != 1 { panic("expected 1 shaped long title run, got " + long_runs.length().to_string()) }
+  if !long_runs[0].text.ends_with("…") { panic("long title must truncate with ellipsis, got: " + long_runs[0].text) }
+  if long_runs[0].x1 > lw.0 + 0.01 { panic("shaped long title overlaps 忽略: ends at \{long_runs[0].x1}, dismiss starts at \{lw.0}") }
+  if !(t.fixed_outgrown() == []) { panic("fixed_outgrown: " + t.fixed_outgrown().join(" | ")) }
+  let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits == []) { panic("audit faults: " + audits.join("; ")) }
+
+  // Hovering the long row must not shift title width.
+  t.move_to(long_row.0 + long_row.2 / 2.0, long_row.1 + long_row.3 / 2.0)
+  t.frame()
+  let long_words_after = collections::arr_filter(t.words(), fn(w) { w.0.starts_with("超长测试") && w.5 > 0.5 && inside((w.1, w.2, w.3, w.4), long_row) })
+  if long_words_after.length() != 1 || (long_words_after[0].3 - tw0.3).abs() > 0.01 {
+    panic("title width jumped on row hover")
+  }
+
+  // Move pointer away and tap wait1's resting 忽略 directly -> dispatches decision.dismiss and hides the row.
+  t.move_to(900.0, 700.0)
+  t.frame()
+  t.tap(nw.0 + nw.2 / 2.0, nw.1 + nw.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if dismiss_calls.length() != 1 { panic("expected 1 decision.dismiss call, got " + dismiss_calls.length().to_string()) }
+  let call = Some(dismiss_calls[0])
+  if settings::text(call, "station") != "ws1/st1" || settings::number(call, "thread") != 7.0 || settings::number(call, "seq") != 12.0 {
+    panic("unexpected decision.dismiss payload")
+  }
+  if t.find("发布清单确认") is Some(_) { panic("dismissed wait row must be hidden at once") }
+}
+
+///|
+test "legacy rail bell: dot color tracks bell_tone live with no numeric badge when inbox is off" {
+  new_run()
+  let alert1 = ir_item("alert", "夜间备份示例", "示例任务未完成", "s-a1", 5.0, 10.0, failure="fail-a1")
+  let wait1 = ir_item("wait", "发布清单确认", "请确认虚构发布窗口", "s-w1", 7.0, 12.0)
+  let done1 = ir_item("done", "每周汇总草稿", "写好了", "s-d1", 11.0, 30.0)
+  let items_sig = signals::signal([alert1, wait1, done1])
+  let long_lit = signals::signal(true)
+  let trouble_sig = signals::signal(false)
+  let dismiss_calls : Array[codec::Json] = []
+  let src = ir_legacy_src(items_sig, long_lit, trouble_sig, dismiss_calls)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/inbox_rail_wbtest_test.pion@stillfail")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+
+  let (bx, by, bw, bh) = ir_bells(t)[0]
+  let red_color = ui::tree_theme().color(sf::mark_red)
+  let warn_color = ui::tree_theme().color(.Warn)
+  let blue_color = ui::tree_theme().color(sf::mark_blue)
+  let bell_dots = fn() {
+    let out : Array[Int64] = []
+    for b in collections::opt_unwrap(ui::view_tree()).drawn() {
+      if b.ground != 0L && b.x >= bx && b.x <= bx + bw + 10.0 && b.y >= by - 10.0 && b.y <= by + bh && (b.w - 8.0).abs() < 0.5 && (b.h - 8.0).abs() < 0.5 {
+        out.push(b.ground)
+      }
+    }
+    out
+  }
+  let assert_no_count = fn(step : String) {
+    for w in t.words() {
+      if w.5 > 0.5 && w.1 >= bx && w.1 <= bx + bw + 14.0 && w.2 >= by - 12.0 && w.2 <= by + bh {
+        panic(step + ": unexpected numeric badge word on legacy bell: " + w.0)
+      }
+    }
+  }
+  let expect_dot = fn(step : String, want : Option[Int64]) {
+    let dots = bell_dots()
+    assert_no_count(step)
+    match want {
+      Some(c) => if dots != [c] { panic(step + ": expected single dot \{c}, got " + collections::arr_map(dots, fn(x) { x.to_string() }).join(",")) }
+      Option::None => if dots.length() != 0 { panic(step + ": expected no dot, got " + dots.length().to_string()) }
+    }
+  }
+
+  expect_dot("alert+wait+done+longJobs", Some(red_color))
+  items_sig.set([wait1, done1])
+  t.run_for(ui::move_most_ms)
+  expect_dot("wait+done+longJobs", Some(warn_color))
+  items_sig.set([done1])
+  t.run_for(ui::move_most_ms)
+  expect_dot("done+longJobs", Some(blue_color))
+  items_sig.set([])
+  t.run_for(ui::move_most_ms)
+  expect_dot("longJobs only", Some(blue_color))
+  long_lit.set(false)
+  t.run_for(ui::move_most_ms)
+  expect_dot("nothing waiting", Option::None)
+  trouble_sig.set(true)
+  t.run_for(ui::move_most_ms)
+  expect_dot("station trouble only", Some(red_color))
+  let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits == []) { panic("audit faults: " + audits.join("; ")) }
+}

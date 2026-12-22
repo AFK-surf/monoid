@@ -1,0 +1,40 @@
+import "host_connects"
+
+// Parity tests for `station/test/vibe.test.ts` ("vibe delegated OIDC login …"): a sign-in Vibe starts in its loopback
+// browser flow (redirect to the station's own 127.0.0.1, no code) fails at once; its device flow shows its verify
+// link and code.
+
+fn vibe_flow_login() -> ProfileLogin {
+  ProfileLogin::{
+    id: "vibe-sub", runtime: "vibe", service: "", home: "/tmp/nonexistent-vibe-flow/vibe-sub", fresh: false, workspace: "ws-1",
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: 0L, expires_at: 60000L,
+    created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 21L,
+    out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
+    opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
+    kiro: None, agy: None, words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, plan: "",
+  }
+}
+
+fn vibe_flow_started(start : String) -> (ProfileLogin, Option[String]) {
+  let p = vibe_flow_login()
+  let st = VibeLoginSteps::new()
+  let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"@mistralai/mistral-vibe\",\"version\":\"3.2.7\"}}}\n"
+  let (_, e1, _) = vibe_login_parse_stdout(p, st, init)
+  debug_assert(e1.is_none(), "initialize accepted")
+  let (_, e2, done) = vibe_login_parse_stdout(p, st, start + "\n")
+  debug_assert(!done, "start never ends the sign-in")
+  (p, e2)
+}
+
+test "parity(vibe-login): the loopback browser flow fails at once, the device flow shows its link and code" {
+  let browser = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"a1\",\"signInUrl\":\"https://auth.mistral.ai/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A8766%2Fcallback\",\"flow\":\"browser\"}}}}"
+  let (pb, eb) = vibe_flow_started(browser)
+  debug_assert(eb == Some(pb.words.tr("station.vibe.notDeviceFlow", [])), "browser flow refused with its words")
+  debug_assert(pb.url.is_none() && pb.state == "starting", "no localhost link shown")
+  let device = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"a2\",\"signInUrl\":\"https://auth.mistral.ai/oauth2/device/verify?user_code=VIBE-1234\",\"flow\":\"device\",\"userCode\":\"VIBE-1234\"}}}}"
+  let (pd, ed) = vibe_flow_started(device)
+  debug_assert(ed.is_none(), "device flow accepted")
+  debug_assert(pd.state == "needs_approval", "waits on the person")
+  debug_assert(pd.url == Some("https://auth.mistral.ai/oauth2/device/verify?user_code=VIBE-1234"), "verify link shown")
+  debug_assert(pd.user_code == Some("VIBE-1234"), "code shown")
+}

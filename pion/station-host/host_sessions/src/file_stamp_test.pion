@@ -1,0 +1,599 @@
+// Real-SQLite tests for process-level file commit stamps (`stq_file_stamp` / `sql_db/file_stamp.pion`)
+// and cross-connection >15s cache survival on `search_chats_cache`, `outflow_chats_cache`, and `projects_live_cache`.
+
+import "base_codec"
+import "builders_requested"
+import "host_runtime"
+import "station_store"
+import "host_shim"
+import "readops_chats"
+import "readops_usage"
+import "sql_db"
+import "sqlite_ffi"
+import "station_sys"
+
+fn fst_dir(tag : String) -> String {
+  let root = station_sys::tmpdir() + "/sf-fst-" + tag + "-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(6).unwrap_or("x")
+  let _ = (station_jobs::sys_fs().mkdir_p)(root)
+  root
+}
+
+fn fst_rm(dir : String) -> Unit {
+  clone_rm_rf(dir)
+}
+
+fn fst_ok[T](r : Result[T, sql_db::SqlError], label : String) -> Unit {
+  match r {
+    Ok(_) => ()
+    Err(e) => panic(label + ": " + e.message)
+  }
+}
+
+fn fst_token(db : sql_db::Db, label : String) -> (String, Int) {
+  match db.external_write_token() {
+    Some(tok) => tok
+    None => panic("expected external_write_token: " + label)
+  }
+}
+
+test "file_stamp: WAL and Rollback multi-conn commits preserve ext_gen; raw external write caught" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("wal-rb")
+  let wal_path = dir + "/wal.db"
+  let rb_path = dir + "/rb.db"
+
+  // 1) WAL mode: continuous commits from multiple sql_db connections keep external_unchanged == true.
+  let w1 = match sql_db::Db::create(wal_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(w1.set_journal_wal(), "wal mode")
+  fst_ok(w1.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT)"), "create kv wal")
+  fst_ok(w1.run("INSERT INTO kv VALUES('init', 0)", []), "seed wal")
+  let r1 = match sql_db::Db::attach(wal_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let w2 = match sql_db::Db::attach(wal_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (fk, eg) = fst_token(r1, "wal initial")
+  for i in 0..<10 {
+    let conn = if i % 2 == 0 { w1 } else { w2 }
+    fst_ok(conn.run("INSERT INTO kv VALUES(?1, ?2)", [base_codec::json_str("k" + i.to_string()), base_codec::json_int(i)]), "wal write")
+    debug_assert(r1.external_unchanged(fk, eg), "wal in-process commit " + i.to_string() + " must not bump ext_gen")
+  }
+  // Multi-statement tx via Db::tx also steps iChange by +1 -> unchanged.
+  fst_ok(
+    w1.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO kv VALUES('tx1', 1)", [])?
+      let _ = t.run("INSERT INTO kv VALUES('tx2', 2)", [])?
+      Ok(())
+    }),
+    "wal tx",
+  )
+  debug_assert(r1.external_unchanged(fk, eg), "wal Db::tx keeps ext_gen")
+  // Raw external write -> caught.
+  let raw = match sqlite_ffi::Db::open(wal_path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  debug_assert(raw.exec("INSERT INTO kv VALUES('ext', 99)").is_ok(), "raw wal write")
+  let _ = raw.close()
+  debug_assert(!r1.external_unchanged(fk, eg), "raw external WAL write must be caught")
+  r1.close()
+  w2.close()
+  w1.close()
+
+  // 2) Rollback mode: continuous commits preserve ext_gen; raw external write caught.
+  let rb1 = match sql_db::Db::create(rb_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(rb1.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT)"), "create kv rb")
+  fst_ok(rb1.run("INSERT INTO kv VALUES('init', 0)", []), "seed rb")
+  let rbr = match sql_db::Db::attach(rb_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (rfk, reg) = fst_token(rbr, "rb initial")
+  for i in 0..<5 {
+    fst_ok(rb1.run("INSERT INTO kv VALUES(?1, ?2)", [base_codec::json_str("r" + i.to_string()), base_codec::json_int(i)]), "rb write")
+    debug_assert(rbr.external_unchanged(rfk, reg), "rollback in-process commit keeps ext_gen")
+  }
+  let raw_rb = match sqlite_ffi::Db::open(rb_path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw rb open") }
+  debug_assert(raw_rb.exec("INSERT INTO kv VALUES('ext-rb', 99)").is_ok(), "raw rb write")
+  let _ = raw_rb.close()
+  debug_assert(!rbr.external_unchanged(rfk, reg), "raw external rollback write must be caught")
+  rbr.close()
+  rb1.close()
+  fst_rm(dir)
+}
+
+test "file_stamp: Attack 2 (ext+in-proc), Attack 3 (0-row+ext), Attack 4 (TEMP+ext) all caught" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("attacks")
+  let path = dir + "/a.db"
+  let wdb = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(wdb.set_journal_wal(), "wal")
+  fst_ok(wdb.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT)"), "create kv")
+  fst_ok(wdb.run("INSERT INTO kv VALUES('a', 1)", []), "seed")
+  let rdb = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  // Attack 2: raw external write (+1) immediately followed by in-process sql_db write (+1 => delta=+2).
+  let (fk2, eg2) = fst_token(rdb, "atk2")
+  let ext2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("ext2") }
+  debug_assert(ext2.exec("INSERT INTO kv VALUES('ext2', 2)").is_ok(), "ext2 write")
+  let _ = ext2.close()
+  fst_ok(wdb.run("INSERT INTO kv VALUES('inproc2', 2)", []), "inproc2 write")
+  debug_assert(!rdb.external_unchanged(fk2, eg2), "Attack 2 (delta=+2) MUST be caught")
+
+  // Attack 3: raw external write (+1) + in-process 0-row UPDATE (total_changes unchanged).
+  let (fk3, eg3) = fst_token(rdb, "atk3")
+  let ext3 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("ext3") }
+  debug_assert(ext3.exec("INSERT INTO kv VALUES('ext3', 3)").is_ok(), "ext3 write")
+  let _ = ext3.close()
+  fst_ok(wdb.run("UPDATE kv SET v = 999 WHERE 1 = 0", []), "0-row update")
+  debug_assert(!rdb.external_unchanged(fk3, eg3), "Attack 3 (0-row + external write) MUST be caught")
+
+  // Attack 4: TEMP table write (increments total_changes without touching main DB) + external write (+1).
+  let wtmp = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(wtmp.exec("CREATE TEMP TABLE tmp_t(x INT)"), "create temp")
+  let (fk4, eg4) = fst_token(rdb, "atk4")
+  let ext4 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("ext4") }
+  debug_assert(ext4.exec("INSERT INTO kv VALUES('ext4', 4)").is_ok(), "ext4 write")
+  let _ = ext4.close()
+  fst_ok(wtmp.run("INSERT INTO tmp_t VALUES(42)", []), "temp insert")
+  debug_assert(!rdb.external_unchanged(fk4, eg4), "Attack 4 (TEMP + external write) MUST be caught")
+  wtmp.close()
+
+  rdb.close()
+  wdb.close()
+  fst_rm(dir)
+}
+
+test "file_stamp: TRUNCATE checkpoint, backup_from, Db::create, multi-stmt exec, WAL no-shm" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("edge")
+  let path = dir + "/e.db"
+  let wdb = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(wdb.set_journal_wal(), "wal")
+  fst_ok(wdb.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT)"), "create kv")
+  fst_ok(wdb.run("INSERT INTO kv VALUES('a', 1)", []), "seed")
+  let rdb = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  // 1) Multi-statement exec conservatively invalidates.
+  let (fk1, eg1) = fst_token(rdb, "multi")
+  fst_ok(wdb.exec("INSERT INTO kv VALUES('m1', 1); INSERT INTO kv VALUES('m2', 2);"), "multi exec")
+  debug_assert(!rdb.external_unchanged(fk1, eg1), "multi-statement exec must conservatively invalidate")
+
+  // 2) TRUNCATE checkpoint + subsequent write (WAL restart resets mxFrame/salt and bumps iChange).
+  let (fk2, eg2) = fst_token(rdb, "ckpt")
+  let raw_ck = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw ck") }
+  let ck = raw_ck.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  debug_assert(ck.rc == sqlite_ffi::SQLITE_OK, "truncate checkpoint ok")
+  debug_assert(raw_ck.exec("INSERT INTO kv VALUES('after-ckpt', 9)").is_ok(), "write after truncate checkpoint")
+  let _ = raw_ck.close()
+  debug_assert(!rdb.external_unchanged(fk2, eg2), "TRUNCATE checkpoint + external write must invalidate")
+
+  // 3) backup_from invalidates.
+  let (fk3, eg3) = fst_token(rdb, "backup")
+  let src = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(src.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT); INSERT INTO kv VALUES('bk', 7);"), "src seed")
+  fst_ok(wdb.backup_from(src), "backup_from")
+  src.close()
+  debug_assert(!rdb.external_unchanged(fk3, eg3), "backup_from must invalidate")
+
+  // 4) Db::create at same path invalidates.
+  let (fk4, eg4) = fst_token(rdb, "recreate")
+  let wdb2 = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!rdb.external_unchanged(fk4, eg4), "Db::create same path must invalidate")
+  wdb2.close()
+
+  rdb.close()
+  wdb.close()
+
+  // 5) WAL DB with missing -shm (all connections closed): file_stamp returns None, never falls back to mode 1.
+  let _ = (station_jobs::sys_fs().remove_file)(path + "-shm")
+  debug_assert(sqlite_ffi::file_stamp(path).is_none(), "WAL missing -shm must return None, never fall back to mode 1")
+  fst_rm(dir)
+}
+
+test "file_stamp: search_chats_cache, outflow_chats_cache, projects_live_cache survive 10 unrelated writes past 15s" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+
+  // A) search_chats_cache
+  let (spath, sdb) = scc_db(w, "fst-scc")
+  let swriter = match sql_db::Db::attach(spath, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let sreader2 = match sql_db::Db::attach(spath, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut s_dv_sql = 0
+  sdb.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { s_dv_sql += 1 }
+  }))
+  sreader2.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { s_dv_sql += 1 }
+  }))
+  let (sf0, _, _) = scc_oracle_check(sdb, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW, "scc warm")
+  debug_assert(sf0 == 1 && s_dv_sql == 0, "scc initial fill with 0 PRAGMA data_version")
+  for i in 0..<10 {
+    let jid = "scc-j-" + i.to_string()
+    fst_ok(
+      swriter.run(
+        "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1, 's-1', 'j', 'true', '/', ?1, 'running', 1, '/dev/null', 0)",
+        [base_codec::json_str(jid)],
+      ),
+      "scc unrel",
+    )
+  }
+  let (sf1, _, _) = scc_oracle_check(sdb, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 20000L, "scc past 15s")
+  debug_assert(sf1 == 0 && s_dv_sql == 0, "scc survives 10 unrelated writes past 15s with 0 rebuild and 0 PRAGMA data_version")
+  let (sf2, _, _) = scc_oracle_check(sreader2, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 40000L, "scc reader2 past 15s")
+  debug_assert(sf2 == 0 && s_dv_sql == 0, "scc other read conn past 15s inherits hot cache")
+  // External raw write + follow-up sql_db write -> caught past 15s.
+  let sext = match sqlite_ffi::Db::open(spath, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("sext") }
+  debug_assert(sext.exec("UPDATE threads SET title = 'ExtNova' WHERE id = 101").is_ok(), "sext write")
+  let _ = sext.close()
+  fst_ok(
+    swriter.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('scc-after-ext', 's-1', 'j', 'true', '/', 'scc-after-ext', 'running', 1, '/dev/null', 0)",
+      [],
+    ),
+    "scc after ext",
+  )
+  let (sf3, _, _) = scc_oracle_check(sdb, scc_args([("query", base_codec::json_str("extnova"))]), SCC_NOW + 60000L, "scc ext caught")
+  debug_assert(sf3 == 1, "scc catches external write + in-proc write past 15s")
+  sdb.set_timing_hook(None)
+  sreader2.set_timing_hook(None)
+  sreader2.close()
+  swriter.close()
+  sdb.close()
+
+  // B) outflow_chats_cache
+  let odir = ot_dir("fst-ot")
+  let owriter = ot_store(odir)
+  let oread1 = match sql_db::Db::attach(odir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let oread2 = match sql_db::Db::attach(odir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut o_dv_sql = 0
+  oread1.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { o_dv_sql += 1 }
+  }))
+  oread2.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { o_dv_sql += 1 }
+  }))
+  let listed = ot_listed()
+  let _ = ot_cached(oread1, odir, ot_whole(), "aux", OT_NOW)
+  for i in 0..<10 {
+    let jid = "ot-j-" + i.to_string()
+    fst_ok(
+      owriter.run(
+        "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1, 's1', 'j', 'true', '/', ?1, 'running', 1, '/dev/null', 0)",
+        [base_codec::json_str(jid)],
+      ),
+      "ot unrel",
+    )
+  }
+  let (oh1, om1, _) = ot_counted(oread1, fn() { let _ = ot_cached(oread1, odir, ot_whole(), "aux", OT_NOW + 20000L) })
+  debug_assert(oh1 == listed - 3 && om1 == 3 && o_dv_sql == 0, "outflow survives 10 unrelated writes past 15s with 0 PRAGMA data_version")
+  let (oh2, om2, _) = ot_counted(oread2, fn() { let _ = ot_cached(oread2, odir, ot_whole(), "aux", OT_NOW + 40000L) })
+  debug_assert(oh2 == listed - 3 && om2 == 3 && o_dv_sql == 0, "outflow other read conn past 15s inherits hot cache")
+  let oext = match sqlite_ffi::Db::open(oread1.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("oext") }
+  debug_assert(oext.exec("UPDATE sessions SET model = 'ext-outflow' WHERE key = 's2'").is_ok(), "oext write")
+  let _ = oext.close()
+  fst_ok(
+    owriter.run(
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('ot-after-ext', 's1', 'j', 'true', '/', 'ot-after-ext', 'running', 1, '/dev/null', 0)",
+      [],
+    ),
+    "ot after ext",
+  )
+  let mut ogot = ""
+  let (oh3, om3, _) = ot_counted(oread1, fn() { ogot = ot_cached(oread1, odir, ot_whole(), "aux", OT_NOW + 60000L) })
+  debug_assert(oh3 == 0 && om3 == listed && ogot.contains("ext-outflow"), "outflow catches external write + in-proc write past 15s")
+  oread1.set_timing_hook(None)
+  oread2.set_timing_hook(None)
+  oread2.close()
+  oread1.close()
+  owriter.close()
+  ot_rm(odir)
+
+  // C) projects_live_cache
+  let proot = fst_dir("plc")
+  let pws = "ws-fst"
+  let pw = plc_store(proot, pws)
+  let pr1 = match sql_db::Db::attach(proot + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let pr2 = match sql_db::Db::attach(proot + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut p_dv_sql = 0
+  let mut p_reads = 0
+  pr1.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { p_dv_sql += 1 }
+    if sql.starts_with("SELECT") { p_reads += 1 }
+  }))
+  pr2.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { p_dv_sql += 1 }
+    if sql.starts_with("SELECT") { p_reads += 1 }
+  }))
+  let _ = owned_live_project_and_tag_counts_at(pr1, "", pws, 100000L)
+  let reads_after_warm = p_reads
+  debug_assert(reads_after_warm > 0 && p_dv_sql == 0, "plc warm with 0 PRAGMA data_version")
+  for i in 0..<10 {
+    fst_ok(pw.run("UPDATE threads SET title = ?1 WHERE id = 1", [base_codec::json_str("t-" + i.to_string())]), "plc unrel")
+  }
+  let _ = owned_live_project_and_tag_counts_at(pr1, "", pws, 120000L)
+  debug_assert(p_reads == reads_after_warm && p_dv_sql == 0, "plc survives 10 unrelated writes past 15s with 0 rebuild")
+  let _ = owned_live_project_and_tag_counts_at(pr2, "", pws, 140000L)
+  debug_assert(p_reads == reads_after_warm && p_dv_sql == 0, "plc other read conn past 15s inherits hot cache")
+  let pext = match sqlite_ffi::Db::open(pr1.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("pext") }
+  debug_assert(pext.exec("UPDATE threads SET project = 'ext-proj' WHERE id = 1").is_ok(), "pext write")
+  let _ = pext.close()
+  fst_ok(pw.run("UPDATE threads SET title = 'after-ext' WHERE id = 1", []), "plc after ext")
+  let (pp, _) = match owned_live_project_and_tag_counts_at(pr1, "", pws, 160000L) { Ok(v) => v; Err(e) => panic(e.message) }
+  debug_assert(plc_names(pp) == "beta=1,ext-proj=1" && p_reads > reads_after_warm, "plc catches external write + in-proc write past 15s")
+  pr1.set_timing_hook(None)
+  pr2.set_timing_hook(None)
+  pr2.close()
+  pr1.close()
+  pw.close()
+  fst_rm(proot)
+}
+
+test "file_stamp P1-B: read_snapshot_err and savepoint_swallow_err pin pre-BEGIN token against mid-snapshot external write" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("p1b")
+  let path = dir + "/p1b.db"
+  let wdb = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(wdb.set_journal_wal(), "p1b wal")
+  fst_ok(wdb.exec("CREATE TABLE kv(k INTEGER PRIMARY KEY, v TEXT)"), "p1b ddl")
+  fst_ok(wdb.run("INSERT INTO kv(k, v) VALUES(1, 'v0')", []), "p1b seed")
+  let rdb = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  // 1) read_snapshot_err: SELECT pins S0, external raw write commits S1 mid-snapshot,
+  //    external_write_token() inside snapshot must return pre-BEGIN S0 token,
+  //    so post-snapshot external_unchanged() catches S1 and returns false.
+  let mut snap_tok : Option[(String, Int)] = None
+  let r1 = rdb.read_snapshot_err(fn(e : sql_db::SqlError) -> sql_db::SqlError { e }, fn() -> Result[String, sql_db::SqlError] {
+    let row0 = rdb.first("SELECT v FROM kv WHERE k = 1", [])?
+    let v0 = match row0 { Some(r) => match sql_db::row_val(r, "v") { base_codec::Json::Str(s) => s; _ => "" }; None => "" }
+    let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("p1b ext") }
+    debug_assert(ext.exec("UPDATE kv SET v = 'v1' WHERE k = 1").is_ok(), "p1b ext write")
+    let _ = ext.close()
+    snap_tok = rdb.external_write_token()
+    let row1 = rdb.first("SELECT v FROM kv WHERE k = 1", [])?
+    let v1 = match row1 { Some(r) => match sql_db::row_val(r, "v") { base_codec::Json::Str(s) => s; _ => "" }; None => "" }
+    debug_assert(v0 == "v0" && v1 == "v0", "snapshot stayed pinned at v0")
+    Ok(v1)
+  })
+  debug_assert(r1.is_ok(), "p1b read_snapshot_err ok")
+  let (fk1, eg1) = match snap_tok { Some(t) => t; None => panic("expected pre-BEGIN token") }
+  debug_assert(!rdb.external_unchanged(fk1, eg1), "P1-B: post-snapshot external_unchanged must catch mid-snapshot external write")
+
+  // 2) savepoint_swallow_err: same mid-snapshot external write must be caught.
+  let mut sp_tok : Option[(String, Int)] = None
+  let r2 = rdb.savepoint_swallow_err("p1b_sp", fn(d : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let row0 = d.first("SELECT v FROM kv WHERE k = 1", [])?
+    let v0 = match row0 { Some(r) => match sql_db::row_val(r, "v") { base_codec::Json::Str(s) => s; _ => "" }; None => "" }
+    let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d2) => d2; Err(_) => panic("p1b ext2") }
+    debug_assert(ext.exec("UPDATE kv SET v = 'v2' WHERE k = 1").is_ok(), "p1b ext2 write")
+    let _ = ext.close()
+    sp_tok = d.external_write_token()
+    Ok(v0)
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+  debug_assert(r2.is_ok(), "p1b savepoint_swallow_err ok")
+  let (fk2, eg2) = match sp_tok { Some(t) => t; None => panic("expected pre-SAVEPOINT token") }
+  debug_assert(!rdb.external_unchanged(fk2, eg2), "P1-B: post-savepoint external_unchanged must catch mid-snapshot external write")
+
+  rdb.close()
+  wdb.close()
+  fst_rm(dir)
+}
+
+test "file_stamp P1-C: top-level SAVEPOINT/RELEASE in autocommit resets tx_before_tc and catches external writes" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("p1c")
+  let path = dir + "/p1c.db"
+  let wdb = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(wdb.set_journal_wal(), "p1b wal")
+  fst_ok(wdb.exec("CREATE TABLE items(id INTEGER PRIMARY KEY, v TEXT)"), "p1c ddl")
+  fst_ok(wdb.run("INSERT INTO items(id, v) VALUES(1, 'a')", []), "p1c seed")
+  let rdb = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (fk, eg) = match rdb.external_write_token() { Some(t) => t; None => panic("p1c token") }
+
+  // Advance wdb total_changes() before SAVEPOINT so stale tx_before_tc would differ.
+  fst_ok(wdb.run("INSERT INTO items(id, v) VALUES(2, 'b')", []), "p1c pre-write")
+  debug_assert(rdb.external_unchanged(fk, eg), "p1c unchanged after pre-write")
+
+  // Top-level SAVEPOINT -> write -> RELEASE in autocommit must preserve ext_gen.
+  fst_ok(wdb.exec("SAVEPOINT sp1"), "p1c savepoint")
+  fst_ok(wdb.run("INSERT INTO items(id, v) VALUES(3, 'c')", []), "p1c sp insert")
+  fst_ok(wdb.exec("RELEASE sp1"), "p1c release")
+  debug_assert(rdb.external_unchanged(fk, eg), "P1-C: top-level SAVEPOINT/RELEASE preserves ext_gen")
+
+  // External write followed by top-level SAVEPOINT/RELEASE must be detected (delta >= 2).
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("p1c ext") }
+  debug_assert(ext.exec("INSERT INTO items(id, v) VALUES(99, 'ext')").is_ok(), "p1c ext write")
+  let _ = ext.close()
+  fst_ok(wdb.exec("SAVEPOINT sp2"), "p1c savepoint 2")
+  fst_ok(wdb.run("INSERT INTO items(id, v) VALUES(4, 'd')", []), "p1c sp2 insert")
+  fst_ok(wdb.exec("RELEASE sp2"), "p1c release 2")
+  debug_assert(!rdb.external_unchanged(fk, eg), "P1-C: external write before SAVEPOINT/RELEASE caught")
+
+  rdb.close()
+  wdb.close()
+  fst_rm(dir)
+}
+
+test "file_stamp P1-A: commit seq advances and concurrent readers never rewind last_stamp" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("p1a")
+  let path = dir + "/p1a.db"
+  let wdb = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(wdb.set_journal_wal(), "p1b wal")
+  fst_ok(wdb.exec("CREATE TABLE seq_t(id INTEGER PRIMARY KEY, v INT)"), "p1a ddl")
+  fst_ok(wdb.run("INSERT INTO seq_t(id, v) VALUES(0, 0)", []), "p1a seed")
+  let rdb = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (fk, eg) = match rdb.external_write_token() { Some(t) => t; None => panic("p1a token") }
+
+  let seq0 = sql_db::file_stamp_commit_seq()
+  fst_ok(wdb.run("INSERT INTO seq_t(id, v) VALUES(1, 1)", []), "p1a single commit")
+  let seq1 = sql_db::file_stamp_commit_seq()
+  debug_assert(seq1 >= seq0 + 2, "P1-A: commit_seq bumped on begin and end, delta=" + (seq1 - seq0).to_string())
+  debug_assert(rdb.external_unchanged(fk, eg), "p1a unchanged after single commit")
+
+  // Concurrent writer commits while reader polls external_write_token / external_unchanged:
+  // reader must never rewind st.last_stamp or spuriously bump ext_gen.
+  let done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let w2 = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      for i in 2..<42 {
+        fst_ok(w2.run("INSERT INTO seq_t(id, v) VALUES(?1, ?1)", [base_codec::json_int(i)]), "p1a conc write")
+      }
+      w2.close()
+      done.store(1)
+    })
+    let mut polls = 0
+    while done.load() == 0 || polls < 40 {
+      let _ = rdb.external_write_token()
+      let _ = rdb.external_unchanged(fk, eg)
+      polls += 1
+    }
+  })
+  debug_assert(rdb.external_unchanged(fk, eg), "P1-A: concurrent readers never rewound last_stamp or bumped ext_gen")
+  // One more normal commit after concurrent phase must also stay clean.
+  fst_ok(wdb.run("INSERT INTO seq_t(id, v) VALUES(100, 100)", []), "p1a post write")
+  debug_assert(rdb.external_unchanged(fk, eg), "P1-A: post-concurrency commit keeps ext_gen clean")
+
+  rdb.close()
+  wdb.close()
+  fst_rm(dir)
+}
+
+test "file_stamp POSIX lock survival: WAL BEGIN IMMEDIATE write lock survives repeated stq_file_stamp" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("posix-lock")
+  let path = dir + "/lock.db"
+  let w1 = match sql_db::Db::create(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(w1.set_journal_wal(), "wal")
+  fst_ok(w1.exec("CREATE TABLE lock_t(id INTEGER PRIMARY KEY, v INT)"), "ddl")
+  fst_ok(w1.run("INSERT INTO lock_t(id, v) VALUES(1, 1)", []), "seed")
+  let w2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("w2 open") }
+
+  // Hold WAL_WRITE_LOCK via BEGIN IMMEDIATE on w1, hammer sqlite_ffi::file_stamp 10 times,
+  // and verify w2 still sees SQLITE_BUSY on BEGIN IMMEDIATE (proving fcntl locks were not dropped).
+  fst_ok(w1.exec("BEGIN IMMEDIATE"), "w1 begin immediate")
+  for _ in 0..<10 {
+    debug_assert(sqlite_ffi::file_stamp(path) is Some(_), "file_stamp succeeds under WAL write lock")
+  }
+  match w2.exec("BEGIN IMMEDIATE") {
+    Ok(_) => panic("WAL_WRITE_LOCK was lost after stq_file_stamp!")
+    Err(e) => debug_assert(e.code == sqlite_ffi::SQLITE_BUSY, "expected SQLITE_BUSY, got " + e.code.to_string())
+  }
+  fst_ok(w1.exec("ROLLBACK"), "w1 rollback")
+  let _ = w2.close()
+  w1.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T1 actor commits preserve profile and exclusive path caches" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("actor")
+  let path = dir + "/actor.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec("CREATE TABLE entries(n); CREATE TABLE jobs(n); CREATE TABLE sessions(key, workspace, cwd, updated_at); CREATE TABLE profile_status(profile,check_json,quota_json); INSERT INTO profile_status VALUES('p','{}','{}')"), "tables")
+  fst_ok(db.run("INSERT INTO sessions VALUES('s',?1,?1,0)", [base_codec::json_str(dir)]), "seed")
+  fst_ok(open_station_said(db), "enable")
+  let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (fk, eg) = fst_token(r, "initial")
+  fst_ok(profile_status_load_rows(r), "warm")
+  debug_assert(exclusive_paths(r, "s"), "exclusive")
+  let seen : Array[String] = []
+  r.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit { seen.push(sql) }))
+  for sql in ["INSERT INTO entries VALUES(1)", "UPDATE sessions SET updated_at=1", "INSERT INTO jobs VALUES(1)"] {
+    fst_ok(db.run(sql, []), "actor write")
+    debug_assert(r.external_unchanged(fk, eg), "actor token")
+    fst_ok(profile_status_load_rows(r), "hit")
+    debug_assert(exclusive_paths(r, "s") && seen.length() == 0, "zero SQL")
+  }
+  r.close()
+  db.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T6 upjobs leaves the ordinary worker connection tracked" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("worker")
+  let path = dir + "/worker.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec(station_store::core_schema_ddl()), "schema")
+  fst_ok(db.exec("CREATE TABLE mark(n)"), "mark")
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let slot : Array[Option[sql_db::Db]] = [None]
+  let stats = ReadIndexWorkerStats::new()
+  for key in [KEY_WORKSPACE_UP, job_name_first_key("o", 1L), KEY_SESSION_LIST] {
+    b.enqueue_keys([key])
+    let out = b.step_worker_session(None, slot, builders_requested::Cc::new(), Map::new(), Map::new(), Some(stats))
+    debug_assert(out is WorkerStepOutcome::Progressed, "worker progress")
+    if key != KEY_SESSION_LIST { debug_assert(slot[0].is_none(), "temporary step") }
+  }
+  let worker = match slot[0] { Some(d) => d; None => panic("ordinary worker") }
+  let (fk, eg) = fst_token(db, "after backfill")
+  fst_ok(worker.run("INSERT INTO mark VALUES(1)", []), "tracked")
+  debug_assert(stats.starts.load() == 1 && db.external_unchanged(fk, eg), "ordinary worker stays tracked")
+  worker.close()
+  db.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T7 query-only temp probes leave shared generations unchanged" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("probe")
+  let path = dir + "/probe.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_journal_wal(), "wal")
+  fst_ok(db.exec("CREATE TABLE t(x)"), "table")
+  let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db.set_read_pragmas(query_only=true), "readonly")
+  fst_ok(db.first("PRAGMA main.data_version", []), "bare pragma")
+  let (fk, eg) = fst_token(r, "probe")
+  let g = sql_db::profile_status_write_gen()
+  let seq = sql_db::profile_status_told_seq()
+  let paths = sql_db::session_paths_write_gen()
+  debug_assert(db.exec("CREATE TEMP TABLE probe AS SELECT 1").is_err(), "exec refused")
+  debug_assert(db.run("/* c */ CREATE TEMPORARY TABLE probe AS SELECT 1", []).is_err(), "prepared refused")
+  debug_assert(r.external_unchanged(fk, eg), "probe token")
+  debug_assert(g == sql_db::profile_status_write_gen() && seq == sql_db::profile_status_told_seq() && paths == sql_db::session_paths_write_gen(), "probe generations")
+  fst_ok(db.set_query_only(false), "restore")
+  fst_ok(db.run("INSERT INTO t VALUES(1)", []), "write")
+  debug_assert(r.external_unchanged(fk, eg), "tracked")
+  r.close()
+  db.close()
+  fst_rm(dir)
+}
+
+test "file_stamp T7b and T9 attach, partial batches and writable temp tables remain untracked" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = fst_dir("untracked")
+  for i in 0..<5 {
+    let path = dir + "/" + i.to_string() + ".db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    fst_ok(db.set_journal_wal(), "wal")
+    fst_ok(db.exec("CREATE TABLE t(x)"), "table")
+    let r = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    if i < 4 { fst_ok(db.set_query_only(true), "readonly") }
+    let (fk, eg) = fst_token(r, "initial")
+    match i {
+      0 => fst_ok(db.exec("ATTACH ':memory:' AS aux"), "attach")
+      1 => fst_ok(db.run("/* c */ ATTACH ':memory:' AS aux", []), "prepared attach")
+      2 => debug_assert(db.exec("PRAGMA query_only=OFF; CREATE TEMP TABLE shadow(x); INSERT INTO t VALUES(1); SELECT * FROM missing").is_err(), "partial batch")
+      3 => {
+        fst_ok(db.run("-- c\nPRAGMA query_only=OFF", []), "off")
+        fst_ok(db.run("CREATE TEMP TABLE shadow(x)", []), "prepared temp")
+      }
+      _ => fst_ok(db.exec("CREATE TEMP TABLE shadow(x)"), "temp")
+    }
+    debug_assert(!r.external_unchanged(fk, eg), "untracked")
+    fst_ok(db.set_query_only(false), "write enabled")
+    let (key, gen) = fst_token(r, "fresh")
+    fst_ok(db.run("INSERT INTO t VALUES(2)", []), "write")
+    debug_assert(!r.external_unchanged(key, gen), "sticky")
+    r.close()
+    db.close()
+  }
+  fst_rm(dir)
+}

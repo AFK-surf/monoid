@@ -68,3 +68,32 @@ function applyTitle(hub: Hub, thread: number, title: string) {
   const changed = hub.store.autoTitle(thread).title !== null;
   hub.store.setAutoTitle(thread, title, changed);
 }
+
+/// Names the chat of session `child` as its leader asked (chat_configure `title`): only the session that leads it
+/// (`parent` of `parentStation`, "" for this station) may, as often as it likes, but never over a name people gave it.
+/// What came of it, for the leader's agent; throws where it may not.
+export function nameLedChat(hub: Hub, child: string, parentStation: string, parent: string, given: string): string {
+  const title = ledTitle(given);
+  const opener = hub.store.openerOf(child);
+  if (opener === null || opener.led !== true || opener.parentStation !== parentStation || opener.parent !== parent) {
+    throw new Error("only the chat that leads it (for: \"me\") can rename it; rename your own chat with chat_post's title");
+  }
+  const thread = (hub.store.sessionHomeThread(child) ?? hub.store.latestThread(child))?.thread;
+  if (!thread) throw new Error(`session ${child} has no conversation yet`);
+  if (thread.title !== null && thread.title.trim() !== "") throw new Error("people named this chat; only they can rename it");
+  // (a row of what opened it with no title reads the chat's as it is: chat_configure `for: "me"`'s)
+  hub.store.nameLedChat(child, thread.id, title, opener, opener.title !== null);
+  return `Titled the chat "${title}".`;
+}
+
+/// A title a leader gives its chat (chat_create's at most): one line, spaces collapsed (JavaScript's `\s`, the Pion
+/// station's `led_title` alike).
+export function ledTitle(given: string): string {
+  const title = given.split(/\s+/u).filter((w) => w !== "").join(" ");
+  if (title === "") throw new Error("title must not be empty");
+  if (Array.from(title).length > LED_LONGEST) throw new Error(`title is too long (at most ${LED_LONGEST} characters)`);
+  return title;
+}
+
+/// How long a title chat_create or a leader gives may run (opened.ts `create`).
+const LED_LONGEST = 120;

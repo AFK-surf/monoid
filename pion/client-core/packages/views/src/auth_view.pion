@@ -202,7 +202,7 @@ pub fn AccountStore::fail_refresh(
 }
 
 /// Project UI-safe `accounts` topic as a JSON array `[{ sub, email, name, picture }]`
-/// matching `apps/mbui/src/sfbase/source.mbt` and `client/core-ts` — NEVER exposes tokens!
+/// matching `sfbase/source.mbt` and `client/core-ts` — NEVER exposes tokens!
 pub fn project_accounts_topic(store : AccountStore) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for i in 0..<store.accounts.length() {
@@ -308,7 +308,9 @@ pub fn login_encode_component(text : String) -> String {
 }
 
 /// Start loopback OAuth PKCE sign-in, returning the authorize URL (`accounts.ts` `beginSignIn`: every parameter
-/// percent-encoded, in its order).
+/// percent-encoded, in its order). `select_account` adds `prompt=select_account` last, so the identity provider asks
+/// which account rather than signing the one it remembers in again: only for adding an account or signing in after a
+/// sign-out, never a first sign-in, which stays without a click.
 pub fn LoginFlowMachine::begin_oauth(
   self : LoginFlowMachine,
   cloud_origin : String,
@@ -317,6 +319,7 @@ pub fn LoginFlowMachine::begin_oauth(
   redirect_uri : String,
   return_to : String,
   device_name : String,
+  select_account : Bool = false,
 ) -> String {
   let challenge = pkce_s256_challenge(verifier)
   let query = [
@@ -326,6 +329,9 @@ pub fn LoginFlowMachine::begin_oauth(
     ("redirect_uri", redirect_uri),
     ("name", device_name),
   ]
+  if select_account {
+    query.push(("prompt", "select_account"))
+  }
   let sb = StringBuilder::new()
   for i in 0..<query.length() {
     if i > 0 {

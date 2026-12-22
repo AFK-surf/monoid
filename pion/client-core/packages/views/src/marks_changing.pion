@@ -225,3 +225,29 @@ fn MarksMemo::changing_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Ma
   self.changing_loaded = true
   sql::SqlResult::Ok(self.changing_by_station)
 }
+
+/// Snapshot both override indexes used by being_archived. An explicit false can
+/// cancel an archive by id when the same row also matches a session or thread.
+pub fn MarksMemo::archive_changing_targets(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Map[String, (Map[String, Bool], Map[Int, Bool])]] {
+  let stations = match self.changing_map(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let out : Map[String, (Map[String, Bool], Map[Int, Bool])] = Map::new()
+  for st in stations.keys() {
+    guard stations.get(st) is Some(c) else { continue }
+    if c.rev == 0 || (c.by_id.length() == 0 && c.by_thread.length() == 0) { continue }
+    let ids : Map[String, Bool] = Map::new()
+    let threads : Map[Int, Bool] = Map::new()
+    for id in c.by_id.keys() {
+      guard c.by_id.get(id) is Some(ov) else { continue }
+      if ov.archive_override is Some(b) { ids.set(id, b) }
+    }
+    for th in c.by_thread.keys() {
+      guard c.by_thread.get(th) is Some(ov) else { continue }
+      if ov.archive_override is Some(b) { threads.set(th, b) }
+    }
+    if ids.length() + threads.length() > 0 { out.set(st, (ids, threads)) }
+  }
+  sql::SqlResult::Ok(out)
+}

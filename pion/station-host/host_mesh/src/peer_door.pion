@@ -137,8 +137,12 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     let bodiless = req.head.content_length().unwrap_or(0L) == 0L && !req.head.is_chunked() && !upgrade
     let line = base_codec::json_stringify(base_codec::json_obj([("station", base_codec::json_str(t.station)), ("port", base_codec::json_int(t.port))])) + "\n"
     let under = "/peer/" + t.given + "/" + t.port.to_string()
-    host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      relay(w, fd, initial, token, port, line, request, bodiless, under, t.port)
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
+          relay(w, fd, initial, token, port, line, request, bodiless, under, t.port)
+        })
+      })
     })
   }))
 }
@@ -283,6 +287,140 @@ fn Plane::gate_start(self : Plane) -> Unit {
   self.gate_issue(GateListen, "tcp.listen", [("port", base_codec::json_int(0))], None)
 }
 
+// Resolves `/peer/<station>/<port>/<path>` across all non-oneway memberships of this station
+// (home first, then joined, covering both full stations and admitted tasks-only rigs), matching
+// `station/src/mesh/peer-http.ts` `peerNamed`.
+fn resolve_peer_http_target(store : station_cloud::CloudStore, key_id : String, named : String, secs : Int64) -> Result[(String, String), String] {
+  let state = match store.state {
+    Some(s) if s.workspace != "" => s
+    _ => return Err("station directory has no matching enrollment")
+  }
+  if !store.peers_current {
+    return Err("the workspace's stations are not known right now (still.fail cloud not reached); try again shortly")
+  }
+  if store.removed() {
+    return Err("this station has been removed from its workspace")
+  }
+  let self_id = if state.station != "" { state.station } else { key_id }
+  let query = station_common::ascii_lower(named.trim())
+  if query == "" {
+    return Err("a web service of another station is /peer/<station name or id>/<port>/<path>")
+  }
+  let all = store.memberships(secs.to_double())
+  let ordered : Array[station_cloud::Membership] = []
+  for m in all { if m.home && !m.is_oneway() { ordered.push(m) } }
+  for m in all { if !m.home && !m.is_oneway() { ordered.push(m) } }
+  let mut id_match : Option[(String, Result[(String, String), String])] = None
+  let name_matches : Array[(String, Result[(String, String), String])] = []
+  let add_name_match = fn(cand_id : String, outcome : Result[(String, String), String]) -> Unit {
+    for i in 0..<name_matches.length() {
+      if name_matches[i].0 == cand_id {
+        if name_matches[i].1.is_err() && outcome.is_ok() {
+          name_matches[i] = (cand_id, outcome)
+        }
+        return
+      }
+    }
+    name_matches.push((cand_id, outcome))
+  }
+  let record_candidate = fn(cand_id : String, cand_name : String, outcome : Result[(String, String), String]) -> Unit {
+    if cand_id == "" { return }
+    if query == station_common::ascii_lower(cand_id) {
+      let replace = match id_match {
+        None => true
+        Some(prev) => prev.1.is_err() && outcome.is_ok()
+      }
+      if replace { id_match = Some((cand_id, outcome)) }
+      return
+    }
+    if cand_name != "" && query == station_common::ascii_lower(cand_name) {
+      add_name_match(cand_id, outcome)
+    }
+  }
+  let mut saw_lock_pending = false
+  let mut self_name_hit = query == station_common::ascii_lower(self_id) || (state.name != "" && query == station_common::ascii_lower(state.name))
+  let other_names : Array[String] = []
+  let add_other_name = fn(label : String) -> Unit {
+    if label == "" { return }
+    if !other_names.contains(label) { other_names.push(label) }
+  }
+  for m in ordered {
+    if m.name != "" && query == station_common::ascii_lower(m.name) { self_name_hit = true }
+    if !workspace_admitted(store, m, secs) {
+      saw_lock_pending = true
+      continue
+    }
+    for peer in m.peers {
+      let pid = station_common::json_str_field(peer, "id").unwrap_or("")
+      let pname = station_common::json_str_field(peer, "name").unwrap_or("")
+      if pid == "" { continue }
+      if pid == self_id {
+        if pname != "" && query == station_common::ascii_lower(pname) { self_name_hit = true }
+        continue
+      }
+      add_other_name(if pname != "" { pname } else { pid })
+      let outcome = if forward_allowed(store, m.workspace, pid, secs, false) {
+        Ok((m.workspace, pid))
+      } else {
+        Err("that station is not admitted to this workspace here")
+      }
+      record_candidate(pid, pname, outcome)
+    }
+    let (admitted_rigs, waiting_rigs) = if m.rig.is_some() {
+      rig_self_rigs_info(store, m, self_id, secs)
+    } else {
+      rigs_info_of(store, m.workspace, secs)
+    }
+    for r in admitted_rigs {
+      add_other_name(if r.name != "" { r.name } else { r.id })
+      let outcome = if forward_allowed(store, m.workspace, r.id, secs, false) {
+        Ok((m.workspace, r.id))
+      } else {
+        Err("that station is not admitted to this workspace here")
+      }
+      record_candidate(r.id, r.name, outcome)
+    }
+    for r in waiting_rigs {
+      let rname = if r.name != "" { r.name } else { named }
+      let owner = if r.owner_email != "" { r.owner_email } else { r.owner }
+      let wait_err = "the station " + rname + " is not taken into this workspace yet: its owner " + owner + " has to check its security code in still.fail first"
+      record_candidate(r.id, r.name, Err(wait_err))
+    }
+    for u in store.unprotected(secs.to_double(), ws=Some(m.workspace)) {
+      let uid = station_common::json_str_field(u, "id").unwrap_or("")
+      let uname = station_common::json_str_field(u, "name").unwrap_or("")
+      record_candidate(uid, uname, Err(RESCUE_UNPROTECTED))
+    }
+  }
+  match id_match {
+    Some((cid, outcome)) => {
+      if cid == self_id { return Err(named + " is this station: reach its services at http://localhost:<port>/ directly") }
+      return outcome
+    }
+    None => ()
+  }
+  if name_matches.length() > 1 {
+    let ids : Array[String] = []
+    for item in name_matches { ids.push(item.0) }
+    return Err(named + " names " + ids.length().to_string() + " stations (" + ids.join(", ") + "): give the id of the one meant")
+  }
+  if name_matches.length() == 1 {
+    if name_matches[0].0 == self_id { return Err(named + " is this station: reach its services at http://localhost:<port>/ directly") }
+    return name_matches[0].1
+  }
+  if self_name_hit {
+    return Err(named + " is this station: reach its services at http://localhost:<port>/ directly")
+  }
+  if saw_lock_pending {
+    return Err("workspace lock pending")
+  }
+  if ordered.length() == 0 {
+    return Err("that station is not admitted to this workspace here")
+  }
+  let suffix = if other_names.length() > 0 { "; its stations: " + other_names.join(", ") } else { "" }
+  Err("no station " + named + " in this station's workspaces" + suffix)
+}
+
 fn Plane::gate_completed(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   let call = match self.gate.calls.get(d.id) { Some(c) => c; None => return false }
   let _ = self.gate.calls.remove(d.id)
@@ -320,10 +458,10 @@ fn Plane::gate_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
         close()
       }
       if named == "" || port < 1 || port > 65535 { refuse("a web service of another station is /peer/<station name or id>/<port>/<path>"); return true }
-      let row = match directory(self.client.store, self.client.key.id, None, named, secs) { Ok(r) => decoded(r); Err(e) => { refuse(e); return true } }
-      let id = station_common::json_str_field(row, "id").unwrap_or("")
-      if id == "" || id == self.client.key.id { refuse("no other station of this workspace is called " + named); return true }
-      let ws = match shared_workspace(self.client.store, None, id, secs) { Some(w) => w; None => { refuse("that station is not another station of this workspace"); return true } }
+      let (ws, id) = match resolve_peer_http_target(self.client.store, self.client.key.id, named, secs) {
+        Ok(pair) => pair
+        Err(e) => { refuse(e); return true }
+      }
       self.tunnel(ws, id, port, 0, c.tcp, None, now, secs, greet=true, name=named)
     }
   }

@@ -89,6 +89,7 @@ function parseArgs(argv) {
   let only = null;
   let list = false;
   let includeQuarantined = false;
+  let concurrency = 4;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--bin" && i + 1 < argv.length) {
@@ -99,18 +100,25 @@ function parseArgs(argv) {
       only = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
     } else if (arg.startsWith("--only=")) {
       only = arg.slice("--only=".length).split(",").map((s) => s.trim()).filter(Boolean);
+    } else if (arg === "--concurrency" && i + 1 < argv.length) {
+      concurrency = Number(argv[++i]);
+    } else if (arg.startsWith("--concurrency=")) {
+      concurrency = Number(arg.slice("--concurrency=".length));
     } else if (arg === "--list") {
       list = true;
     } else if (arg === "--include-quarantined") {
       includeQuarantined = true;
     } else if (arg === "-h" || arg === "--help") {
-      console.log("Usage: node scripts/pion-station-e2e-gate.mjs --bin <path> [--only id1,id2] [--include-quarantined] [--list]");
+      console.log("Usage: node scripts/pion-station-e2e-gate.mjs --bin <path> [--only id1,id2] [--concurrency <n>] [--include-quarantined] [--list]");
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { bin, only, list, includeQuarantined };
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new Error(`Invalid --concurrency value: ${concurrency}`);
+  }
+  return { bin, only, list, includeQuarantined, concurrency };
 }
 
 function verifyPionBinary(binPath) {
@@ -161,11 +169,19 @@ async function allocateFreePort() {
   return got;
 }
 
-async function allocateConsecutivePorts(count) {
+async function allocateConsecutivePorts(count, reservedPorts = new Set()) {
   // Keep allocated blocks strictly below Linux's default ephemeral range (32768..60999) so workerd/miniflare
   // outbound sockets spawned by cloud/test/dev.ts do not grab PORT+2..PORT+4 before dev.ts binds them.
   for (let attempt = 0; attempt < 40; attempt++) {
     const base = 20000 + Math.floor(Math.random() * 12000);
+    let overlaps = false;
+    for (let offset = 0; offset < count; offset++) {
+      if (reservedPorts.has(base + offset)) {
+        overlaps = true;
+        break;
+      }
+    }
+    if (overlaps) continue;
     const servers = [];
     let ok = true;
     for (let offset = 0; offset < count; offset++) {
@@ -181,7 +197,10 @@ async function allocateConsecutivePorts(count) {
       servers.push(srv);
     }
     await Promise.all(servers.map((s) => new Promise((res) => s.close(() => res()))));
-    if (ok) return base;
+    if (ok) {
+      for (let offset = 0; offset < count; offset++) reservedPorts.add(base + offset);
+      return base;
+    }
   }
   throw new Error(`Failed to allocate ${count} consecutive free loopback ports`);
 }
@@ -396,7 +415,7 @@ async function startIrohRelay(relayBin, activePids, cleanupDirs) {
   };
 }
 
-export function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids }) {
+export function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids, streamOutput = true }) {
   return new Promise((resolveRun) => {
     const startMs = Date.now();
     const child = spawn(cmd, args, {
@@ -414,7 +433,7 @@ export function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids }) {
     const onChunk = (chunk, stream) => {
       const text = chunk.toString("utf8");
       output += text;
-      stream.write(text);
+      if (streamOutput) stream.write(text);
     };
     child.stdout.on("data", (c) => onChunk(c, process.stdout));
     child.stderr.on("data", (c) => onChunk(c, process.stderr));
@@ -588,8 +607,11 @@ async function main() {
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
-  const summary = [];
+  const summary = new Array(selected.length);
   const totalStartMs = Date.now();
+  const workerCount = Math.min(opts.concurrency, selected.length);
+  const streamOutput = workerCount === 1;
+  const reservedPorts = new Set();
 
   try {
     if (needsSide) {
@@ -597,8 +619,17 @@ async function main() {
       console.log(`[gate] iroh-relay listening at ${relay.url}`);
     }
 
+    // Allocate consecutive port blocks up front for side-script suites so concurrent runs never pick overlapping blocks.
+    const sideBasePorts = new Map();
     for (const suite of selected) {
-      console.log(`\n=== [${suite.id}] ${suite.file} (timeout ${suite.timeoutSec}s) ===`);
+      if (suite.kind === "side-script") {
+        sideBasePorts.set(suite.id, await allocateConsecutivePorts(5, reservedPorts));
+      }
+    }
+
+    const runOneSuite = async (suite, index) => {
+      const header = `\n=== [${suite.id}] ${suite.file} (timeout ${suite.timeoutSec}s) ===`;
+      if (streamOutput) console.log(header);
       if (suite.kind === "node-test") {
         const relFile = relative(STATION_DIR, join(ROOT, suite.file));
         const childEnv = {
@@ -618,25 +649,30 @@ async function main() {
           env: childEnv,
           timeoutSec: suite.timeoutSec,
           activePids,
+          streamOutput,
         });
+        if (!streamOutput) {
+          console.log(header);
+          if (res.output) process.stdout.write(res.output.endsWith("\n") ? res.output : `${res.output}\n`);
+        }
         const check = res.timedOut
           ? { ok: false, detail: `timed out after ${suite.timeoutSec}s` }
           : res.code !== 0
             ? { ok: false, detail: `exited with code=${res.code} signal=${res.signal}` }
             : verifyNodeTestOutput(res.output, suite.minTests);
-        summary.push({
+        summary[index] = {
           id: suite.id,
           status: res.timedOut ? "TIMEOUT" : check.ok ? "PASS" : "FAIL",
           elapsedSec: (res.elapsedMs / 1000).toFixed(1),
           detail: `${check.detail}; direct pion bin via STILLFAIL_MB_STATION_BIN`,
-        });
+        };
       } else if (suite.kind === "side-script") {
         // (a short name: each station's agent runner listens on <WORK>/<station>/data/run/runners/<id>.sock, and a
         // Unix socket's path is at most 107 bytes; under /tmp/pion-e2e-login-peer-e2e-XXXXXX a Claude Code chat's was
         // 108, its runner refusing it, the turn failing before the agent started)
         const suiteWork = mkdtempSync(join(tmpdir(), "pe2e-"));
         cleanupDirs.add(suiteWork);
-        const basePort = await allocateConsecutivePorts(5);
+        const basePort = sideBasePorts.get(suite.id);
         try {
           const res = await runSubprocess({
             cmd: process.execPath,
@@ -656,7 +692,12 @@ async function main() {
             },
             timeoutSec: suite.timeoutSec,
             activePids,
+            streamOutput,
           });
+          if (!streamOutput) {
+            console.log(header);
+            if (res.output) process.stdout.write(res.output.endsWith("\n") ? res.output : `${res.output}\n`);
+          }
           let ok = !res.timedOut && res.code === 0;
           let detail = res.timedOut
             ? `timed out after ${suite.timeoutSec}s`
@@ -669,12 +710,12 @@ async function main() {
             ok = outCheck.ok && logCheck.ok;
             detail = `${outCheck.detail}; ${logCheck.detail}`;
           }
-          summary.push({
+          summary[index] = {
             id: suite.id,
             status: res.timedOut ? "TIMEOUT" : ok ? "PASS" : "FAIL",
             elapsedSec: (res.elapsedMs / 1000).toFixed(1),
             detail,
-          });
+          };
         } finally {
           const { remaining } = await stopWorkdirProcesses(suiteWork);
           if (remaining.length > 0) {
@@ -686,7 +727,17 @@ async function main() {
       } else {
         throw new Error(`Unsupported suite kind: ${suite.kind}`);
       }
-    }
+    };
+
+    let nextIndex = 0;
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIndex < selected.length) {
+          const idx = nextIndex++;
+          await runOneSuite(selected[idx], idx);
+        }
+      }),
+    );
   } finally {
     await cleanupAllAsync();
   }

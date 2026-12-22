@@ -5,7 +5,7 @@ import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
-import { type DiskTier, nextDiskLowPaused } from "../src/ops/disk.ts";
+import { type DiskSpace, nextDiskLowPaused } from "../src/ops/disk.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { Copies, HANDOVER_QUIET_MS, RETRY_MOST_MS } from "../src/replica/copies.ts";
 import { DISK_LOW_REFUSAL, keepers } from "../src/replica/peers.ts";
@@ -44,7 +44,7 @@ class LowDiskMesh {
   readonly roster: string[] = [];
   readonly log: { from: string; to: string; what: string }[] = [];
 
-  add(id: string, opts?: { diskTier?: () => Promise<DiskTier>; silentHello?: boolean }): Node {
+  add(id: string, opts?: { diskSpace?: () => Promise<DiskSpace>; silentHello?: boolean }): Node {
     const data = dataDir(id.slice(0, 4));
     const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
     const bus = new PeerBus({ sleep: async () => {} });
@@ -79,7 +79,7 @@ class LowDiskMesh {
       fibers,
       changed: () => {},
       restart: async () => null,
-      ...(opts?.diskTier !== undefined ? { diskTier: opts.diskTier } : {}),
+      ...(opts?.diskSpace !== undefined ? { diskSpace: opts.diskSpace } : {}),
     });
     bus.on("replica.", node.copies.answers());
     store.subscribe((c) => node.copies.told(c));
@@ -103,13 +103,15 @@ class LowDiskMesh {
   }
 }
 
-test("nextDiskLowPaused hysteresis pauses on low, holds on soft, and clears only on ok", () => {
-  assert.equal(nextDiskLowPaused(false, "ok"), false);
-  assert.equal(nextDiskLowPaused(false, "soft"), false);
-  assert.equal(nextDiskLowPaused(false, "low"), true);
-  assert.equal(nextDiskLowPaused(true, "low"), true);
-  assert.equal(nextDiskLowPaused(true, "soft"), true);
-  assert.equal(nextDiskLowPaused(true, "ok"), false);
+const space = (gib: number) => ({ free: gib * 2 ** 30, total: 100 * 2 ** 30 });
+
+test("nextDiskLowPaused holds only between low and resume", () => {
+  assert.equal(nextDiskLowPaused(false, space(40)), false);
+  assert.equal(nextDiskLowPaused(false, space(12)), false);
+  assert.equal(nextDiskLowPaused(false, space(5)), true);
+  assert.equal(nextDiskLowPaused(true, space(5)), true);
+  assert.equal(nextDiskLowPaused(true, space(12)), true);
+  assert.equal(nextDiskLowPaused(true, space(40)), false);
 });
 
 test("low disk pauses new incoming replica.put with hysteresis, keeps existing copies, fails over peers, and resumes on ok", async () => {
@@ -138,13 +140,16 @@ test("low disk pauses new incoming replica.put with hysteresis, keeps existing c
   assert.ok(toBefore > 0);
 
   // 1. Entering "soft" from healthy does NOT pause.
-  lowPeer.copies.setDiskTier("soft");
+  lowPeer.copies.setDiskSpace(space(12));
+  assert.equal(lowPeer.copies.diskPressure(), true);
+  const softHello = await origin.bus.ask(lowPeer.id, { method: "replica.hello", workspace: HOME, formerly: [], acceptCopies: true });
+  assert.equal(softHello.acceptCopies, true);
   assert.equal(lowPeer.copies.diskLowPaused(), false);
 
   // 2. Entering "low" pauses incoming replica.put, announces acceptCopies: false via replica.hello,
   //    and NEVER hands over or deletes already-kept copies.
   mesh.log.length = 0;
-  lowPeer.copies.setDiskTier("low");
+  lowPeer.copies.setDiskSpace(space(5));
   assert.equal(lowPeer.copies.diskLowPaused(), true);
   await mesh.settle();
 
@@ -188,12 +193,16 @@ test("low disk pauses new incoming replica.put with hysteresis, keeps existing c
   assert.equal(heldWhileLow.gens[0]!.head!.to, toBefore);
 
   // 3. Moving "low" -> "soft" stays paused (hysteresis prevents flapping).
-  lowPeer.copies.setDiskTier("soft");
+  lowPeer.copies.setDiskSpace(space(12));
   assert.equal(lowPeer.copies.diskLowPaused(), true);
 
-  // 4. Recovering to "ok" clears pause, re-announces replica.hello, and origin resumes syncing to lowPeer.
+  // Copies resume before background cleanup stops.
+  lowPeer.copies.setDiskSpace(space(20));
+  assert.equal(lowPeer.copies.diskLowPaused(), false);
+  assert.equal(lowPeer.copies.diskPressure(), true);
   mesh.log.length = 0;
-  lowPeer.copies.setDiskTier("ok");
+  lowPeer.copies.setDiskSpace(space(40));
+  assert.equal(lowPeer.copies.diskPressure(), false);
   assert.equal(lowPeer.copies.diskLowPaused(), false);
   await mesh.settle();
 
@@ -201,10 +210,10 @@ test("low disk pauses new incoming replica.put with hysteresis, keeps existing c
   assert.ok(heldAfterRecovery.gens[0]!.head!.to > toBefore, "low-disk keeper resumes receiving copies after ok");
 });
 
-test("startup diskTier probe pauses immediately before any periodic relieving tick", async () => {
+test("startup diskSpace probe pauses immediately before any periodic relieving tick", async () => {
   const mesh = new LowDiskMesh();
   const origin = mesh.add(sid("a"));
-  const lowBoot = mesh.add(sid("b"), { diskTier: async () => "low" });
+  const lowBoot = mesh.add(sid("b"), { diskSpace: async () => space(5) });
   await origin.copies.start();
   await lowBoot.copies.start();
 
@@ -238,7 +247,7 @@ test("sender receiving direct low-disk Refused immediately switches keeper witho
   const backupPeerId = peerIds.find((id) => !primary.includes(id))!;
   const backupPeer = mesh.nodes.get(backupPeerId)!;
 
-  lowPeer.copies.setDiskTier("low");
+  lowPeer.copies.setDiskSpace(space(5));
   assert.equal(lowPeer.copies.diskLowPaused(), true);
 
   mesh.log.length = 0;
@@ -363,7 +372,7 @@ test("reverse out-of-order replica.hello: older hello(false) arriving after newe
   await peer.copies.start();
   await originCopies.start();
   // Trigger a second outgoing replica.hello so hello #1 and hello #2 are both in flight.
-  originCopies.setDiskTier("low");
+  originCopies.setDiskSpace(space(5));
   assert.ok(deferredHellos.length >= 2, `expected >=2 in-flight hellos, got ${deferredHellos.length}`);
   const first = deferredHellos[0]!;
   const second = deferredHellos[1]!;

@@ -1,0 +1,541 @@
+// `chunks/` as a bounded cache (`pion/station/packages/builders_replica/src/chunk_cache.pion`): the oldest chunk files
+// go past `chunk_cache_bytes` with their rows kept, the store already over it is cut down by the first whole GC,
+// `sources` makes an evicted chunk again from its transcript (hash-checked), packing names an evicted chunk without
+// writing it again, and an evicted chunk of a deleted transcript loses its row.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "js_json"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+// Hex text from a seed: about half of it is left after zstd, so each 1024-byte chunk stores some 520 bytes.
+fn rcc_noise(seed : Int, n : Int) -> String {
+  let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+  let sb = StringBuilder::new()
+  let mut x = seed * 7919 + 17
+  for _ in 0..<n {
+    x = (x * 1103515245 + 12345) % 2147483647
+    if x < 0 { x = -x }
+    sb.write_string(digits[(x / 65536) % 16])
+  }
+  sb.to_string()
+}
+
+fn rcc_dir_bytes(dir : String) -> Int {
+  let mut n = 0
+  for name in brd_list_dir(dir) { n += rw3_read_bytes(dir + "/" + name).length() }
+  n
+}
+
+fn rcc_source(srcs : js_json::JValue, h : String) -> Option[String] {
+  match rw3_jget(srcs, h) {
+    Some(js_json::JValue::Str(units)) => Some(js_json::sanitize_str(units))
+    _ => None
+  }
+}
+
+fn rcc_tf_count(head : js_json::JValue) -> Int {
+  match rw3_jget(head, "transcriptFiles") {
+    Some(js_json::JValue::Obj(fields)) => fields.length()
+    _ => 0
+  }
+}
+
+fn rcc_make(root : String, tag : String) -> (String, String, String, Array[String]) {
+  let sub = root + "/" + tag
+  debug_assert(station_sys::mkdir_p(sub), "mkdir " + tag)
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, sub, "chat:a", Some(RW3_HOME), 1)
+  let dir = sub + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-cache"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir brain")
+  let files : Array[String] = []
+  for i in 0..<3 {
+    let f = dir + "/t" + i.to_string() + ".md"
+    debug_assert(station_sys::write_file_mode(f, rcc_noise(i + 1, 3000).to_bytes()), "write " + f)
+    files.push(f)
+  }
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-cache','p1',1,'agy')", []).is_ok(), "ins rs")
+  db.close()
+  (sub, db_path, dir, files)
+}
+
+fn rcc_exporter(sub : String, db_path : String, budget : Double, now : () -> Double, pass_files : Int = 512) -> builders_replica::Exporter {
+  let client = builders_core::ShellClient::new()
+  match builders_replica::Exporter::new(client, "/", db_path, sub + "/rep", sub, RW3_ORIGIN, now, chunk_bytes=1024, chunk_cache_bytes=budget, transcript_pass_files=pass_files) {
+    Ok(e) => {
+      rw7_ask_places(e, rw3_places([(RW3_HOME, "Home")]))
+      e
+    }
+    Err(e) => panic(e)
+  }
+}
+
+fn rcc_chunks(rep : String, files : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for f in files { for ch in rw7_chunks_of_row(rep, f) { out.push(ch) } }
+  out
+}
+
+fn rcc_told() -> js_json::JValue {
+  rw3_jobj([
+    ("sessions", js_json::JValue::Arr([])),
+    ("threads", js_json::JValue::Arr([])),
+    ("removedSessions", js_json::JValue::Arr([])),
+    ("removedThreads", js_json::JValue::Arr([])),
+    ("marks", js_json::JValue::Arr([])),
+    ("transcripts", js_json::JValue::Bool(true)),
+  ])
+}
+
+test "chunk cache: evicts past the budget with rows kept, trims the store, remakes evicted chunks, names them unwritten" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let told = rcc_told()
+
+  let make = fn(tag : String) -> (String, String, String, Array[String]) { rcc_make(root, tag) }
+  let all_chunks = fn(rep : String, files : Array[String]) -> Array[String] {
+    let out : Array[String] = []
+    for f in files { for ch in rw7_chunks_of_row(rep, f) { out.push(ch) } }
+    out
+  }
+  let rows_of = fn(rep : String, ch : String) -> Int {
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + ch + "'")
+  }
+  let budget = 1200.0
+
+  // (a) Exported past the budget: chunks/ stays within it, every row and the head keep all chunks.
+  {
+    let (sub, db_path, _dir, files) = make("evict")
+    let rep = sub + "/rep"
+    let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, chunk_bytes=1024, chunk_cache_bytes=budget) {
+      Ok(e) => e
+      Err(e) => panic(e)
+    }
+    rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+    let p = rw7_drain_bounded(exp, told)
+    exp.close()
+    let chunks = all_chunks(rep, files)
+    debug_assert(chunks.length() == 9, "nine chunks named, got " + chunks.length().to_string())
+    debug_assert(rcc_dir_bytes(rep + "/chunks") <= budget.to_int(), "chunks/ within the budget: " + rcc_dir_bytes(rep + "/chunks").to_string())
+    let mut gone = 0
+    for ch in chunks {
+      if !rw3_exists(rep + "/chunks/" + ch) { gone += 1 }
+      debug_assert(rows_of(rep, ch) == 1, "transcript_chunks row kept for " + ch)
+    }
+    debug_assert(gone >= 6, "older chunk files evicted, gone=" + gone.to_string())
+    debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files") == 3, "transcript_files rows kept")
+    debug_assert(rcc_tf_count(rw7_head(p, RW3_HOME)) == 9, "head names every chunk")
+  }
+
+  // (b)-(e) A store over the budget is trimmed by a new exporter's first whole GC, with its rows kept.
+  {
+    let (sub, db_path, dir, files) = make("trim")
+    let rep = sub + "/rep"
+    let big = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, chunk_bytes=1024) {
+      Ok(e) => e
+      Err(e) => panic(e)
+    }
+    rw7_ask_places(big, rw3_places([(RW3_HOME, "Home")]))
+    let _ = rw7_drain_bounded(big, told)
+    big.close()
+    let chunks = all_chunks(rep, files)
+    let original : Map[String, Bytes] = Map::new()
+    for ch in chunks {
+      debug_assert(rw3_exists(rep + "/chunks/" + ch), "unbounded export keeps " + ch)
+      original.set(ch, rw3_read_bytes(rep + "/chunks/" + ch))
+    }
+    debug_assert(rcc_dir_bytes(rep + "/chunks") > budget.to_int(), "store starts over the budget")
+
+    let mut now = 1700000001000.0
+    let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { now }, chunk_bytes=1024, chunk_cache_bytes=budget) {
+      Ok(e) => e
+      Err(e) => panic(e)
+    }
+    rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+    let _ = rw7_drain_bounded(exp, told)
+    debug_assert(rcc_dir_bytes(rep + "/chunks") <= budget.to_int(), "first whole GC trims the store to the budget")
+    let evicted : Array[String] = []
+    for ch in chunks {
+      debug_assert(rows_of(rep, ch) == 1, "row kept after trim " + ch)
+      if !rw3_exists(rep + "/chunks/" + ch) { evicted.push(ch) }
+    }
+    debug_assert(evicted.length() >= 6, "trim evicted the oldest, got " + evicted.length().to_string())
+
+    // (c) `sources` makes each evicted chunk again, byte for byte.
+    for ch in evicted {
+      let srcs = rw7_ask_sources(exp, [ch])
+      match rcc_source(srcs, ch) {
+        Some(path) => {
+          let got = rw3_read_bytes(path)
+          debug_assert(crypto::sha256_hex(got) == ch, "remade chunk hashes to " + ch)
+          debug_assert(crypto::sha256_hex(original[ch]) == ch, "remade chunk equals the original " + ch)
+        }
+        None => panic("sources did not remake " + ch)
+      }
+    }
+    debug_assert(rcc_dir_bytes(rep + "/chunks") <= budget.to_int(), "remade chunks stay within the budget")
+
+    // (d) A transcript appended to: its evicted leading chunk is named again without being written again.
+    let first = rw7_chunks_of_row(rep, files[0])[0]
+    let _ = station_sys::unlink(rep + "/chunks/" + first)
+    debug_assert(station_sys::write_file_mode(files[0], (rcc_noise(1, 3000) + rcc_noise(9, 600)).to_bytes()), "append t0")
+    debug_assert(builders_replica::c_utimes(files[0], 1700000002.0) == 0, "utimes t0")
+    now = 1700000002000.0
+    let _ = rw7_drain_bounded(exp, told)
+    let again = rw7_chunks_of_row(rep, files[0])
+    debug_assert(again.length() == 4 && again[0] == first, "appended row keeps its leading chunk")
+    debug_assert(!rw3_exists(rep + "/chunks/" + first), "an evicted chunk found in transcript_chunks is not written again")
+
+    // A source changed under an evicted chunk: `sources` refuses it rather than give other bytes.
+    let second = again[1]
+    let _ = station_sys::unlink(rep + "/chunks/" + second)
+    debug_assert(station_sys::write_file_mode(files[0], (rcc_noise(5, 3000) + rcc_noise(9, 600)).to_bytes()), "rewrite t0")
+    debug_assert(rcc_source(rw7_ask_sources(exp, [second]), second).is_none(), "changed source gives no chunk")
+
+    // (e) A deleted transcript's evicted chunks lose their rows at the next GC.
+    let doomed = rw7_chunks_of_row(rep, files[2])
+    for ch in doomed { let _ = station_sys::unlink(rep + "/chunks/" + ch) }
+    debug_assert(station_sys::unlink(files[2]), "rm t2")
+    now = 1700000003000.0
+    let _ = rw7_drain_bounded(exp, told)
+    for ch in doomed { debug_assert(rows_of(rep, ch) == 0, "evicted chunk of a deleted transcript loses its row " + ch) }
+    exp.close()
+    let _ = dir
+  }
+
+  // (c') A `.zst` transcript's raw chunks are its own bytes: remade as they are, refused once changed.
+  {
+    let (sub, db_path, _dir, _files) = make("raw")
+    let rep = sub + "/rep"
+    let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, chunk_bytes=1024, chunk_cache_bytes=budget) {
+      Ok(e) => e
+      Err(e) => panic(e)
+    }
+    let zdir = sub + "/transcripts/s1"
+    debug_assert(station_sys::mkdir_p(zdir), "mkdir transcripts")
+    let zst = zdir + "/a.zst"
+    let text = rcc_noise(42, 2500)
+    debug_assert(station_sys::write_file_mode(zst, text.to_bytes()), "write zst")
+    let parts = [text.slice(0, 1024).to_bytes(), text.slice(1024, 2048).to_bytes(), text.slice(2048, 2500).to_bytes()]
+    let hs : Array[String] = []
+    for b in parts { hs.push(crypto::sha256_hex(b)) }
+    let st = rcc_attach(rep + "/export.db")
+    let chunks_json = "[\"" + hs[0] + "\",\"" + hs[1] + "\",\"" + hs[2] + "\"]"
+    debug_assert(st.run("INSERT INTO transcript_files (ws, path, room, size, mtime, mode, chunks_json) VALUES (?1, ?2, NULL, 2500, 0, 420, ?3)",
+      [base_codec::json_str(RW3_HOME), base_codec::json_str(zst), base_codec::json_str(chunks_json)]).is_ok(), "insert zst row")
+    st.close()
+    let srcs = rw7_ask_sources(exp, hs)
+    for i in 0..<3 {
+      match rcc_source(srcs, hs[i]) {
+        Some(path) => debug_assert(crypto::sha256_hex(rw3_read_bytes(path)) == hs[i], "raw chunk remade as it is " + i.to_string())
+        None => panic("raw chunk not remade " + i.to_string())
+      }
+    }
+    let _ = station_sys::unlink(rep + "/chunks/" + hs[1])
+    debug_assert(station_sys::write_file_mode(zst, rcc_noise(43, 2500).to_bytes()), "rewrite zst")
+    debug_assert(rcc_source(rw7_ask_sources(exp, [hs[1]]), hs[1]).is_none(), "changed raw source gives no chunk")
+    exp.close()
+  }
+
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+fn rcc_attach(path : String) -> sql_db::Db {
+  match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+}
+
+test "chunk cache: a store looked at under 0444 is cut down once it can be, the oldest by time first" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache-perm")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let told = rcc_told()
+  let budget = 1200.0
+
+  // A store over the budget whose files a first whole GC cannot look at (`chunks/` 0444) is cut down at the next GC
+  // once they can be, the oldest by time first.
+  {
+    let (sub, db_path, _dir, files) = rcc_make(root, "perm")
+    let rep = sub + "/rep"
+    let big = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+    let _ = rw7_drain_bounded(big, told)
+    big.close()
+    let chunks = rcc_chunks(rep, files)
+    // (each chunk its own time: the later in the list, the newer)
+    let sizes : Array[Int] = []
+    for i in 0..<chunks.length() {
+      let path = rep + "/chunks/" + chunks[i]
+      debug_assert(builders_replica::c_utimes(path, 1600000000.0 + i.to_double()) == 0, "utimes chunk")
+      sizes.push(rw3_read_bytes(path).length())
+    }
+    let mut kept = 0
+    let mut total = 0
+    let mut i = chunks.length() - 1
+    while i >= 0 && total + sizes[i] <= budget.to_int() {
+      total += sizes[i]
+      kept += 1
+      i -= 1
+    }
+    debug_assert(kept >= 1 && kept < chunks.length(), "budget keeps some, got " + kept.to_string())
+    debug_assert(station_sys::chmod(rep + "/chunks", 292), "chmod 0444")
+    let mut now = 1700000001000.0
+    let exp = rcc_exporter(sub, db_path, budget, fn() -> Double { now })
+    let _ = rw7_drain_bounded(exp, told)
+    debug_assert(station_sys::chmod(rep + "/chunks", 493), "chmod 0755")
+    for ch in chunks { debug_assert(rw3_exists(rep + "/chunks/" + ch), "nothing goes while chunks/ cannot be looked at") }
+    now = 1700000002000.0
+    let _ = rw7_drain_bounded(exp, told)
+    exp.close()
+    for j in 0..<chunks.length() {
+      let there = rw3_exists(rep + "/chunks/" + chunks[j])
+      debug_assert(there == (j >= chunks.length() - kept), "the newest stay and the oldest go: " + j.to_string())
+    }
+  }
+  let _ = budget
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "chunk cache: a tail chunk evicted, of a transcript appended to since, is made again from where it was" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache-tail")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let told = rcc_told()
+  let budget = 1200.0
+  // A head's tail chunk, evicted, of a transcript appended to since: made again from where it was.
+  {
+    let (sub, db_path, _dir, files) = rcc_make(root, "tail")
+    let rep = sub + "/rep"
+    let mut now = 1700000000000.0
+    let exp = rcc_exporter(sub, db_path, budget, fn() -> Double { now })
+    let _ = rw7_drain_bounded(exp, told)
+    let before = rw7_chunks_of_row(rep, files[0])
+    debug_assert(before.length() == 3, "three chunks")
+    let tail = before[2]
+    let _ = station_sys::unlink(rep + "/chunks/" + tail)
+    debug_assert(station_sys::write_file_mode(files[0], (rcc_noise(1, 3000) + rcc_noise(9, 600)).to_bytes()), "append t0")
+    debug_assert(builders_replica::c_utimes(files[0], 1700000001.0) == 0, "utimes t0")
+    now = 1700000001000.0
+    let _ = rw7_drain_bounded(exp, told)
+    let after = rw7_chunks_of_row(rep, files[0])
+    debug_assert(after.length() == 4 && after[2] != tail, "the row no longer names the old tail")
+    match rcc_source(rw7_ask_sources(exp, [tail]), tail) {
+      Some(path) => debug_assert(crypto::sha256_hex(rw3_read_bytes(path)) == tail, "old tail made again")
+      None => panic("old tail not made again")
+    }
+    exp.close()
+  }
+  let _ = budget
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "chunk cache: plain bytes stored as a hash zstd no longer gives are let go of and packed again" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache-drift")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let told = rcc_told()
+  let budget = 1200.0
+  // Plain bytes stored as a hash zstd no longer gives (another version): the rows let go of and packed again.
+  {
+    let (sub, db_path, _dir, files) = rcc_make(root, "drift")
+    let rep = sub + "/rep"
+    let mut now = 1700000000000.0
+    let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { now })
+    let _ = rw7_drain_bounded(exp, told)
+    let real = rw7_chunks_of_row(rep, files[1])[0]
+    let plain = crypto::sha256_hex(rcc_noise(2, 3000).slice(0, 1024).to_bytes())
+    let fake = rw3_str_repeat("e", 64)
+    let st = rcc_attach(rep + "/export.db")
+    debug_assert(st.run("UPDATE transcript_chunks SET chunk_hash = ?1 WHERE plain_hash = ?2", [base_codec::json_str(fake), base_codec::json_str(plain)]).is_ok(), "fake chunk row")
+    debug_assert(st.run("UPDATE transcript_files SET chunks_json = replace(chunks_json, ?1, ?2) WHERE path = ?3", [base_codec::json_str(real), base_codec::json_str(fake), base_codec::json_str(files[1])]).is_ok(), "fake file row")
+    st.close()
+    debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + fake + "'") == 1, "drifted row planted")
+    let _ = station_sys::unlink(rep + "/chunks/" + real)
+    debug_assert(rcc_source(rw7_ask_sources(exp, [fake]), fake).is_none(), "a drifted chunk is never given other bytes")
+    debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + fake + "'") == 0, "drifted chunk row let go of")
+    debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files WHERE path = '" + files[1] + "' AND mtime < 0") == 1, "drifted transcript row kept, marked changed")
+    now = 1700000001000.0
+    let _ = rw7_drain_bounded(exp, told)
+    let again = rw7_chunks_of_row(rep, files[1])
+    debug_assert(again.length() == 3 && again[0] == real, "packed again under the hash zstd gives now")
+    debug_assert(rw3_exists(rep + "/chunks/" + real), "its chunk written again")
+    exp.close()
+  }
+  let _ = budget
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "chunk cache: a drifted chunk two transcripts share, in two workspaces, lets go of both rows and packs both again" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache-drift2")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let told = rcc_told()
+  let sub = root + "/two"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir two")
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, sub, "chat:a", Some(RW3_HOME), 1)
+  let _ = rw3_insert_chat(db, sub, "chat:o", Some(RW3_OTHER), 1)
+  let brain = sub + "/homes/p1/agy/.gemini/antigravity-cli/brain"
+  let body = rcc_noise(7, 3000)
+  let a = brain + "/cid-a/a.md"
+  let b = brain + "/cid-b/b.md"
+  debug_assert(station_sys::mkdir_p(brain + "/cid-a") && station_sys::mkdir_p(brain + "/cid-b"), "mkdir brains")
+  debug_assert(station_sys::write_file_mode(a, body.to_bytes()) && station_sys::write_file_mode(b, body.to_bytes()), "write a, b")
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-a','p1',1,'agy'),('chat:o','cid-b','p1',1,'agy')", []).is_ok(), "ins rs")
+  db.close()
+  let rep = sub + "/rep"
+  let mut now = 1700000000000.0
+  let client = builders_core::ShellClient::new()
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { now }, chunk_bytes=1024) {
+    Ok(e) => e
+    Err(e) => panic(e)
+  }
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home"), (RW3_OTHER, "Other")]))
+  let _ = rw7_drain_bounded(exp, told)
+  let real = rw7_chunks_of_row(rep, a)[0]
+  debug_assert(rw7_chunks_of_row(rep, b)[0] == real, "both rows share the chunk")
+  let plain = crypto::sha256_hex(body.slice(0, 1024).to_bytes())
+  let fake = rw3_str_repeat("d", 64)
+  let st = rcc_attach(rep + "/export.db")
+  debug_assert(st.run("UPDATE transcript_chunks SET chunk_hash = ?1 WHERE plain_hash = ?2", [base_codec::json_str(fake), base_codec::json_str(plain)]).is_ok(), "fake chunk row")
+  debug_assert(st.run("UPDATE transcript_files SET chunks_json = replace(chunks_json, ?1, ?2)", [base_codec::json_str(real), base_codec::json_str(fake)]).is_ok(), "fake file rows")
+  st.close()
+  let _ = station_sys::unlink(rep + "/chunks/" + real)
+  debug_assert(rcc_source(rw7_ask_sources(exp, [fake]), fake).is_none(), "a drifted chunk is never given other bytes")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + fake + "'") == 0, "drifted chunk row let go of")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files WHERE instr(chunks_json, '" + fake + "') > 0 AND mtime < 0") == 2, "every row naming it marked changed, in both workspaces")
+  now = 1700000001000.0
+  let _ = rw7_drain_bounded(exp, told)
+  debug_assert(rw7_chunks_of_row(rep, a)[0] == real && rw7_chunks_of_row(rep, b)[0] == real, "both packed again under the hash zstd gives now")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files WHERE mtime < 0") == 0, "no row left marked")
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "chunk cache: a chunk nine transcripts share is made again from the ninth once the eight kept places are gone" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache-nine")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let told = rcc_told()
+  let sub = root + "/nine"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir nine")
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, sub, "chat:a", Some(RW3_HOME), 1)
+  let dir = sub + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-nine"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir brain")
+  let body = rcc_noise(11, 2000)
+  let files : Array[String] = []
+  for i in 0..<9 {
+    let f = dir + "/f" + i.to_string() + ".md"
+    debug_assert(station_sys::write_file_mode(f, body.to_bytes()), "write " + f)
+    files.push(f)
+  }
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a','cid-nine','p1',1,'agy')", []).is_ok(), "ins rs")
+  db.close()
+  let rep = sub + "/rep"
+  let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  let _ = rw7_drain_bounded(exp, told)
+  let h = rw7_chunks_of_row(rep, files[0])[0]
+  for f in files { debug_assert(rw7_chunks_of_row(rep, f)[0] == h, "nine rows share the chunk") }
+  // (the places kept for it read: made again once from the first)
+  let _ = station_sys::unlink(rep + "/chunks/" + h)
+  debug_assert(rcc_source(rw7_ask_sources(exp, [h]), h).is_some(), "made again from a kept place")
+  for i in 0..<8 { debug_assert(station_sys::unlink(files[i]), "rm " + files[i]) }
+  let _ = station_sys::unlink(rep + "/chunks/" + h)
+  match rcc_source(rw7_ask_sources(exp, [h]), h) {
+    Some(path) => debug_assert(crypto::sha256_hex(rw3_read_bytes(path)) == h, "made again from the ninth")
+    None => panic("not made again from the ninth transcript")
+  }
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "chunk cache: a chunk found drifted while a sweep is cut short has its transcript swept again before the sweep ends" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("chunk-cache-midsweep")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let told = rcc_told()
+  let (sub, db_path, _dir, files) = rcc_make(root, "mid")
+  let rep = sub + "/rep"
+  let mut now = 1700000000000.0
+  let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { now }, pass_files=1)
+  let _ = rw7_drain_bounded(exp, told)
+  // A (t0) drifted: its first chunk stored as a hash zstd does not give; B and C changed.
+  let real = rw7_chunks_of_row(rep, files[0])[0]
+  let rest = rw7_chunks_of_row(rep, files[0])[1]
+  let plain = crypto::sha256_hex(rcc_noise(1, 3000).slice(0, 1024).to_bytes())
+  let fake = rw3_str_repeat("c", 64)
+  let st = rcc_attach(rep + "/export.db")
+  debug_assert(st.run("UPDATE transcript_chunks SET chunk_hash = ?1 WHERE plain_hash = ?2", [base_codec::json_str(fake), base_codec::json_str(plain)]).is_ok(), "fake chunk row")
+  debug_assert(st.run("UPDATE transcript_files SET chunks_json = replace(chunks_json, ?1, ?2) WHERE path = ?3", [base_codec::json_str(real), base_codec::json_str(fake), base_codec::json_str(files[0])]).is_ok(), "fake file row")
+  st.close()
+  let _ = station_sys::unlink(rep + "/chunks/" + real)
+  for i in 1..<3 {
+    debug_assert(station_sys::write_file_mode(files[i], rcc_noise(20 + i, 3000).to_bytes()), "change " + files[i])
+    debug_assert(builders_replica::c_utimes(files[i], 1700000001.0) == 0, "utimes")
+  }
+  now = 1700000001000.0
+  let p1 = rw7_ask_pass(exp, told)
+  debug_assert(rw3_jbool(p1, "more"), "the sweep is cut short after B")
+  // A place asks for the drifted chunk while the sweep waits at C.
+  debug_assert(rcc_source(rw7_ask_sources(exp, [fake]), fake).is_none(), "a drifted chunk is never given other bytes")
+  now = 1700000002000.0
+  let p2 = rw7_ask_pass(exp, rw3_nothing_told())
+  debug_assert(rw3_jbool(p2, "more"), "the pass ending the sweep at C goes on: A is swept again")
+  match rw3_jget(p2, "heads") {
+    Some(hs) => match rw3_jget(hs, RW3_HOME) {
+      Some(h) => match rw3_jget(h, "transcriptFiles") {
+        Some(tf) => debug_assert(rw3_jget(tf, rest).is_some(), "the head meanwhile keeps A whole")
+        None => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let mut last = p2
+  let mut steps = 0
+  while rw3_jbool(last, "more") && steps < 12 {
+    now = now + 1000.0
+    last = rw7_ask_pass(exp, rw3_nothing_told())
+    steps += 1
+  }
+  debug_assert(!rw3_jbool(last, "more"), "the sweeps end")
+  let again = rw7_chunks_of_row(rep, files[0])
+  debug_assert(again.length() == 3 && again[0] == real, "A packed again under the hash zstd gives now")
+  let tf = match rw3_jget(rw7_head(last, RW3_HOME), "transcriptFiles") { Some(v) => v; None => panic("no transcriptFiles") }
+  debug_assert(rw3_jget(tf, real).is_some() && rw3_jget(tf, fake).is_none(), "the last head names A's new chunk, not the drifted one")
+  exp.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}

@@ -1,3 +1,4 @@
+import "station_sys"
 // A borrowed subscription's check is its host's (accounts/index.ts `checkBorrowed`): asked of it, never of this
 // station's CLI, which holds no login of it and would call it signed out (profiles_member.pion `submit_check_any`).
 
@@ -17,7 +18,7 @@ fn bc_jobs(door : ProfileDoor) -> (Int, Int) {
   for _ in 0..<16 {
     match door.pool.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
-        CheckAny(_, _, _, _, _, _) | CheckAnyByPerson(_, _, _, _, _, _) => checks = checks + 1
+        CheckAny(_, _, _, _, _, _, _) | CheckAnyByPerson(_, _, _, _, _, _, _) => checks = checks + 1
         AskHost(_, _, _, _, _, _) => asks = asks + 1
         _ => ()
       }
@@ -28,7 +29,8 @@ fn bc_jobs(door : ProfileDoor) -> (Int, Int) {
   (checks, asks)
 }
 
-test "a borrowed Claude subscription's check after a turn found its model unsupported is asked of its host" {
+test "a borrowed Claude subscription's check after a turn found its model unsupported is asked of its host" (w : World) {
+  station_sys::set_world(w)
   let (dir, db, door, _) = bc_setup("models")
   let owner = wt_test_owner(dir)
   wire_failover_profile_hooks(db, owner, door)
@@ -38,7 +40,8 @@ test "a borrowed Claude subscription's check after a turn found its model unsupp
   debug_assert(asks == 1, "asked of its host: " + asks.to_string())
 }
 
-test "a borrowed Claude subscription's check after its settings were edited is asked of its host" {
+test "a borrowed Claude subscription's check after its settings were edited is asked of its host" (w : World) {
+  station_sys::set_world(w)
   let (_, db, door, prof) = bc_setup("edit")
   door.maybe_recheck_after_edit(db, "cb", ["models"], prof)
   let (checks, asks) = bc_jobs(door)
@@ -46,7 +49,8 @@ test "a borrowed Claude subscription's check after its settings were edited is a
   debug_assert(asks == 1, "asked of its host: " + asks.to_string())
 }
 
-test "every check of a profile goes through submit_check_any, but a local recheck's of this station's own" {
+test "every check of a profile goes through submit_check_any, but a local recheck's of this station's own" (w : World) {
+  station_sys::set_world(w)
   let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
   let src = root + "/pion/station-host/host_sessions/src"
   let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }

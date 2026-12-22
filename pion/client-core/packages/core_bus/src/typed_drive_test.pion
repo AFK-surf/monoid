@@ -1,0 +1,66 @@
+import "base_codec"
+
+fn td_base(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid fixture")
+  }
+}
+
+fn td_entry(name : String, dir : Bool, size : Double, mtime : Double, mime : String, kind : String, size_text : String, time_text : String) -> TypedDriveEntry {
+  TypedDriveEntry::{ name, dir, size, mtime, mime, kind, size_text, time_text }
+}
+
+fn td_text(opens : String, time : String, truncated : String) -> String {
+  "{\"path\":\"a/b\",\"entries\":[],\"entries\":[" +
+  "{\"name\":\"old\",\"name\":\"doc.pdf\",\"dir\":false,\"size\":1024,\"mtime\":1700000000000,\"type\":\"application/pdf\",\"kind\":\"pdf\",\"opens\":\"" + opens + "\",\"sizeText\":\"1 KB\",\"timeText\":\"" + time + "\"}," +
+  "{\"name\":\"src\",\"dir\":true,\"kind\":\"\",\"size\":-0,\"mtime\":null}," +
+  "{\"name\":\"x\",\"dir\":1,\"size\":\"9\",\"sizeText\":3}," +
+  "7," +
+  "{\"name\":\"big\",\"size\":5}" +
+  "],\"truncated\":" + truncated + ",\"folders\":1,\"files\":3,\"countText\":\"1 folder, 3 files\"}"
+}
+
+test "drive entries read every field as the app reads them, a missing kind falling back by dir" {
+  let text = td_text("viewer", "10/01", "true")
+  let snap = typed_drive_from_base(td_base(text))
+  let e = snap.entries
+  if e.length() != 5 { panic("entries: " + e.length().to_string()) }
+  if e[0] != td_entry("doc.pdf", false, 1024.0, 1700000000000.0, "application/pdf", "pdf", "1 KB", "10/01") { panic("full entry") }
+  if e[1] != td_entry("src", true, 0.0, 0.0, "", "folder", "", "") { panic("folder entry") }
+  if e[2] != td_entry("x", false, 0.0, 0.0, "", "other", "", "") { panic("wrong types") }
+  if e[3] != td_entry("", false, 0.0, 0.0, "", "other", "", "") { panic("not an object") }
+  if e[4].name != "big" || e[4].kind != "other" { panic("no kind") }
+  // numbers the core computed (no text of their own): NaN and infinities as none, -0 as 0
+  let num = fn(d : Double) { base_codec::Json::Num(d, "") }
+  let made = typed_drive_from_base(base_codec::Json::Obj([("entries", base_codec::Json::Arr([base_codec::Json::Obj([("size", num(-0.0)), ("mtime", num(0.0 / 0.0))]), base_codec::Json::Obj([("size", num(1.0 / 0.0)), ("mtime", num(-1.0 / 0.0))])]))]))
+  let nan = base_codec::Json::Num(0.0 / 0.0, "1.0")
+  let with_nan = typed_drive_from_base(base_codec::Json::Obj([("entries", base_codec::Json::Arr([base_codec::Json::Obj([("size", nan), ("mtime", nan)])]))]))
+  if !typed_drive_same(with_nan, with_nan) { panic("NaN fields") }
+  for m in made.entries {
+    if m.size != 0.0 || 1.0 / m.size < 0.0 || m.mtime != 0.0 { panic("computed numbers") }
+  }
+  let head = from_base(td_base("{\"path\":\"a/b\",\"truncated\":true,\"folders\":1,\"files\":3,\"countText\":\"1 folder, 3 files\"}"))
+  if !bus_json_equal(snap.head, head) { panic("head") }
+  if !typed_drive_same(snap, typed_drive_from_base(td_base(text))) { panic("same") }
+  if !typed_drive_same(snap, typed_drive_from_base(td_base(td_text("folder", "10/01", "true")))) { panic("opens is not shown") }
+  if typed_drive_same(snap, typed_drive_from_base(td_base(td_text("viewer", "10/02", "true")))) { panic("time text changed") }
+  if typed_drive_same(snap, typed_drive_from_base(td_base(td_text("viewer", "10/01", "false")))) { panic("truncated changed") }
+  if typed_drive_same(snap, TypedDriveView::{ ..snap, entries: ImmArray::from_array([e[1], e[0], e[2], e[3], e[4]]) }) { panic("order changed") }
+  if typed_drive_same(snap, TypedDriveView::{ ..snap, entries: ImmArray::from_array([]) }) { panic("length changed") }
+  let gen = enable(typed=true)
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::Drive(snap)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
+  match take(gen, seq) {
+    Some(f) =>
+    match f.kind {
+      CoreFrameKind::Typed(9L, TypedView::Drive(s)) => if !physical_equal(s, snap) { panic("another view") }
+      _ => panic("kind")
+    }
+    None => panic("not taken")
+  }
+  release_view(TypedView::Drive(snap))
+  if released() != 1 { panic("not released") }
+  drain_trash()
+  disable()
+}

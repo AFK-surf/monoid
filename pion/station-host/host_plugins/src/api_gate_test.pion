@@ -1,3 +1,4 @@
+import "station_sys"
 // Each surface refused alone where its manifest says an API this station does not speak (`api_gate.pion`): a tool
 // neither listed nor called, a hook not run, a schedule plugin left out before its module is read (never a trap),
 // `GET /plugins` saying why, and an agent's package none of whose surfaces would run here never asked.
@@ -6,7 +7,8 @@ import "crypto"
 import "host_runtime"
 import "plugin_registry" as reg
 
-test "api gate: tools built for a newer API are neither listed nor called, and say why" {
+test "api gate: tools built for a newer API are neither listed nor called, and say why" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("api-tools")
   let newer = linear_manifest().replace("\"apiVersions\": { \"tools\": \"v1.0\" }", "\"apiVersions\": { \"tools\": \"v2.0\" }")
   ck(newer != linear_manifest(), "the example names its tools API")
@@ -20,7 +22,8 @@ test "api gate: tools built for a newer API are neither listed nor called, and s
   remove_tree(data)
 }
 
-test "api gate: a hook built for another API is not run, the plugins beside it are" {
+test "api gate: a hook built for another API is not run, the plugins beside it are" (w : World) {
+  station_sys::set_world(w)
   let data = temp_data("api-hooks")
   install_tools(data, audit_manifest().replace("\"apiVersions\": { \"hooks\": \"v1.0\" }", "\"apiVersions\": { \"hooks\": \"v2.0\" }"), audit_wasm(), fn(_k) { true })
   let tools = PluginTools::new(data, SyncBox::new())
@@ -31,7 +34,8 @@ test "api gate: a hook built for another API is not run, the plugins beside it a
   remove_tree(data)
 }
 
-test "api gate: a schedule plugin of another schedule API is left out before its module is read, never a trap" {
+test "api gate: a schedule plugin of another schedule API is left out before its module is read, never a trap" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("api-sched")
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
   let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()
@@ -47,7 +51,8 @@ test "api gate: a schedule plugin of another schedule API is left out before its
   remove_tree(ok)
 }
 
-test "api gate: GET /plugins says each surface that does not run here, [] where all do" {
+test "api gate: GET /plugins says each surface that does not run here, [] where all do" (w : World) {
+  station_sys::set_world(w)
   let d = temp_data("api-inspect")
   let wf = plugin_module("full", 64)
   install_tools(d, wide_manifest(FULL, crypto::sha256_hex(wf)), wf, fn(_k) { true })
@@ -62,7 +67,8 @@ test "api gate: GET /plugins says each surface that does not run here, [] where 
   remove_tree(d)
 }
 
-test "api gate: an agent's package none of whose surfaces runs here is not asked; one with a view is" {
+test "api gate: an agent's package none of whose surfaces runs here is not asked; one with a view is" (w : World) {
+  station_sys::set_world(w)
   let (d, db) = asks_data("api-ask", 1)
   let w = plugin_module("vn", 64)
   let m = vn_manifest(crypto::sha256_hex(w), "0.1.0").replace(",\"protocol\":2", "")
@@ -78,7 +84,8 @@ fn echo_text() -> String {
   first_file(["../plugin_sdk/examples/connect_echo_demo/manifest.json", "plugin_sdk/examples/connect_echo_demo/manifest.json"]).to_string()
 }
 
-test "api gate: a connect of another API is neither listed to run nor read, never a trap; its tool beside it runs" {
+test "api gate: a connect of another API is neither listed to run nor read, never a trap; its tool beside it runs" (w : World) {
+  station_sys::set_world(w)
   set_station_alpha_for_test(Some(true))
   let data = temp_data("api-connect")
   // (the echo connect with a tool of its own beside it)
@@ -198,7 +205,8 @@ fn future_pair(a : String, b : String) -> reg::PluginRegistry {
   ra
 }
 
-test "api gate: a copy synced from another station keeps the plugins this one cannot read beside those it can" {
+test "api gate: a copy synced from another station keeps the plugins this one cannot read beside those it can" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("api-sync-a")
   let b = temp_data("api-sync-b")
   let c = temp_data("api-sync-c")
@@ -231,7 +239,8 @@ fn put_here(d : String, r : reg::PluginRegistry, blobs : String, expected : Int6
   status_of(install_here(d, WS, reg::canonical_json(signed), blobs, expected, policy_is(policy), admitted(), BlobCache::new()))
 }
 
-test "api gate: beside plugins this station cannot read, a member still installs, turns off, removes and signs again here" {
+test "api gate: beside plugins this station cannot read, a member still installs, turns off, removes and signs again here" (w : World) {
+  station_sys::set_world(w)
   let a = temp_data("api-local-a")
   let b = temp_data("api-local-b")
   let _ = future_pair(a, b)

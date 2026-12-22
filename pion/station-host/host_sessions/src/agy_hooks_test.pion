@@ -94,7 +94,8 @@ fn agy_hooks_test_assert_stillfail(
   }
 }
 
-test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks with release Node resolution" {
+test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks with release Node resolution" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-fresh")
   let home = root + "/home"
   let assets = root + "/app/station"
@@ -150,7 +151,8 @@ test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks wit
   }
 }
 
-test "existing custom hooks are preserved while legacy/disabled stillfail hooks and malformed files are upgraded" {
+test "existing custom hooks are preserved while legacy/disabled stillfail hooks and malformed files are upgraded" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-merge")
   let home = root + "/home"
   let assets = root + "/assets"
@@ -211,7 +213,8 @@ test "existing custom hooks are preserved while legacy/disabled stillfail hooks 
   )
 }
 
-test "repeated install_agy_hook calls are byte-for-byte idempotent without rewriting hooks.json" {
+test "repeated install_agy_hook calls are byte-for-byte idempotent without rewriting hooks.json" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-idempotent")
   let home = root + "/home"
   let assets = root + "/assets"
@@ -242,8 +245,10 @@ test "repeated install_agy_hook calls are byte-for-byte idempotent without rewri
   debug_assert(first_stat == second_stat, "hooks.json inode/mtime unchanged on idempotent repeat install")
 }
 
-test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profile and scrubs/silences STILLFAIL_REPO_RULES" {
+test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profile and scrubs/silences STILLFAIL_REPO_RULES" (w : World) {
+  station_sys::set_world(w)
   let root = scratch("agy-hooks-launch")
+  let sep = path_sep(station_sys::os_name())
   let agy_home = root + "/agy-profile"
   let claude_home = root + "/claude-profile"
   let assets = root + "/assets"
@@ -304,7 +309,7 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
   debug_assert(station_sys::stat_raw(hooks_path).is_none(), "fresh AGY profile starts with no hooks.json")
 
   let profile = station_drivers::Profile::default("ag", Some(station_drivers::RuntimeKind::Agy), agy_home)
-  let base_opts = station_drivers::OpenOptions::new(
+  let opts = station_drivers::OpenOptions::new(
     "chat:agy-1",
     profile,
     cwd,
@@ -314,6 +319,7 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
     fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() },
     fn() -> String { "run-uuid-1" },
   )
+  let base_opts = station_drivers::OpenOptions::{ ..opts, sep: sep }
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("runtime", base_codec::json_str("agy"))
   row.set("key", base_codec::json_str("chat:agy-1"))
@@ -345,18 +351,17 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
   agy_hooks_test_assert_stillfail(
     agy_hooks_test_read_json(hooks_path),
     node_exec,
-    assets + "/repo-rules-hook.mjs",
-    assets + "/agy-stop-hook.mjs",
+    nodepath::join(sep, [assets, "repo-rules-hook.mjs"]),
+    nodepath::join(sep, [assets, "agy-stop-hook.mjs"]),
     station_sys::os_name(),
   )
   debug_assert(
-    station_drivers::env_get(spec_normal.env, "STILLFAIL_REPO_RULES").is_none(),
+    spec_normal.env_var("STILLFAIL_REPO_RULES").is_none(),
     "normal AGY session scrubs leaked STILLFAIL_REPO_RULES from station_env",
   )
-  match station_drivers::env_get(spec_normal.env, "STILLFAIL_AGY_STATE_DIR") {
-    Some(d) => debug_assert(d.contains("/run/agy-state/") && d != "/tmp/leaked-agy-state", "fresh AGY state dir: " + d)
-    None => panic("normal AGY session sets STILLFAIL_AGY_STATE_DIR")
-  }
+  let state = match agy_state(spec_normal, data, "chat:agy-1") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(state.fd >= 0 && state.leaf == "run-uuid-1", "watch the fresh AGY launch directory")
+  state.close(w)
 
   let spec_term = match build_planned_launch_spec(
     station_drivers::RuntimeKind::Agy,
@@ -382,15 +387,15 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
     Err(e) => panic("build_planned_launch_spec(instructions-less) failed: " + e)
   }
   debug_assert(
-    station_drivers::env_get(spec_term.env, "STILLFAIL_REPO_RULES") == Some("0"),
+    spec_term.env_var("STILLFAIL_REPO_RULES") == Some("0"),
     "instructions-less AGY session silences repo rules via STILLFAIL_REPO_RULES=0",
   )
   // Shared hooks.json remains intact with all three hooks enabled.
   agy_hooks_test_assert_stillfail(
     agy_hooks_test_read_json(hooks_path),
     node_exec,
-    assets + "/repo-rules-hook.mjs",
-    assets + "/agy-stop-hook.mjs",
+    nodepath::join(sep, [assets, "repo-rules-hook.mjs"]),
+    nodepath::join(sep, [assets, "agy-stop-hook.mjs"]),
     station_sys::os_name(),
   )
 }

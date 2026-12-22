@@ -213,23 +213,7 @@ fn maybe_post_tools_out_notice(
   )
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
     Ok(true)
   })
   true
@@ -271,7 +255,7 @@ fn tools_unreachable_switch(
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home)
-  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid)
+  let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid, speed=text_column(row, "speed"))
   match same_next {
     Ok(next_p) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms) {
@@ -288,7 +272,7 @@ fn tools_unreachable_switch(
     Err(_) => ()
   }
   if eff_listed.length() > 0 { return None }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [left], true, only_paid=paid, speed=text_column(row, "speed")) {
     Ok((next_rt, next_p)) => {
       match commit_account_switch_tx(db, owner, key, left, next_p.id, now_ms, next_runtime=Some(next_rt)) {
         Some(_) => {
@@ -305,11 +289,8 @@ fn tools_unreachable_switch(
   }
 }
 
-// The turn that starts the process again for its tools, its prompt `TOOLS_LOST` alone (or, `kind` and `prompt`, one that
-// goes on after a silent stall: stall_reopen.pion). What the turn before was given and
-// never wrote (a steer still in its input when it ended) is not carried: the new turn's `Written` acknowledges only its
-// own prompt, and those deliveries, still undelivered, are given to it as steers or to the next turn (as actor_run_turn's
-// resume turn starts with no input).
+// Only a caller that resends run.prompt can carry its unwritten input in pending, as auth_reopened
+// does while run.opening. Tools retries send TOOLS_LOST with pending=None. Steers remain undelivered.
 fn start_tools_resume_turn(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -324,11 +305,13 @@ fn start_tools_resume_turn(
   now_ms : Int64,
   finish_prev : Bool,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+  pending~ : Option[PendingInput] = None,
+  tried~ : Array[String] = [],
   kind~ : String = "resume",
   prompt~ : String = user_line(station_drivers::TOOLS_LOST),
 ) -> Bool {
   let k = base_codec::json_str(key)
-  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+  let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
     Ok(Some(r)) => r
     _ => return false
   }
@@ -348,21 +331,14 @@ fn start_tools_resume_turn(
     }
     Ok(_) => ()
   }
-  let res = match on_start {
-    Some(cb) => cb(srow, turn, prompt, [])
-    None => match (w_opt, s_opt) {
-      (Some(w), Some(s)) => start_runner(w, s, engine, db, owner, srow, key, turn, prompt, false)
-      _ => Err("no runner context")
-    }
+  let res = if on_start.is_none() && (w_opt.is_none() || s_opt.is_none()) {
+    Err("no runner context")
+  } else {
+    let launch = PendingFailover::{ row: srow, turn, prompt, tried, pending, thread_id, trigger_ts, unsupported_from: None, on_start }
+    begin_failover_result(w_opt, s_opt, engine, db, owner, key, launch, now_ms)
   }
   match res {
-    Ok(_) => {
-      if owner.active.contains(key) {
-        owner.active[key].thread_id = thread_id
-        owner.active[key].trigger_ts = trigger_ts
-      }
-      true
-    }
+    Ok(_) => true
     Err(err) => {
       let _ = finish_with(w_opt, engine, db, key, turn, Some(err), now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=s_opt, opener=owner.opener)
       false
@@ -392,23 +368,7 @@ fn post_no_result_notice(w_opt : Option[World], db : sql_db::Db, data : String, 
   let code = station_ops::notice_code("station.notice.noResult", failed=true)
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
     Ok(true)
   })
 }
@@ -469,6 +429,12 @@ fn handle_tools_unheard_turn_end(
     Some(r) => host_runtime::cancel(r.stop)
     None => ()
   }
+  // A followed turn can return its runner to left before we receive Ended.
+  end_left_of(owner, key)
+  // Keep tracking a runner that did not exit, but never attach to it for the retry.
+  for id in owner.left.keys() {
+    if owner.left[id].key == key { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), id) }
+  }
   let restarts = owner.failover.tools.restarts.get(key).unwrap_or(0)
   if restarts == 0 {
     owner.failover.tools.restarts.set(key, 1)
@@ -492,9 +458,10 @@ fn handle_tools_unheard_turn_end(
   match tools_unreachable_switch(w_opt, db, owner, key, run.profile, runtime, now_ms) {
     Some(_) => {
       let _ = owner.nudging.remove(key)
-      if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start) {
+      if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, sql_db::row_val(row, "thread"), run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, tried=[run.profile]) {
         return ToolsHandled
       }
+      owner.release_slot(key)
       ToolsGiveUp
     }
     None => {
@@ -518,7 +485,7 @@ fn fire_due_tools_retry_with(
   let due = owner.failover.tools.take_due_retries(now_mono_ms, is_held=fn(k : String) -> Bool { owner.rooms.held(k) })
   let mut fired = 0
   for item in due {
-    if owner.active.contains(item.key) { continue }
+    if owner.active.contains(item.key) || has_suspended_turn(owner, item.key) { continue }
     let thread_val = if item.thread_id > 0L { sql_db::int64_to_json(item.thread_id) } else { base_codec::json_null() }
     if start_tools_resume_turn(w_opt, s_opt, engine, db, owner, item.key, "", thread_val, item.thread_id, item.trigger_ts, now_ms, false, on_start=on_start) {
       fired += 1

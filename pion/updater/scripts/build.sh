@@ -110,7 +110,7 @@ case "$target" in
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
-    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -Wl,-dead_strip)
+    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -lm -Wl,-dead_strip)
     ;;
   linux-x64)
     qbe_target="amd64_sysv"
@@ -170,7 +170,7 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then
 fi
 
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" \
-  -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
+  -DPION_RT_WITH_MATH -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" -Wall -Wextra -Werror \
   -c "$SYS_NATIVE/updater_sys.c" -o "$work/updater_sys.o"
 

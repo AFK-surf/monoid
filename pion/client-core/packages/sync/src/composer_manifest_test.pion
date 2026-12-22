@@ -1,0 +1,41 @@
+import "effect"
+
+test "composer.take ignores obsolete identity and manifest fields from older clients" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  let key = ch_st("st1") + ":manifest"
+  let start = "{\"key\":\"" + key + "\""
+  let _ = ch_ok(core, 1, "composer.text", start + ",\"text\":\"draft\"}")
+  let full = ",\"draftId\":\"old\",\"contentRev\":0,\"expectedText\":\"old\",\"expectedFiles\":[],\"expectedQuotes\":[]"
+  let manager = core.composers
+  ch_must(manager.add_held_file(key, "a", "a.txt", 1L), "seed file")
+  guard manager.try_state_for(key) is Some(s) else { panic("draft missing") }
+  let a = s.files[0]
+  let r = ComposerRef::{ station: ch_st("st1"), station_name: "Maple", path: "/b", dir: false, mode: "path", drive: None, held_station: ch_st("st1") }
+  let b = ComposerFile::{ ..a, id: "b", ref_: Some(r) }
+  let pic = ComposerFile::{ ..a, id: "pic", quote: Some("q") }
+  s.files = [a, pic, b]
+  s.quotes = [ComposerQuote::{ id: "q", author: "Lin", text: "quoted", comment: "note", ts: None, role: None, mark: None }]
+  let _ = ch_ok(core, 100, "composer.take", start + full + "}")
+  ch_must(s.text == "" && s.files.length() == 0 && s.quotes.length() == 0 && s.taken.is_some(), "took current draft")
+  let _ = ch_ok(core, 101, "composer.text", start + ",\"text\":\"edited\"}")
+  let history = ch_ok(core, 102, "composer.take", start + ",\"text\":\"history\",\"expectedFiles\":[],\"expectedQuotes\":[]}")
+  ch_must(ch_s(history, "text") == "history" && s.text == "edited", "recall keeps the edited draft")
+  let legacy = ch_ok(core, 103, "composer.take", start + "}")
+  ch_must(ch_s(legacy, "text") == "edited", "legacy take")
+}
+
+test "composer.take includes board files even with an old empty manifest" {
+  let rt = effect::Runtime::new()
+  let core = bp_core(rt, CarryStation::new())
+  let key = "new:" + OPS_WS + ":board:d1"
+  let station = OPS_WS + "/st1"
+  let start = "{\"key\":\"" + key + "\""
+  let add = "{\"id\":1,\"call\":\"composer.add\",\"params\":" + start + ",\"station\":\"" + station + "\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}"
+  let _ = core.handle_wire(add, bytes=Some("PIC".to_bytes()))
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + OPS_WS + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}]}]}")
+  guard core.composers.try_state_for(key) is Some(s) else { panic("board draft missing") }
+  s.files = []
+  let legacy = bp_call(core, 3, "composer.take", start + ",\"expectedFiles\":[]}")
+  ch_must(legacy.contains("ok") && core.board_staged.contains("f1"), legacy)
+}

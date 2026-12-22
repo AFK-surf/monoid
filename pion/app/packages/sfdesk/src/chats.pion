@@ -70,6 +70,7 @@ fn band_new_pane(at? : BandAt) -> ui::Style {
 /// and its place both from this one link (band_new_bar, filter_box_bar), its corner following that one corner, not the
 /// rail's places' at the bar's other side (the user, 2026-10-25: 「它应该关联它这边的那个圆角」).
 fn filter_bar_link() -> paint::CornerOf {
+  if sf::comma_look_now() { return .Own(sf::comma_menu_row_corner) }
   .Follow(sf::closed_bar_of(rail_closed_ground_in), filter_bar_in, sf::small_corner)
 }
 
@@ -89,10 +90,10 @@ fn band_new_tape(at? : BandAt) -> ui::Style {
     // list row's inner padding, not just the card's outer content margin.
     let list = sf::theme().chat_list
     let inset = sf::room_of(list.band_in + sf::heading_in_at(.Tape))
-    return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1))
+    return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1, pb=sf::room_of(side_new_under)))
   }
   let corner = sf::tape_side_corners()[1].radius(at.roots)
-  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at))))
+  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at)), pb=sf::room_of(side_new_under)))
 }
 
 ///|
@@ -120,6 +121,11 @@ fn tape_first_row_mid() -> Double {
 fn band_new_tape_over(at? : BandAt) -> Double {
   let at = match at { Some(v) => v, None => band_at_old() }
 
+  // (in Comma's look its row on the panels' bars' line, side_brand_h's: none over it, or less room over its first row
+  // where that line stands higher than the band's own room lets it: comma_tape_brand under none)
+  if comma_tape_row_on_bar() {
+    return sf::dmin(0.0, comma_tape_brand())
+  }
   let brand = at.brand
   let lift = (sf::band_row_h() - filter_side) / 2.0
   let alone = brand + band_new_top + lift

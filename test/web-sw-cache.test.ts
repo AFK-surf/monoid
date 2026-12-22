@@ -1,0 +1,329 @@
+// Service Worker immutable asset caching (`web/public/sw.js`):
+// caches versioned `/mbui/*?b=...` and hashed `/assets/*`, bypasses cache on `&r=` retry and repairs canonical key,
+// enforces strict persistence gates (status/type/redirect/no-store/MIME/ETag skew), evicts older `?b=` on
+// `{ stillfailBuild }` message, retains 2 newest Vite asset hashes, and fails open on Cache Storage errors.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+
+const SW = readFileSync(new URL("../web/public/sw.js", import.meta.url), "utf8");
+
+function makeBasicResponse(body: string, init: ResponseInit & { redirected?: boolean } = {}): Response {
+  const { redirected = false, ...respInit } = init;
+  const res = new Response(body, respInit);
+  Object.defineProperty(res, "type", { value: "basic" });
+  Object.defineProperty(res, "redirected", { value: redirected });
+  const origClone = res.clone.bind(res);
+  res.clone = () => {
+    const cloned = origClone();
+    Object.defineProperty(cloned, "type", { value: "basic" });
+    Object.defineProperty(cloned, "redirected", { value: redirected });
+    return cloned;
+  };
+  return res;
+}
+
+function makeSwEnv(opts: {
+  fetchImpl?: (req: Request) => Promise<Response>;
+  throwCache?: boolean;
+  initialCaches?: Record<string, Map<string, Response>>;
+} = {}) {
+  const handlers = new Map<string, (e: unknown) => void>();
+  const store = new Map<string, Map<string, Response>>(
+    Object.entries(opts.initialCaches ?? {}),
+  );
+  const cacheApi = {
+    open: async (name: string) => {
+      if (opts.throwCache) throw new Error("QuotaExceededError");
+      let bucket = store.get(name);
+      if (!bucket) {
+        bucket = new Map();
+        store.set(name, bucket);
+      }
+      return {
+        match: async (key: string | Request) => {
+          const url = typeof key === "string" ? key : key.url;
+          const hit = bucket!.get(url);
+          return hit ? hit.clone() : undefined;
+        },
+        put: async (key: string | Request, response: Response) => {
+          const url = typeof key === "string" ? key : key.url;
+          bucket!.set(url, response);
+        },
+        keys: async () => Array.from(bucket!.keys(), (url) => ({ url })),
+        delete: async (key: string | { url: string }) => {
+          const url = typeof key === "string" ? key : key.url;
+          return bucket!.delete(url);
+        },
+      };
+    },
+    keys: async () => {
+      if (opts.throwCache) throw new Error("CacheStorage disabled");
+      return Array.from(store.keys());
+    },
+    delete: async (name: string) => {
+      if (opts.throwCache) throw new Error("CacheStorage disabled");
+      return store.delete(name);
+    },
+  };
+
+  const self = {
+    addEventListener: (name: string, fn: (e: unknown) => void) => handlers.set(name, fn),
+    clients: {
+      claim: async () => undefined,
+      matchAll: async () => [],
+      get: async () => undefined,
+    },
+    skipWaiting: () => undefined,
+    location: { origin: "https://app.example" },
+  };
+
+  vm.runInNewContext(SW, {
+    self,
+    caches: cacheApi,
+    fetch: opts.fetchImpl ?? (async () => makeBasicResponse("ok")),
+    URL,
+    Response,
+    ReadableStream,
+    TextDecoder,
+    MessageChannel,
+    setTimeout,
+    clearTimeout,
+  });
+
+  return {
+    store,
+    async activate() {
+      let pending: Promise<unknown> = Promise.resolve();
+      handlers.get("activate")!({ waitUntil: (p: Promise<unknown>) => { pending = p; } });
+      await pending;
+    },
+    async dispatchMessage(data: unknown) {
+      const waited: Promise<unknown>[] = [];
+      handlers.get("message")!({
+        data,
+        ports: [],
+        waitUntil: (p: Promise<unknown>) => { waited.push(p); },
+      });
+      await Promise.all(waited);
+    },
+    async dispatchFetch(request: Request): Promise<{ intercepted: boolean; response?: Response }> {
+      let responded: Promise<Response> | null = null;
+      const waited: Promise<unknown>[] = [];
+      handlers.get("fetch")!({
+        request,
+        respondWith: (p: Promise<Response>) => { responded = p; },
+        waitUntil: (p: Promise<unknown>) => { waited.push(p); },
+      });
+      if (!responded) return { intercepted: false };
+      const response = await responded;
+      await Promise.all(waited);
+      return { intercepted: true, response };
+    },
+  };
+}
+
+test("sw.js caches immutable assets cache-first, evicts old ?b= on stillfailBuild, and retains 2 newest Vite hashes", async () => {
+  let networkCalls = 0;
+  const sw = makeSwEnv({
+    fetchImpl: async (req) => {
+      networkCalls++;
+      const url = new URL(req.url);
+      if (url.pathname.endsWith(".wasm")) {
+        const b = url.searchParams.get("b");
+        return makeBasicResponse(`wasm:${b}`, { headers: { "content-type": "application/wasm", etag: `"etag-${b}"` } });
+      }
+      if (url.pathname.endsWith(".css")) {
+        return makeBasicResponse(`css:${url.pathname}`, { headers: { "content-type": "text/css" } });
+      }
+      return makeBasicResponse(`js:${url.pathname}`, { headers: { "content-type": "text/javascript" } });
+    },
+  });
+
+  // Seed v1
+  const v1 = await sw.dispatchFetch(new Request("https://app.example/mbui/stillfail_web.wasm?b=v1"));
+  assert.equal(v1.intercepted, true);
+  assert.equal(await v1.response!.text(), "wasm:v1");
+  assert.equal(networkCalls, 1);
+
+  // Second request for v1 hits cache (no network call)
+  const v1Hit = await sw.dispatchFetch(new Request("https://app.example/mbui/stillfail_web.wasm?b=v1"));
+  assert.equal(await v1Hit.response!.text(), "wasm:v1");
+  assert.equal(networkCalls, 1);
+
+  // Fetching v2 does NOT immediately evict v1 (avoids concurrent tab races)
+  const v2 = await sw.dispatchFetch(new Request("https://app.example/mbui/stillfail_web.wasm?b=v2"));
+  assert.equal(await v2.response!.text(), "wasm:v2");
+  assert.equal(networkCalls, 2);
+  const bucket = sw.store.get("stillfail-assets-v1")!;
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), true);
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v2"), true);
+
+  // After v2 boots cleanly and posts `{ stillfailBuild: "v2" }`, WASM retains 2 newest versions (v1 + v2);
+  // a 3rd version (v3) then evicts v1 while keeping v2 + v3. Non-WASM /mbui/ assets still keep only activeBuild.
+  await sw.dispatchMessage({ stillfailBuild: "v2" });
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), true, "prior WASM retained as delta baseline");
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v2"), true);
+  await sw.dispatchFetch(new Request("https://app.example/mbui/stillfail_web.wasm?b=v3"));
+  await sw.dispatchMessage({ stillfailBuild: "v3" });
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), false, "oldest 3rd WASM version must be evicted");
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v2"), true);
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v3"), true);
+
+  // Hashed Vite asset is cached, served cache-first, and retains 2 newest hashes per (prefix, ext)
+  const worker1 = await sw.dispatchFetch(new Request("https://app.example/assets/worker-abcd1234.js"));
+  assert.equal(await worker1.response!.text(), "js:/assets/worker-abcd1234.js");
+  assert.equal(networkCalls, 4);
+  const worker1Hit = await sw.dispatchFetch(new Request("https://app.example/assets/worker-abcd1234.js"));
+  assert.equal(await worker1Hit.response!.text(), "js:/assets/worker-abcd1234.js");
+  assert.equal(networkCalls, 4);
+
+  await sw.dispatchFetch(new Request("https://app.example/assets/worker-11111111.js"));
+  await sw.dispatchFetch(new Request("https://app.example/assets/index-11111111.js"));
+  await sw.dispatchFetch(new Request("https://app.example/assets/worker-11111111.css"));
+  // With 2 hashes (abcd1234, 11111111), both are retained
+  assert.equal(bucket.has("https://app.example/assets/worker-abcd1234.js"), true);
+  assert.equal(bucket.has("https://app.example/assets/worker-11111111.js"), true);
+
+  // Adding a 3rd hash (22222222) evicts the oldest (abcd1234) and keeps the 2 newest (11111111, 22222222)
+  await sw.dispatchFetch(new Request("https://app.example/assets/worker-22222222.js"));
+  assert.equal(bucket.has("https://app.example/assets/worker-abcd1234.js"), false, "oldest 3rd worker hash must be evicted");
+  assert.equal(bucket.has("https://app.example/assets/worker-11111111.js"), true, "prior hash retained for concurrent tabs");
+  assert.equal(bucket.has("https://app.example/assets/worker-22222222.js"), true);
+  assert.equal(bucket.has("https://app.example/assets/index-11111111.js"), true, "different prefix must stay cached");
+  assert.equal(bucket.has("https://app.example/assets/worker-11111111.css"), true, "different extension must stay cached");
+});
+
+test("sw.js &r= retry bypasses bad cache, repairs canonical key, and enforces strict persistence gates", async () => {
+  const poisoned = new Map<string, Response>([
+    ["https://app.example/mbui/core.wasm?b=v1", makeBasicResponse("corrupt-bytes", { headers: { "content-type": "application/wasm", etag: '"bad"' } })],
+  ]);
+  let fetches = 0;
+  const sw = makeSwEnv({
+    initialCaches: { "stillfail-assets-v1": poisoned },
+    fetchImpl: async (req) => {
+      fetches++;
+      const url = new URL(req.url);
+      if (url.pathname === "/mbui/core.wasm" && url.searchParams.get("b") === "v1") {
+        return makeBasicResponse("good-wasm-bytes", { headers: { "content-type": "application/wasm", etag: '"good-v1"' } });
+      }
+      if (url.pathname === "/mbui/core.wasm" && url.searchParams.get("b") === "v2") {
+        // Unchanged core.wasm across deploy has the same ETag as v1 and must still be cached under ?b=v2
+        return makeBasicResponse("good-wasm-bytes", { headers: { "content-type": "application/wasm", etag: '"good-v1"' } });
+      }
+      if (url.pathname === "/mbui/redir.js") {
+        return makeBasicResponse("js", { redirected: true, headers: { "content-type": "text/javascript" } });
+      }
+      if (url.pathname === "/mbui/nostore.js") {
+        return makeBasicResponse("js", { headers: { "content-type": "text/javascript", "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/mbui/wrongmime.wasm") {
+        return makeBasicResponse("oops", { headers: { "content-type": "text/plain" } });
+      }
+      if (url.pathname === "/mbui/wrongmime.mjs") {
+        return makeBasicResponse("oops", { headers: { "content-type": "text/plain" } });
+      }
+      return makeBasicResponse("ok", { headers: { "content-type": "text/javascript" } });
+    },
+  });
+
+  // Explicit retry (&r=1) skips poisoned cache, hits network, and overwrites canonical key
+  const retried = await sw.dispatchFetch(new Request("https://app.example/mbui/core.wasm?b=v1&r=1"));
+  assert.equal(await retried.response!.text(), "good-wasm-bytes");
+  assert.equal(fetches, 1);
+
+  // Subsequent ordinary request hits the repaired canonical cache entry (no network fetch)
+  const repaired = await sw.dispatchFetch(new Request("https://app.example/mbui/core.wasm?b=v1"));
+  assert.equal(await repaired.response!.text(), "good-wasm-bytes");
+  assert.equal(fetches, 1);
+
+  // Follower tab reporting stillfailBuild: "v2" before core.wasm?b=v2 is fetched must keep single v1 entry
+  const bucket = sw.store.get("stillfail-assets-v1")!;
+  await sw.dispatchMessage({ stillfailBuild: "v2" });
+  assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v1"), true, "keep v1 when v2 is not yet cached");
+
+  // Unchanged core.wasm?b=v2 with same ETag IS cached; WASM retains 2 versions (v1 + v2), non-WASM evicts older build
+  await sw.dispatchFetch(new Request("https://app.example/mbui/core.wasm?b=v2"));
+  assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v2"), true);
+  await sw.dispatchMessage({ stillfailBuild: "v2" });
+  assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v1"), true);
+  assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v2"), true);
+
+  // Strict persistence gates: redirected, no-store, and wrong MIME must NOT be cached
+  for (const badUrl of [
+    "https://app.example/mbui/redir.js?b=v1",
+    "https://app.example/mbui/nostore.js?b=v1",
+    "https://app.example/mbui/wrongmime.wasm?b=v1",
+    "https://app.example/mbui/wrongmime.mjs?b=v1",
+  ]) {
+    await sw.dispatchFetch(new Request(badUrl));
+    assert.equal(bucket.has(badUrl), false, `must refuse to cache ${badUrl}`);
+  }
+});
+
+test("sw.js never intercepts or caches HTML navigation, API, /__drive, Range, unversioned, 404, or HTML error responses", async () => {
+  const sw = makeSwEnv({
+    fetchImpl: async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname.includes("missing")) return makeBasicResponse("Not found", { status: 404 });
+      if (url.pathname.includes("html-fallback")) {
+        return makeBasicResponse("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+      }
+      return makeBasicResponse("ok", { status: 200, headers: { "content-type": "text/javascript" } });
+    },
+  });
+
+  const navReq = new Request("https://app.example/w/1/chats");
+  Object.defineProperty(navReq, "mode", { value: "navigate" });
+  const nonIntercepted = [
+    navReq,
+    new Request("https://app.example/"),
+    new Request("https://app.example/v1/me"),
+    new Request("https://app.example/admin/users"),
+    new Request("https://app.example/sw.js"),
+    new Request("https://app.example/mbui/app.js"),
+    new Request("https://app.example/mbui/app.js?b="),
+    new Request("https://app.example/mbui/core.wasm.br?b=v1"),
+    new Request("https://app.example/assets/main.js"),
+    new Request("https://app.example/mbui/core.wasm?b=v1", { headers: { range: "bytes=0-100" } }),
+    new Request("https://app.example/mbui/core.wasm?b=v1", { method: "POST" }),
+  ];
+  for (const req of nonIntercepted) {
+    const res = await sw.dispatchFetch(req);
+    assert.equal(res.intercepted, false, `must not intercept ${req.method} ${req.url}`);
+  }
+
+  const drive = await sw.dispatchFetch(new Request("https://app.example/__drive/tok?n=0"));
+  assert.equal(drive.intercepted, true);
+  assert.equal(sw.store.size, 0);
+
+  const r404 = await sw.dispatchFetch(new Request("https://app.example/mbui/missing.js?b=v1"));
+  assert.equal(r404.response!.status, 404);
+  const rHtml = await sw.dispatchFetch(new Request("https://app.example/mbui/html-fallback.js?b=v1"));
+  assert.equal(rHtml.response!.status, 200);
+  const bucket = sw.store.get("stillfail-assets-v1");
+  assert.equal(bucket?.size ?? 0, 0, "404 and HTML responses must not be cached");
+});
+
+test("sw.js fails open to network when Cache Storage throws and cleans old cache versions on activate", async () => {
+  const swFailOpen = makeSwEnv({
+    throwCache: true,
+    fetchImpl: async () => makeBasicResponse("network-body", { headers: { "content-type": "application/wasm" } }),
+  });
+  const res = await swFailOpen.dispatchFetch(new Request("https://app.example/mbui/core.wasm?b=v1"));
+  assert.equal(res.intercepted, true);
+  assert.equal(await res.response!.text(), "network-body");
+
+  const swActivate = makeSwEnv({
+    initialCaches: {
+      "stillfail-assets-v0": new Map(),
+      "stillfail-assets-v1": new Map(),
+      "other-cache": new Map(),
+    },
+  });
+  await swActivate.activate();
+  assert.equal(swActivate.store.has("stillfail-assets-v0"), false);
+  assert.equal(swActivate.store.has("stillfail-assets-v1"), true);
+  assert.equal(swActivate.store.has("other-cache"), true);
+});

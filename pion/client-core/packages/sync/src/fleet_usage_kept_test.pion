@@ -1,0 +1,218 @@
+// The week's usage a `fleet` value is made of, kept as the `usage` topic keeps its own (`fleet_usage_view`): what is
+// made of what was kept is byte for byte what is made anew, made anew as a station's usage, the day or the language
+// moves, and the minute's making again of `fleet` says only its clock.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn fuk_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fleet_usage_kept_test failed: " + msg)
+  }
+}
+
+fn fuk_core(n : Int, now : Int64, st1_online : Array[Bool] = [true]) -> (effect::Runtime, ClientCore) {
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "fuk-" + n.to_string())
+  let h = match store::open_account_db(sh.sh, "fuk-" + n.to_string()) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
+  }
+  let st = ChStation::new()
+  let core = ClientCore::new(CH_WS, CH_WS + "/st0", rt, h.db, st.transport(), fn() -> Unit { })
+  let _ = core.set_db_account_sub("u-alice")
+  // (whether a station's link is up, as the host says it: st1's as the test sets it)
+  core.set_choose_host(fn(a : String) -> Bool { a != CH_WS + "/st1" || st1_online[0] }, fn() -> Int64 { rt.now() })
+  let sj = StringBuilder::new()
+  sj.write_string("{\"id\":\"" + CH_WS + "\",\"name\":\"Fleet\",\"stations\":[")
+  for i in 0..<n {
+    if i > 0 { sj.write_string(",") }
+    sj.write_string("{\"id\":\"st" + i.to_string() + "\",\"name\":\"s" + i.to_string() + "\",\"online\":true}")
+  }
+  sj.write_string("],\"members\":[]}")
+  let _ = store::upsert_workspace(core.db, CH_WS, sj.to_string())
+  for i in 0..<n {
+    let addr = CH_WS + "/st" + i.to_string()
+    let _ = store::upsert_station_doc(core.db, addr, "overview", "{\"id\":\"st" + i.to_string() + "\",\"name\":\"s" + i.to_string() + "\",\"online\":true,\"profiles\":[]}", confirmed=Some(now))
+    let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(urs_rich_doc(now, 0, i, 6)), confirmed=Some(now))
+  }
+  (rt, core)
+}
+
+fn fuk_topic(core : ClientCore) -> protocol::Topic {
+  for pair in core.router.active_subs_snapshot() {
+    if pair.1.name == "fleet" { return pair.1 }
+  }
+  panic("no fleet subscription")
+}
+
+/// The fleet value as it is made now, and as it is made with nothing kept.
+fn fuk_kept_and_anew(core : ClientCore) -> (String, String) {
+  let topic = fuk_topic(core)
+  let text = fn() -> String {
+    match core.evaluate_fleet_topic(1L, topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("fleet made no value")
+    }
+  }
+  let kept = text()
+  core.usage_memo.view_cache.clear()
+  let anew = text()
+  (kept, anew)
+}
+
+fn fuk_fleet_kept(core : ClientCore) -> Bool {
+  for k in core.usage_memo.view_cache.keys() {
+    if k.contains("fleet") { return true }
+  }
+  false
+}
+
+test "fleet usage kept: made of what was kept is byte for byte what is made anew, as a station's usage, the day and the language move" {
+  let now = 1796990400000L + 7L * 3600000L
+  let (rt, core) = fuk_core(4, now)
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + CH_WS + "\"}}")
+  let _ = rt.run_ready()
+  fuk_must(fuk_fleet_kept(core), "the week's usage kept as fleet was made")
+  let (k0, a0) = fuk_kept_and_anew(core)
+  fuk_must(k0 == a0, "kept == anew: " + k0 + " | " + a0)
+  fuk_must(k0.contains("\"week\""), "a week made of the usage: " + k0)
+  // A station's usage moves: made again of it, never the week kept before.
+  let addr = CH_WS + "/st1"
+  let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(urs_rich_doc(now, 0, 1, 12)), confirmed=Some(now))
+  core.usage_memo.clear()
+  let _ = core.evaluate_fleet_topic(1L, fuk_topic(core))
+  let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(urs_rich_doc(now, 0, 1, 3)), confirmed=Some(now))
+  let (k1, a1) = fuk_kept_and_anew(core)
+  fuk_must(k1 == a1, "after a station's usage moved, kept == anew: " + k1 + " | " + a1)
+  fuk_must(k1 != k0, "the moved usage shows")
+  // The next day: the week kept is of the day before, made anew.
+  let _ = core.evaluate_fleet_topic(1L, fuk_topic(core))
+  rt.advance(86400000)
+  let (k2, a2) = fuk_kept_and_anew(core)
+  fuk_must(k2 == a2, "the next day, kept == anew: " + k2 + " | " + a2)
+  // Another language: made anew in it.
+  let _ = core.evaluate_fleet_topic(1L, fuk_topic(core))
+  core.lang = "en"
+  let (k3, a3) = fuk_kept_and_anew(core)
+  fuk_must(k3 == a3, "in English, kept == anew: " + k3 + " | " + a3)
+}
+
+/// The key the fleet's week is kept under, the one there is.
+fn fuk_key(core : ClientCore) -> String {
+  for k in core.usage_memo.view_cache.keys() {
+    if k.contains("fleet") { return k }
+  }
+  panic("no fleet week kept")
+}
+
+/// The fleet's week kept marked (its first tile's value, which `fleet_view` says in the week's stats): a fleet made of
+/// what is kept says the mark, one made anew does not.
+fn fuk_mark(core : ClientCore) -> Unit {
+  let key = fuk_key(core)
+  let kept = match core.usage_memo.view_cache.get(key) { Some(k) => k; None => panic("kept") }
+  let tiles = present::cj_arr(kept.core.view, "tiles")
+  let marked : Array[base_codec::Json] = []
+  for i in 0..<tiles.length() {
+    marked.push(if i == 0 { present::cj_with(tiles[i], "value", base_codec::json_str("FUK-MARK")) } else { tiles[i] })
+  }
+  core.usage_memo.view_cache.set(key, UsageViewKept::{
+    days: kept.days,
+    today: kept.today,
+    offset: kept.offset,
+    lang: kept.lang,
+    me_sig: kept.me_sig,
+    members_rev: kept.members_rev,
+    account_meta_sig: kept.account_meta_sig,
+    sources_sig: kept.sources_sig,
+    allowances_kept: None,
+    core: present::UsageViewCore::{ view: present::cj_with(kept.core.view, "tiles", base_codec::json_arr(marked)), spent_by: kept.core.spent_by },
+  })
+}
+
+fn fuk_made(core : ClientCore) -> String {
+  match core.evaluate_fleet_topic(1L, fuk_topic(core)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    _ => panic("fleet made no value")
+  }
+}
+
+fn fuk_kept_of(core : ClientCore) -> UsageViewKept {
+  match core.usage_memo.view_cache.get(fuk_key(core)) { Some(k) => k; None => panic("kept") }
+}
+
+test "fleet usage kept: the week kept is what fleet is made of; made anew as a station's link, the members or the offset move" {
+  let now = 1796990400000L + 7L * 3600000L
+  let st1_online = [true]
+  let (rt, core) = fuk_core(4, now, st1_online=st1_online)
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + CH_WS + "\"}}")
+  let _ = rt.run_ready()
+  // Nothing moved: made of what is kept.
+  fuk_mark(core)
+  fuk_must(fuk_made(core).contains("FUK-MARK"), "made of the week kept")
+  // st1's link down (nothing written): its source moves alone, the members kept as they were.
+  let before = fuk_kept_of(core)
+  st1_online[0] = false
+  let off = fuk_made(core)
+  fuk_must(!off.contains("FUK-MARK"), "a station's link down makes the week anew: " + off)
+  let after = fuk_kept_of(core)
+  fuk_must(after.members_rev == before.members_rev && after.sources_sig != before.sources_sig, "the source moved alone")
+  let (k1, a1) = fuk_kept_and_anew(core)
+  fuk_must(k1 == a1, "st1 down, kept == anew: " + k1 + " | " + a1)
+  // The members move: made anew.
+  let _ = fuk_made(core)
+  fuk_mark(core)
+  let before_mem = fuk_kept_of(core)
+  let members = "{\"id\":\"" + CH_WS + "\",\"name\":\"Fleet\",\"stations\":[{\"id\":\"st0\",\"name\":\"s0\",\"online\":true},{\"id\":\"st1\",\"name\":\"s1\",\"online\":true},{\"id\":\"st2\",\"name\":\"s2\",\"online\":true},{\"id\":\"st3\",\"name\":\"s3\",\"online\":true}],\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"name\":\"Bob\",\"role\":\"member\"}]}"
+  let _ = store::upsert_workspace(core.db, CH_WS, members)
+  fuk_must(!fuk_made(core).contains("FUK-MARK"), "the members moved makes the week anew")
+  let after_mem = fuk_kept_of(core)
+  fuk_must(after_mem.members_rev != before_mem.members_rev && after_mem.sources_sig == before_mem.sources_sig, "the members moved alone")
+  let (k2, a2) = fuk_kept_and_anew(core)
+  fuk_must(k2 == a2, "members moved, kept == anew: " + k2 + " | " + a2)
+  // Another offset, the same local day (19:00 UTC is 20:00 at +60): made anew.
+  let _ = fuk_made(core)
+  fuk_mark(core)
+  let before_off = fuk_kept_of(core)
+  core.utc_offset_min = 60
+  fuk_must(!fuk_made(core).contains("FUK-MARK"), "another offset makes the week anew")
+  let after_off = fuk_kept_of(core)
+  fuk_must(
+    after_off.today == before_off.today && after_off.members_rev == before_off.members_rev &&
+    after_off.sources_sig == before_off.sources_sig && after_off.offset == 60,
+    "the offset moved alone",
+  )
+  let (k3, a3) = fuk_kept_and_anew(core)
+  fuk_must(k3 == a3, "another offset, kept == anew: " + k3 + " | " + a3)
+}
+
+test "fleet usage kept: the minute's making again of fleet says its clock alone, as a change of at" {
+  let now = 1796990400000L + 7L * 3600000L + 1000L
+  let (rt, core) = fuk_core(4, now)
+  core.keep_time()
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + CH_WS + "\"}}")
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  rt.advance(60000)
+  let said = core.drain_pending_wire_events()
+  fuk_must(said.length() == 1, "the minute said once: " + said.length().to_string())
+  // (what changed of it is its clock alone: a change of `at`, nothing of the week, the spending or the chats)
+  let text = said[0].0
+  // (a delta of one change alone, set at the path `["at"]`)
+  let said_j = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON: " + text)
+  }
+  let delta = present::cj_arr(said_j, "delta")
+  fuk_must(delta.length() == 1, "one change: " + text)
+  fuk_must(base_codec::json_stringify(present::cj_at(delta[0], "path")) == "[\"at\"]", "at the clock: " + text)
+  fuk_must(present::cj_string(delta[0], "set").is_some(), "the clock set: " + text)
+  let (kept, anew) = fuk_kept_and_anew(core)
+  fuk_must(kept == anew, "kept == anew after the minute")
+}

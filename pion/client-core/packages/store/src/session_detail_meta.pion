@@ -1,0 +1,304 @@
+// What an agent card reads of a session's detail beside its summary, kept apart from the detail (50-500 KB of overflow
+// pages): whether it is an object, whether its jobs need it read (`jobs` an array or text, or a second top-level
+// `jobs` key), its `threadIds` and its `$.session.connect`, a few bytes a session. SQLite makes it of the detail with
+// the very expressions `CARD_FIELDS` reads (`SDM_EXPR`), so a card read of it answers byte for byte as one read of the
+// detail (`session_agent_reads.pion` `META_FIELDS`). Its triggers drop a session's row whenever any writer (an older
+// core too) writes the detail or its inline copy, so a row kept is never stale: a session without one reads its
+// detail as before. Rows are made as `session_detail_put` writes a detail (of the text in hand, no page read), as
+// `maint_session_detail_migrate` moves one, and for details written before, a few a step after the first views
+// (`session.detailMeta`), never on an open.
+//
+// `meta`: '0' (no JSON object), or '1', '1' where the jobs need the detail '2' for an empty array, else '0', the `threadIds` array's text
+// ('' where none), char(30), the connect ('' where none). The array's text holds no 0x1E (JSON escapes it), so the
+// connect is all after the first; no length is said, as SQLite counts code points and Pion UTF-16 units.
+
+import "base_codec"
+import "sql"
+
+// Match CARD_COLS, including escaped keys, without enumerating ordinary objects.
+fn sdm_duplicate_jobs(d : String) -> String {
+  "(((" + d + " GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(" + d + " AS BLOB))>256 OR " + d +
+  " GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR " + d + " GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(" + d +
+  ") WHERE key='jobs' LIMIT 1 OFFSET 1))"
+}
+
+/// The `meta` of detail text `d` (an expression naming it), as `CARD_FIELDS` would read its parts (its `instr(d,'\u')`
+/// asked as a `GLOB`, the same answer without counting characters through the text).
+fn sdm_expr(d : String) -> String {
+  "CASE WHEN json_valid(" + d + ") THEN CASE WHEN json_type(" + d + ")='object' THEN '1'||CASE WHEN (json_type(" + d +
+  ",'$.jobs')='array' AND json_array_length(" + d + ",'$.jobs')>0) OR json_type(" + d + ",'$.jobs')='text' THEN '1' WHEN " +
+  sdm_duplicate_jobs(d) + " THEN '1' WHEN json_type(" + d + ",'$.jobs')='array' THEN '2' ELSE '0' END||coalesce(CASE WHEN json_type(" + d +
+  ",'$.threadIds')='array' THEN json_extract(" + d + ",'$.threadIds') END,'')||char(30)||coalesce(CASE WHEN json_type(" + d +
+  ",'$.session.connect')='text' THEN json_extract(" + d + ",'$.session.connect') END,'') ELSE '0' END ELSE '0' END"
+}
+
+/// A session's row made of the detail text just written (`?3`), no page of the detail read again.
+let SDM_PUT : String = "INSERT INTO session_detail_meta (station, key, meta) SELECT ?1, ?2, m FROM (SELECT " + sdm_expr("d") +
+" AS m FROM (SELECT ?3 AS d) LIMIT -1 OFFSET 0) WHERE 1 ON CONFLICT (station, key) DO UPDATE SET meta = excluded.meta WHERE session_detail_meta.meta IS NOT excluded.meta"
+
+/// A session's row as the writer of its detail says it (`?3`), made in Pion of the fields it wrote.
+let SDM_PUT_RAW : String = "INSERT INTO session_detail_meta (station, key, meta) VALUES (?1, ?2, ?3) ON CONFLICT (station, key) DO UPDATE SET meta = excluded.meta WHERE session_detail_meta.meta IS NOT excluded.meta"
+
+fn sdm_count(fields : Array[(String, base_codec::Json)], name : String) -> Int {
+  let mut n = 0
+  for f in fields { if f.0 == name { n += 1 } }
+  n
+}
+
+fn sdm_get(fields : Array[(String, base_codec::Json)], name : String) -> Option[base_codec::Json] {
+  for f in fields { if f.0 == name { return Some(f.1) } }
+  None
+}
+
+/// What `sdm_expr` makes of `base_codec::json_stringify(Obj(fields))`, made of the fields themselves (no text parsed
+/// again), only where it is sure to be the same byte for byte: no key it reads twice (SQLite reads the first, the
+/// codec the last), thread ids of digits alone (SQLite renders a number as written), a connect of no control
+/// character or surrogate (SQLite decodes it as it reads it). None where any is not, to be made by SQLite.
+fn sdm_of_fields(fields : Array[(String, base_codec::Json)]) -> Option[String] {
+  if sdm_count(fields, "jobs") > 1 || sdm_count(fields, "session") > 1 || sdm_count(fields, "threadIds") > 1 { return None }
+  let jobs = match sdm_get(fields, "jobs") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => "2"
+    Some(base_codec::Json::Arr(_)) | Some(base_codec::Json::Str(_)) => "1"
+    _ => "0"
+  }
+  let ids = match sdm_get(fields, "threadIds") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        let t = match x { base_codec::Json::Num(_, _) => base_codec::json_stringify(x); _ => return None }
+        if t.length() == 0 { return None }
+        for i in 0..<t.length() {
+          let c = t.code_unit_at(i)
+          if c < 48 || c > 57 { return None }
+        }
+      }
+      base_codec::json_stringify(base_codec::Json::Arr(xs))
+    }
+    _ => ""
+  }
+  let connect = match sdm_get(fields, "session") {
+    Some(base_codec::Json::Obj(sfs)) => {
+      if sdm_count(sfs, "connect") > 1 { return None }
+      match sdm_get(sfs, "connect") {
+        Some(base_codec::Json::Str(c)) => {
+          for i in 0..<c.length() {
+            let u = c.code_unit_at(i)
+            if u < 32 || (u >= 0xD800 && u <= 0xDFFF) { return None }
+          }
+          c
+        }
+        _ => ""
+      }
+    }
+    _ => ""
+  }
+  Some("1" + jobs + ids + "\u{1e}" + connect)
+}
+
+/// The details after the cursor a step makes rows of, by `session_detail`'s key alone (no detail page read).
+// A v1 cursor can precede a v2 completion that skipped old rows. Start v3 at the first key in both cases.
+let SDM_KEYS : String = "SELECT d.station, d.key FROM session_detail AS d WHERE (d.station, d.key) > (SELECT coalesce(json_extract(value,'$[0]'),''), coalesce(json_extract(value,'$[1]'),'') FROM (SELECT (SELECT value FROM meta WHERE key='session_detail_meta_cursor_v3') AS value)) ORDER BY d.station, d.key LIMIT ?1"
+
+// Revisit only missing rows and old '11' rows without an overlay. Inline details take precedence.
+let SDM_RANGE : String = " FROM session_detail AS d WHERE (d.station, d.key) >= (?1, ?2) AND (d.station, d.key) <= (?3, ?4) AND EXISTS (SELECT 1 FROM session AS s WHERE s.station = d.station AND s.key = d.key AND s.detail IS NULL)"
+let SDM_NO_JOBS : String = " AND NOT EXISTS (SELECT 1 FROM session_detail_jobs AS sdj WHERE sdj.station=d.station AND sdj.key=d.key)"
+let SDM_NEEDS_DETAIL : String = "EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key AND substr(m.meta,1,2)='11')"
+
+fn sdm_fill_sql(split : Bool) -> String {
+  "INSERT INTO session_detail_meta (station, key, meta) SELECT st, k, " + sdm_expr("dt") +
+  " FROM (SELECT d.station AS st, d.key AS k, d.detail AS dt" + SDM_RANGE +
+  " AND (NOT EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key) OR (" +
+  SDM_NEEDS_DETAIL + (if split { SDM_NO_JOBS } else { "" }) +
+  ")) LIMIT -1 OFFSET 0) WHERE 1 ON CONFLICT (station, key) DO UPDATE SET meta = excluded.meta WHERE session_detail_meta.meta IS NOT excluded.meta"
+}
+
+let SDM_FILL : String = sdm_fill_sql(false)
+let SDM_FILL_SPLIT : String = sdm_fill_sql(true)
+
+// Count keys on the original text: decoding an object first can collapse duplicate jobs keys.
+let SDM_ARRAY : String = "CASE WHEN json_valid(dt) THEN CASE WHEN json_type(dt)='object' AND json_type(dt,'$.jobs')='array' AND json_array_length(dt,'$.jobs')>0 AND NOT " + sdm_duplicate_jobs("dt") + " THEN json_extract(dt,'$.jobs') END END"
+let SDM_JOBS : String = "SELECT st,k," + SDM_ARRAY + " FROM (SELECT d.station AS st,d.key AS k,d.detail AS dt" + SDM_RANGE +
+" AND " + SDM_NEEDS_DETAIL + SDM_NO_JOBS + " LIMIT -1 OFFSET 0)"
+let SDM_INLINE_JOBS : String = "SELECT ?1,?2," + SDM_ARRAY + " FROM (SELECT ?3 AS dt)"
+
+// Finish reading before writing to the overlay table used by the query.
+fn sdm_restore_jobs(b : sql::Burst, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Unit] {
+  let rows : Array[(String, String, String)] = []
+  match b.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+    match r.col_opt_text(2) { Some(j) => rows.push((r.col_text(0), r.col_text(1), j)); None => () }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  for row in rows {
+    match write_jobs(b, row.0, row.1, row.2, false) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+let SDM_CURSOR : String = "INSERT INTO meta (key, value) VALUES ('session_detail_meta_cursor_v3', json_array(?1, ?2)) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
+
+let SDM_DONE : String = "INSERT INTO meta (key, value) VALUES ('session_detail_meta_done', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value"
+
+let SDM_UNDONE : String = "DELETE FROM meta WHERE key IN ('session_detail_meta_done', 'session_detail_meta_cursor', 'session_detail_meta_cursor_v3')"
+
+let SDM_CURSOR_DROP : String = "DELETE FROM meta WHERE key IN ('session_detail_meta_cursor', 'session_detail_meta_cursor_v3')"
+
+let SDM_CLEAR : String = "DELETE FROM session_detail_meta WHERE station >= ''"
+
+let SDM_TASK : String = "session.detailMeta"
+
+// The same six places `detail_jobs_triggers` drops `session_detail_jobs` at.
+fn session_detail_meta_defs() -> Array[(String, String)] {
+  let out : Array[(String, String)] = [
+    ("session_detail_meta", "CREATE TABLE IF NOT EXISTS session_detail_meta (station TEXT NOT NULL, key TEXT NOT NULL, meta TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID"),
+  ]
+  for table in ["session", "session_detail"] {
+    let prefix = if table == "session" { "session_detail_meta_sess_" } else { "session_detail_meta_det_" }
+    for event in [("ins", "AFTER INSERT"), ("upd", "AFTER UPDATE OF detail"), ("del", "AFTER DELETE")] {
+      let name = prefix + event.0
+      let row = if event.0 == "del" { "old" } else { "new" }
+      let condition = if table == "session" && row == "new" { " WHEN new.detail IS NOT NULL" } else { "" }
+      out.push((name, "CREATE TRIGGER " + name + " " + event.1 + " ON " + table + condition +
+        " BEGIN DELETE FROM session_detail_meta WHERE station = " + row + ".station AND key = " + row + ".key; END"))
+    }
+  }
+  out
+}
+
+/// Whether the rows are kept as made: installed by this open (`ensure_session_detail_meta`), else, of a handle opened
+/// otherwise (read-only, or by `sql::Sql::open` alone), the table and all six triggers found as this core makes them,
+/// asked once. A table whose triggers are missing or changed is never read.
+fn has_session_detail_meta(db : sql::Sql) -> Bool {
+  match db.verified_tables.get("session_detail_meta") {
+    Some(v) => v
+    None => match db.all("SELECT name, sql FROM sqlite_master WHERE name GLOB 'session_detail_meta*'") {
+      sql::SqlResult::Ok(rows) => {
+        let seen : Map[String, String] = Map::new()
+        for r in rows { seen.set(sql::col_text(r, 0), sql::col_text(r, 1)) }
+        let mut ok = true
+        for pair in session_detail_meta_defs() {
+          if seen.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { ok = false }
+        }
+        db.verified_tables.set("session_detail_meta", ok)
+        ok
+      }
+      sql::SqlResult::Err(_) => false
+    }
+  }
+}
+
+/// Made on open where `session_detail` stands (`ensure_open_schema`, `seen` its objects as `schema_objects_sql` read
+/// them), in one transaction: what is missing or changed made again; where a trigger had to be made (a writer may have
+/// gone unseen) every row let go of. An empty `session_detail` is marked done at once; else the rows are made after the
+/// first views (`tasks_later`).
+fn ensure_session_detail_meta(db : sql::Sql, seen : Map[String, String]) -> sql::SqlResult[Unit] {
+  let todo : Array[String] = []
+  let mut retrigger = false
+  for pair in session_detail_meta_defs() {
+    if seen.get(pair.0) == Some(pair.1.replace(" IF NOT EXISTS", "")) { continue }
+    if pair.0 != "session_detail_meta" {
+      todo.push("DROP TRIGGER IF EXISTS " + pair.0)
+      retrigger = true
+    }
+    todo.push(pair.1)
+  }
+  let mut done = seen.get("session_detail_meta_done") == Some("3")
+  if retrigger {
+    todo.push(SDM_CLEAR)
+    todo.push(SDM_UNDONE)
+    done = false
+  }
+  let empty = !done && table_is_empty(db, "SELECT 1 FROM session_detail WHERE station >= '' LIMIT 1")
+  if empty { todo.push(SDM_CURSOR_DROP); todo.push(SDM_DONE) }
+  if !todo.is_empty() {
+    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for stmt in todo {
+        match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      sql::SqlResult::Ok(())
+    }) {
+      sql::SqlResult::Err(e) => {
+        db.verified_tables.set("session_detail_meta", false)
+        return sql::SqlResult::Err(e)
+      }
+      _ => ()
+    }
+  }
+  db.verified_tables.set("session_detail_meta", true)
+  if !done && !empty { db.tasks_later.set(SDM_TASK, true) }
+  sql::SqlResult::Ok(())
+}
+
+/// The row of a detail just written as `detail` (`session_detail_put`, `maint_session_detail_migrate`), in the
+/// writer's transaction, after the detail (whose triggers dropped the row it had). Nothing where the rows are not kept.
+/// `fields`: the object `detail` is the codec's text of, where the writer holds it, its row then made of them where
+/// `sdm_of_fields` is sure of it (the detail's text never handed to SQLite again).
+fn session_detail_meta_put(b : sql::Burst, st : String, key : String, detail : String, fields : Option[Array[(String, base_codec::Json)]] = None) -> sql::SqlResult[Unit] {
+  if !has_session_detail_meta(b.db) { return sql::SqlResult::Ok(()) }
+  let made = match fields { Some(fs) => sdm_of_fields(fs); None => None }
+  let stmt = if made.is_some() { SDM_PUT_RAW } else { SDM_PUT }
+  match b.run_typed(stmt, [sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Text(made.unwrap_or(detail))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}
+
+/// Whether details written before the rows were kept are left to make rows of (`session.detailMeta`).
+pub fn maint_session_detail_meta_pending(db : sql::Sql) -> Bool {
+  !db.is_read_only() && db.tasks_later.contains(SDM_TASK) && has_session_detail_meta(db)
+}
+
+/// One step of `session.detailMeta`: rows made of the next `n` details by key after the cursor (those already answered
+/// by metadata or held inline passed over), the cursor moved past them in the same step; the last marks the rows done
+/// (`session_detail_meta_done`) and lets the cursor go. What a budget interrupts rolls back whole.
+pub fn maint_session_detail_meta(db : sql::Sql, budget : Option[sql::Budget], n : Int) -> MaintStepped {
+  if db.is_read_only() || !has_session_detail_meta(db) {
+    db.tasks_later.remove(SDM_TASK)
+    return MaintStepped::More(false)
+  }
+  let limit = if n < 1 { 1 } else { n }
+  let w = maint_within(db, budget, fn(d : sql::Sql) -> sql::SqlResult[Bool] {
+    let b = sql::Burst::in_step(d)
+    let keys : Array[(String, String)] = []
+    match b.query_each(SDM_KEYS, [sql::SqlParam::Int(limit)], fn(r : sql::SqlRow) -> Bool {
+      keys.push((r.col_text(0), r.col_text(1)))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if keys.length() > 0 {
+      let (first_st, first_key) = keys[0]
+      let (last_st, last_key) = keys[keys.length() - 1]
+      let split = has_session_detail_jobs(d)
+      let params = [sql::SqlParam::Text(first_st), sql::SqlParam::Text(first_key), sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key)]
+      match b.run_typed(if split { SDM_FILL_SPLIT } else { SDM_FILL }, params) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      if split {
+        match sdm_restore_jobs(b, SDM_JOBS, params) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      if keys.length() >= limit {
+        match b.run_typed(SDM_CURSOR, [sql::SqlParam::Text(last_st), sql::SqlParam::Text(last_key)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => return sql::SqlResult::Ok(true)
+        }
+      }
+    }
+    match b.run_typed(SDM_CURSOR_DROP, []) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    match b.run_typed(SDM_DONE, []) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      _ => sql::SqlResult::Ok(false)
+    }
+  })
+  if w is sql::Within::Done(false) { db.tasks_later.remove(SDM_TASK) }
+  maint_stepped_of(w, fn(more : Bool) -> Bool { more })
+}

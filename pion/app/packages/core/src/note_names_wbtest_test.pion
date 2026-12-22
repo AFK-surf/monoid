@@ -14,7 +14,9 @@ fn nn_must(ok : Bool, what : String) -> Unit {
 test "note_name: a topic's or a call's name said as the code wrote it and told once, anything else by its kind" {
   let told : Array[String] = []
   note_names_to(Some(fn(ns) { for n in ns { told.push(n) } }))
-  nn_must(told.length() == 10, "the fallbacks told at once: \{told.length()}")
+  nn_must(told.length() == 12, "the fallbacks told at once: \{told.length()}")
+  nn_must(told.contains("core drag flush replay"), "missing drag replay")
+  nn_must(told.contains("core drag flush effects"), "missing drag effects")
   for step in ["decode", "apply"] {
     for what in ["?", "fatal", "topic ?", "answer ?", "progress ?"] {
       nn_must(told.contains("core \{step} \{what}"), "fallback told: core \{step} \{what}")

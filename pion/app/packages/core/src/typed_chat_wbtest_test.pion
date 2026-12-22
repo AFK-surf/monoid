@@ -1,0 +1,441 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "signals"
+
+// White-box tests of a chat handed typed on the core's bus (`core_bus::TypedView::Chat`, typed_chat.pion): its value
+// what it says beside its messages, its messages kept by key beside the subscription's keyed lists by the very keys
+// the JSON list keeps them by, each told only as it changes, none read into JSON here, counted as many bytes as its
+// JSON would have been; and a value that comes as JSON after it keeps its messages in the JSON list again.
+
+///|
+fn tcw_msg(seq : Int, text : String) -> base_codec::Json {
+  base_codec::json_obj([("seq", base_codec::json_int(seq)), ("ts", base_codec::json_str("1." + seq.to_string())), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(text)), ("md", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("p"), base_codec::json_arr([base_codec::json_str(text)])])]))])
+}
+
+///|
+fn tcw_chat(msgs : Array[base_codec::Json], tag : String) -> base_codec::Json {
+  base_codec::json_obj([("title", base_codec::json_str("Chat " + tag)), ("messages", base_codec::json_arr(msgs)), ("lastEntry", base_codec::json_int(msgs.length()))])
+}
+
+///|
+fn tcw_typed(id : Int, j : base_codec::Json, memo : core_bus::ChatMemo) -> String {
+  let snap = core_bus::typed_chat_from_base(j, memo)
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+}
+
+///|
+fn tcw_json(id : Int, j : base_codec::Json) -> String {
+  core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(id.to_int64(), core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+}
+
+///|
+fn tcw_on() -> Unit {
+  typed_views_on.v = true
+  tracer.v = Option::None
+  bus_on()
+  let auth = "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}"
+  if !receive_said(auth, Option::None) { receive(auth, Option::None) }
+}
+
+///|
+fn tcw_off() -> Unit {
+  bus_off()
+  typed_views_on.v = false
+  parsed_left.v = Option::None
+}
+
+///|
+fn tcw_params() -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("station", codec::Json::String("ws/st1")), ("thread", codec::Json::Number(7.0, Option::None))])
+}
+
+///|
+test "a chat handed typed: its value what it says beside its messages, its messages kept by the JSON list's keys" {
+  serve(fn(_) { }) |> ignore
+  tcw_on()
+  let s = subscribe("chat", params=tcw_params())
+  let memo = core_bus::ChatMemo::new()
+  let msgs : Array[base_codec::Json] = []
+  for i in 0..<5 {
+    msgs.push(tcw_msg(i + 1, "m" + i.to_string()))
+  }
+  if !receive_said(tcw_typed(s.id, tcw_chat(msgs, "a"), memo), Option::None) { panic("not taken") }
+  guard s.value is Some(head) else { panic("no value") }
+  if head.stringify() != "{\"title\":\"Chat a\",\"lastEntry\":5}" { panic("its value: " + head.stringify()) }
+  if !(typed_of(head) is Some(core_bus::TypedView::Chat(_))) { panic("its view not found by its value") }
+  let json_list = s.keyed("messages", ["seq", "outgoing"])
+  let typed = s.typed_messages()
+  if json_list.peek_keys().length() != 0 { panic("JSON messages kept beside the typed") }
+  if typed.peek_keys() != ["[1,null]", "[2,null]", "[3,null]", "[4,null]", "[5,null]"] { panic("keys: " + typed.peek_keys().length().to_string()) }
+  if client.typed_messages_beside(json_list) is Some(t) && physical_equal(t, typed) { () } else { panic("not found beside its list") }
+  // (one message streams: only its key told, the others' readers asleep, none of their keys made again)
+  let told : Array[String] = []
+  let first_reader = signals::computed(fn(_) {
+    told.push("first")
+    typed.get("[1,null]") |> ignore
+    0
+  })
+  let last_reader = signals::computed(fn(_) {
+    told.push("last")
+    typed.get("[5,null]") |> ignore
+    0
+  })
+  let order_reader = signals::computed(fn(_) {
+    told.push("order")
+    typed.keys().length()
+  })
+  first_reader.get() |> ignore
+  last_reader.get() |> ignore
+  order_reader.get() |> ignore
+  told.clear()
+  let made0 = typed_keys_made.v
+  let streamed = [msgs[0], msgs[1], msgs[2], msgs[3], tcw_msg(5, "m4 and more")]
+  if !receive_said(tcw_typed(s.id, tcw_chat(streamed, "a"), memo), Option::None) { panic("stream not taken") }
+  first_reader.get() |> ignore
+  last_reader.get() |> ignore
+  order_reader.get() |> ignore
+  if told != ["last"] { panic("woke: " + told.length().to_string() + " " + (if told.length() > 0 { told[0] } else { "" })) }
+  if typed_keys_made.v - made0 != 1 { panic("keys made again: " + (typed_keys_made.v - made0).to_string()) }
+  // (older ones come before: the keys of those after them taken as they were)
+  told.clear()
+  let made1 = typed_keys_made.v
+  let older = [tcw_msg(-1, "o1"), tcw_msg(0, "o0")]
+  for m in streamed {
+    older.push(m)
+  }
+  if !receive_said(tcw_typed(s.id, tcw_chat(older, "a"), memo), Option::None) { panic("older not taken") }
+  if typed_keys_made.v - made1 != 2 { panic("keys made for older: " + (typed_keys_made.v - made1).to_string()) }
+  if typed.peek_keys()[0] != "[-1,null]" || typed.peek_keys().length() != 7 { panic("older keys") }
+  order_reader.get() |> ignore
+  first_reader.get() |> ignore
+  if told != ["order"] { panic("older woke more than the order") }
+  // (the same chat as JSON: its messages in the JSON list again, the typed list emptied)
+  if !receive_said(tcw_json(s.id, tcw_chat(older, "a")), Option::None) { panic("JSON not taken") }
+  if json_list.peek_keys().length() != 7 || typed.peek_keys().length() != 0 { panic("JSON after typed") }
+  first_reader.dispose()
+  last_reader.dispose()
+  order_reader.dispose()
+  tcw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "a typed message's key is the JSON list's, byte for byte" {
+  let cases = [
+    "{\"seq\":3}", "{\"seq\":-4}", "{\"seq\":-0}", "{\"seq\":0}", "{\"seq\":2.5}", "{\"seq\":12345678901}", "{\"outgoing\":\"o-1\"}",
+    "{\"seq\":7,\"outgoing\":\"o\\\"q\"}", "{}", "{\"seq\":null,\"outgoing\":null}", "{\"seq\":\"7\"}", "{\"seq\":1,\"seq\":2}",
+    "{\"seq\":1e21}", "{\"outgoing\":\"中文\\u2028\"}", "{\"seq\":[1,2]}", "{\"seq\":{\"b\":1,\"a\":2}}", "{\"seq\":true}",
+  ]
+  let fields = [codec::Json::String("seq"), codec::Json::String("outgoing")]
+  for c in cases {
+    guard base_codec::json_parse(c) is base_codec::JsonParseResult::Ok(j) else { panic("not JSON " + c) }
+    let t = core_bus::typed_chat_msg(j)
+    let want = key_text(bus_json_to_codec(core_bus::from_base(j)), fields)
+    if typed_msg_key(t) != want { panic("key of " + c + ": " + typed_msg_key(t) + " vs " + want) }
+  }
+}
+
+///|
+test "a typed chat is counted as many bytes as its JSON would have been, its messages never read here" {
+  let msgs : Array[base_codec::Json] = []
+  for i in 0..<30 {
+    msgs.push(tcw_msg(i, "words of message " + i.to_string()))
+  }
+  let j = tcw_chat(msgs, "z")
+  let typed = core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(4L, core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new()))), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
+  let plain = core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(4L, core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
+  let (_, nt) = bus_frame_sized(typed)
+  let (_, np) = bus_frame_sized(plain)
+  if nt != np { panic("bytes " + nt.to_string() + " vs " + np.to_string()) }
+  typed_forget()
+}
+
+///|
+test "typed chat tails and edits match a fresh reset including first-wins keys" {
+  serve(fn(_) {}) |> ignore
+  tcw_on()
+  let sub = subscribe("chat", params=tcw_params())
+  let memo = core_bus::ChatMemo::new()
+  let list = sub.typed_messages()
+  let check = fn(rows : Array[base_codec::Json], tag : String) {
+    if !receive_said(tcw_typed(sub.id, tcw_chat(rows, tag), memo), None) { panic(tag) }
+    let fresh = TypedMessages::{ list: signals::keyed_list(same=fn(a,b) { physical_equal(a,b) }), keyed: [] }
+    fresh.take(sub.value)
+    if list.peek_keys() != fresh.list.peek_keys() { panic(tag + " order") }
+    for k in fresh.list.peek_keys() {
+      guard list.peek(k) is Some(a) && fresh.list.peek(k) is Some(b) && physical_equal(a,b) else { panic(tag + " value " + k) }
+    }
+  }
+  let a = tcw_msg(1,"one")
+  let b = tcw_msg(2,"two")
+  let c = tcw_msg(3,"three")
+  let d = tcw_msg(4,"four")
+  let edit = tcw_msg(1,"stream")
+  check([], "empty")
+  check([a], "first")
+  check([a,b,c], "append")
+  check([a,b,c,d,tcw_msg(4,"duplicate")], "duplicate tail")
+  check([a,b,c], "truncate")
+  check([a,b,c,edit], "collision")
+  check([a,b], "remove")
+  check([edit,b,c], "changed prefix")
+  check([a,b,c], "streaming")
+  check([d,a,b,c], "prepend")
+  let before = list.peek_keys()
+  let page : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    page.push(tcw_msg(i - 40, "older"))
+  }
+  page.extend([d,a,b,c])
+  check(page, "page")
+  if before != ["[4,null]", "[1,null]", "[2,null]", "[3,null]"] { panic("mutated old order") }
+  let tail = page.copy()
+  for i in 5..<15 {
+    tail.push(tcw_msg(i, "newer"))
+  }
+  check(tail, "long tail")
+  check([a,b,c], "remove page")
+  check([edit,a,b,c], "prepend collides with retained key")
+  check([d,edit,a,b,c], "old duplicate")
+  check([a,b,c], "unique again")
+  check([d,tcw_msg(4,"duplicate"),a,b,c], "duplicate within page")
+  check([a,b,c], "restore")
+  check([d,edit,b,c], "prepend with replacement")
+  check([a,d,b,edit,c], "prepend with reorder")
+  check([], "clear")
+  tcw_off()
+  serve_end()
+}
+
+///|
+fn tcw_raw_md(n : Int, tail_suffix : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(",") }
+    let body = if i == n - 1 {
+      "块 " + i.to_string() + " \\\"quote\\\" \\\\\\\\ [x,y] {a:b} 😀" + tail_suffix
+    } else {
+      "块 " + i.to_string() + " \\\"quote\\\" \\\\\\\\ [x,y] {a:b} 😀"
+    }
+    sb.write_string("[\"p\",[\"" + body + "\"]]")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+///|
+fn tcw_json_same(a : codec::Json, b : codec::Json) -> Bool {
+  bw_same(a, b)
+}
+
+///|
+test "bus_json_to_codec_prev reuses RawJson prefix nodes on streaming tail growth and append" {
+  let s0 = tcw_raw_md(99, "")
+  let r0 = core_bus::BusJson::RawJson(s0, s0.length())
+  let c0 = bus_json_to_codec(r0)
+  guard c0 is codec::Json::Array(a0) && a0.length() == 99 else { panic("c0 shape") }
+
+  // Same string: exact top-level pointer reuse
+  let r0_dup = core_bus::BusJson::RawJson(s0.slice(0, s0.length()), s0.length())
+  let same_out = bus_json_to_codec_prev(r0, c0, r0_dup)
+  if !physical_equal(same_out, c0) { panic("same RawJson should reuse prev_codec pointer") }
+
+  // Tail block growth: [b0..b98] -> [b0..b98']
+  let s1 = tcw_raw_md(99, " 追加增量✨")
+  let r1 = core_bus::BusJson::RawJson(s1, s1.length())
+  let c1 = bus_json_to_codec_prev(r0, c0, r1)
+  let want1 = bus_json_to_codec(r1)
+  if !tcw_json_same(c1, want1) { panic("RawJson tail growth mismatch") }
+  guard c1 is codec::Json::Array(a1) && a1.length() == 99 else { panic("c1 shape") }
+  for i in 0..<98 {
+    if !physical_equal(a1[i], a0[i]) { panic("RawJson tail growth lost node reuse at " + i.to_string()) }
+  }
+
+  // Append new block: [b0..b98] -> [b0..b98, b99]
+  let s2 = s0.slice(0, s0.length() - 1) + ",[\"p\",[\"第100块 🎉\"]]]"
+  let r2 = core_bus::BusJson::RawJson(s2, s2.length())
+  let c2 = bus_json_to_codec_prev(r0, c0, r2)
+  let want2 = bus_json_to_codec(r2)
+  if !tcw_json_same(c2, want2) { panic("RawJson append mismatch") }
+  guard c2 is codec::Json::Array(a2) && a2.length() == 100 else { panic("c2 shape") }
+  for i in 0..<99 {
+    if !physical_equal(a2[i], a0[i]) { panic("RawJson append lost node reuse at " + i.to_string()) }
+  }
+}
+
+///|
+test "bus_json_to_codec_prev handles RawJson edge cases and invalid JSON identically to bus_json_to_codec" {
+  // [] -> [b0]
+  let empty_r = core_bus::BusJson::RawJson("[]", 2)
+  let empty_c = bus_json_to_codec(empty_r)
+  let one_r = core_bus::BusJson::RawJson("[{\"a\":1}]", 9)
+  let one_c = bus_json_to_codec_prev(empty_r, empty_c, one_r)
+  if !tcw_json_same(one_c, bus_json_to_codec(one_r)) { panic("[] -> [b0]") }
+
+  // [12] -> [123] must not reuse 12
+  let r12 = core_bus::BusJson::RawJson("[12]", 4)
+  let c12 = bus_json_to_codec(r12)
+  let r123 = core_bus::BusJson::RawJson("[123]", 5)
+  let c123 = bus_json_to_codec_prev(r12, c12, r123)
+  if !tcw_json_same(c123, bus_json_to_codec(r123)) { panic("[12] -> [123]") }
+
+  // [12] -> [12,34] must reuse 12
+  let r12_34 = core_bus::BusJson::RawJson("[12,34]", 7)
+  let c12_34 = bus_json_to_codec_prev(r12, c12, r12_34)
+  if !tcw_json_same(c12_34, bus_json_to_codec(r12_34)) { panic("[12] -> [12,34]") }
+  guard c12 is codec::Json::Array(a12) && c12_34 is codec::Json::Array(a12_34) else { panic("array expected") }
+  if !physical_equal(a12_34[0], a12[0]) { panic("[12] -> [12,34] must reuse 12") }
+
+  // Invalid trailing commas and trailing garbage must return Null
+  let base_r = core_bus::BusJson::RawJson("[1,2]", 5)
+  let base_c = bus_json_to_codec(base_r)
+  let bad_cases = ["[1,]", "[1, ]", "[1,2,]", "[1,2] trailing", "[1,,2]", "[1,2]x", "[1,2", "[1,\"a", "[{\"a\":1", "[\"x\\\\"]
+  for bad in bad_cases {
+    let br = core_bus::BusJson::RawJson(bad, bad.length())
+    let got = bus_json_to_codec_prev(base_r, base_c, br)
+    let want = bus_json_to_codec(br)
+    if !tcw_json_same(got, want) || !(got is codec::Json::Null) { panic("bad RawJson: " + bad) }
+  }
+
+  // Escaped quotes, backslashes, nested brackets/braces, UTF-8 Chinese/emoji
+  let esc_ps = "[{\"a\":\"x,y\\\"z\\\\\",\"b\":[1,{\"c\":\"中😀,\"}]},{\"d\":1}]"
+  let esc_prev = core_bus::BusJson::RawJson(esc_ps, esc_ps.length())
+  let esc_prev_c = bus_json_to_codec(esc_prev)
+  let esc_ns = "[{\"a\":\"x,y\\\"z\\\\\",\"b\":[1,{\"c\":\"中😀,\"}]},{\"d\":2}]"
+  let esc_next = core_bus::BusJson::RawJson(esc_ns, esc_ns.length())
+  let esc_next_c = bus_json_to_codec_prev(esc_prev, esc_prev_c, esc_next)
+  if !tcw_json_same(esc_next_c, bus_json_to_codec(esc_next)) { panic("escaped nested mismatch") }
+  guard esc_prev_c is codec::Json::Array(ep) && esc_next_c is codec::Json::Array(en) else { panic("escaped arrays") }
+  if !physical_equal(en[0], ep[0]) { panic("escaped nested lost element 0 reuse") }
+
+  // Nested array shrink & inner grow
+  let nest_p = core_bus::BusJson::RawJson("[[1,2],[3,4]]", 13)
+  let nest_pc = bus_json_to_codec(nest_p)
+  let nest_n = core_bus::BusJson::RawJson("[[1,2],[3,4,5]]", 15)
+  let nest_nc = bus_json_to_codec_prev(nest_p, nest_pc, nest_n)
+  if !tcw_json_same(nest_nc, bus_json_to_codec(nest_n)) { panic("nested grow mismatch") }
+  guard nest_pc is codec::Json::Array(np) && nest_nc is codec::Json::Array(nn) else { panic("nested arrays") }
+  if !physical_equal(nn[0], np[0]) { panic("nested grow lost element 0 reuse") }
+  let shrink_n = core_bus::BusJson::RawJson("[[1,2]]", 7)
+  let shrink_nc = bus_json_to_codec_prev(nest_p, nest_pc, shrink_n)
+  if !tcw_json_same(shrink_nc, bus_json_to_codec(shrink_n)) { panic("shrink mismatch") }
+
+  // Leading whitespace matching vs mismatching
+  let ws_p = core_bus::BusJson::RawJson("  [1,2]", 7)
+  let ws_pc = bus_json_to_codec(ws_p)
+  let ws_n1 = core_bus::BusJson::RawJson("  [1,3]", 7)
+  let ws_nc1 = bus_json_to_codec_prev(ws_p, ws_pc, ws_n1)
+  if !tcw_json_same(ws_nc1, bus_json_to_codec(ws_n1)) { panic("ws match mismatch") }
+  guard ws_pc is codec::Json::Array(wsp) && ws_nc1 is codec::Json::Array(wsn) else { panic("ws arrays") }
+  if !physical_equal(wsn[0], wsp[0]) { panic("ws match lost reuse") }
+  let ws_n2 = core_bus::BusJson::RawJson("[1,3]", 5)
+  if !tcw_json_same(bus_json_to_codec_prev(ws_p, ws_pc, ws_n2), bus_json_to_codec(ws_n2)) { panic("ws differ mismatch") }
+}
+
+///|
+test "bus_json_to_codec_prev handles duplicate-key Obj, reordered Obj, and Arr prefix reuse with number edge cases" {
+  // Duplicate keys in prev Obj: must match last value (2), never old overwritten value (1)
+  let dup_p = core_bus::BusJson::Obj([("a", core_bus::BusJson::Num(1.0, "")), ("a", core_bus::BusJson::Num(2.0, ""))])
+  let dup_pc = bus_json_to_codec(dup_p)
+  let dup_n1 = core_bus::BusJson::Obj([("a", core_bus::BusJson::Num(1.0, ""))])
+  let got1 = bus_json_to_codec_prev(dup_p, dup_pc, dup_n1)
+  if !tcw_json_same(got1, bus_json_to_codec(dup_n1)) { panic("dup key prev -> 1 mismatch") }
+  let dup_n2 = core_bus::BusJson::Obj([("a", core_bus::BusJson::Num(2.0, ""))])
+  let got2 = bus_json_to_codec_prev(dup_p, dup_pc, dup_n2)
+  if !tcw_json_same(got2, bus_json_to_codec(dup_n2)) { panic("dup key prev -> 2 mismatch") }
+  let dup_n3 = core_bus::BusJson::Obj([("a", core_bus::BusJson::Num(1.0, "")), ("b", core_bus::BusJson::Num(9.0, "")), ("a", core_bus::BusJson::Num(3.0, ""))])
+  if !tcw_json_same(bus_json_to_codec_prev(dup_p, dup_pc, dup_n3), bus_json_to_codec(dup_n3)) { panic("dup key next mismatch") }
+
+  // Reordered keys must not reuse prev Obj directly (insertion order differs)
+  let ord_p = core_bus::BusJson::Obj([("a", core_bus::BusJson::Num(1.0, "")), ("b", core_bus::BusJson::Num(2.0, ""))])
+  let ord_pc = bus_json_to_codec(ord_p)
+  let ord_n = core_bus::BusJson::Obj([("b", core_bus::BusJson::Num(2.0, "")), ("a", core_bus::BusJson::Num(1.0, ""))])
+  let ord_got = bus_json_to_codec_prev(ord_p, ord_pc, ord_n)
+  if !tcw_json_same(ord_got, bus_json_to_codec(ord_n)) { panic("reordered obj mismatch") }
+
+  // Obj wrapping RawJson field (real TypedChatMsg.raw shape)
+  let md0 = tcw_raw_md(20, "")
+  let md1 = tcw_raw_md(20, " 尾")
+  let shared_ts = core_bus::BusJson::Str("1.1")
+  let msg0 = core_bus::BusJson::Obj([("ts", shared_ts), ("md", core_bus::BusJson::RawJson(md0, md0.length()))])
+  let msg0_c = bus_json_to_codec(msg0)
+  let msg1 = core_bus::BusJson::Obj([("ts", shared_ts), ("md", core_bus::BusJson::RawJson(md1, md1.length()))])
+  let msg1_c = bus_json_to_codec_prev(msg0, msg0_c, msg1)
+  if !tcw_json_same(msg1_c, bus_json_to_codec(msg1)) { panic("msg obj RawJson mismatch") }
+  guard msg0_c is codec::Json::Object(om0) && msg1_c is codec::Json::Object(om1) else { panic("obj expected") }
+  guard collections::ordered_map_get_mapkey(om0, "md") is Some(codec::Json::Array(md0a)) &&
+  collections::ordered_map_get_mapkey(om1, "md") is Some(codec::Json::Array(md1a)) else { panic("md array expected") }
+  for i in 0..<19 {
+    if !physical_equal(md1a[i], md0a[i]) { panic("msg obj RawJson lost node reuse at " + i.to_string()) }
+  }
+
+  // Arr prefix reuse: equivalent non-same-pointer nodes + pointer-shared nodes
+  let shared_elem = core_bus::BusJson::Arr([core_bus::BusJson::Str("p"), core_bus::BusJson::Str("shared")])
+  let eq_a = core_bus::BusJson::Arr([core_bus::BusJson::Str("p"), core_bus::BusJson::Str("eq")])
+  let eq_b = core_bus::BusJson::Arr([core_bus::BusJson::Str("p"), core_bus::BusJson::Str("eq")])
+  let arr0 = core_bus::BusJson::Arr([shared_elem, eq_a, core_bus::BusJson::Str("old")])
+  let arr0_c = bus_json_to_codec(arr0)
+  let arr1 = core_bus::BusJson::Arr([shared_elem, eq_b, core_bus::BusJson::Str("new")])
+  let arr1_c = bus_json_to_codec_prev(arr0, arr0_c, arr1)
+  if !tcw_json_same(arr1_c, bus_json_to_codec(arr1)) { panic("Arr grow mismatch") }
+  guard arr0_c is codec::Json::Array(aa0) && arr1_c is codec::Json::Array(aa1) else { panic("arr expected") }
+  if !physical_equal(aa1[0], aa0[0]) || !physical_equal(aa1[1], aa0[1]) { panic("Arr prefix reuse failed") }
+
+  // All-equal Arr reuses top-level Array
+  let arr0_eq = core_bus::BusJson::Arr([shared_elem, eq_b, core_bus::BusJson::Str("old")])
+  if !physical_equal(bus_json_to_codec_prev(arr0, arr0_c, arr0_eq), arr0_c) { panic("all-equal Arr must reuse top-level") }
+
+  // Numeric -0.0 vs 0.0 and large integer repr boundaries
+  let neg0 = Double::from_bits(0x8000000000000000UL.reinterpret_as_int64())
+  let num_pairs = [
+    (core_bus::BusJson::Arr([core_bus::BusJson::Num(0.0, "")]), core_bus::BusJson::Arr([core_bus::BusJson::Num(neg0, "")])),
+    (core_bus::BusJson::Arr([core_bus::BusJson::Num(0.0, "0")]), core_bus::BusJson::Arr([core_bus::BusJson::Num(neg0, "-0")])),
+    (core_bus::BusJson::Arr([core_bus::BusJson::Num(9007199254740992.0, "9007199254740993")]), core_bus::BusJson::Arr([core_bus::BusJson::Num(9007199254740992.0, "9007199254740994")])),
+    (core_bus::BusJson::Arr([core_bus::BusJson::Num(0.0 / 0.0, "")]), core_bus::BusJson::Arr([core_bus::BusJson::Num(1.0 / 0.0, "")])),
+    (core_bus::BusJson::Arr([core_bus::BusJson::Num(1.0, "")]), core_bus::BusJson::Arr([core_bus::BusJson::Num(1.0, "1")])),
+  ]
+  for pair in num_pairs {
+    let pc = bus_json_to_codec(pair.0)
+    let got = bus_json_to_codec_prev(pair.0, pc, pair.1)
+    let want = bus_json_to_codec(pair.1)
+    if !tcw_json_same(got, want) { panic("num boundary mismatch") }
+  }
+}
+
+///|
+test "bus_json_to_codec_prev matches bus_json_to_codec on every valid UTF-8 prefix of a rich JSON array" {
+  let prev_s = "[1,\"ok\",{\"k\":\"v\"}]"
+  let prev_raw = core_bus::BusJson::RawJson(prev_s, prev_s.length())
+  let prev_c = bus_json_to_codec(prev_raw)
+  let full_json = "[1,\"ok\",{\"k\":\"v\"},{\"nested\":{\"arr\":[1,-2.5,0,true,false,null],\"esc\":\"q\\\" b\\\\ 中文 😀\"}},\"tail\"]"
+  let full_raw = core_bus::BusJson::RawJson(full_json, full_json.length())
+  if bus_json_to_codec(full_raw) is codec::Json::Null {
+    panic("full_json must be valid JSON")
+  }
+  let n = full_json.length()
+  let mut checked = 0
+  for len in 0..=n {
+    // Skip UTF-8 continuation bytes (0b10xxxxxx) so every slice stays valid UTF-8.
+    if len < n {
+      let b = full_json.code_unit_at(len)
+      if b >= 128 && b < 192 {
+        continue
+      }
+    }
+    let prefix = full_json.slice(0, len)
+    let next_raw = core_bus::BusJson::RawJson(prefix, prefix.length())
+    let got = bus_json_to_codec_prev(prev_raw, prev_c, next_raw)
+    let want = bus_json_to_codec(next_raw)
+    if got.stringify() != want.stringify() {
+      panic("prefix len " + len.to_string() + " mismatch: " + got.stringify() + " vs " + want.stringify())
+    }
+    checked += 1
+  }
+  if checked < 50 {
+    panic("unexpectedly few UTF-8 prefixes checked: " + checked.to_string())
+  }
+}

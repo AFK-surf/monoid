@@ -302,6 +302,21 @@ int32_t up_rename(const char *src, const char *dst) {
   return ok ? 0 : -1;
 }
 
+static BOOL move_file_retry_w(const wchar_t *ws, const wchar_t *wd, DWORD flags, int64_t timeout_ms) {
+  int64_t deadline = up_mono_ms() + (timeout_ms > 0 ? timeout_ms : 0);
+  int64_t delay = 25;
+  for (;;) {
+    if (MoveFileExW(ws, wd, flags)) return TRUE;
+    DWORD err = GetLastError();
+    if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) return FALSE;
+    int64_t now = up_mono_ms();
+    if (timeout_ms <= 0 || now >= deadline) return FALSE;
+    int64_t rem = deadline - now;
+    up_sleep_ms(delay < rem ? delay : rem);
+    if (delay < 200) delay *= 2;
+  }
+}
+
 int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   wchar_t *ws = utf8_to_wide(src);
   wchar_t *wd = utf8_to_wide(dst);
@@ -314,20 +329,7 @@ int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   DWORD flags = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
                     ? MOVEFILE_WRITE_THROUGH
                     : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-  int64_t deadline = up_mono_ms() + (timeout_ms > 0 ? timeout_ms : 0);
-  int64_t delay = 25;
-  BOOL ok = FALSE;
-  for (;;) {
-    ok = MoveFileExW(ws, wd, flags);
-    if (ok) break;
-    DWORD err = GetLastError();
-    if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) break;
-    int64_t now = up_mono_ms();
-    if (timeout_ms <= 0 || now >= deadline) break;
-    int64_t rem = deadline - now;
-    up_sleep_ms(delay < rem ? delay : rem);
-    if (delay < 200) delay *= 2;
-  }
+  BOOL ok = move_file_retry_w(ws, wd, flags, timeout_ms);
   free(ws);
   free(wd);
   return ok ? 0 : -1;
@@ -492,7 +494,7 @@ int32_t up_write_file_atomic(const char *path, const char *data, int64_t len) {
   }
   if (ok) ok = FlushFileBuffers(f) ? 1 : 0;
   CloseHandle(f);
-  if (!ok || !MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+  if (!ok || !move_file_retry_w(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, 5000)) {
     DeleteFileW(wtmp);
     free(wtmp); free(wdst);
     return -1;

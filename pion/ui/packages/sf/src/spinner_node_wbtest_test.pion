@@ -36,12 +36,22 @@ fn spinner_drawn(t : ui::Tester) -> Array[Array[Double]] {
 ///|
 test "the spinner as a node turns as the clock advances; turning, nothing of it made again" {
   let t = spinner_tester()
+  let arcs = t.drawn_arcs()
+  if arcs.length() != 2 || t.drawn_lines().length() != 2 { panic("expected one track and one spinner arc") }
+  if (arcs[0].4 - spin_pi).abs() > 0.001 || (arcs[1].4 - 0.25 * spin_pi).abs() > 0.001 {
+    panic("expected a full track and a quarter turn")
+  }
   let new0 = spinner_drawn(t)
   let made = ui::view_painted().made
   t.frame_at(t.time() + 300.0)
   let new1 = spinner_drawn(t)
-  let about = collections::arr_map(new1, fn(p) { [p[14], p[15]] })
-  if !((new0.length() > 0, new1.length() == new0.length(), new1 != new0, collections::arr_iter(about).all(fn(p) { (p[0] - 7.0).abs() > 0.01 }), ui::view_painted().made - made) == (true, true, true, true, 0)) { panic("assert_eq failed at spinner_node_wbtest.mbt:38: node \{""}") }
+  let turned = t.drawn_arcs()
+  if turned.length() != 2 || new1 == new0 || turned[1].3 == arcs[1].3 || ui::view_painted().made != made {
+    panic("spinner must turn without rebuilding")
+  }
+  for arc in turned {
+    if (arc.0 - 7.0).abs() > 0.001 || (arc.1 - 7.0).abs() > 0.001 { panic("spinner moved off center") }
+  }
 }
 
 ///|

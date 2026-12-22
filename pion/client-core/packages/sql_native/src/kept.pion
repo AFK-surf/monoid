@@ -1,0 +1,127 @@
+// A connection's prepared statements, the one used least recently let go first, one at a time, as
+// pion/station/packages/sql_db's `Kept` keeps a station connection's: recency a doubly linked list over slot indices
+// (no statement refers to another, so no reference cycle), a use and a letting go O(1).
+
+import "sqlite_ffi"
+
+/// One statement kept: its SQL (its key), its fingerprint and meter entry, and whether a call steps it now (a row
+/// reader running another statement of the same SQL prepares one of its own meanwhile).
+struct KeptStmt {
+  stmt : sqlite_ffi::Stmt
+  sql : String
+  print : sqlite_ffi::Print
+  mut entry : Int
+  mut slot : Int
+  mut busy : Bool
+}
+
+struct Kept {
+  by_sql : Map[String, KeptStmt]
+  slots : Array[Option[KeptStmt]]
+  prev : Array[Int]
+  next : Array[Int]
+  free : Array[Int]
+  mut head : Int
+  mut tail : Int
+  mut live : Int
+}
+
+fn Kept::new() -> Kept {
+  Kept::{ by_sql: Map::new(), slots: [], prev: [], next: [], free: [], head: -1, tail: -1, live: 0 }
+}
+
+fn Kept::unlink(self : Kept, s : Int) -> Unit {
+  let p = self.prev[s]
+  let n = self.next[s]
+  if p >= 0 { self.next[p] = n } else { self.head = n }
+  if n >= 0 { self.prev[n] = p } else { self.tail = p }
+  self.prev[s] = -1
+  self.next[s] = -1
+}
+
+fn Kept::to_front(self : Kept, s : Int) -> Unit {
+  self.prev[s] = -1
+  self.next[s] = self.head
+  if self.head >= 0 { self.prev[self.head] = s } else { self.tail = s }
+  self.head = s
+}
+
+/// `sql`'s statement, now the one used last.
+fn Kept::take(self : Kept, sql : String) -> Option[KeptStmt] {
+  match self.by_sql.get(sql) {
+    Some(k) => {
+      if self.head != k.slot {
+        self.unlink(k.slot)
+        self.to_front(k.slot)
+      }
+      Some(k)
+    }
+    None => None
+  }
+}
+
+fn Kept::add(self : Kept, k : KeptStmt) -> Unit {
+  let s = match self.free.pop() {
+    Some(f) => f
+    None => {
+      self.slots.push(None)
+      self.prev.push(-1)
+      self.next.push(-1)
+      self.slots.length() - 1
+    }
+  }
+  k.slot = s
+  self.slots[s] = Some(k)
+  self.to_front(s)
+  self.by_sql.set(k.sql, k)
+  self.live += 1
+}
+
+/// `k` let go of: finalized now, or (stepped by a call now) as that call ends.
+fn Kept::drop(self : Kept, k : KeptStmt) -> Unit {
+  let s = k.slot
+  if s < 0 || s >= self.slots.length() { return }
+  self.unlink(s)
+  self.by_sql.remove(k.sql)
+  self.slots[s] = None
+  self.free.push(s)
+  self.live -= 1
+  k.slot = -1
+  if !k.busy { let _ = k.stmt.finalize() }
+}
+
+/// The statements used least recently let go of till fewer than `most` are kept, never one a call steps now (those
+/// kept past it till they end).
+fn Kept::trim(self : Kept, most : Int) -> Unit {
+  let mut s = self.tail
+  while self.live >= most && s >= 0 {
+    let before = self.prev[s]
+    match self.slots[s] {
+      Some(k) if !k.busy => self.drop(k)
+      _ => ()
+    }
+    s = before
+  }
+}
+
+/// Every statement let go of (the connection closing, or what it was prepared against changed): those a call steps
+/// now finalized as it ends.
+fn Kept::drop_all(self : Kept) -> Unit {
+  for i in 0..<self.slots.length() {
+    match self.slots[i] {
+      Some(k) => {
+        k.slot = -1
+        if !k.busy { let _ = k.stmt.finalize() }
+      }
+      None => ()
+    }
+  }
+  self.by_sql.clear()
+  self.slots.clear()
+  self.prev.clear()
+  self.next.clear()
+  self.free.clear()
+  self.head = -1
+  self.tail = -1
+  self.live = 0
+}

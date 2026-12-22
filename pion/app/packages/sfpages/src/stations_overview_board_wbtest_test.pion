@@ -1,0 +1,248 @@
+import "codec"
+import "collections"
+import "dmath"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// The stations overview's board cut into the page's blocks (stations_overview.pion: its heads, a machine up a block,
+// who is down, every job; each other workspace's card and a member's machines from elsewhere alike): a block made only
+// as it comes into view, a machine's row given to another as one goes and another comes, so a frame scrolled down the
+// board does no more at thirty machines than at ten; sorted, switched wide and narrow, its foot (who is down, every
+// job) where it was, in both looks.
+
+///|
+/// `n` full stations all up (`m01`, `m02`, …), each with chats at work (its place in the list's, a few) and its disk
+/// said (half or so left: none needs a person), and `down` more not up; rigs none.
+fn sob_fleet(n : Int, down? : Array[String]) -> (sfbase::Source) -> sfbase::Source {
+  let down = down.unwrap_or([])
+  let stations : Array[codec::Json] = []
+  for i in 0..<n {
+    stations.push(so_st(sob_name(i), Some(true), Some(i % 7), Some(40 + (i * 13) % 50)))
+  }
+  for d in down {
+    stations.push(so_st(d, Some(false), Option::None, Option::None))
+  }
+  let listed = so_topic_over("stations", fn(_) { Some(codec::Json::Array(stations)) })
+  let no_rigs = so_topic_over("rigs", fn(_) { Some(so_obj([("rigs", codec::Json::Array([]))])) })
+  let jobs = so_topic_over("longJobs", fn(_) { Some(so_jobs_view([sob_name(0), sob_name(0), sob_name(1)], [sob_name(2)], 1, 1)) })
+  fn(s) { jobs(no_rigs(listed(s))) }
+}
+
+///|
+/// The `i`th machine's name (and id): m01, m02, …
+fn sob_name(i : Int) -> String {
+  if i < 9 { "m0" + (i + 1).to_string() } else { "m" + (i + 1).to_string() }
+}
+
+///|
+/// How many of the `n` machines' names the tree holds now (made, shown or not).
+fn sob_held(t : ui::Tester, n : Int) -> Int {
+  let names : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for x in t.words() {
+    names.set(x.0, true)
+  }
+  let mut k = 0
+  for i in 0..<n {
+    if names.contains(sob_name(i)) {
+      k += 1
+    }
+  }
+  k
+}
+
+///|
+/// The board scrolled down from its heading to its foot by the wheel, 120 a turn: every machine's name seen on the
+/// way, the most of them the tree held at once, and the most nodes one turn's frames made and laid out.
+struct SobWalk {
+  seen : collections::OrderedMap[String, Bool]
+  held_most : Int
+  made_most : Int
+  laid_most : Int
+}
+
+///|
+fn sob_walk(t : ui::Tester, w : Double, n : Int, until : String) -> SobWalk {
+  scrolled_to(t, w, "任务与资源大盘")
+  t.run_for(ui::move_most_ms)
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut held_most = 0
+  let mut made_most = 0
+  let mut laid_most = 0
+  let x = w / 2.0
+  t.move_to(x, 450.0)
+  for _ in 0..<80 {
+    for item in t.words() {
+      seen.set(item.0, true)
+    }
+    held_most = collections::cmp_maximum(held_most, sob_held(t, n))
+    if seen.contains(until) {
+      break
+    }
+    t.tree_frames_from_now()
+    t.wheel(x, 450.0, 120.0)
+    t.run_for(50.0)
+    for fr in t.tree_frames() {
+      made_most = collections::cmp_maximum(made_most, fr.made)
+      laid_most = collections::cmp_maximum(laid_most, fr.laid)
+    }
+  }
+  SobWalk::{ seen, held_most, made_most, laid_most }
+}
+
+///|
+test "stations overview board of 30 machines: a block a machine, made as it comes into view; a frame scrolled down it does no more than at 10" {
+  for case in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    let walks : Array[SobWalk] = []
+    for n in [10, 30] {
+      let at = "\{dmath::format_double_shortest(w)} \{n}"
+      let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", h=h, over=sob_fleet(n, down=["Rowan"]))
+      // (opened at its top: no machine's row made past the screen)
+      if n == 30 && sob_held(t, n) > 12 { panic(at + ": \{sob_held(t, n)} machines made as it opens") }
+      let walk = sob_walk(t, w, n, "离线 / 未核对（1 台）：Rowan")
+      for i in 0..<n {
+        if !walk.seen.contains(sob_name(i)) { panic(at + ": " + sob_name(i) + " never made down the board") }
+      }
+      // (never every machine at once: those on the screen and what is made a little ahead of it, a narrow row two
+      // lines, a wide one one)
+      let most = if w > 700.0 { 22 } else { 16 }
+      if n == 30 && walk.held_most > most { panic(at + ": \{walk.held_most} machines held at once") }
+      let faults = t.audit()
+      if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+      if !(t.corner_faults() == []) { panic(at + ": corners: " + t.corner_faults().join(" | ")) }
+      walks.push(walk)
+    }
+    // (a turn's frames make and lay out what comes into view, the rows it brings: as many at 30 as at 10)
+    let (a, b) = (walks[0], walks[1])
+    if !(b.made_most <= a.made_most + 8 && b.laid_most <= a.laid_most + 8) {
+      panic("\{dmath::format_double_shortest(w)}: a frame grew with the machines: made \{a.made_most} → \{b.made_most}, laid \{a.laid_most} → \{b.laid_most}")
+    }
+    // (and never a board's worth: the old board, one block, made every machine's row in the frame it came into view)
+    if !(b.made_most < 200 && b.laid_most < 200) {
+      panic("\{dmath::format_double_shortest(w)}: a frame made \{b.made_most} and laid out \{b.laid_most} nodes")
+    }
+  }
+}
+
+///|
+test "stations overview board of 30 machines: sorted by a head, the least at work comes up from past the screen; who is down and every job stay its foot" {
+  for case in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    let at = dmath::format_double_shortest(w)
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", h=h, over=sob_fleet(30, down=["Rowan"]))
+    so_to_board(t, w)
+    // (as it opens the most at work first: m28, m21, m14, m07 at 6 chats, the fullest disk first; m29 at none, far down)
+    if t.find("m28") is Option::None { panic(at + ": m28 not at the top: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+    if !(t.find("m29") is Option::None) { panic(at + ": m29 made at the top") }
+    so_tap_top(t, "对话 / 任务")
+    so_to_board(t, w)
+    // (the least first: m08, m15, m22 and m29 at none, the emptiest disk first, come up from past the screen, made now)
+    if t.find("m08") is Option::None || t.find("m15") is Option::None { panic(at + ": the least not up: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+    if !(so_y_of(t, "m08") < so_y_of(t, "m15")) { panic(at + ": the least, the emptiest disk first") }
+    // (its foot: who is down, then every job, the card's last)
+    let walk = sob_walk(t, w, 30, "3 个运行、1 个排队、1 个服务、1 个定时")
+    if !walk.seen.contains("离线 / 未核对（1 台）：Rowan") { panic(at + ": who is down") }
+    if !(so_y_of(t, "离线 / 未核对（1 台）：Rowan") < so_y_of(t, "3 个运行、1 个排队、1 个服务、1 个定时")) { panic(at + ": every job not last") }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "stations overview board of 30 machines: wide to narrow and back as the page's width changes, each row as the width it is given says" {
+  let width = signals::signal(1280.0)
+  let t = setting_tester(.StationsOverview, 1280.0, platform=0, mode="settings-stations-overview-fleet", h=800.0, over=sob_fleet(30), width=fn() { width.get() })
+  so_to_board(t, 1280.0)
+  // (wide: its table's heads, a meter's figure in its column)
+  if t.find("机器") is Option::None || t.find("21.1G 剩") is Option::None { panic("wide: no 机器 head or no meter in its column") }
+  t.resize(390.0, 844.0)
+  width.set(390.0)
+  t.run_for(ui::move_most_ms)
+  so_to_board(t, 390.0)
+  // (narrow: the four heads on one line, no 机器; each machine's meters under its name)
+  if !(t.find("机器") is Option::None) { panic("narrow: 机器 still a head") }
+  if !collections::arr_any(t.words(), fn(x) { x.0.starts_with("磁盘 ") }) { panic("narrow: no meter under a row: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic("narrow: " + faults.join(" | ")) }
+  t.resize(1280.0, 800.0)
+  width.set(1280.0)
+  t.run_for(ui::move_most_ms)
+  so_to_board(t, 1280.0)
+  if t.find("机器") is Option::None { panic("wide again: no 机器 head") }
+  let walk = sob_walk(t, 1280.0, 30, "3 个运行、1 个排队、1 个服务、1 个定时")
+  for i in 0..<30 {
+    if !walk.seen.contains(sob_name(i)) { panic("wide again: " + sob_name(i) + " never made") }
+  }
+  let faults = t.audit()
+  if !(faults.is_empty()) { panic("wide again: " + faults.join(" | ")) }
+}
+
+///|
+test "stations overview board of 30 machines in Comma's look: its pieces one card, corners on its scale, audits clean down it" {
+  for case in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = case
+    let at = "comma \{dmath::format_double_shortest(w)}"
+    let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations-overview-fleet", h=h, over=sob_fleet(30, down=["Rowan"]), host=fn(_) { sf::set_comma_look(true) })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    so_to_board(t, w)
+    for step in 0..<12 {
+      let faults = t.audit()
+      if !(faults.is_empty()) { sf::set_comma_look(false); panic(at + " step \{step}: " + faults.join(" | ")) }
+      let corners = t.corner_faults()
+      if !(corners == []) { sf::set_comma_look(false); panic(at + " step \{step}: corners: " + corners.join(" | ")) }
+      t.move_to(w - 6.0, h / 2.0)
+      t.wheel(w - 6.0, h / 2.0, h * 0.4)
+      t.run_for(ui::move_most_ms)
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+/// The hairlines drawn across a card (`rule_w` high, at least half the screen wide, not see-through), by where they
+/// start down the screen.
+fn sob_rules_drawn(t : ui::Tester, w : Double) -> Array[Double] {
+  let out = collections::arr_map(collections::arr_filter(t.drawn_rects(), fn(r) { (r.3 - sf::rule_w).abs() < 0.01 && r.2 > w / 2.0 && (r.4 & 0xFFL) != 0L }), fn(r) { r.1 })
+  collections::arr_sort_by(out, fn(a, b) { a.compare(b) })
+  out
+}
+
+///|
+test "stations overview on a phone in Comma's look: another workspace's card and the machines from elsewhere draw one hairline where two rows meet" {
+  let member = so_topic_over("workspace", fn(v) {
+    match v {
+      Some(codec::Json::Object(m)) => {
+        let copy = collections::ordered_map_new()
+        collections::ordered_map_each(m, fn(k, x) { copy.set(k, x) })
+        copy.set("role", codec::Json::String("member"))
+        Some(codec::Json::Object(copy))
+      }
+      other => other
+    }
+  })
+  for case in [("owner", "个人", fn(s : sfbase::Source) { s }), ("member", "Birch", member)] {
+    let (who, words, over) = case
+    let (w, h) = (390.0, 844.0)
+    let t = setting_tester(.StationsOverview, w, platform=2, mode="settings-stations-overview-fleet", h=h, over=over, host=fn(_) { sf::set_comma_look(true) })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    scrolled_to(t, w, words)
+    if t.find(words) is Option::None { sf::set_comma_look(false); panic(who + ": no " + words) }
+    for step in 0..<4 {
+      let ys = sob_rules_drawn(t, w)
+      for i in 1..<ys.length() {
+        if ys[i] - ys[i - 1] < 1.0 {
+          sf::set_comma_look(false)
+          panic(who + " step \{step}: two hairlines where one is: \{ys[i - 1]} and \{ys[i]}")
+        }
+      }
+      t.move_to(w / 2.0, h / 2.0)
+      t.wheel(w / 2.0, h / 2.0, h * 0.3)
+      t.run_for(ui::move_most_ms)
+    }
+    sf::set_comma_look(false)
+  }
+}

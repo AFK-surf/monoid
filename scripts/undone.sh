@@ -13,6 +13,9 @@
 # A file this moves (git's rename detection) is looked for where it went: main's change to it checked there, not taken
 # as undone because the old path is gone.
 set -eu
+if [ -z "${STILLFAIL_UNDONE_NO_PY:-}" ] && command -v python3 > /dev/null 2>&1; then
+  exec python3 "$(dirname "$0")/undone.py" "$@"
+fi
 base=$1
 tree=$2
 messages=""

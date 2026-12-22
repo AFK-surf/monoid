@@ -54,3 +54,38 @@ test("the cloud build runs the static packer after Vite writes the web app", () 
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.match(pkg.scripts["build:cloud"], /--mode cloud\b.*&& node cloud\/build-static\.ts$/);
 });
+
+test("the package records the exact uncompressed size of each boot Wasm", async (t) => {
+  const { appPackage } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-wasm-sizes-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "assets"));
+  for (const [name, size] of [
+    ["stillfail_web.wasm", 513], ["core.wasm", 1216], ["core.wasm.br", 127],
+    ["app.js", 51], ["assets/core.wasm", 800], ["other.wasm", 42],
+  ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
+  assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
+});
+
+test("buildJson emits appVersion alongside version, build, revision and wasmHashes when app is present", async () => {
+  const { buildJson } = await import("../web/build-assets.ts");
+  const withApp = JSON.parse(buildJson("0.1.42", "a".repeat(40), {
+    version: "0123456789abcdef0123456789abcdef",
+    wasmHashes: { "core.wasm": "f".repeat(64) },
+  }));
+  assert.deepEqual(withApp, {
+    version: "0.1.42",
+    build: 42,
+    revision: "a".repeat(40),
+    appVersion: "0123456789abcdef0123456789abcdef",
+    wasmHashes: { "core.wasm": "f".repeat(64) },
+  });
+
+  const withoutApp = JSON.parse(buildJson("0.1.42", "a".repeat(40), undefined));
+  assert.deepEqual(withoutApp, {
+    version: "0.1.42",
+    build: 42,
+    revision: "a".repeat(40),
+  });
+  assert.equal("appVersion" in withoutApp, false);
+});

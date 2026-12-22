@@ -11,6 +11,7 @@ import "view"
 test "a chat asks the core for a compact view" {
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("w/s")), ("session", codec::Json::String("k"))])
   let chat = core_topic_params("chat", params)
+  if chat.get("openedSummary") != Some(codec::Json::True) { panic("missing opened summary") }
   if !(collections::ordered_map_get_mapkey(chat, "compact") == Some(codec::Json::True)) { panic("assert_eq failed at source_wbtest.mbt:7") }
   if !(collections::ordered_map_get_mapkey(chat, "session") == Some(codec::Json::String("k"))) { panic("assert_eq failed at source_wbtest.mbt:8") }
   if !(collections::ordered_map_get_mapkey(params, "compact") is Option::None) { panic("assertion failed at source_wbtest.mbt:9: expected true") }
@@ -103,6 +104,29 @@ test "Source::owned_by auto-parks on deep park, faults on parked Raw read, and n
 }
 
 ///|
+test "a window of its own takes the page and owner of INVAR_WINDOW, the name Invar starts its run with" {
+  reset()
+  accounts_subs_sync(["acct-a"])
+  workspace_owner_set("ws-1", "acct-a")
+  let page = Page::Screen(ScreenAt::{ station: "ws-1/st-1", screen: "browser:win-1", title: "Win", until_gone: false })
+  let said = collections::opt_unwrap(window_text(page))
+  // the run of a window Invar starts (linux_life.h, mac_app.m, win_life.h): INVAR_WINDOW alone
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0, env=[("INVAR_WINDOW", said)])
+  tt.draw()
+  take_window_said()
+  if !(lone_page.v == Some(page)) { panic("a window of its own shows the page it was started for") }
+  if !(startup_window_owner.v == Some("acct-a")) { panic("a window of its own keeps the owner it was started for") }
+  // the app's own window: started with none
+  reset()
+  let app = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  app.draw()
+  take_window_said()
+  if !(lone_page.v is Option::None) { panic("the app's window shows no lone page") }
+  if !(startup_window_owner.v is Option::None) { panic("the app's window has no startup owner") }
+  ui::run_let_go()
+}
+
+///|
 test "window_text -> window_page is pure, preserves owner, and child-process screen window tri-state Waiting/Matched/Denied" {
   reset()
   accounts_subs_sync(["acct-a", "acct-b"])
@@ -143,7 +167,7 @@ test "window_text -> window_page is pure, preserves owner, and child-process scr
   let snap_empty : codec::Json = codec::Json::Array([codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("account", codec::Json::Object(({ let entries : Array[(String, codec::Json)] = [("sub", codec::Json::String("acct-a"))]; collections::ordered_map_from_array(entries) }))), ("workspaces", codec::Json::Array([])), ("loaded", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))])
   workspace_owners_sync_json(Some(snap_empty))
   if !(window_here_owner_state(0, "ws-1/st-1") == Denied) { panic("assertion failed at source_wbtest.mbt:171: complete snapshot missing ws-1 must Deny child-process window") }
-  // Missing owner field in MBUI_WINDOW payload -> Denied!
+  // Missing owner field in INVAR_WINDOW payload -> Denied!
   let no_owner = "{\"screen\":{\"station\":\"ws-1/st-1\",\"screen\":\"browser:win-1\",\"title\":\"Win\"}}"
   if !(window_page_owner_of(no_owner) == Some("")) { panic("assert_eq failed at source_wbtest.mbt:174") }
   set_startup_window_owner(window_page_owner_of(no_owner))

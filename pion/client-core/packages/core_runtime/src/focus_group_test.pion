@@ -1,0 +1,136 @@
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "sync"
+
+fn check_focus_group(mode : String) -> Unit {
+  let base = Harness::new()
+  let s = sqlite_shell::SqliteShell::new(base.rt)
+  s.seed_empty_account("account-u-a")
+  let h = Harness::{ ..base, sh: s.sh, ran: s.ran }
+  let db = match open_checked_account_db(h.sh, "account-u-a") {
+    Ok((db, false)) => db
+    _ => panic("writable account")
+  }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  sess.live_sync_enabled = true
+  let core = sess.core
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+  pf_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+  let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+  pf_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  let st = IT_WS1 + "/" + IT_ST1
+  core.attach_station_transport(st, rlh_station().transport(), workspace=IT_WS1)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+  let rows : Array[base_codec::Json] = []
+  for j in 1..<65 {
+    let t = j.to_string()
+    let key = "chat:c-" + t
+    let group = if j == 3 { "alpha" } else { "beta" }
+    let placement = if mode == "arc" { "\"pinFolder\":\"" + group + "\",\"pinFolderAt\":1" } else { "\"project\":\"" + group + "\"" }
+    let created = (1790000000000L - j.to_int64() * 1000L).to_string()
+    let stamp = ((if j <= 2 { 1799999999999L } else { 1790000000000L }) - j.to_int64()*1000L).to_string()
+    rows.push(rh_json("{\"id\":\"c-" + t + "\",\"session\":\"" + key + "\",\"thread\":" + t + ",\"title\":\"Task " + t + "\"," + placement + ",\"mine\":true,\"createdAt\":" + created + ",\"lastActiveAt\":" + stamp + ",\"unread\":" + (j == 5 || (j <= 2)).to_string() + ",\"agents\":[{\"key\":\"" + key + "\",\"process\":\"" + (if j <= 2 { "running" } else { "cold" }) + "\"}]}"))
+    pf_must(ev.put_thread_one(rh_json("{\"id\":" + t + ",\"surface\":\"ember\",\"title\":\"T\",\"home\":\"" + key + "\",\"last\":1,\"read\":" + (if j == 5 { "0" } else { "1" }) + ",\"sessions\":[{\"session\":\"" + key + "\"}]}")), "thread")
+  }
+  pf_must(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "snapshot")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let one = visit_call(IT_WS1, st, "chat:c-1", 1)
+  let two = visit_call(IT_WS1, st, "chat:c-2", 2)
+  let three = visit_call(IT_WS1, st, "chat:c-3", 3)
+  let clear = "{\"id\":90,\"call\":\"client.focus\",\"params\":{\"chat\":null,\"newChat\":\"" + IT_WS1 + "\"}}"
+  let visit = fn(msg : String) -> Unit {
+    pion_rt_test_emitted_clear()
+    pf_send(msg)
+    fsl_wakes(sess)
+    pf_must(emitted("\"id\":90,\"ok\":true") == 1, "focus")
+  }
+  visit(one)
+  if mode == "arc" {
+    for name in ["alpha", "beta"] {
+      pf_send("{\"id\":98,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + IT_WS1 + "\",\"id\":\"" + name + "\",\"name\":\"" + name + "\"}}")
+    }
+  }
+  let collapsed = if mode == "arc" { "folder:alpha" } else { "project:alpha" }
+  pf_send("{\"id\":99,\"call\":\"prefs.set\",\"params\":{\"groupCollapsed\":{\"" + IT_WS1 + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"" + collapsed + "\\\"]}\"}}}")
+  pf_send("{\"id\":202,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"groupBy\":\"" + mode + "\"}}")
+  refresh_open(203, "chat", st, "\"session\":\"chat:c-1\",\"compact\":true")
+  fsl_wakes(sess)
+  let sub = sess.runtime_subs.named("chats")[0]
+  let value = fn() -> base_codec::Json { match sub.source { Some(v) => v; None => panic("group source") } }
+  visit(two)
+  visit(one)
+  let before = value()
+  visit(two)
+  pf_must(physical_equal(before, value()) && fus_lines(202L).length() == 0, mode + " natural")
+  visit(one)
+  let ready = value()
+  visit(clear)
+  pf_must(physical_equal(ready, value()), mode + " clear natural")
+  visit(one)
+  let contains_row = fn(id : String) -> Bool {
+    for group in ca(value(), "groups") {
+      for item in ca(group, "items") {
+        if cg(item, "id") is base_codec::Json::Str(key) && key == id { return true }
+      }
+    }
+    false
+  }
+  for pair in [(three, "c-3"), (visit_call(IT_WS1, st, "chat:c-64", 64), "c-64")] {
+    let (hidden, id) = pair
+    visit(two)
+    pf_must(!contains_row(id), mode + " initially hidden " + id)
+    visit(hidden)
+    pf_must(fus_lines(202L).length() == 1, mode + " injected")
+    pf_must(contains_row(id), mode + " shows focused row " + id)
+    visit(clear)
+    pf_must(!contains_row(id), mode + " restores window " + id)
+    pf_must(fus_lines(202L).length() == 1, mode + " clear injected")
+    visit(one)
+  }
+  for reason in ["dirty", "window", "write", "auth", "pending", "readonly"] {
+    visit(one)
+    let prior = value()
+    if reason == "dirty" { core.touch_grouped_chats(IT_WS1) }
+    if reason == "window" { core.set_chats_window(sub.topic, 60) }
+    if reason == "write" {
+      pf_must(db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('probe','1')") is sql::SqlResult::Ok(1), "write")
+    }
+    if reason == "auth" { let _ = core.auth.bump_aggregate() }
+    if reason == "pending" { refresh_later(sess, "chats") }
+    if reason == "readonly" { db.set_read_only(true) }
+    visit(two)
+    pf_must(!physical_equal(prior, value()), mode + " refresh " + reason)
+    if reason == "readonly" { db.set_read_only(false) }
+  }
+  let target = (st, Some(1), Some("chat:c-1"))
+  for reason in ["write", "auth", "end"] {
+    core.begin_focus_bindings([target])
+    pf_must(core.focus_target_thread(target) == Some(1), "binding")
+    let start = s.ran.length()
+    pf_must(core.focus_target_thread(target) == Some(1) && s.ran.length() == start, "same drain")
+    if reason == "write" {
+      pf_must(db.run("UPDATE meta SET value='2' WHERE key='probe'") is sql::SqlResult::Ok(1), "invalidate")
+    }
+    if reason == "auth" { let _ = core.auth.bump_aggregate() }
+    if reason == "end" { core.end_focus_bindings() }
+    let n = s.ran.length()
+    pf_must(core.focus_target_thread(target) == Some(1) && s.ran.length() > n, "fresh " + reason)
+    core.end_focus_bindings()
+  }
+  pf_must(db.run("UPDATE chat SET session='chat:c-1' WHERE id='c-2'") is sql::SqlResult::Ok(1), "alias")
+  core.begin_focus_bindings([target])
+  let first = core.focus_target_thread(target)
+  let n = s.ran.length()
+  pf_must(core.focus_target_thread(target) == first && s.ran.length() > n, "ambiguous session")
+  core.end_focus_bindings()
+  stop_runtime_session(sess)
+  set_current_session(None)
+  s.dispose()
+}
+
+test "focus groups: natural rows, injection, stronger changes and binding lifetime" {
+  check_focus_group("arc")
+}

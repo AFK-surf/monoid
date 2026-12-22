@@ -1,0 +1,88 @@
+import "collections"
+import "dmath"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+fn remount_field_rect(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  let mut at : Option[(Double, Double, Double, Double)] = Option::None
+  for s in t.semantics() {
+    if s.role == view::Role::TextField && (at is Option::None || collections::opt_unwrap(at).1 < s.rect.1) {
+      at = Some(s.rect)
+    }
+  }
+  at
+}
+
+test "composer remounted after its creating view unmounts still expands on focus and collapses on blur" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let shown = signals::signal(true)
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(
+    fn(c) {
+      sf::set_words(sfbase::fill)
+      let _ = sf::begin(c)
+    },
+    tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      root.box(fn(b) {
+        b.grow(.Is(1.0)).lies_along(.Is(view::Lies::End)) |> ignore
+        b.show(fn() { shown.get() }, fn(host) {
+          sfpages::chat_composer_node(host, src, r, shows=fn() { true }, tips=tips)
+        })
+      })
+      |> ignore
+      sf::presented_nodes(root)
+    },
+    w=900.0,
+    h=500.0,
+    platform=0,
+    pointing=.Mouse,
+  )
+  t.draw()
+  // Blur any initial focus so we start from the collapsed capsule.
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms + 100.0)
+  let shut = match remount_field_rect(t) {
+    Some(rect) => rect
+    Option::None => panic("missing composer field before unmount")
+  }
+  // Unmount the view that first created the cached draft, then remount the composer.
+  shown.set(false)
+  t.draw()
+  shown.set(true)
+  t.draw()
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms + 100.0)
+  let remount_shut = match remount_field_rect(t) {
+    Some(rect) => rect
+    Option::None => panic("missing composer field after remount")
+  }
+  // Focus after remount: must expand (field moves up).
+  t.tap(remount_shut.0 + remount_shut.2 / 2.0, remount_shut.1 + remount_shut.3 / 2.0)
+  t.run_for(sfpages::composer_shape_ms + 100.0)
+  let open = match remount_field_rect(t) {
+    Some(rect) => rect
+    Option::None => panic("missing composer field when focused")
+  }
+  if !(open.1 < shut.1 - 15.0) {
+    panic("composer did not expand after remount focus: shut_y=\{dmath::format_double_shortest(shut.1)} open_y=\{dmath::format_double_shortest(open.1)}")
+  }
+  // Blur after remount: must collapse back to capsule height.
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms + 100.0)
+  let after_blur = match remount_field_rect(t) {
+    Some(rect) => rect
+    Option::None => panic("missing composer field after blur")
+  }
+  if (after_blur.1 - shut.1).abs() > 2.0 {
+    panic("composer stayed stuck after remount blur: shut_y=\{dmath::format_double_shortest(shut.1)} open_y=\{dmath::format_double_shortest(open.1)} after_blur_y=\{dmath::format_double_shortest(after_blur.1)}")
+  }
+}

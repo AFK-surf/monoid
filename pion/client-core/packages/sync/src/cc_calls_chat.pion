@@ -3,12 +3,118 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 import "views"
 
+/// Single-call lazy cache for `(station, thread)` chat and thread reads across `chat.send`, `decision.answer` and
+/// `decision.reply`. Lives only for the duration of one synchronous call; never retained globally.
+struct SendTargetCache {
+  station : String
+  thread : Int
+  mut chat_loaded : Bool
+  mut chat_err : Option[shell::ShellError]
+  mut chat_rec : Option[store::ChatRecord]
+  mut chat_parsed : Bool
+  mut chat_json : Option[base_codec::Json]
+  mut thread_read : Option[store::ThreadRead]
+  mut thread_parsed : Bool
+  mut thread_json : Option[base_codec::Json]
+}
+
+fn SendTargetCache::new(station : String, thread : Int) -> SendTargetCache {
+  SendTargetCache::{
+    station,
+    thread,
+    chat_loaded: false,
+    chat_err: None,
+    chat_rec: None,
+    chat_parsed: false,
+    chat_json: None,
+    thread_read: None,
+    thread_parsed: false,
+    thread_json: None,
+  }
+}
+
+fn SendTargetCache::chat_any(self : SendTargetCache, db : sql::Sql) -> sql::SqlResult[Option[store::ChatRecord]] {
+  if !self.chat_loaded {
+    self.chat_loaded = true
+    match store::get_chat_by_thread_any(db, self.station, self.thread) {
+      sql::SqlResult::Ok(rec) => self.chat_rec = rec
+      sql::SqlResult::Err(e) => self.chat_err = Some(e)
+    }
+  }
+  match self.chat_err {
+    Some(e) => sql::SqlResult::Err(e)
+    None => sql::SqlResult::Ok(self.chat_rec)
+  }
+}
+
+fn SendTargetCache::chat_any_json(self : SendTargetCache, db : sql::Sql) -> sql::SqlResult[Option[(store::ChatRecord, base_codec::Json)]] {
+  match self.chat_any(db) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(rec)) => {
+      if !self.chat_parsed {
+        self.chat_parsed = true
+        self.chat_json = match base_codec::json_parse(rec.json) {
+          base_codec::JsonParseResult::Ok(j) => Some(j)
+          base_codec::JsonParseResult::Err(_) => None
+        }
+      }
+      match self.chat_json {
+        Some(j) => sql::SqlResult::Ok(Some((rec, j)))
+        None => sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
+fn SendTargetCache::chat_active_json(self : SendTargetCache, db : sql::Sql) -> sql::SqlResult[Option[(store::ChatRecord, base_codec::Json)]] {
+  match self.chat_any_json(db) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some((rec, j))) if rec.archived == 0 => sql::SqlResult::Ok(Some((rec, j)))
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(None)
+  }
+}
+
+fn SendTargetCache::thread_rec(self : SendTargetCache, db : sql::Sql) -> sql::SqlResult[Option[store::ThreadRecord]] {
+  match self.thread_read {
+    Some(tr) => sql::SqlResult::Ok(tr.rec)
+    None => match store::read_thread(db, self.station, self.thread) {
+      sql::SqlResult::Ok(tr) => {
+        self.thread_read = Some(tr)
+        sql::SqlResult::Ok(tr.rec)
+      }
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  }
+}
+
+fn SendTargetCache::thread_rec_json(self : SendTargetCache, db : sql::Sql) -> sql::SqlResult[Option[(store::ThreadRecord, base_codec::Json)]] {
+  match self.thread_rec(db) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some(rec)) => {
+      if !self.thread_parsed {
+        self.thread_parsed = true
+        self.thread_json = match base_codec::json_parse(rec.json) {
+          base_codec::JsonParseResult::Ok(j) => Some(j)
+          base_codec::JsonParseResult::Err(_) => None
+        }
+      }
+      match self.thread_json {
+        Some(j) => sql::SqlResult::Ok(Some((rec, j)))
+        None => sql::SqlResult::Ok(None)
+      }
+    }
+  }
+}
+
 /// `client.focus`.
-fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   // (its params read whole before anything moves, as `attend-parse.ts` reads them: a window not a `u32`, or `closed`
   // not a bool, refused rather than taken for window 0)
   match focus_params_check(self.lang, params) {
@@ -18,8 +124,8 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
   // (where this window of the page is, each window its own (`window`, `closed`): the rest of its stations' histories
   // follows the workspaces in view, a push is shown only while no window is, a notice of a chat a window in front shows
   // is not: `cc_focus_windows.pion`, `cc_history_focus.pion`)
-  self.history_focus(params)
-  self.remember_focus_place(params)
+  self.history_focus(params, defer_marks_push=defer_marks_push)
+  self.remember_focus_place(params, defer_marks_push=defer_marks_push)
   // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
   self.station_shown_now(None)
   // (the chat the sync raises: the call's own `thread`; else that of the windows still in view, so a window closed,
@@ -34,7 +140,8 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
     Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th, fetch=false) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
-  self.composers.flush_draft_saves()
+  // (in the account's deferred batch: shown, nothing here commits; hidden, `core_runtime`'s one commit takes them too)
+  self.composers.flush_draft_saves_soon(self.rt)
   Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
 }
 
@@ -104,11 +211,24 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
   let attachments = base_codec::json_get(params, "attachments")
   let quotes = base_codec::json_get(params, "quotes")
+  let has_attachments = match attachments {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  let has_quotes = match quotes {
+    Some(base_codec::Json::Arr(xs)) => xs.length() > 0
+    _ => false
+  }
+  if !has_attachments && uploads.length() == 0 && !has_quotes && trim_ws_cm(text).length() == 0 {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "station.admin.emptyMessage"))))
+  }
+  let cache = SendTargetCache::new(target_st, th)
   let client_opt = self.message_client(proto_str(params, "client"))
   // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`, whatever the page says)
   let cc_opt = self.cc_of_send(target_st, th)
   // (to an Antigravity chat its words go as a file, `#asFile`, after the composer's files)
-  let as_file = with_uploads(self.agy_as_file(text, cc_opt, self.agy_target(target_st, Some(th), None)), uploads)
+  let as_file = with_uploads(self.agy_as_file(text, cc_opt, self.agy_target(target_st, Some(th), None, cache=Some(cache))), uploads)
+  let restore = self.local_outbox.restore_target(target_st, Some(th), proto_str(params, "session"), cache=Some(cache))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -122,25 +242,42 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     client=client_opt,
     cc=cc_opt,
     extra=as_file,
-    restore=self.local_outbox.restore_target(target_st, Some(th), proto_str(params, "session")),
+    restore=restore,
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), proto_str(params, "session")) },
+    thread_read=cache.thread_read,
   ) {
-    sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
+    sql::SqlResult::Ok(_) => {
+      self.inbox_auto_keep_chat(target_st, th, only_if_marked=true, cache=Some(cache))
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(ck)), ("station", base_codec::json_str(target_st)), ("thread", base_codec::json_int(th)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 
 /// The card asked at `seq` on the listed chat row of `(station, thread)` (`views/calls.ts` `#pendingCard`:
 /// `decisions.ts` `asked` of `chatOfThread`, its `seq` the one answered); `None` when no listed row asks at `seq`.
-fn ClientCore::row_asked_card(self : ClientCore, station : String, th : Int, seq : Int) -> Result[Option[base_codec::Json], String] {
-  let row = match store::get_chat_by_thread(self.db, station, th) {
-    sql::SqlResult::Ok(Some(rec)) =>
-    match base_codec::json_parse(rec.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return Ok(None)
+fn ClientCore::row_asked_card(
+  self : ClientCore,
+  station : String,
+  th : Int,
+  seq : Int,
+  cache~ : Option[SendTargetCache] = None,
+) -> Result[Option[base_codec::Json], String] {
+  let row = match cache {
+    Some(c) if c.station == station && c.thread == th => match c.chat_active_json(self.db) {
+      sql::SqlResult::Ok(Some((_, j))) => j
+      sql::SqlResult::Ok(None) => return Ok(None)
+      sql::SqlResult::Err(e) => return Err(e.to_string())
     }
-    sql::SqlResult::Ok(None) => return Ok(None)
-    sql::SqlResult::Err(e) => return Err(e.to_string())
+    _ => match store::get_chat_by_thread(self.db, station, th) {
+      sql::SqlResult::Ok(Some(rec)) =>
+      match base_codec::json_parse(rec.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => return Ok(None)
+      }
+      sql::SqlResult::Ok(None) => return Ok(None)
+      sql::SqlResult::Err(e) => return Err(e.to_string())
+    }
   }
   match views::asked_of_row(row) {
     Some(d) => if proto_int(d, "seq") == Some(seq) { Ok(Some(d)) } else { Ok(None) }
@@ -216,53 +353,87 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "seq")))
   }
-  let option = match proto_str(params, "option") {
-    Some(o) => o
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing option" }))
+  let raw_option = match base_codec::json_get(params, "option") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) => Some(s)
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
-  // (`core/calls.ts` `decision.answer`: the option trimmed, none refused)
-  let option = option.trim()
-  if option.length() == 0 {
-    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  let raw_options = match base_codec::json_get(params, "options") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  }
+  // (`core/calls.ts` `decision.answer`: accept either `option` or `options`, never both, never empty)
+  let options : Array[String] = match (raw_option, raw_options) {
+    (Some(o), None) => {
+      let trimmed = o.trim()
+      if trimmed.length() == 0 {
+        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+      }
+      [trimmed]
+    }
+    (None, Some(xs)) => {
+      if xs.length() == 0 {
+        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+      }
+      let out : Array[String] = []
+      for item in xs {
+        match item {
+          base_codec::Json::Str(s) => {
+            let trimmed = s.trim()
+            if trimmed.length() == 0 {
+              return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+            }
+            out.push(trimmed)
+          }
+          _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+        }
+      }
+      out
+    }
+    _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
   // The card the chat's row asks at `seq` decides the answer, and nothing else does (`views/calls.ts`
   // `#pendingCard`, `decisions.ts` `asked`): a row that asks none there (answered, cleared, another `seq`, a chat
   // not listed here) is answered already. An entry kept here, or an `action`, `optionId` or `ts` given, decides
   // nothing.
-  let asked = match self.row_asked_card(target_st, th, seq) {
+  let cache = SendTargetCache::new(target_st, th)
+  let asked = match self.row_asked_card(target_st, th, seq, cache=Some(cache)) {
     Ok(Some(d)) => d
     Ok(None) =>
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "already_answered", message: i18n::tr(self.lang, "core-misc.call.already_answered") }))
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
   let no_option = protocol::CoreError::{ code: "no_option", message: i18n::tr(self.lang, "core-misc.call.no_option") }
-  // The option as the card has it (`decisions.ts` `resolveOption`): named by the words shown (in the viewer's
-  // language on a station approval card), its own label or its id; one it does not have, or a card of another
-  // type (a `need`'s text card), is refused. Closing, the station is sent its own label and id; replying, the
-  // words shown, quoting the card's message (`decisions.ts` `answer`, `quoteOf`).
+  // The option(s) as the card has them (`decisions.ts` `resolveOptions`): named by the words shown (in the viewer's
+  // language on a station approval card), its own label or its id; one it does not have, or >1 distinct options on
+  // single-select, or `closes` on multi-select, is refused.
   let picked = match base_codec::json_get(asked, "card") {
     Some(c) =>
-    match views::resolve_card_option(c, option, lang=self.lang) {
-      Some(p) => p
-      None => return Some(protocol::CoreEvent::Err(id, no_option))
+    match views::resolve_card_options(c, options, lang=self.lang) {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(protocol::CoreEvent::Err(id, no_option))
     }
     None => return Some(protocol::CoreEvent::Err(id, no_option))
   }
-  if picked.closes {
+  if picked.length() == 1 && picked[0].closes {
+    let single = picked[0]
     let close_fields = [
       ("station", base_codec::json_str(target_st)),
       ("thread", base_codec::json_int(th)),
       ("seq", base_codec::json_int(seq)),
-      ("option", base_codec::json_str(picked.label)),
+      ("option", base_codec::json_str(single.label)),
     ]
-    match picked.id {
+    match single.id {
       Some(oid) => close_fields.push(("optionId", base_codec::json_str(oid)))
       None => ()
     }
     let close_params = base_codec::json_obj(close_fields)
     match ops_request("decision.close", close_params) {
-      OpResult::Ok(close_req) =>
-      return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
+      OpResult::Ok(close_req) => {
+        self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), cache=Some(cache))
+        return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
+      }
       OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
       OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
     }
@@ -275,7 +446,12 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let option = if serialized { picked.shown_label } else { self.expand_chat_refs(target_st, picked.shown_label) }
+  let shown_labels : Array[String] = []
+  for p in picked {
+    shown_labels.push(p.shown_label)
+  }
+  let raw_answer = views::format_multi_answer(shown_labels)
+  let option = if serialized { raw_answer } else { self.expand_chat_refs(target_st, raw_answer) }
   let quotes_opt = Some(base_codec::json_arr([quote]))
   let ck = match proto_str(params, "idem") {
     Some(s) => s
@@ -283,7 +459,8 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
   }
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
   let cc_opt = self.cc_of_send(target_st, th)
-  let as_file = self.agy_as_file(option, cc_opt, self.agy_target(target_st, Some(th), None))
+  let as_file = self.agy_as_file(option, cc_opt, self.agy_target(target_st, Some(th), None, cache=Some(cache)))
+  let restore = self.local_outbox.restore_target(target_st, Some(th), None, cache=Some(cache))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -296,24 +473,28 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     client=self.message_client(None),
     cc=cc_opt,
     extra=as_file,
-    restore=self.local_outbox.restore_target(target_st, Some(th), None),
+    restore=restore,
     on_kept=fn() -> Unit { self.start_send_trace(target_st, ck, Some(th), None) },
+    answers=seq,
+    thread_read=cache.thread_read,
   ) {
-    sql::SqlResult::Ok(_) =>
-    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-      ("station", base_codec::json_str(target_st)),
-      ("queued", base_codec::json_bool(true)),
-      ("thread", base_codec::json_int(th)),
-      ("seq", base_codec::json_int(seq)),
-      ("option", base_codec::json_str(option)),
-      ("action", base_codec::json_str("reply")),
-    ]), None))
+    sql::SqlResult::Ok(_) => {
+      self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), cache=Some(cache))
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(target_st)),
+        ("queued", base_codec::json_bool(true)),
+        ("thread", base_codec::json_int(th)),
+        ("seq", base_codec::json_int(seq)),
+        ("option", base_codec::json_str(option)),
+        ("action", base_codec::json_str("reply")),
+      ]), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 
 /// `chat.read`.
-fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, read_unchanged : Option[() -> Unit], defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   let raw_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -360,8 +541,7 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     Some(u) => u
     None => 0
   }
-  let ws = self.membership.station_workspace(target_st, fallback_ws=self.workspace)
-  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+  if self.station_confirm_pending(target_st) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   // Legacy anonymous `SimStation` test (`sim_station_test.pion:3434`): no bound account `sub` and no `wire_sink`.
@@ -377,6 +557,10 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
   }
+  let keep = match base_codec::json_get(params, "keep") {
+    Some(base_codec::Json::Bool(false)) => false
+    _ => true
+  }
   let epoch = self.account_epoch
   let replied : Array[Option[protocol::CoreEvent]] = [None]
   let async_mode : Array[Bool] = [false]
@@ -385,6 +569,9 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     th,
     read_seq,
     unread_count=unread,
+    keep=keep,
+    read_unchanged=read_unchanged,
+    defer_marks_push=defer_marks_push,
     on_settled=Some(fn(res : Result[Int, protocol::CoreError]) -> Unit {
       let ev = if self.account_epoch != epoch {
         protocol::CoreEvent::Err(id, signed_out_error(self.lang))

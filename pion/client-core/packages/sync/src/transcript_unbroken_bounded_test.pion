@@ -21,6 +21,7 @@ fn tub_open(
   name : String,
   asked : Array[String],
 ) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)
@@ -71,6 +72,7 @@ fn tub_run_cold_bring(name : String, start : Int, count : Int, skip : Int) -> (I
   core.transcripts.chat_reads.set("chat-1", [(TUB_ST, "sess-1")])
   core.transcripts.unbroken.clear()
   core.transcripts.spans.clear()
+  core.transcripts.ends.clear()
   let start_ran = s.ran.length()
   let mut max_turn_steps = 0L
   let mut span_sql_count = 0

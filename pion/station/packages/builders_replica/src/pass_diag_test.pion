@@ -1,0 +1,99 @@
+// Pure Pion unit tests for what a pass says it spent its time on (`PassDiag`) and the export's answer envelope
+// (run.pion `answer_envelope`): the diag beside the answer, the answer as it was.
+
+/// Numbers as the tests write them (the shell's own formatter is not linked into unit tests).
+fn pd_fmt(d : Double) -> String {
+  if d >= -9007199254740991.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d {
+    d.to_int64().to_string()
+  } else {
+    d.to_string()
+  }
+}
+
+fn pd_str(v : js_json::JValue) -> String {
+  js_json::stringify_with_num(v, pd_fmt)
+}
+
+fn diag_is(got : String, want : String, msg : String) -> Unit {
+  if got != want {
+    panic(msg + ": got " + got + ", want " + want)
+  }
+}
+
+test "diag a fresh pass says: no transcripts, every number 0, keys in their wire order" {
+  diag_is(
+    pd_str(PassDiag::new().json()),
+    "{\"trMode\":\"none\",\"dbMs\":0,\"trDiscoverMs\":0,\"trSqlMs\":0,\"trPackMs\":0,\"writeMs\":0,\"foldMs\":0,\"gcMs\":0,\"trTrunc\":false,\"trResume\":false,\"trSealedHits\":0,\"trSealedCount\":0,\"trPackFailed\":0,\"trFilesPacked\":0,\"trBytesRead\":0,\"trChunksCached\":0,\"trChunksWritten\":0,\"trLooks\":0,\"trRowsAsked\":0}",
+    "fresh",
+  )
+}
+
+test "diag says what was counted, the transcripts' mode and flags" {
+  let d = PassDiag::new()
+  d.tr_mode = "sessions"
+  d.db_ms = 12L
+  d.tr_discover_ms = 3L
+  d.tr_sql_ms = 4L
+  d.tr_pack_ms = 5L
+  d.write_ms = 6L
+  d.fold_ms = 7L
+  d.gc_ms = 8L
+  d.tr_trunc = true
+  d.tr_resume = true
+  d.tr_sealed_hits = 2
+  d.tr_sealed_count = 9
+  d.tr_pack_failed = 1
+  d.tr_files_packed = 3
+  d.tr_bytes_read = 5000000000L
+  d.tr_chunks_cached = 4
+  d.tr_chunks_written = 6
+  d.tr_looks = 11
+  d.tr_rows_asked = 13
+  diag_is(
+    pd_str(d.json()),
+    "{\"trMode\":\"sessions\",\"dbMs\":12,\"trDiscoverMs\":3,\"trSqlMs\":4,\"trPackMs\":5,\"writeMs\":6,\"foldMs\":7,\"gcMs\":8,\"trTrunc\":true,\"trResume\":true,\"trSealedHits\":2,\"trSealedCount\":9,\"trPackFailed\":1,\"trFilesPacked\":3,\"trBytesRead\":5000000000,\"trChunksCached\":4,\"trChunksWritten\":6,\"trLooks\":11,\"trRowsAsked\":13}",
+    "counted",
+  )
+  d.tr_mode = "sweep"
+  diag_is(text_or(jval_get(d.json(), "trMode"), ""), "sweep", "sweep")
+  // (a mode it does not know is said as none: the wire's three alone)
+  d.tr_mode = "/home/someone/.claude"
+  diag_is(text_or(jval_get(d.json(), "trMode"), ""), "none", "unknown mode")
+}
+
+test "diag never says a number below 0, a clock gone back included" {
+  diag_is(diag_span(100L, 40L).to_string(), "0", "clock back")
+  diag_is(diag_span(40L, 100L).to_string(), "60", "forward")
+  diag_is(diag_span(40L, 40L).to_string(), "0", "same")
+  let d = PassDiag::new()
+  d.db_ms = -5L
+  d.tr_bytes_read = -1L
+  d.tr_looks = -3
+  let j = d.json()
+  diag_is(pd_str(jval_get(j, "dbMs").unwrap_or(js_json::JValue::Null)), "0", "negative ms")
+  diag_is(pd_str(jval_get(j, "trBytesRead").unwrap_or(js_json::JValue::Null)), "0", "negative bytes")
+  diag_is(pd_str(jval_get(j, "trLooks").unwrap_or(js_json::JValue::Null)), "0", "negative count")
+}
+
+test "diag goes beside the answer, the answer and the envelope otherwise as they were" {
+  let answer = pd_str(jval_obj([("heads", jval_obj([])), ("more", jval_bool(false)), ("wrote", jval_num(1.0))]))
+  let plain = answer_envelope("7", answer, "2.5", None)
+  diag_is(plain, "{\"id\":7,\"answer\":{\"heads\":{},\"more\":false,\"wrote\":1},\"cpuMs\":2.5}", "no diag")
+  let d = PassDiag::new()
+  d.tr_mode = "sweep"
+  d.tr_files_packed = 2
+  let said = answer_envelope("7", answer, "2.5", Some(pd_str(d.json())))
+  // (the same up to `cpuMs`, then the diag, at the top)
+  diag_is(said.slice(0, plain.length() - 1), plain.slice(0, plain.length() - 1), "prefix")
+  let parsed = match js_json::parse(said) {
+    Ok(v) => v
+    Err(_) => panic("not JSON")
+  }
+  diag_is(pd_str(jval_get(parsed, "answer").unwrap_or(js_json::JValue::Null)), answer, "answer")
+  let diag = jval_get(parsed, "diag").unwrap_or(js_json::JValue::Null)
+  diag_is(text_or(jval_get(diag, "trMode"), ""), "sweep", "diag mode")
+  diag_is(pd_str(jval_get(diag, "trFilesPacked").unwrap_or(js_json::JValue::Null)), "2", "diag count")
+  if jval_get(jval_get(parsed, "answer").unwrap_or(js_json::JValue::Null), "diag") is Some(_) {
+    panic("diag in the answer")
+  }
+}

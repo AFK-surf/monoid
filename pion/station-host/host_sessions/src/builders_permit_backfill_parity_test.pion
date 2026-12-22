@@ -1,3 +1,4 @@
+import "station_sys"
 // Production parity tests for:
 // - `station/test/backfill-priority.test.ts` (foreground write priority incl. failures, read-only usage coverage check without waiting for handover, stop-before-handover, handover gate holding backfills)
 // - `station/test/requested-builder-permit.test.ts` (ReadIndexBuilder TurnCounts / Said coalescing, cancellation, and clean release)
@@ -34,7 +35,8 @@ fn bpb_add_session(db : sql_db::Db, key : String, token : String) -> Unit {
   )
 }
 
-test "parity(backfill-priority): run_member_fg_guarded marks writes pending until finish including failures and yields background lanes" {
+test "parity(backfill-priority): run_member_fg_guarded marks writes pending until finish including failures and yields background lanes" (w : World) {
+  station_sys::set_world(w)
   let (dir, path) = bpb_tmp_db("bpb-fg")
   let db = bpb_open(path)
   let parent_stop = host_runtime::CancelToken::new()
@@ -100,7 +102,8 @@ test "parity(backfill-priority): run_member_fg_guarded marks writes pending unti
   lrm_rm_dir(dir)
 }
 
-test "parity(backfill-priority): read-only usage coverage check answers before handover, stop settles waiters, and handover gates backfills" {
+test "parity(backfill-priority): read-only usage coverage check answers before handover, stop settles waiters, and handover gates backfills" (w : World) {
+  station_sys::set_world(w)
   let (dir, path) = bpb_tmp_db("bpb-handover")
   let db = bpb_open(path)
   debug_assert(station_store::install_usage_chat_stats(db).is_ok(), "install_usage_chat_stats")
@@ -139,7 +142,8 @@ test "parity(backfill-priority): read-only usage coverage check answers before h
   lrm_rm_dir(dir)
 }
 
-test "parity(requested-builder-permit): ReadIndexBuilder turn-counts and said coalescing, cancellation, and sequential completion" {
+test "parity(requested-builder-permit): ReadIndexBuilder turn-counts and said coalescing, cancellation, and sequential completion" (w : World) {
+  station_sys::set_world(w)
   let (dir, path) = bpb_tmp_db("bpb-req")
   let db = bpb_open(path)
   bpb_add_session(db, "a", "tok-a")
@@ -198,7 +202,8 @@ test "parity(requested-builder-permit): ReadIndexBuilder turn-counts and said co
   lrm_rm_dir(dir)
 }
 
-test "parity(sandbox-name-builder): runner_takeup_sessions with busy lock retry, disable/repair prune, and re-enable" {
+test "parity(sandbox-name-builder): runner_takeup_sessions with busy lock retry, disable/repair prune, and re-enable" (w : World) {
+  station_sys::set_world(w)
   let (dir, path) = bpb_tmp_db("bpb-sandbox")
   let db = bpb_open(path)
   let writer = bpb_attach(path)

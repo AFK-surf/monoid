@@ -48,8 +48,23 @@ function tool(port: number, token: string, name: string, args: object): Promise<
       const chunks: Buffer[] = [];
       res.on("data", (d) => chunks.push(d as Buffer));
       res.on("end", () => {
-        const j = JSON.parse(Buffer.concat(chunks).toString());
-        resolve({ text: (j.result?.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result?.isError === true });
+        const raw = Buffer.concat(chunks).toString();
+        if (res.statusCode !== 200) {
+          reject(new Error(`POST /mcp (${name}) failed with HTTP ${res.statusCode}: ${raw}`));
+          return;
+        }
+        let j: any;
+        try {
+          j = JSON.parse(raw);
+        } catch (err) {
+          reject(new Error(`POST /mcp (${name}) returned invalid JSON (HTTP ${res.statusCode}): ${raw}`, { cause: err }));
+          return;
+        }
+        if (j?.result == null) {
+          reject(new Error(`POST /mcp (${name}) missing result (HTTP ${res.statusCode}): ${raw}`));
+          return;
+        }
+        resolve({ text: (j.result.content ?? []).map((c: any) => c.text ?? "").join("\n"), error: j.result.isError === true });
       });
     });
     req.on("error", reject);
@@ -90,8 +105,9 @@ test("an agent calls another station's rescue through the binding its station si
     }, detail);
     assert.deepEqual([trust.v, trust.stationId, trust.workspaces[0].id, trust.workspaces[0].rig], [1, b.id, "w1", false]);
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const now = Date.now();
     try {
-      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('rescue-chat','chat','rescue-chat','Rescue','lin','claude','cc',?,'rescue-token',1,1,'w1')").run(a.data);
+      db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('rescue-chat','chat','rescue-chat','Rescue','lin','claude','cc',?,'rescue-token',?,?,'w1')").run(a.data, now, now);
     } finally { db.close(); }
     // Before A heard B describe itself there is no binding to go by.
     const early = await tool(sa.door, "rescue-token", "station_rescue", { station: "b", action: "ping" });

@@ -42,7 +42,8 @@ fn w7_ri_am_ready(db : sql_db::Db) -> Bool {
   }
 }
 
-test "w7-archive-marks: ReadIndexBuilder defers under handover gate and BEGIN IMMEDIATE write lock, then finishes waiters and marks index ready" {
+test "w7-archive-marks: ReadIndexBuilder defers under handover gate and BEGIN IMMEDIATE write lock, then finishes waiters and marks index ready" (w : World) {
+  station_sys::set_world(w)
   let (dir, db_path) = w7_ri_tmp_db("am")
   let store = match station_store::Store::open(db_path) {
     Ok(s) => s
@@ -165,7 +166,8 @@ test "w7-archive-marks: ReadIndexBuilder defers under handover gate and BEGIN IM
   w7_ri_cleanup(dir)
 }
 
-test "w7-said: ReadIndexBuilder schedules multi-thread said_step under handover/busy deferral and drains cancelled guard" {
+test "w7-said: ReadIndexBuilder schedules multi-thread said_step under handover/busy deferral and drains cancelled guard" (w : World) {
+  station_sys::set_world(w)
   let (dir, db_path) = w7_ri_tmp_db("said")
   let store = match station_store::Store::open(db_path) {
     Ok(s) => s
@@ -289,7 +291,8 @@ test "w7-said: ReadIndexBuilder schedules multi-thread said_step under handover/
   w7_ri_cleanup(dir)
 }
 
-test "w7-enqueue-keys-rr: enqueue_keys(tc:s) then try_register_waiter(tc:s) resolves Ok without hanging" {
+test "w7-enqueue-keys-rr: enqueue_keys(tc:s) then try_register_waiter(tc:s) resolves Ok without hanging" (w : World) {
+  station_sys::set_world(w)
   let (dir, db_path) = w7_ri_tmp_db("enq-rr")
   let store = match station_store::Store::open(db_path) {
     Ok(s) => s

@@ -14,7 +14,7 @@ import { PrivateFile } from "../ops/files.ts";
 import type { Lang } from "../ops/i18n.ts";
 import { InvalidJsonFile } from "../ops/json-file.ts";
 import { log } from "../ops/log.ts";
-import { type Domain, accountsBase } from "./web.ts";
+import { type Domain, OPEN, accountsBase } from "./web.ts";
 
 type Json = any;
 
@@ -109,6 +109,18 @@ const post: Post = async (domain, form) => {
   } catch {
     throw new Error(`feishu registration: HTTP ${got.status} ${text.slice(0, 200)}`);
   }
+};
+
+/// The page the person confirms on, as Feishu's SDKs open it (`register_app`): a scan always begins on Feishu's
+/// accounts, whose link names its launcher; Feishu's CLI page on the brand asked for takes it, with its `user_code`.
+/// A link of another host (the stand-in's) is kept as given.
+export const confirmLink = (uri: string, domain: Domain, userCode: string): URL => {
+  const given = new URL(uri);
+  if (process.env.STILLFAIL_FEISHU_API || !/(^|\.)(feishu\.cn|larksuite\.com)$/.test(given.hostname)) return given;
+  const link = new URL("/page/cli", OPEN[domain]);
+  link.search = given.search;
+  if (userCode !== "" && !link.searchParams.has("user_code")) link.searchParams.set("user_code", userCode);
+  return link;
 };
 
 export class Registrations {
@@ -232,16 +244,17 @@ export class Registrations {
     return this.all.get(id);
   }
 
-  /// Begins one for `by`: its link once Feishu gave it; the station asks on from then.
+  /// Begins one for `by`: its link once Feishu gave it; the station asks on from then. Feishu's accounts begin every
+  /// scan, Lark's too (as its SDKs do): it is asked on there until the person's tenant says Lark (`tenant_brand`).
   async begin(by: string, domain: Domain, name: string | null, context: RegistrationContext | null = null, workspace: string | null = null): Promise<Registration> {
-    const init = await this.post(domain, { action: "init" });
+    const init = await this.post("feishu", { action: "init" });
     const methods: unknown[] = Array.isArray(init?.supported_auth_methods) ? init.supported_auth_methods : [];
     if (!methods.includes("client_secret")) throw new Error("feishu registration: client_secret is not offered");
-    const begun = await this.post(domain, { action: "begin", archetype: "PersonalAgent", auth_method: "client_secret", request_user_info: "open_id" });
+    const begun = await this.post("feishu", { action: "begin", archetype: "PersonalAgent", auth_method: "client_secret", request_user_info: "open_id tenant_brand" });
     const deviceCode = typeof begun?.device_code === "string" ? begun.device_code : "";
     const uri = typeof begun?.verification_uri_complete === "string" ? begun.verification_uri_complete : "";
     if (deviceCode === "" || uri === "") throw new Error(`feishu registration: ${begun?.error_description ?? begun?.error ?? "no device code"}`);
-    const link = new URL(uri);
+    const link = confirmLink(uri, domain, typeof begun?.user_code === "string" ? begun.user_code : "");
     link.searchParams.set("from", "sdk");
     link.searchParams.set("tp", "sdk");
     link.searchParams.set("source", "still.fail");
@@ -249,7 +262,7 @@ export class Registrations {
     link.searchParams.set("addons", await encodeAddons(ADDONS));
     const now = Effect.runSync(Clock.currentTimeMillis.pipe(Effect.provideService(Clock.Clock, this.clock)));
     const expiresIn = typeof begun?.expires_in === "number" ? begun.expires_in : 600;
-    const r: Registration = { id: randomBytes(6).toString("hex"), by, url: link.toString(), expiresAt: now + expiresIn * 1000, state: "waiting", error: null, domain, app: null, appId: null, deviceCode, interval: typeof begun?.interval === "number" ? begun.interval : 5, workspace, context, connectId: null };
+    const r: Registration = { id: randomBytes(6).toString("hex"), by, url: link.toString(), expiresAt: now + expiresIn * 1000, state: "waiting", error: null, domain: "feishu", app: null, appId: null, deviceCode, interval: typeof begun?.interval === "number" ? begun.interval : 5, workspace, context, connectId: null };
     this.all.set(r.id, r);
     try {
       await this.persist();
@@ -280,6 +293,8 @@ export class Registrations {
         }
         const d = said.success;
         if (typeof d?.client_id === "string" && typeof d?.client_secret === "string") {
+          // The app may come with the first answer naming the tenant's brand: a Lark app's connect speaks to Lark.
+          if (d?.user_info?.tenant_brand === "lark") r.domain = "lark";
           r.app = { appId: d.client_id, appSecret: d.client_secret, openId: typeof d?.user_info?.open_id === "string" ? d.user_info.open_id : null };
           r.appId = r.app.appId;
           r.deviceCode = null;

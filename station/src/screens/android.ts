@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
-import { ScreenRefused } from "./hub.ts";
+import { type FindOptions, ScreenRefused } from "./hub.ts";
 import type { Panel } from "./sim-mask.ts";
 import type { Frame, FrameConfig, ScreenInput, ScreenSource, ScreenVideo, ScreenView, ScreenVolume, Screens, ViewOptions } from "./source.ts";
 
@@ -21,13 +21,38 @@ export const SERVER_FILE = fileURLToPath(import.meta.url.endsWith(".ts") ? new U
 const CONNECT_TIMEOUT = 15_000;
 /// How long a look at a device is given (a phone over Wi-Fi may be slow, one that has gone never answers).
 const ADB_TIMEOUT = 15_000;
-/// How long after `adb track-devices` ended it is started again.
-const FOLLOW_AGAIN = 5_000;
+/// How long all of one look at a device is given: under GONE_AFTER, so a device that came back on a new serial is looked at
+/// (and bound back) within its grace even where its commands answer slowly.
+const LOOK_MOST = 10_000;
+/// How long after `adb track-devices` ended it is started again. With what adb takes to come back (a few seconds), it is
+/// well under GONE_AFTER: a device is not let go of for an adb server that restarts.
+export const FOLLOW_AGAIN = 5_000;
 /// How long after a device could not be looked at it is looked at again (adb has an emulator long before it has booted).
 const LOOK_AGAIN = 3_000;
+/// How long a device that is not on adb (gone from its list, not `device`, or its list not followed for a while) keeps its
+/// screen, its source and its views: it comes back in place (by its id under a new serial too). Over this it is gone to
+/// them. More than FOLLOW_AGAIN and adb's own restart, and with FIRST_LOOK_MOST under the 30 s a client waits for a view
+/// to open (`SOCKET_OPEN_MS`), so a view opened while a device is away waits for it, then says it is not there.
+export const GONE_AFTER = 15_000;
+/// How long, while the devices' first list of a run of `track-devices` is not looked at yet, the screens' list and a
+/// view's opening wait for it (none where there is no adb).
+export const FIRST_LOOK_MOST = 5_000;
+/// How long a device's leaving adb is waited for once a step of its view's opening broke: its tracking tells it a moment
+/// after.
+export const TOLD_MOST = 100;
+/// A capture that lived this long is no quick end.
+export const STEADY = 30_000;
+/// How many quick ends in a row of a device's captures are met by opening the view again, before one is said with its words.
+export const RESTARTS_MOST = 3;
+/// Ends of one device's captures within this of the one counted are that one (its views die together).
+export const TOGETHER = 2_000;
+/// The most of a program's or adb's own words kept, and of them shown.
+const SAID_KEPT = 4096;
+const SAID_SHOWN = 500;
 /// How long adb's devices are followed after the screens were last asked for, none of them there: followed from the
-/// station's start, adb's server and `track-devices` ran even on machines without a device. One there keeps them followed.
-const FOLLOWED_FOR = 10 * 60_000;
+/// station's start, adb's server and `track-devices` ran even on machines without a device. One listed once keeps them
+/// followed for good (AndroidScreens).
+export const FOLLOWED_FOR = 10 * 60_000;
 /// Encoded frames kept for a view that asks slowly: past this they are dropped up to a new key frame (a delta dropped
 /// alone would break every frame after it).
 const QUEUE_MOST = 30;
@@ -298,29 +323,47 @@ function adbSpawn(path: string, args: string[], env = adbEnv(), r = platform.run
   return spawn(r.file, r.args, { windowsHide: true, windowsVerbatimArguments: r.windowsVerbatimArguments, env });
 }
 
+/// How a command of adb is bounded: `ms` it may take (ADB_TIMEOUT), and `signal`, which kills it as it aborts (one that
+/// has aborted already starts nothing).
+export type AdbLimits = { ms?: number; signal?: AbortSignal };
+
 /// `adb` of one device.
-type Adb = {
-  run(args: string[]): Promise<string>;
+export type Adb = {
+  run(args: string[], o?: AdbLimits): Promise<string>;
   shell(command: string): ChildProcess;
 };
 
 function adbOf(path: string, serial: string): Adb {
   return {
-    run: (args) => adbRun(path, ["-s", serial, ...args]),
+    run: (args, o) => adbRun(path, ["-s", serial, ...args], o),
     shell: (command) => adbSpawn(path, ["-s", serial, "shell", command]),
   };
 }
 
-async function adbRun(path: string, args: string[]): Promise<string> {
+async function adbRun(path: string, args: string[], o: AdbLimits = {}): Promise<string> {
   const env = adbEnv();
-  const child = adbSpawn(path, args, env, await platform.runnableSoon(path, args, env));
+  const r = await platform.runnableSoon(path, args, env);
+  if (o.signal?.aborted) throw new Error("adb was not asked: the wait for it is over");
+  const child = adbSpawn(path, args, env, r);
   return new Promise((resolve, reject) => {
     let out = "", err = "";
-    const stop = wall.after(ADB_TIMEOUT, () => child.kill());
+    // (not waited for once it is killed: what it started may hold its pipes open long after)
+    const cut = (why: string) => {
+      over();
+      child.kill();
+      reject(new Error(err.trim() || why));
+    };
+    const stopped = () => cut("adb was stopped");
+    const late = wall.after(o.ms ?? ADB_TIMEOUT, () => cut("adb did not answer in time")); // timer: a deadline (a command of adb)
+    const over = () => {
+      late();
+      o.signal?.removeEventListener("abort", stopped);
+    };
+    o.signal?.addEventListener("abort", stopped, { once: true });
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
-    child.on("error", (e) => (stop(), reject(e)));
+    child.on("error", (e) => (over(), reject(e)));
     child.on("close", (code) => {
-      stop();
+      over();
       if (code === 0) resolve(out);
       else reject(new Error(err.trim() || `adb ended with ${code}`));
     });
@@ -329,18 +372,25 @@ async function adbRun(path: string, args: string[]): Promise<string> {
   });
 }
 
-function connect(port: number): Promise<net.Socket> {
+const noop = () => {};
+
+function connect(port: number, made: (socket: net.Socket) => void = noop): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const socket = net.connect(port, "127.0.0.1");
+    made(socket);
     socket.once("connect", () => (socket.off("error", reject), resolve(socket)));
     socket.once("error", reject);
+    // (one destroyed while it connects, by the view's end, says nothing else)
+    socket.once("close", () => reject(new Error("the connection was closed")));
   });
 }
 
-/// What a socket says first, the socket paused after it; null when it ends without a word.
-function firstOf(socket: net.Socket): Promise<Buffer | null> {
+/// What a socket says first, the socket paused after it; null when it ends without a word, or says none within `ms`.
+function firstOf(socket: net.Socket, ms: number): Promise<Buffer | null> {
   return new Promise((resolve) => {
+    let cancel = noop;
     const settled = (first: Buffer | null) => {
+      cancel();
       socket.pause();
       socket.off("data", settled);
       socket.off("close", none);
@@ -351,14 +401,143 @@ function firstOf(socket: net.Socket): Promise<Buffer | null> {
     socket.on("data", settled);
     socket.on("close", none);
     socket.on("error", none);
+    cancel = wall.after(Math.max(0, ms), none); // timer: a deadline (what is left of CONNECT_TIMEOUT)
   });
 }
+
+/// The last SAID_KEPT characters of what a program or adb said (its end says why: scrcpy's `Caused by:` is last).
+export function tailOf(said: string): string {
+  return said.length > SAID_KEPT ? said.slice(-SAID_KEPT) : said;
+}
+
+/// What of it a person is shown (and the log gets): the last SAID_SHOWN characters.
+export function wordsOf(said: string): string {
+  return said.trim().slice(-SAID_SHOWN);
+}
+
+/// What `adb track-devices -l` has said so far (`carry`, the rest of what was said before it kept, as bytes: a list's
+/// length is its bytes, as adb counts them): the devices of each whole list (`<four hex digits of length><lines>`), what
+/// stays unsaid yet, and how many lines were no list (adb's `* daemon not running; starting now` before the first, a
+/// server's own words). Such a line is dropped up to its end, and the lists after it are read as ever: one stray line never
+/// stops the following. A line that goes on past SAID_KEPT is dropped and `discarding` says its end is still to come: what
+/// comes up to a real newline is dropped, across chunks.
+export function trackBlocks(carry: Buffer, discarding = false): { lists: string[][]; rest: Buffer; junk: number; discarding: boolean } {
+  const lists: string[][] = [];
+  let junk = 0;
+  for (;;) {
+    if (discarding) {
+      const end = carry.indexOf(0x0a);
+      if (end < 0) return { lists, rest: Buffer.alloc(0), junk, discarding: true };
+      carry = carry.subarray(end + 1);
+      discarding = false;
+      continue;
+    }
+    const head = carry.subarray(0, 4).toString("latin1");
+    if (!/^[0-9a-fA-F]*$/.test(head)) {
+      const end = carry.indexOf(0x0a);
+      junk++;
+      if (end < 0) {
+        // (a line that goes on: its words wait for their end, but not for ever)
+        if (carry.length <= SAID_KEPT) return { lists, rest: carry, junk, discarding: false };
+        return { lists, rest: Buffer.alloc(0), junk, discarding: true };
+      }
+      carry = carry.subarray(end + 1);
+      continue;
+    }
+    if (head.length < 4) break;
+    const length = parseInt(head, 16);
+    if (carry.length < 4 + length) break;
+    lists.push(devicesOf(carry.subarray(4, 4 + length).toString("utf8")));
+    carry = carry.subarray(4 + length);
+  }
+  return { lists, rest: carry, junk, discarding: false };
+}
+
+/// One end of a device's capture: when it ended, when its view had opened, whether it had lived STEADY, and whether it was
+/// the one said with its words.
+type CaptureEnd = { at: number; openedAt: number; steady: boolean; said: boolean };
+/// How long the ends of captures are kept one by one, to be put in the order they came, whichever order they are told in:
+/// none is told this long after it.
+const ENDS_KEPT = 60_000;
+
+/// Whether the end of a device's capture is met by opening its view again, as the device's views end, one after another:
+/// it is, up to RESTARTS_MOST ends in a row each of a capture that did not live STEADY; one more is said with its words
+/// (and the count starts over, as a person opens the view again). The ends of views that die together count once: those of
+/// views opened before the first of them (`openedAt`) and within TOGETHER of it. A view opened after it (its client opened
+/// it again) is an end of its own, however soon. A capture that lived STEADY starts the count over (it is no quick end).
+/// What is counted is the ends in the order they came, whichever order they are told in: one told late is counted where it
+/// belongs.
+export class CaptureStrikes {
+  /// By when they came; `#before`: how many quick ends in a row came before them.
+  #ends: CaptureEnd[] = [];
+  #before = 0;
+
+  strike(at: number, openedAt: number, lived: number): boolean {
+    const end: CaptureEnd = { at, openedAt, steady: lived >= STEADY, said: false };
+    const before = this.#count().said;
+    this.#ends = [...this.#ends, end].sort((a, b) => a.at - b.at);
+    const { said, groups } = this.#count();
+    // (the verdict of one of those that die together is the others')
+    end.said = !end.steady && (said > before || groups.some((g) => g.includes(end) && g.some((e) => e.said)));
+    this.#forget(groups);
+    return !end.said;
+  }
+
+  /// The ends kept as those that came together, the quick ones in a row at their end, and how many runs of them went over.
+  #count(groups = this.#groups()): { groups: CaptureEnd[][]; row: number; said: number } {
+    let row = this.#before, said = 0;
+    for (const group of groups) {
+      if (group.some((e) => e.steady)) row = 0;
+      else if (++row > RESTARTS_MOST) {
+        row = 0;
+        said++;
+      }
+    }
+    return { groups, row, said };
+  }
+
+  #groups(): CaptureEnd[][] {
+    const groups: CaptureEnd[][] = [];
+    for (const end of this.#ends) {
+      const first = groups.at(-1)?.[0];
+      if (first !== undefined && end.openedAt <= first.at && end.at - first.at < TOGETHER) groups.at(-1)!.push(end);
+      else groups.push([end]);
+    }
+    return groups;
+  }
+
+  /// Those that came ENDS_KEPT before the last one are kept as their count alone.
+  #forget(groups: CaptureEnd[][]) {
+    const from = this.#ends.at(-1)!.at - ENDS_KEPT;
+    const old = groups.filter((g) => g[0]!.at < from);
+    if (old.length === 0) return;
+    this.#before = this.#count(old).row;
+    this.#ends = groups.slice(old.length).flat();
+  }
+}
+
+/// Who ended a view: its source (the device is not on adb any more), its session (the client, a member, the station), or its
+/// capture (scrcpy's program, or its sockets) while the device stays.
+type EndedBy = "source" | "session" | "capture";
 
 /// One view: a run of scrcpy's program on the device, with its tunnel. A still screen sends nothing.
 export class AndroidView implements ScreenView {
   readonly #adb: Adb;
   readonly #gone: () => void;
   readonly #sized: (size: { width: number; height: number }) => void;
+  readonly #strikes: CaptureStrikes;
+  /// The adb its commands go through now (the device may have come back on another serial since the view opened); none
+  /// (null) while the device is away: its serial may be another device's.
+  readonly #current: () => Adb | null;
+  /// Aborts as the view ends: what adb is asked while it opens stops with it.
+  readonly #over = new AbortController();
+  #reason = "";
+  #said = "";
+  #openedAt = 0;
+  /// A socket being connected or waited on while the view starts: destroyed as the view ends.
+  #dialing: net.Socket | null = null;
+  /// Whether it is to be opened again: of one that had opened and whose capture ended.
+  #again: boolean | undefined;
   readonly #input = new AndroidInput();
   #server: ChildProcess | null = null;
   #video: net.Socket | null = null;
@@ -373,59 +552,156 @@ export class AndroidView implements ScreenView {
   readonly #queue: Frame[] = [];
   readonly #waiting: ((frame: Frame | null) => void)[] = [];
 
-  constructor(adb: Adb, gone: () => void, sized: (size: { width: number; height: number }) => void) {
+  constructor(adb: Adb, gone: () => void, sized: (size: { width: number; height: number }) => void, strikes = new CaptureStrikes(), current?: () => Adb | null) {
     this.#adb = adb;
+    this.#current = current ?? (() => adb);
     this.#gone = gone;
     this.#sized = sized;
+    this.#strikes = strikes;
   }
 
-  /// Puts the program on the device, runs it and connects (its file taken off again once it runs).
-  async start(file: string, options: { maxSide: number; bitrate: number; fps?: number; wake: boolean }) {
+  /// Puts the program on the device, runs it and connects (its file taken off again once it runs). Ended meanwhile (its
+  /// device gone, its client away: `signal`) or not open by `by` (a wall time, the one deadline of all its steps), it stops
+  /// at once, starts nothing more and leaves nothing: no file, tunnel, program or socket. What takes them off is not
+  /// bounded by `by` but by ADB_TIMEOUT, and nobody waits for it.
+  async start(file: string, options: { maxSide: number; bitrate: number; fps?: number; wake: boolean; by?: number; signal?: AbortSignal }) {
     const scid = randomInt(1, 0x7fffffff).toString(16).padStart(8, "0");
     const jar = `/data/local/tmp/stillfail-scrcpy-${scid}.jar`;
     const name = `localabstract:scrcpy_${scid}`;
-    await this.#adb.run(["push", file, jar]);
-    this.#port = Number((await this.#adb.run(["forward", "tcp:0", name])).trim());
-    if (!Number.isInteger(this.#port) || this.#port <= 0) throw new Error("adb gave no port for the view");
-    const args = [
-      `scid=${scid}`, "log_level=warn", "audio=false", "control=true", "tunnel_forward=true", "cleanup=false", "video_codec=h264",
-      `max_size=${options.maxSide}`, `video_bit_rate=${options.bitrate}`, `max_fps=${options.fps ?? 60}`, `power_on=${options.wake}`,
-    ];
-    const server = this.#adb.shell(`CLASSPATH=${jar} app_process / com.genymobile.scrcpy.Server ${SERVER_VERSION} ${args.join(" ")}`);
-    this.#server = server;
-    let said = "";
-    server.stdout?.on("data", (d) => (said += d));
-    server.stderr?.on("data", (d) => (said += d));
-    server.on("close", () => {
-      if (!this.#ended) log.warn("screens", "an Android view's program ended", { said: said.slice(0, 500) });
-      this.close();
-    });
-    // (a forward tunnel takes a connection before anything listens: the byte the program sends first says it does)
-    const until = wall.now() + CONNECT_TIMEOUT;
-    while (this.#video === null) {
-      if (this.#ended) throw new Error(said.trim() || "the view's program ended");
-      if (wall.now() > until) throw new Error(said.trim() || "the view's program did not start");
-      const socket = await connect(this.#port).catch(() => null);
-      const first = socket === null ? null : await firstOf(socket);
-      if (socket === null || first === null) {
-        socket?.destroy();
-        await wall.sleep(100);
-        continue;
+    const closed = () => new Error(wordsOf(this.#said) || this.#reason || "the view ended while it opened");
+    const by = options.by ?? Infinity;
+    const late = () => this.#end("session", "the view did not open in time");
+    const left = () => this.close();
+    // (before each command: nothing goes to the serial of a device that left, another's perhaps)
+    const going = () => {
+      if (!this.#ended && wall.now() >= by) late();
+      if (this.#ended) throw closed();
+      if (this.#current() !== this.#adb) throw new Error("the device left adb as the view opened");
+    };
+    const limits = { signal: this.#over.signal };
+    const unlate = by === Infinity ? noop : wall.after(by - wall.now(), late); // timer: a deadline (the opening's own)
+    options.signal?.addEventListener("abort", left, { once: true });
+    let pushed = false, unsaid = false;
+    try {
+      if (options.signal?.aborted) left();
+      going();
+      pushed = true;
+      await this.#adb.run(["push", file, jar], limits);
+      going();
+      unsaid = true;
+      const port = Number((await this.#adb.run(["forward", "tcp:0", name], limits)).trim());
+      if (!Number.isInteger(port) || port <= 0) throw new Error("adb gave no port for the view");
+      this.#port = port;
+      unsaid = false;
+      going();
+      const args = [
+        `scid=${scid}`, "log_level=warn", "audio=false", "control=true", "tunnel_forward=true", "cleanup=false", "video_codec=h264",
+        `max_size=${options.maxSide}`, `video_bit_rate=${options.bitrate}`, `max_fps=${options.fps ?? 60}`, `power_on=${options.wake}`,
+      ];
+      const server = this.#adb.shell(`CLASSPATH=${jar} app_process / com.genymobile.scrcpy.Server ${SERVER_VERSION} ${args.join(" ")}`);
+      this.#server = server;
+      // (heard before its streams: a program that did not start has none, and its error told to none ends the station)
+      server.on("error", (e) => this.#end("capture", `adb could not run the program: ${e.message}`));
+      server.stdout?.on("data", (d) => (this.#said = tailOf(this.#said + d)));
+      server.stderr?.on("data", (d) => (this.#said = tailOf(this.#said + d)));
+      server.on("close", (code) => {
+        if (!this.#ended) log.warn("screens", "an Android view's program ended", { said: wordsOf(this.#said) });
+        this.#end("capture", `scrcpy ended${typeof code === "number" ? ` with ${code}` : ""}`);
+      });
+      if (this.#ended) throw closed();
+      // (a forward tunnel takes a connection before anything listens: the byte the program sends first says it does)
+      const until = Math.min(wall.now() + CONNECT_TIMEOUT, by);
+      while (this.#video === null) {
+        if (this.#ended) throw closed();
+        if (wall.now() > until) throw new Error(wordsOf(this.#said) || "the view's program did not start");
+        const socket = await this.#dial();
+        const first = socket === null ? null : await firstOf(socket, until - wall.now());
+        if (this.#ended) {
+          socket?.destroy();
+          throw closed();
+        }
+        if (socket === null || first === null) {
+          socket?.destroy();
+          this.#dialing = null;
+          await this.#pause(100);
+          continue;
+        }
+        this.#dialing = null;
+        this.#video = socket;
+        const stream = new ScrcpyStream((size) => this.#session(size), (p) => this.#packet(p));
+        socket.on("data", (d: Buffer) => stream.heard(d));
+        socket.on("error", () => this.#end("capture", "the video connection failed"));
+        socket.on("close", () => this.#end("capture", "the video connection closed"));
+        stream.heard(first);
+        socket.resume();
       }
-      this.#video = socket;
-      const stream = new ScrcpyStream((size) => this.#session(size), (p) => this.#packet(p));
-      socket.on("data", (d: Buffer) => stream.heard(d));
-      socket.on("error", () => this.close());
-      socket.on("close", () => this.close());
-      stream.heard(first);
-      socket.resume();
+      const control = await this.#dial(true);
+      if (this.#ended) {
+        control?.destroy();
+        throw closed();
+      }
+      // (what it answers, a clipboard's change, nobody here asks)
+      control!.on("data", () => {});
+      control!.on("error", () => this.#end("capture", "the control connection failed"));
+      control!.on("close", () => this.#end("capture", "the control connection closed"));
+      this.#control = control;
+      this.#dialing = null;
+      this.#openedAt = wall.now();
+      void this.#adb.run(["shell", `rm -f ${jar}`]).catch(() => {});
+    } catch (error) {
+      // (a command stopped as the view ended says only that: why it ended is what is told)
+      const failure = this.#ended ? closed() : (error as Error);
+      this.#end("session", "the view did not open");
+      // (its tunnel, if the view was ended before the tunnel was made, and the program's file too: nothing else takes them off)
+      this.#untunnel();
+      if (unsaid) void this.#untunnelled(name).catch(() => {});
+      if (pushed) void this.#adb.run(["shell", `rm -f ${jar}`]).catch(() => {});
+      const said = wordsOf(this.#said);
+      throw said === "" || failure.message.includes(said) ? failure : new Error(`${failure.message}: ${said}`);
+    } finally {
+      unlate();
+      options.signal?.removeEventListener("abort", left);
     }
-    const control = await connect(this.#port);
-    // (what it answers, a clipboard's change, nobody here asks)
-    control.on("data", () => {});
-    control.on("error", () => this.close());
-    this.#control = control;
-    void this.#adb.run(["shell", `rm -f ${jar}`]).catch(() => {});
+  }
+
+  /// The view's tunnel taken off, once.
+  #untunnel() {
+    if (this.#port <= 0) return;
+    const port = this.#port;
+    this.#port = 0;
+    void this.#adb.run(["forward", "--remove", `tcp:${port}`]).catch(() => {});
+  }
+
+  /// The tunnel to `name`, whose making was stopped before adb said its port: adb may have made it all the same.
+  async #untunnelled(name: string) {
+    const rows = (await this.#adb.run(["forward", "--list"])).split("\n").map((row) => row.trim().split(/\s+/));
+    const local = rows.find((words) => words[2] === name)?.[1];
+    if (local !== undefined) await this.#adb.run(["forward", "--remove", local]);
+  }
+
+  /// `ms`, or until the view ends.
+  #pause(ms: number): Promise<void> {
+    if (this.#ended) return Promise.resolve();
+    return new Promise((resolve) => {
+      const over = () => {
+        cancel();
+        this.#over.signal.removeEventListener("abort", over);
+        resolve();
+      };
+      const cancel = wall.after(ms, over); // timer: a retry (the program does not listen yet)
+      this.#over.signal.addEventListener("abort", over, { once: true });
+    });
+  }
+
+  /// A connection to the view's tunnel, kept so the view's end destroys it; none (null) where it is refused, unless `must`.
+  async #dial(must = false): Promise<net.Socket | null> {
+    try {
+      const socket = await connect(this.#port, (s) => (this.#dialing = s));
+      return socket;
+    } catch (error) {
+      if (must) throw error;
+      return null;
+    }
   }
 
   #session(size: { width: number; height: number }) {
@@ -476,7 +752,7 @@ export class AndroidView implements ScreenView {
     // Turned by the window manager, the picture's new shape following from scrcpy (its own ROTATE_DEVICE does nothing on an
     // Android 16 emulator).
     if (event.t === "device" && event.name === "rotate") {
-      await this.#adb.run(["shell", ROTATE]).catch(() => {});
+      await this.#current()?.run(["shell", ROTATE]).catch(() => {});
       return;
     }
     if (this.#size.width === 0) return;
@@ -487,13 +763,42 @@ export class AndroidView implements ScreenView {
     return { capture: "scrcpy" };
   }
 
+  /// Its capture ended by itself while its device stays: whether the view is to be opened again (its client does, as it
+  /// is told no end), or a run of quick ends is to be said with `why`. None for one ended by its source or its session.
+  reopen(): boolean | undefined {
+    return this.#again;
+  }
+
+  why(): string | undefined {
+    const said = wordsOf(this.#said);
+    return said === "" ? this.#reason || undefined : this.#reason === "" ? said : `${this.#reason}: ${said}`;
+  }
+
+  /// Its session ends it (the client, a member, the station).
   close() {
+    this.#end("session");
+  }
+
+  /// Its device left adb for good.
+  gone() {
+    this.#end("source");
+  }
+
+  #end(by: EndedBy, reason = "") {
     if (this.#ended) return;
     this.#ended = true;
+    this.#reason = reason;
+    // (counted now, not as its session asks: that may be long after, and other ends of the device's captures told between)
+    if (by === "capture" && this.#openedAt > 0) {
+      const at = wall.now();
+      this.#again = this.#strikes.strike(at, this.#openedAt, at - this.#openedAt);
+    }
+    this.#dialing?.destroy();
     this.#video?.destroy();
     this.#control?.destroy();
     this.#server?.kill();
-    if (this.#port > 0) void this.#adb.run(["forward", "--remove", `tcp:${this.#port}`]).catch(() => {});
+    this.#over.abort();
+    this.#untunnel();
     for (const waiting of this.#waiting.splice(0)) waiting(null);
     this.#gone();
   }
@@ -509,10 +814,11 @@ export function sideOf(options: ViewOptions): number {
 /// What scrcpy is run with for a view: its side, its rate by that side (bitrateOf; `ViewOptions.bitrate`, the pace's start
 /// for a source that climbs from it, is not taken), its frames a second as asked (none: 60), its screen turned on to
 /// drive. A preview: PEEK_FPS and PEEK_BITRATE at the card's size, the screen left as it is.
-export function viewArgs(options: ViewOptions): { maxSide: number; bitrate: number; fps?: number; wake: boolean } {
+export function viewArgs(options: ViewOptions): { maxSide: number; bitrate: number; fps?: number; wake: boolean; by?: number; signal?: AbortSignal } {
   const maxSide = sideOf(options);
-  if (options.peek === true) return { maxSide, bitrate: PEEK_BITRATE, fps: PEEK_FPS, wake: false };
-  return { maxSide, bitrate: bitrateOf(maxSide), ...(options.fps ? { fps: options.fps } : {}), wake: true };
+  const by = { ...(options.by === undefined ? {} : { by: options.by }), ...(options.signal === undefined ? {} : { signal: options.signal }) };
+  if (options.peek === true) return { maxSide, bitrate: PEEK_BITRATE, fps: PEEK_FPS, wake: false, ...by };
+  return { maxSide, bitrate: bitrateOf(maxSide), ...(options.fps ? { fps: options.fps } : {}), wake: true, ...by };
 }
 
 /// The previews running of a machine's devices, PEEKS_MOST at most.
@@ -561,24 +867,48 @@ export class AndroidScreen implements ScreenSource {
   readonly kind = "simulator" as const;
   /// A preview opens as any view does, without turning its screen on.
   readonly peek = true;
-  readonly panels: Panel[];
-  readonly model?: string;
-  readonly #title: string;
-  readonly #adb: Adb;
+  readonly waits = true;
+  panels: Panel[];
+  model?: string;
+  #title: string;
+  #adb: Adb;
+  /// It is not on adb for the moment (or was let go of): nothing is asked of its serial, another device's by now perhaps.
+  #away = false;
   readonly #file: string;
   readonly #changed: () => void;
   readonly #views = new Set<AndroidView>();
   readonly #peeks: PeekCount;
+  /// The ends of its views' captures, counted for the device, not for each view (CaptureStrikes).
+  readonly #strikes = new CaptureStrikes();
+  readonly #back: ((o: FindOptions) => Promise<void>) | undefined;
+  readonly #told: ((over: () => boolean, o: FindOptions) => Promise<void>) | undefined;
   /// An emulator's start (ms); none: a phone, which costs this machine nothing while nobody uses it.
-  readonly #since: number | undefined;
+  #since: number | undefined;
   #size: { width: number; height: number };
   readonly discard?: () => Promise<void>;
 
-  constructor(o: { id: string; title: string; model?: string; size: { width: number; height: number }; panels: Panel[]; adb: Adb; file: string; changed: () => void; peeks?: PeekCount; emulator?: { since: number } }) {
+  /// `forget`: it is let go of at once (an emulator being closed, not waited for to leave adb); what it returns is told
+  /// whether the emulator was killed (one that was not is listed again). `back`: resolves once it is on adb again, or is let
+  /// go of, or is waited for no longer (a view that opens while it is away, or failed to open as it left). `told`: resolves
+  /// once `over` holds, as what adb's tracking tells changes, or TOLD_MOST after.
+  constructor(o: { id: string; title: string; model?: string; size: { width: number; height: number }; panels: Panel[]; adb: Adb; file: string; changed: () => void; peeks?: PeekCount; emulator?: { since: number }; forget?: () => (killed: boolean) => void; back?: (o: FindOptions) => Promise<void>; told?: (over: () => boolean, o: FindOptions) => Promise<void> }) {
     this.id = o.id;
     this.#since = o.emulator?.since;
+    this.#back = o.back;
+    this.#told = o.told;
     // An emulator is closed from a person's app (one left running, the core's `longJobs`): it leaves adb, and the list.
-    if (o.emulator) this.discard = async () => void (await o.adb.run(["emu", "kill"]));
+    // It is let go of first (its views told it is gone), then killed: its capture ending with it is no end to open again.
+    if (o.emulator) this.discard = async () => {
+      const adb = this.#adb;
+      const over = o.forget?.();
+      try {
+        await adb.run(["emu", "kill"]);
+      } catch (error) {
+        over?.(false);
+        throw error;
+      }
+      over?.(true);
+    };
     this.#peeks = o.peeks ?? new PeekCount();
     this.panels = o.panels;
     if (o.model) this.model = o.model;
@@ -601,22 +931,79 @@ export class AndroidScreen implements ScreenSource {
     return this.#size;
   }
 
+  /// The adb what is asked of the device goes through; none (null) while it is away.
+  #here(): Adb | null {
+    return this.#away ? null : this.#adb;
+  }
+
   async volume(): Promise<ScreenVolume | null> {
-    return volumeOf(await this.#adb.run(["shell", VOLUME("--get")]).catch(() => ""));
+    return volumeOf((await this.#here()?.run(["shell", VOLUME("--get")]).catch(() => "")) ?? "");
   }
 
   async setVolume(level: number): Promise<ScreenVolume> {
     const now = await this.volume();
+    const adb = this.#here();
+    if (adb === null) throw new Error("the device is not on adb for the moment");
     if (now === null) throw new Error("the device says no volume");
-    await this.#adb.run(["shell", VOLUME_SET(Math.max(0, Math.min(now.max, Math.round(level))))]);
+    await adb.run(["shell", VOLUME_SET(Math.max(0, Math.min(now.max, Math.round(level))))]);
     return (await this.volume()) ?? now;
+  }
+
+  /// It is not on adb for the moment: until it is back (`adopt`), nothing is asked of it.
+  left() {
+    this.#away = true;
+  }
+
+  /// It is back: the device and what is shown of it in `from`, a look at it just now: its title, model, shape, panels and start as the
+  /// listing has them, and the adb its next views and commands go through (the device's serial may be a new one).
+  adopt(from: AndroidScreen) {
+    const shown = () => JSON.stringify([this.#title, this.model, this.#size, this.panels, this.#since]);
+    const before = shown();
+    this.#adb = from.#adb;
+    this.#away = false;
+    this.#title = from.#title;
+    if (from.model !== undefined) this.model = from.model;
+    else delete this.model;
+    this.#size = from.#size;
+    this.panels = from.panels;
+    this.#since = from.#since;
+    if (shown() !== before) this.#changed();
   }
 
   async open(options: ViewOptions): Promise<ScreenView> {
     if (!options.codecs.includes("h264")) throw new ScreenRefused(415, "station.screen.codec", { codec: "H.264" });
+    const wait = { ...(options.by === undefined ? {} : { by: options.by }), ...(options.signal === undefined ? {} : { signal: options.signal }) };
+    if (this.#here() === null) await this.#back?.(wait);
+    const first = this.#here();
+    if (first === null) throw new ScreenRefused(404, "station.screen.notFound");
+    let failure: Error;
+    try {
+      return await this.#attempt(options, first);
+    } catch (error) {
+      if (error instanceof ScreenRefused) throw error;
+      failure = error as Error;
+    }
+    // Failed as the device left adb (its tracking tells a moment after the program's push or tunnel broke): once more, when
+    // it is back within its grace, as it may be already; failed with the device on adb all along, as it is.
+    await this.#told?.(() => this.#here() !== first, wait);
+    if (this.#here() === null) await this.#back?.(wait);
+    const again = this.#here();
+    if (again !== null && again !== first && options.signal?.aborted !== true && wall.now() < (options.by ?? Infinity)) {
+      try {
+        return await this.#attempt(options, again);
+      } catch (error) {
+        if (error instanceof ScreenRefused) throw error;
+        failure = error as Error;
+      }
+    }
+    log.warn("screens", "an Android view did not open", { id: this.id, error: failure.message });
+    throw new ScreenRefused(503, "station.screen.failed", { said: wordsOf(failure.message) });
+  }
+
+  async #attempt(options: ViewOptions, adb: Adb): Promise<ScreenView> {
     const peek = options.peek === true;
     if (peek && !this.#peeks.take()) throw new ScreenRefused(503, "station.screen.failed", { said: `at most ${PEEKS_MOST} Android screens are previewed at once` });
-    const view: AndroidView = new AndroidView(this.#adb, () => {
+    const view: AndroidView = new AndroidView(adb, () => {
       this.#views.delete(view);
       if (peek) this.#peeks.free();
     }, (size) => {
@@ -624,21 +1011,21 @@ export class AndroidScreen implements ScreenSource {
       if (Math.abs(size.width / size.height - this.#size.width / this.#size.height) < SAME_SHAPE) return;
       this.#size = size;
       this.#changed();
-    });
+    }, this.#strikes, () => this.#here());
     this.#views.add(view);
     try {
       await view.start(this.#file, viewArgs(options));
       return view;
     } catch (error) {
       view.close();
-      log.warn("screens", "an Android view did not open", { id: this.id, error: (error as Error).message });
-      throw new ScreenRefused(503, "station.screen.failed", { said: (error as Error).message });
+      throw error;
     }
   }
 
-  /// It left adb (or the station stops): its views end.
+  /// It left adb for good (or the station stops): its views end, told it is gone.
   gone() {
-    for (const view of [...this.#views]) view.close();
+    this.#away = true;
+    for (const view of [...this.#views]) view.gone();
   }
 }
 
@@ -665,8 +1052,12 @@ export function startOf(lines: string, port: string): number | undefined {
   return undefined;
 }
 
-const psStarts = () =>
-  new Promise<string>((resolve, reject) => execFile("ps", ["-Ao", "lstart=,args="], { timeout: 10_000, maxBuffer: 16 << 20 }, (error, out) => (error ? reject(error) : resolve(out))));
+/// (`ms`: what it may take, 3 s at most; none left: it is not run)
+const psStarts = (ms = 3_000) =>
+  new Promise<string>((resolve, reject) => {
+    if (ms <= 0) return resolve("");
+    execFile("ps", ["-Ao", "lstart=,args="], { timeout: Math.min(3_000, Math.ceil(ms)), maxBuffer: 16 << 20 }, (error, out) => (error ? reject(error) : resolve(out)));
+  });
 
 /// Whether a device on adb is a screen: an emulator, a phone on USB or one someone connected to by its address. Not one
 /// adb found on the network by itself (`adb-<serial>._adb-tls-connect._tcp`: any phone paired with this key that is on
@@ -708,119 +1099,384 @@ export function sizeOf(wm: string): { width: number; height: number } {
   return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: 0, height: 0 };
 }
 
+/// The clock and the deadlines of AndroidScreens (the station's wall clock; a test's own).
+export type AndroidTimer = { now(): number; after(ms: number, f: () => void): () => void };
+
+/// What a screen of AndroidScreens is made with besides what it knows of its device: where the program is, the list's change,
+/// the previews' count, and its way to be let go of at once (`forget`) and to be waited for (`back`, `told`).
+export type ScreenLink = Pick<ConstructorParameters<typeof AndroidScreen>[0], "file" | "changed" | "peeks" | "forget" | "back" | "told">;
+
+/// One device in the list: its screen, and since when it is not on adb (none: it is).
+type Entry = { id: string; serial: string; source: AndroidScreen; remove: () => void; missingSince: number | null; expire: () => void };
+
+/// A serial of adb's list that no present device holds: it is being looked at, or (`again`, which calls it off) its look
+/// failed and it is looked at again a while later. One for each serial, as long as the list has it: a serial that leaves the
+/// list takes it along, so what a look begun before finds is no one's (another device may be on the serial by then).
+type Look = { stop: AbortController; again: (() => void) | null };
+
 /// The devices on this machine's adb, each a screen while it is on it. A machine without adb lists none.
+///
+/// A device that is not on adb for the moment (adb's server restarting, an emulator slow to answer, `track-devices` ended and
+/// started again) keeps its screen, its source and its views for GONE_AFTER: it comes back in place, by its id under a new
+/// serial too (a phone on USB then Wi-Fi). Only a device let go of after that, or an emulator closed through `discard`, is
+/// gone to its views. Following is kept for good once a device was listed; before, for FOLLOWED_FOR after the last ask.
 export class AndroidScreens {
   readonly #screens: Screens & { changed(): void };
   readonly #adb: () => string | null;
   readonly #file: string;
-  readonly #listed = new Map<string, { id: string; source: AndroidScreen; remove: () => void }>();
+  /// By id: a device on two serials is one screen.
+  readonly #entries = new Map<string, Entry>();
   /// The previews running, of all its devices.
   readonly #peeks = new PeekCount();
+  readonly #timer: AndroidTimer;
+  readonly #spawn: (path: string) => ChildProcess;
+  readonly #lookAt: (path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal) => Promise<AndroidScreen>;
+  readonly #stopping: () => void;
   #follow: ChildProcess | null = null;
   #again: (() => void) | null = null;
   #closed = false;
+  /// Which run of `track-devices` what is known of the devices is from: an earlier one's words change nothing.
+  #gen = 0;
+  /// The adb of this run.
+  #path = "";
+  /// The devices of its latest list that can be screens.
   #serials: string[] = [];
-  #looking = Promise.resolve();
-  #lookAgain: (() => void) | null = null;
+  readonly #looks = new Map<string, Look>();
+  /// The serials of emulators being closed, not looked at: adb lists one until its process has ended. `killed`: its `emu
+  /// kill` was answered, and only its leaving the list is still to come.
+  readonly #closing = new Map<string, { killed: boolean }>();
   readonly #again_ms: number;
   /// When following stops, nothing listed (`FOLLOWED_FOR` after the screens were last asked for).
   #rest: (() => void) | null = null;
-  #resting = false;
+  /// A device was listed once: following is not let go of any more (a device plugged in after a rest was never heard of).
+  #sticky = false;
+  /// The first list of this run of `track-devices` came, the looks at its devices begun (or there is none to wait for).
+  #settled = false;
+  /// Until when who tells the screens waits for the first look at the devices of this run (0: it is over, or a device is
+  /// known already, in the list while it is away: nothing to wait for).
+  #firstBy = 0;
+  readonly #watchers = new Set<() => void>();
 
-  constructor(o: { screens: Screens & { changed(): void }; adb: () => string | null; file?: string; lookAgain?: number }) {
+  /// `timer`, `follow` and `look` are for tests: the clock and deadlines, `adb track-devices` and a look at one device (a screen
+  /// made with `link(id)`). `stopping`: told first as the station stops, before the screens are let go of (its views are
+  /// told the station stops, not that their screen is gone).
+  constructor(o: { screens: Screens & { changed(): void }; adb: () => string | null; file?: string; lookAgain?: number; stopping?: () => void; timer?: AndroidTimer; follow?: (path: string) => ChildProcess; look?: (path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal) => Promise<AndroidScreen> }) {
     this.#screens = o.screens;
     this.#adb = o.adb;
     this.#again_ms = o.lookAgain ?? LOOK_AGAIN;
     this.#file = o.file ?? SERVER_FILE;
+    this.#stopping = o.stopping ?? noop;
+    this.#timer = o.timer ?? { now: () => wall.now(), after: (ms, f) => wall.after(ms, f) };
+    this.#spawn = o.follow ?? ((path) => adbSpawn(path, ["track-devices", "-l"]));
+    this.#lookAt = o.look ?? ((path, serial, link, signal) => this.#screen(path, serial, link, signal));
   }
 
   start() {
-    this.#resting = false;
     if (this.#closed || this.#follow !== null) return;
+    const again = this.#again !== null;
+    this.#again?.();
+    this.#again = null;
     const path = this.#adb();
-    if (path === null) return;
-    const child = adbSpawn(path, ["track-devices", "-l"]);
+    if (path === null) {
+      // (adb replaced as it is updated: what was followed goes on once it is there)
+      if (again) this.#followAgain();
+      return this.#settle();
+    }
+    this.#forgetLooks();
+    this.#settled = false;
+    this.#firstBy = this.#entries.size === 0 ? this.#timer.now() + FIRST_LOOK_MOST : 0;
+    this.#path = path;
+    const child = this.#spawn(path);
     this.#follow = child;
-    let carry = "";
+    const gen = this.#gen;
+    let carry: Buffer = Buffer.alloc(0), discarding = false, err = "";
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", () => {});
     child.on("close", () => {
+      // (let go of before it ended: another run may go on by now, and what is known is that one's)
+      if (this.#follow !== child) return;
       this.#follow = null;
-      if (this.#closed || this.#resting) return;
-      this.#again?.();
-      this.#again = wall.after(FOLLOW_AGAIN, () => this.start());
+      // (not a device gone: adb's server may be restarting. They are let go of if it does not come back in time)
+      this.#lost();
+      if (err.trim() !== "") log.warn("screens", "adb's device tracking ended", { said: wordsOf(err) });
+      this.#settle();
+      if (!this.#closed) this.#followAgain();
     });
-    child.stdout?.on("data", (d) => {
-      carry += d;
-      for (;;) {
-        const length = parseInt(carry.slice(0, 4), 16);
-        if (!Number.isInteger(length) || carry.length < 4 + length) return;
-        this.#heard(path, devicesOf(carry.slice(4, 4 + length)));
-        carry = carry.slice(4 + length);
-      }
+    child.stderr?.on("data", (d) => (err = tailOf(err + d)));
+    child.stdout?.on("data", (d: Buffer | string) => {
+      if (gen !== this.#gen) return;
+      const heard = trackBlocks(Buffer.concat([carry, typeof d === "string" ? Buffer.from(d) : d]), discarding);
+      carry = heard.rest;
+      discarding = heard.discarding;
+      if (heard.junk > 0) log.info("screens", "adb's device tracking said what is no list", { lines: heard.junk });
+      for (const serials of heard.lists) this.#heard(serials);
     });
   }
 
-  /// As the screens are asked for: adb may have come since (one put on the machine, its follow ended).
+  #followAgain() {
+    this.#again?.();
+    this.#again = this.#timer.after(FOLLOW_AGAIN, () => this.start()); // timer: a retry (adb's tracking is started again)
+  }
+
+  /// As the screens are asked for: adb may have come since (one put on the machine, its follow ended). With adb, it waits
+  /// at most FIRST_LOOK_MOST for the first look at its devices of this run.
   async refresh(): Promise<void> {
+    this.#ask();
+    await this.#firstLook();
+  }
+
+  /// Members are told the screens, or hold what they were told: they ask for the list no more, so where nothing is followed
+  /// this is an ask. A following that goes on is not prolonged: the events its devices' own changes make would keep it going
+  /// for good. Without adb nothing begins.
+  told() {
+    if (this.#closed || this.#follow !== null || this.#again !== null) return;
+    if (this.#adb() !== null) this.#ask();
+  }
+
+  /// What who tells the screens waits for before they do: the first look at the devices of this run, at most what is left of
+  /// FIRST_LOOK_MOST since it began, or `signal` or the station's stop; none where there is nothing to wait for. A list told
+  /// before it would lack devices that are there, and a client that has one of them on takes it for gone.
+  first(signal: AbortSignal): Promise<void> | null {
+    const left = this.#firstBy - this.#timer.now();
+    if (this.#closed || left <= 0) return null;
+    return this.#until(() => this.#closed || this.#firstBy === 0, left, signal);
+  }
+
+  /// A view of `id` is to open (or the hub looks for it): as above, then, where the device is away for the moment, until it
+  /// is back or let go of (at most what is left of its grace): the view opens on it, or finds it is not there. It stops
+  /// waiting when `signal` aborts (the client gone) and at `by` (the opening's one deadline, a wall time).
+  async ready(id: string, o: FindOptions = {}): Promise<void> {
+    this.#ask();
+    await this.#firstLook(id, o);
+    await this.#comes(id, o);
+  }
+
+  #ask() {
     this.start();
     this.#rest?.();
-    this.#rest = wall.after(FOLLOWED_FOR, () => this.#stopFollowing());
-    await this.#looking;
+    this.#rest = null;
+    // (one listed once is followed for good: nothing to rest)
+    if (!this.#sticky) this.#rest = this.#timer.after(FOLLOWED_FOR, () => this.#stopFollowing()); // timer: a deadline (nothing asked for the screens, none listed)
   }
 
-  /// Not asked for in a while: adb's devices let go of while none is listed (asked for again: followed again).
+  /// Not asked for in a while: adb's devices let go of while none was ever listed (asked for again: followed again, by a
+  /// run of its own at once, whether or not this one's process has ended by then).
   #stopFollowing() {
     this.#rest = null;
-    if (this.#closed) return;
-    if (this.#listed.size > 0) {
-      this.#rest = wall.after(FOLLOWED_FOR, () => this.#stopFollowing());
-      return;
-    }
-    this.#resting = true;
+    if (this.#closed || this.#sticky || this.#entries.size > 0) return;
     this.#again?.();
     this.#again = null;
-    this.#follow?.kill();
+    this.#forgetLooks();
+    const child = this.#follow;
+    this.#follow = null;
+    child?.kill();
+    this.#settle();
   }
 
-  #heard(path: string, serials: string[]) {
-    this.#serials = serials;
-    this.#looking = this.#looking.then(() => this.#look(path)).catch((error) => log.warn("screens", "looking at adb's devices failed", { error: (error as Error).message }));
+  /// `done` once `cond` holds (it is asked again as anything of the list changes), `ms` have gone, or `signal` aborts.
+  #until(cond: () => boolean, ms: number, signal?: AbortSignal): Promise<void> {
+    if (cond() || signal?.aborted === true) return Promise.resolve();
+    return new Promise((resolve) => {
+      let cancel = noop;
+      const done = () => {
+        cancel();
+        signal?.removeEventListener("abort", done);
+        this.#watchers.delete(check);
+        resolve();
+      };
+      const check = () => {
+        if (cond()) done();
+      };
+      this.#watchers.add(check);
+      signal?.addEventListener("abort", done, { once: true });
+      cancel = this.#timer.after(Math.max(0, ms), done); // timer: a deadline (adb's first list of devices, or the device's coming back)
+    });
   }
 
-  async #look(path: string) {
-    const serials = this.#serials.filter(shownDevice);
-    for (const [serial, listed] of [...this.#listed]) {
-      if (serials.includes(serial)) continue;
-      this.#listed.delete(serial);
-      listed.remove();
-      listed.source.gone();
-    }
-    let unseen = false;
-    for (const serial of serials) {
-      if (this.#closed || this.#listed.has(serial)) continue;
-      // (a phone both on USB and over Wi-Fi: the one screen)
-      const source = await this.#screen(path, serial).catch((error) => {
-        unseen = true;
-        log.info("screens", "an Android device could not be looked at yet", { serial, error: (error as Error).message });
-        return null;
+  /// What is left until `o.by` (ms).
+  #left(o: FindOptions): number {
+    return o.by === undefined ? Infinity : o.by - this.#timer.now();
+  }
+
+  #wake() {
+    if (this.#settled && !this.#looking()) this.#firstBy = 0;
+    for (const check of [...this.#watchers]) check();
+  }
+
+  /// A look at a device goes on (not one that waits to be looked at again).
+  #looking(): boolean {
+    return [...this.#looks.values()].some((l) => l.again === null);
+  }
+
+  #settle() {
+    this.#settled = true;
+    this.#wake();
+  }
+
+  /// The first look at the devices of this run, at most FIRST_LOOK_MOST: for one device's view, not while another's look
+  /// goes on (a device already in the list is waited for by `#comes`, not by the looks at the others).
+  #firstLook(id?: string, o: FindOptions = {}): Promise<void> {
+    const ms = Math.min(FIRST_LOOK_MOST, this.#left(o));
+    return this.#until(() => this.#closed || (this.#settled && (!this.#looking() || (id !== undefined && this.#entries.has(id)))), ms, o.signal);
+  }
+
+  /// Until `id`, away for the moment, is back or let go of, as long as its grace lasts (and by `o.by`).
+  async #comes(id: string, o: FindOptions = {}): Promise<void> {
+    const away = this.#entries.get(id);
+    if (away === undefined || away.missingSince === null) return;
+    const left = Math.max(0, GONE_AFTER - (this.#timer.now() - away.missingSince));
+    await this.#until(() => this.#entries.get(id) !== away || away.missingSince === null, Math.min(left, this.#left(o)), o.signal);
+  }
+
+  /// A list of adb's devices came: a device not on it is away at once (not after the looks at the devices new to it, which
+  /// may take long); the looks follow. One away whose serial is listed again is not back until its look says it is the
+  /// same device: a serial may be another device's now.
+  #heard(serials: string[]) {
+    this.#serials = serials.filter(shownDevice);
+    const listed = new Set(this.#serials);
+    for (const entry of [...this.#entries.values()]) if (!listed.has(entry.serial) && entry.missingSince === null) this.#missing(entry);
+    for (const [serial, look] of [...this.#looks]) if (!listed.has(serial)) this.#unlook(serial, look);
+    for (const [serial, closing] of [...this.#closing]) if (closing.killed && !listed.has(serial)) this.#closing.delete(serial);
+    this.#look();
+    this.#settle();
+  }
+
+  /// `track-devices` ended or did not start: nothing is known of the devices until it is followed again.
+  #lost() {
+    this.#forgetLooks();
+    for (const entry of this.#entries.values()) if (entry.missingSince === null) this.#missing(entry);
+  }
+
+  /// What was known of the list and the looks begun on it is no more: one that ends later changes nothing.
+  #forgetLooks() {
+    this.#gen++;
+    this.#serials = [];
+    for (const [serial, look] of [...this.#looks]) this.#unlook(serial, look);
+    // (one killed may have left meanwhile: what the next list has on its serial may be another)
+    for (const [serial, closing] of [...this.#closing]) if (closing.killed) this.#closing.delete(serial);
+  }
+
+  #missing(entry: Entry) {
+    entry.missingSince = this.#timer.now();
+    entry.source.left();
+    entry.expire();
+    entry.expire = this.#timer.after(GONE_AFTER, () => this.#expire(entry)); // timer: a deadline (a device missing from adb is let go of once its grace is over)
+  }
+
+  /// Back: it is as it was.
+  #present(entry: Entry) {
+    entry.expire();
+    entry.expire = noop;
+    entry.missingSince = null;
+    this.#wake();
+  }
+
+  /// Let go of: out of the list first, then its views are told it is gone.
+  #drop(entry: Entry) {
+    if (this.#entries.get(entry.id) !== entry) return;
+    this.#entries.delete(entry.id);
+    entry.expire();
+    entry.remove();
+    entry.source.gone();
+    this.#wake();
+  }
+
+  #expire(entry: Entry) {
+    if (entry.missingSince === null) return;
+    log.info("screens", "an Android device did not come back and is let go of", { id: entry.id, serial: entry.serial });
+    this.#drop(entry);
+  }
+
+  /// An emulator being closed: gone from the list at once, not when adb says so, and not looked at again before it left adb's
+  /// list, whatever else adb says meanwhile. What this returns is told once `emu kill` is over: one not `killed` is still on
+  /// adb, whose list says nothing new of it, and is looked at again.
+  #forget(id: string): (killed: boolean) => void {
+    const entry = this.#entries.get(id);
+    if (entry === undefined) return noop;
+    const { serial } = entry;
+    const closing = { killed: false };
+    this.#closing.set(serial, closing);
+    const look = this.#looks.get(serial);
+    if (look !== undefined) this.#unlook(serial, look);
+    this.#drop(entry);
+    return (killed) => {
+      closing.killed = killed;
+      if (!killed || !this.#serials.includes(serial)) this.#closing.delete(serial);
+      if (!killed) this.#look();
+    };
+  }
+
+  /// Looks at each serial of the list that no present device holds, that is not looked at already (or waits to be again) and
+  /// is no emulator being closed.
+  #look() {
+    const held = new Set([...this.#entries.values()].filter((e) => e.missingSince === null).map((e) => e.serial));
+    for (const serial of this.#serials) if (!held.has(serial) && !this.#looks.has(serial) && !this.#closing.has(serial)) void this.#probe(serial);
+  }
+
+  /// One serial's look, on its own (one that does not answer holds up no other, nor another's look again): what it finds is
+  /// bound if the look still is the serial's. One that was not to be looked at yet is looked at again after `lookAgain`.
+  async #probe(serial: string) {
+    const mine: Look = { stop: new AbortController(), again: null };
+    const live = () => this.#looks.get(serial) === mine;
+    this.#looks.set(serial, mine);
+    try {
+      const source = await this.#lookAt(this.#path, serial, this.#link, mine.stop.signal);
+      if (!live()) return;
+      this.#bind(serial, source);
+      this.#looks.delete(serial);
+    } catch (error) {
+      if (!live()) return;
+      log.info("screens", "an Android device could not be looked at yet", { serial, error: (error as Error).message });
+      mine.again = this.#timer.after(this.#again_ms, () => { // timer: a retry (adb has an emulator long before it has booted)
+        if (live()) void this.#probe(serial);
       });
-      if (source === null || [...this.#listed.values()].some((l) => l.id === source.id)) continue;
-      if (this.#closed || !this.#serials.includes(serial)) continue;
-      this.#listed.set(serial, { id: source.id, source, remove: this.#screens.add(source) });
     }
-    this.#lookAgain?.();
-    this.#lookAgain = unseen && !this.#closed ? wall.after(this.#again_ms, () => this.#heard(path, this.#serials)) : null;
+    this.#wake();
   }
 
-  async #screen(path: string, serial: string): Promise<AndroidScreen> {
+  /// `serial` is not to be looked at any more: its look is stopped, its look again called off.
+  #unlook(serial: string, look: Look) {
+    this.#looks.delete(serial);
+    look.again?.();
+    look.stop.abort();
+  }
+
+  /// A device looked at, on `serial`: a new screen, the one away for the moment under its id (a phone's USB serial then its
+  /// Wi-Fi one, or its serial again) back in place with what the look found of it, or (a phone on both) nothing. Another
+  /// device on the serial of one that is away is a new device: the one away keeps its grace.
+  #bind(serial: string, source: AndroidScreen) {
+    const held = this.#entries.get(source.id);
+    if (held === undefined) {
+      this.#sticky = true;
+      this.#entries.set(source.id, { id: source.id, serial, source, remove: this.#screens.add(source), missingSince: null, expire: noop });
+      this.#wake();
+      return;
+    }
+    // (a phone both on USB and over Wi-Fi: the one screen)
+    if (held.missingSince === null) return;
+    held.serial = serial;
+    held.source.adopt(source);
+    this.#present(held);
+  }
+
+  readonly #link = (id: string): ScreenLink => ({ file: this.#file, changed: () => this.#screens.changed(), peeks: this.#peeks, forget: () => this.#forget(id), back: (o) => this.#comes(id, o), told: (over, o) => this.#until(over, Math.min(TOLD_MOST, this.#left(o)), o.signal) });
+
+  async #screen(path: string, serial: string, link: (id: string) => ScreenLink, signal: AbortSignal): Promise<AndroidScreen> {
     const adb = adbOf(path, serial);
+    // (the look's own commands share LOOK_MOST: each is given what is left of it, at most what it asks, and none is run
+    // once it is spent)
+    const by = wall.now() + LOOK_MOST;
+    const ask = async (args: string[], most: number) => {
+      const left = by - wall.now();
+      if (left <= 0) throw new Error("the device took too long to look at");
+      return adb.run(args, { ms: Math.min(most, left), signal });
+    };
     // (what is asked below is not there until it has booted)
-    if ((await adb.run(["shell", "getprop sys.boot_completed"])).trim() !== "1") throw new Error("still booting");
+    if ((await ask(["shell", "getprop sys.boot_completed"], 5_000)).trim() !== "1") throw new Error("still booting");
     const emulator = serial.startsWith("emulator-");
-    const props = await adb.run(["shell", "getprop ro.serialno; getprop ro.product.model; getprop ro.build.version.release; settings get global device_name"]);
+    const props = await ask(["shell", "getprop ro.serialno; getprop ro.product.model; getprop ro.build.version.release; settings get global device_name"], 5_000);
     const [serialno, model, release, named] = props.split("\n").map((l) => l.trim());
-    const avd = emulator ? (await adb.run(["emu", "avd", "name"]).catch(() => "")).split("\n")[0]!.trim() : "";
+    const avd = emulator ? (await ask(["emu", "avd", "name"], 2_000).catch(() => "")).split("\n")[0]!.trim() : "";
     const name = avd || (named && named !== "null" ? named : model) || serial;
     // (emulators all have one ro.serialno, a phone keeps its own however it is connected)
     const id = `android:${emulator || !serialno ? serial : serialno}`;
@@ -828,27 +1484,24 @@ export class AndroidScreens {
       id,
       title: `${name} · Android ${release}`,
       ...(model ? { model } : {}),
-      size: sizeOf(await adb.run(["shell", "wm size"])),
-      panels: panelsOf(await adb.run(["shell", "dumpsys display"]).catch(() => "")),
+      size: sizeOf(await ask(["shell", "wm size"], 5_000)),
+      panels: panelsOf(await ask(["shell", "dumpsys display"], 2_000).catch(() => "")),
       adb,
-      file: this.#file,
-      changed: () => this.#screens.changed(),
-      peeks: this.#peeks,
-      ...(emulator ? { emulator: { since: (await emulatorStart(serial)) ?? wall.now() } } : {}),
+      ...link(id),
+      ...(emulator ? { emulator: { since: (await emulatorStart(serial, () => psStarts(by - wall.now()))) ?? wall.now() } } : {}),
     });
   }
 
-  /// The station stopping: nothing followed, every source gone.
+  /// The station stopping: its views are told so first (not that their screen is gone), then nothing is followed and every
+  /// source is let go of.
   close() {
+    this.#stopping();
     this.#closed = true;
     this.#rest?.();
     this.#again?.();
-    this.#lookAgain?.();
+    this.#forgetLooks();
     this.#follow?.kill();
-    for (const listed of this.#listed.values()) {
-      listed.remove();
-      listed.source.gone();
-    }
-    this.#listed.clear();
+    for (const entry of [...this.#entries.values()]) this.#drop(entry);
+    this.#wake();
   }
 }

@@ -47,7 +47,8 @@ fn uh_drop_new_usage_tables(db : sql_db::Db) -> Unit {
   }
 }
 
-test "usage-host-upgrade: v13 store upgrades under BEGIN IMMEDIATE handover lock, converges all tables/backfills/retire, hides stale session_usage, and adds 0 extra WAL bytes" {
+test "usage-host-upgrade: v13 store upgrades under BEGIN IMMEDIATE handover lock, converges all tables/backfills/retire, hides stale session_usage, and adds 0 extra WAL bytes" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-host-upgrade")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)
@@ -152,7 +153,8 @@ test "usage-host-upgrade: v13 store upgrades under BEGIN IMMEDIATE handover lock
   debug_assert(wal_main == wal_sub, "main calls must add 0 extra WAL bytes vs subagent calls (main=" + wal_main.to_string() + ", sub=" + wal_sub.to_string() + ")")
 }
 
-test "usage-host-r3-regressions: pre-15m recovery, model/window switch + late call, runtime W1->W2 dirty drain, and 0 writes to retired usage_main_calls" {
+test "usage-host-r3-regressions: pre-15m recovery, model/window switch + late call, runtime W1->W2 dirty drain, and 0 writes to retired usage_main_calls" (w : World) {
+  station_sys::set_world(w)
   // 1. P1-3: Pre-15m v13 DB missing all 5 quarter tables recovers history via usage_maintenance_loop
   let dir = uc_tmp_dir("usage-host-r3")
   let path = dir + "/stillfail.db"
@@ -334,15 +336,16 @@ test "usage-host-r3-regressions: pre-15m recovery, model/window switch + late ca
   db2.close()
   uc_rm_rf(dir2)
 
-  // 5. P1-1: Repeated enqueue_usage_maintenance() never blocks (lock-free AtomicInt) and stop_usage_maintenance cleans up.
-  let wake_slot = UsageMaintSlot::{ woken: AtomicInt::new(0), stop: host_runtime::CancelToken::new() }
+  // 5. P1-1: Repeated enqueue_usage_maintenance() never blocks (one channel send) and stop_usage_maintenance cleans up.
+  let wake_slot = UsageMaintSlot::new()
   set_usage_maint_slot(Some(wake_slot))
   for _ in 0..<10 {
     enqueue_usage_maintenance()
   }
   let seen = wake_slot.woken.load()
+  debug_assert(wake_slot.ch.recv() is Some(true), "one pending token")
   wake_slot.woken.store(0)
-  debug_assert(seen == 10 && wake_slot.woken.load() == 0, "10 lock-free enqueues recorded and consumed (seen=" + seen.to_string() + ")")
+  debug_assert(seen == 10 && wake_slot.woken.load() == 0, "10 enqueues recorded and consumed (seen=" + seen.to_string() + ")")
   stop_usage_maintenance()
   debug_assert(host_runtime::cancelled(wake_slot.stop), "stop_usage_maintenance cancels slot")
 

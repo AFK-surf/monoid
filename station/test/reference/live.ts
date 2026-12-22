@@ -56,17 +56,18 @@ export class LiveFromClaude {
   feed(frame: Json): LiveEvent[] {
     const out: LiveEvent[] = [];
     const kind = str(frame?.type) ?? "";
-    if (kind === "system" && frame.subtype === "status" && frame.status === "requesting") {
+    // A sub-agent's steps name the tool call (Task/Agent) that started it.
+    const parent = nonEmpty(frame?.parent_tool_use_id);
+    if (kind === "system" && parent === undefined && frame.subtype === "status" && frame.status === "requesting") {
       out.push({ kind: "phase", phase: "requesting" });
     } else if (kind === "stream_event") {
       const e = frame.event ?? null;
-      // A sub-agent's steps name the tool call (Task/Agent) that started it.
-      const parent = nonEmpty(frame.parent_tool_use_id);
       const event = str(e?.type) ?? "";
       if (event === "message_stop" && parent === undefined) out.push({ kind: "phase", phase: "working" });
       const index = Number.isInteger(e?.index) ? (e.index as number) : -1;
       if (event === "message_start") {
         this.message = str(e?.message?.id) ?? String(wall.now());
+        for (const block of this.blocks.values()) if (block.step !== "tool") out.push({ kind: "end", id: block.id });
         this.blocks.clear();
         if (parent === undefined) out.push({ kind: "phase", phase: "responding" });
       } else if (event === "content_block_start") {
@@ -106,8 +107,10 @@ export class LiveFromClaude {
       } else if (event === "content_block_stop") {
         const block = this.blocks.get(index);
         if (block) {
-          if (block.step !== "tool") out.push({ kind: "end", id: block.id });
-          else if (block.input !== undefined && block.input !== "") {
+          if (block.step !== "tool") {
+            out.push({ kind: "end", id: block.id });
+            this.blocks.delete(index);
+          } else if (block.input !== undefined && block.input !== "") {
             // Its input complete, the call starts again with it: what it runs can be said now.
             out.push(start(block.id, "tool", block.tool, block.input, block.subagent !== undefined ? true : undefined, block.subagent));
           }
@@ -347,6 +350,7 @@ export class LiveFromAcp {
   /// A prompt was given: the turn is with the model.
   prompted(): LiveEvent[] {
     const out: LiveEvent[] = [];
+    this.endSaid(out);
     this.to("requesting", out);
     return out;
   }
@@ -406,7 +410,10 @@ export class LiveFromAcp {
     this.open.delete(id);
     this.background.delete(id);
     out.push({ kind: "end", id });
-    if (![...this.open].some((o) => o.startsWith("call:") && !this.background.has(o))) this.to("requesting", out);
+    if (![...this.open].some((o) => o.startsWith("call:") && !this.background.has(o))) {
+      this.endSaid(out);
+      this.to("requesting", out);
+    }
   }
 
   /// The turn ended: whatever is still open ends with it.
@@ -602,9 +609,16 @@ export type Said = { events: Json[]; node: boolean };
 
 const live = (event: LiveEvent): Json => ({ type: "live", event });
 
+// dsh maps every HTTP 401 and 403 to code "AUTH"; when the error text carries 403, drop the coarse "auth" code so
+// `failureOf` classifies the 403 from its body (auth vs refused vs blocked vs denied).
+const dshAuthCodes = (text: string): string[] =>
+  text.toLowerCase().split(/[^\p{L}\p{N}_]+/u).includes("403")
+    ? ["missing_credential", "invalid_credential"]
+    : ["auth", "missing_credential", "invalid_credential"];
+
 /// dsh.ts `classifyFailure`, `outcomeOf`.
 export const dshClassify = (code: string, text: string): FailureReason =>
-  failureOf(`${code} ${text}`, { authCodes: ["auth", "missing_credential", "invalid_credential"], limit: ["insufficient balance"] });
+  failureOf(`${code} ${text}`, { authCodes: dshAuthCodes(text), limit: ["insufficient balance"] });
 export function dshOutcome(reason: Json): TurnOutcome {
   const kind = reason?.kind;
   if (kind === "aborted") return { kind: "aborted" };
@@ -754,6 +768,11 @@ export function acpClassify(flavor: string, text: string): FailureReason {
   if (flavor === "grok") return failureOf(text, { auth: ["access token", "subscription"] });
   // (fx 0.0.20's own words of its Google AI Ultra plan: parse_acp `classify`)
   if (flavor === "fx") return text.toLowerCase().includes("plan allowance used up") ? "rate_limit" : failureOf(text, { auth: ["needs an active google ai ultra subscription", "plan is not signed in", "plan credential could not be loaded"] });
+  if (flavor === "vibe") {
+    const low = text.toLowerCase();
+    if (low.includes("out of vibe allowance") || low.includes("vibe allowance")) return "rate_limit";
+    return failureOf(text, { auth: ["sign in to mistral to continue", "your mistral sign-in has expired", "missing api key for", "invalid mistral oidc", "sign-in could not be checked"] });
+  }
   if (flavor === "agy")
     return failureOf(text, { auth: ["authentication required", "not logged into antigravity", "authentication expired", "couldn't sign in", "invalid_grant", "unauthenticated", "token expired", "verification required"], limit: ["resource_exhausted", "quota"] });
   return failureOf(text);
@@ -925,6 +944,19 @@ export class AcpReference {
       return { events, node: false };
     }
     if (this.turn.owner !== null && id !== this.turn.owner) return { events, node: false };
+    if (
+      this.flavor === "agy" &&
+      this.turn.busy &&
+      !this.turn.aborting &&
+      this.turn.steering.length > 0 &&
+      message?.error === undefined
+    ) {
+      const nextOwner = this.turn.steering.pop()!;
+      this.turn.owner = nextOwner;
+      this.live.backgroundOpen();
+      events.push({ type: "answered", id, answer: message });
+      return { events, node: false };
+    }
     this.end(id, message, events);
     return { events, node: false };
   }

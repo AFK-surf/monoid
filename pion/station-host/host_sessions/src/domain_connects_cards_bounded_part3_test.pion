@@ -1,7 +1,9 @@
+import "station_sys"
 // Domain 4 parity tests (Part 3): old-first-delivery-startup, restate-card-concurrent-write,
 // restate-card-live-repair, card-answers-window.
 
-test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SESSION_FIRST_INITIAL EQP, and REPLACE triggers" {
+test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SESSION_FIRST_INITIAL EQP, and REPLACE triggers" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-d4-ofds-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir ofds")
   let path = dir + "/legacy.db"
@@ -23,23 +25,22 @@ test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SE
   )
   debug_assert(drop_res.is_ok(), "drop list_state tables/triggers")
   let tx = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 0..<10000 {
-      let rowid = (n - 5000).to_int64()
-      let sess = if n % 2 == 0 { "" } else { "中" }
-      let _ = t.run("INSERT INTO deliveries(rowid,thread,n,session) VALUES(?1,?2,?3,?4)", [
-        sql_db::int64_to_json(rowid),
-        base_codec::json_int(n % 3),
-        base_codec::json_int(n),
-        base_codec::json_str(sess),
-      ])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 10000) " +
+      "INSERT INTO deliveries(rowid,thread,n,session) SELECT n - 5000, n % 3, n, CASE WHEN n % 2 = 0 THEN '' ELSE '中' END FROM seq",
+      [],
+    )?
     let _ = t.run("INSERT INTO deliveries(rowid,thread,n,session) VALUES(20000,100,1,'orphan'),(20001,-4,1,'中'),(9007199254741001,7,2,'large-rowid')", [])?
-    for n in 0..<64 {
-      let _ = t.run("INSERT INTO deliveries(rowid,thread,n,session) VALUES(?1,?2,0,'short')", [base_codec::json_int(50000 + n), base_codec::json_int(n)])?
-    }
-    for n in 0..<66 {
-      let _ = t.run("INSERT INTO deliveries(rowid,thread,n,session) VALUES(?1,?2,0,'long')", [base_codec::json_int(100000 - n), base_codec::json_int(n)])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 64) " +
+      "INSERT INTO deliveries(rowid,thread,n,session) SELECT 50000 + n, n, 0, 'short' FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n + 1 < 66) " +
+      "INSERT INTO deliveries(rowid,thread,n,session) SELECT 100000 - n, n, 0, 'long' FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(tx.is_ok(), "seed 10000+ deliveries")
@@ -93,7 +94,8 @@ test "domain(old-first-delivery-startup): 10000-row add_list_state migration, SE
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-connection guard install, and dropped guard recovery" {
+test "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-connection guard install, and dropped guard recovery" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db1) = d4_open_temp_db("rcw")
   let db2 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c',1),(2,'chat','CHAT','other',1)", []).is_ok(), "threads")
@@ -131,7 +133,8 @@ test "domain(restate-card-concurrent-write): unrelated concurrent writes, dual-c
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(restate-card-live-repair): native edit index removed/re-added live and absent card non-transform" {
+test "domain(restate-card-live-repair): native edit index removed/re-added live and absent card non-transform" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db1) = d4_open_temp_db("rclr")
   let db2 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(db1.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','c',1)", []).is_ok(), "thread")
@@ -176,18 +179,23 @@ test "domain(restate-card-live-repair): native edit index removed/re-added live 
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(card-answers-window): 5000-row bounded answers_since and 12-seed randomized card/edit parity" {
+test "domain(card-answers-window): 5000-row bounded answers_since and 12-seed randomized card/edit parity" (w : World) {
+  station_sys::set_world(w)
   // 5000-row window test: 5000 old answered cards + 1 recent answered card -> answers_since returns only the recent one.
   let (dir, path, db) = d4_open_temp_db("caw-5k")
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
   let tx = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','w',1)", [])?
-    for i in 0..<2500 {
-      let n_q = 2 * i + 1
-      let n_a = 2 * i + 2
-      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at,card) VALUES(1,?1,'message','agent','a','q',?1,?2)", [base_codec::json_int(n_q), base_codec::json_str(card)])?
-      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,?1,'message','person','p','a',?1)", [base_codec::json_int(n_a)])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2500) " +
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,card) SELECT 1, 2 * i + 1, 'message', 'agent', 'a', 'q', 2 * i + 1, ?1 FROM seq",
+      [base_codec::json_str(card)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2500) " +
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1, 2 * i + 2, 'message', 'person', 'p', 'a', 2 * i + 2 FROM seq",
+      [],
+    )?
     // Recent card & answer at at=900000 / 900001
     let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at,card) VALUES(1,5001,'message','agent','a','recent q',900000,?1)", [base_codec::json_str(card)])?
     let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,5002,'message','person','p','recent a',900001)", [])?

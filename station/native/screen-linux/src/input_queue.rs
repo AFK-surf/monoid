@@ -36,6 +36,10 @@ pub enum InputOp {
     Text {
         text: String,
     },
+    Paste {
+        id: u64,
+        text: String,
+    },
 }
 
 impl InputOp {
@@ -81,6 +85,15 @@ impl InputOp {
                     None
                 } else {
                     Some(InputOp::Text { text })
+                }
+            }
+            "paste" => {
+                let id = v["id"].as_u64()?;
+                let text = v["text"].as_str()?.to_string();
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(InputOp::Paste { id, text })
                 }
             }
             _ => None,
@@ -198,6 +211,10 @@ impl InputQueue {
 
     pub fn is_cancelled(&self) -> bool {
         self.state.lock().unwrap().cancelled
+    }
+
+    pub fn is_key_held(&self, evdev: u32) -> bool {
+        self.state.lock().unwrap().held_keys.contains(&evdev)
     }
 
     /// Cancel the queue, discard all pending ops, and wake any blocked worker.
@@ -414,5 +431,70 @@ mod tests {
             pool.acquire(0x100 + i).unwrap();
         }
         assert_eq!(pool.acquire(0x200), Some((201, true)));
+    }
+
+    #[test]
+    fn paste_op_parses_and_preserves_fifo_order() {
+        let q = InputQueue::new();
+        q.push(InputOp::parse(&json!({"op":"mouse","type":"move","x":0.1,"y":0.1,"button":0})).unwrap());
+        q.push(InputOp::parse(&json!({"op":"paste","id":7,"text":"A\r\n\t\x08"})).unwrap());
+        q.push(InputOp::parse(&json!({"op":"mouse","type":"move","x":0.9,"y":0.9,"button":0})).unwrap());
+        q.push(InputOp::parse(&json!({"op":"key","evdev":47,"down":true})).unwrap());
+        q.push(InputOp::parse(&json!({"op":"paste","id":8,"text":"B"})).unwrap());
+        assert!(InputOp::parse(&json!({"op":"paste","id":9,"text":""})).is_none());
+        assert!(InputOp::parse(&json!({"op":"paste","text":"no-id"})).is_none());
+
+        assert_eq!(
+            q.try_pop(),
+            Some(InputOp::Mouse {
+                kind: MouseKind::Move,
+                x: 0.1,
+                y: 0.1,
+                button: 0,
+                dx: None,
+                dy: None,
+                relative: false
+            })
+        );
+        assert_eq!(
+            q.try_pop(),
+            Some(InputOp::Paste {
+                id: 7,
+                text: "A\r\n\t\x08".to_string()
+            })
+        );
+        assert_eq!(
+            q.try_pop(),
+            Some(InputOp::Mouse {
+                kind: MouseKind::Move,
+                x: 0.9,
+                y: 0.9,
+                button: 0,
+                dx: None,
+                dy: None,
+                relative: false
+            })
+        );
+        assert_eq!(q.try_pop(), Some(InputOp::Key { evdev: 47, down: true }));
+        assert_eq!(
+            q.try_pop(),
+            Some(InputOp::Paste {
+                id: 8,
+                text: "B".to_string()
+            })
+        );
+        assert_eq!(q.try_pop(), None);
+    }
+
+    #[test]
+    fn is_key_held_tracks_key_down_and_up() {
+        let q = InputQueue::new();
+        assert!(!q.is_key_held(29));
+        q.push(InputOp::Key { evdev: 29, down: true });
+        assert_eq!(q.try_pop(), Some(InputOp::Key { evdev: 29, down: true }));
+        assert!(q.is_key_held(29));
+        q.push(InputOp::Key { evdev: 29, down: false });
+        assert_eq!(q.try_pop(), Some(InputOp::Key { evdev: 29, down: false }));
+        assert!(!q.is_key_held(29));
     }
 }

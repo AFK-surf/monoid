@@ -1,0 +1,76 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtvi_value(name : String, line : String, value : String, open : Bool, hidden : Int) -> base_codec::Json {
+  let shut = base_codec::json_obj([("key", base_codec::json_str("p")), ("label", base_codec::json_str("P")), ("value", base_codec::json_str(value)), ("mono", base_codec::json_int(hidden))])
+  let item = base_codec::json_obj([
+    ("id", base_codec::json_str("i")), ("version", base_codec::json_int(hidden)), ("at", base_codec::json_int(hidden)),
+    ("name", base_codec::json_str(name)), ("lineText", base_codec::json_str(line)), ("shut", base_codec::json_arr([shut])),
+  ])
+  base_codec::json_obj([("vault", base_codec::json_str("v")), ("open", base_codec::Json::Bool(open)), ("items", base_codec::json_arr([item]))])
+}
+
+fn rtvi_frames(whole : base_codec::Json) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 46L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultItems(v)) => {
+        let x = v.items[0]
+        out.write_string(x.name.unwrap_or("") + x.line_text + x.shut[0].value + core_bus::bus_json_len(v.head).to_string())
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        out.write_string("whole")
+      }
+      _ => panic("unexpected vault frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: vault items go whole, skip hidden fields and leave no base after unsubscribe or a database switch" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rtvi_value("a", "l", "*", false, 1)]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "vaultItems" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":46,\"subscribe\":{\"topic\":\"vaultItems\",\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "vaultItems")
+    rtvi_frames(v)
+  }
+  let n = fn() { sess.router_typed.views.length() }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  let hl = core_bus::bus_json_len(core_bus::from_base(base_codec::json_obj([("vault", base_codec::json_str("v")), ("open", base_codec::Json::Bool(false))]))).to_string()
+  if rtvi_frames(now[0]) != "al*" + hl || n() != 1 { panic("first value: " + emitted_text()) }
+  if refresh(rtvi_value("a", "l", "*", false, 1)) != "" { panic("unchanged") }
+  if refresh(rtvi_value("a", "l", "*", false, 2)) != "" || n() != 1 { panic("hidden fields") }
+  if refresh(rtvi_value("b", "l", "*", false, 2)) != "bl*" + hl { panic("name") }
+  if refresh(rtvi_value("b", "m", "*", false, 2)) == "" || refresh(rtvi_value("b", "m", "**", false, 2)) == "" { panic("line or shut value") }
+  if refresh(rtvi_value("b", "m", "**", true, 2)) == "" { panic("open") }
+  let _ = core_bus::enable(typed=false)
+  if refresh(rtvi_value("c", "m", "**", true, 3)) != "whole" || n() != 0 { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if !refresh(rtvi_value("d", "m", "**", true, 3)).starts_with("dm**") || n() != 1 { panic("typed on") }
+  send(h, sess, "{\"id\":46,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if n() != 0 { panic("unsubscribe") }
+  ask()
+  if !rtvi_frames(now[0]).starts_with("dm**") || n() != 1 { panic("resubscribe") }
+  sess.core.router.switch_db(sess.core.db)
+  if n() != 0 { panic("switch db") }
+  if !refresh(rtvi_value("e", "m", "**", true, 3)).starts_with("em**") || n() != 1 { panic("refill") }
+  core_bus::disable()
+  let _ = refresh(rtvi_value("f", "m", "**", true, 4))
+  if emitted("\"items\":[") != 1 || n() != 0 { panic("bus off: " + emitted_text()) }
+}

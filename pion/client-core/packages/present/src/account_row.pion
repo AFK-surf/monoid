@@ -49,7 +49,8 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
   let host = cj_string(item, "host").unwrap_or("")
   let row_id = cj_string(item, "stationId").unwrap_or("")
   let away : Array[String] = []
-  if cj_true(item, "hostOnline") && nobody {
+  let pooled = cj_string(item, "key").unwrap_or("").starts_with("pool:")
+  if (pooled || cj_true(item, "hostOnline")) && nobody {
     for i in 0..<members.length() {
       let m = members[i]
       if !cj_true(m, "online") && cj_true(m, "enabled") && serves_here[i] {
@@ -102,6 +103,22 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
       ])
     }
   }
+  // (a copy its host or pool turned off, where none of its own is here: its pool's name and its host's id)
+  let off = if cj_true(item, "editable") {
+    base_codec::Json::Null
+  } else {
+    match wp_host_off(list) {
+      Some((pool, host_id)) => {
+        let o : Array[(String, base_codec::Json)] = [("host", base_codec::json_str(host_id))]
+        match pool {
+          Some(n) => o.push(("pool", base_codec::json_str(n)))
+          None => ()
+        }
+        base_codec::json_obj(o)
+      }
+      None => base_codec::Json::Null
+    }
+  }
   let fs : Array[(String, base_codec::Json)] = [
     ("several", base_codec::json_bool(cj_true(item, "several"))),
     ("usable", base_codec::json_bool(cj_true(item, "usable"))),
@@ -111,6 +128,7 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
     ("awayOnly", base_codec::json_bool(away_only)),
     ("host", base_codec::json_str(host)),
     ("trouble", trouble),
+    ("off", off),
     ("canBatchShare", base_codec::json_bool(cj_true(item, "canBatchShare"))),
   ]
   for k in ["shared", "shareAuto", "batchShareAllowAuto"] {
@@ -129,9 +147,10 @@ pub fn account_row_seed(stations : Array[ProfilesStation], list : Array[(Profile
   base_codec::json_obj(fs)
 }
 
-/// Account `key`'s row (`ProfileRow`) of its seed, its representative `s`/`p` (the row its station's copy shows) and,
-/// where the seed says one, its troubled member's row `q`; stations named by `name`.
-pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesStation, p : base_codec::Json, q : Option[base_codec::Json], name : (String) -> String, lang : String, origin : String) -> base_codec::Json {
+/// Account `key`'s row (`ProfileRow`) of its seed, its representative's station (its address, `station`) and row `p`
+/// (the row its station's copy shows) and, where the seed says one, its troubled member's row `q`; stations named by
+/// `name`.
+pub fn account_row_of_seed(key : String, seed : base_codec::Json, station : String, p : base_codec::Json, q : Option[base_codec::Json], name : (String) -> String, lang : String, origin : String) -> base_codec::Json {
   let cx = WpCtx::new([], lang, origin)
   let sep = i18n::tr(lang, "core-views.list_separator")
   let names_of = fn(k : String) -> Array[String] {
@@ -145,7 +164,13 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesSt
   let where_ = if avail.length() > 0 { i18n::tr(lang, "core-views.profiles.usableOn", [("stations", avail.join(sep))]) } else { "" }
   let away = names_of("away")
   let host = cj_string(seed, "host").unwrap_or("")
-  let away_name = if cj_true(seed, "awayOnly") { "" } else if away.length() > 0 { away.join(sep) } else { name(host) }
+  let share = cj_at(p, "share")
+  let host_away = if key.starts_with("pool:") && ps_pooled(share) && wp_str(cj_at(share, "host")) == host {
+    ps_pool_name(share)
+  } else {
+    name(host)
+  }
+  let away_name = if cj_true(seed, "awayOnly") { "" } else if away.length() > 0 { away.join(sep) } else { host_away }
   let trouble = cj_at(seed, "trouble")
   let on = match q {
     Some(qq) =>
@@ -164,7 +189,19 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesSt
     None => None
   }
   let usable = cj_true(seed, "usable")
-  let (state, look) = cx.state_of(usable, away_name, p, on, cj_true(seed, "anyServes"))
+  let copy_host = wp_str(cj_at(share, "host"))
+  let (state, look) = if usable {
+    cx.state_of(usable, away_name, if copy_host == "" { "" } else { name(copy_host) }, p, on, cj_true(seed, "anyServes"))
+  } else {
+    let off = cj_at(seed, "off")
+    let host_off = if cj_is_obj(off) {
+      let host_id = wp_str(cj_at(off, "host"))
+      Some((cj_string(off, "pool"), if host_id == "" { "" } else { name(host_id) }))
+    } else {
+      None
+    }
+    cx.off_state(host_off, cj_arr(seed, "avail").length() > 0, cj_true(seed, "anyServes"), away_name)
+  }
   let access = cj_at(p, "access")
   let subscription = cj_string(access, "kind") == Some("subscription") || cj_true(access, "login")
   let email = cj_string(p, "email").unwrap_or("")
@@ -174,7 +211,7 @@ pub fn account_row_of_seed(key : String, seed : base_codec::Json, s : ProfilesSt
     ("key", base_codec::json_str(key)),
     ("group", base_codec::json_str(kind)),
     ("groupTitle", base_codec::json_str(profile_group_title(kind, lang))),
-    ("station", base_codec::json_str(s.station)),
+    ("station", base_codec::json_str(station)),
     ("profile", p),
     ("title", base_codec::json_str(title)),
   ]

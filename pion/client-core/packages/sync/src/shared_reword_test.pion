@@ -1,0 +1,341 @@
+// `shared.reword` (`maintenance.json`, `shared_reword_step`) on real SQLite: a database an older core kept, its listed
+// shared rows no one named titled with the new chat's words, put in words again of their sidecar a bounded step at a
+// time after the first views, so they are titled `""`; a chat named 新对话 by hand, or a row with no sidecar to go by,
+// left as it is; done once.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn srw_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shared_reword_test: " + msg)
+  }
+}
+
+fn srw_text(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -> String {
+  match core.db.all(stmt, params~) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
+    sql::SqlResult::Ok(_) => "<none>"
+    sql::SqlResult::Err(e) => panic("shared_reword_test: read: " + e.message)
+  }
+}
+
+/// Its title as its record keeps it, and as its `title` column is made of it where this core wrote it.
+fn srw_title(core : ClientCore, station : String, id : String) -> String {
+  srw_text(core, "SELECT json_extract(json, '$.title') FROM chat WHERE station = ? AND id = ?", [base_codec::json_str(station), base_codec::json_str(id)])
+}
+
+fn srw_column(core : ClientCore, station : String, id : String) -> String {
+  srw_text(core, "SELECT coalesce(title, '<null>') FROM chat WHERE station = ? AND id = ?", [base_codec::json_str(station), base_codec::json_str(id)])
+}
+
+fn srw_put(core : ClientCore, station : String, id : String, n : Int, json : String) -> Unit {
+  match core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
+    base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("shared_reword_test: put: " + e.message)
+    _ => ()
+  }
+}
+
+fn srw_sidecar(core : ClientCore, station : String, id : String, named : String) -> Unit {
+  match core.db.run("INSERT INTO shared_sidecar (station, id, digest, named, quoted_only, local_admin) VALUES (?, ?, 'd', ?, 0, 0)", params=[base_codec::json_str(station), base_codec::json_str(id), base_codec::json_str(named)]) {
+    sql::SqlResult::Err(e) => panic("shared_reword_test: sidecar: " + e.message)
+    _ => ()
+  }
+}
+
+test "shared.reword: an older core's listed shared rows no one named are titled \"\" a step at a time; a name given by hand, and a row with no sidecar, left" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-shared-reword")
+  let st = CF_WS + "/maple"
+  // (as an older core kept them, in Chinese: the new chat's words written into the row)
+  let old_doc = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"新对话\"}" } // non-ui: an older core's kept words
+  for i in 0..<5 {
+    let id = "c-old-" + i.to_string()
+    srw_put(core, st, id, i, old_doc(id))
+    srw_sidecar(core, st, id, "{\"thread\":{\"surface\":\"chat\",\"title\":null,\"autoTitle\":null},\"firstText\":null,\"channelName\":null}")
+  }
+  srw_put(core, st, "c-hand", 10, old_doc("c-hand"))
+  srw_sidecar(core, st, "c-hand", "{\"thread\":{\"surface\":\"chat\",\"title\":\"新对话\"}}") // non-ui: a name given by hand
+  srw_put(core, st, "c-bare", 11, old_doc("c-bare"))
+  srw_must(srw_title(core, st, "c-old-0") == "新对话", "kept as an older core wrote it: " + srw_title(core, st, "c-old-0")) // non-ui: an older core's kept words
+  srw_must(store::maint_shared_reword_pending(core.db, core.lang), "pending before its first step")
+  // (two rows a step: its cursor carried in `meta` from step to step)
+  let mut steps = 0
+  while true {
+    steps += 1
+    srw_must(steps < 20, "ends")
+    match core.shared_reword_step(None, 2) {
+      store::MaintStepped::More(true) => srw_must(srw_text(core, "SELECT value FROM meta WHERE key = ?", [base_codec::json_str(store::SHARED_REWORD_KEY)]).starts_with("["), "its cursor kept")
+      store::MaintStepped::More(false) => break
+      _ => panic("shared_reword_test: a step not done")
+    }
+  }
+  srw_must(steps == 4, "six rows two a step, the last short: " + steps.to_string())
+  for i in 0..<5 {
+    srw_must(srw_title(core, st, "c-old-" + i.to_string()) == "" && srw_column(core, st, "c-old-" + i.to_string()) == "", "titled \"\": c-old-" + i.to_string())
+  }
+  srw_must(srw_title(core, st, "c-hand") == "新对话", "a name given by hand left") // non-ui: a name given by hand
+  srw_must(srw_title(core, st, "c-bare") == "新对话", "a row with no sidecar left") // non-ui: an older core's kept words
+  srw_must(!store::maint_shared_reword_pending(core.db, core.lang), "done")
+  // (done: a step after reads its cursor alone and writes nothing)
+  let before = srw_text(core, "SELECT json FROM chat WHERE station = ? AND id = ?", [base_codec::json_str(st), base_codec::json_str("c-old-0")])
+  srw_must(core.shared_reword_step(None, 2) is store::MaintStepped::More(false), "nothing left")
+  srw_must(srw_text(core, "SELECT json FROM chat WHERE station = ? AND id = ?", [base_codec::json_str(st), base_codec::json_str("c-old-0")]) == before, "nothing written")
+  core.stop()
+}
+
+/// Whether `events` tell `id` of `station` changed.
+fn srw_told(events : Array[CoreEvent], station : String, id : String) -> Bool {
+  for e in events {
+    match e {
+      CoreEvent::ChatsChanged(st, ids) if st == station && ids.contains(id) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn srw_meta(core : ClientCore, key : String) -> String {
+  srw_text(core, "SELECT value FROM meta WHERE key = ?", [base_codec::json_str(key)])
+}
+
+fn srw_cursor(core : ClientCore) -> String {
+  srw_text(core, "SELECT value FROM meta WHERE key = ?", [base_codec::json_str(store::SHARED_REWORD_KEY)])
+}
+
+test "shared.reword: a core made again in English as its prefs say writes nothing as it starts; the rows are worded after, a step at a time" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let first = cf_core(rt, s, "acct-shared-reword-en")
+  let st = CF_WS + "/maple"
+  match store::set_device_prefs(first.db, base_codec::json_obj([("language", base_codec::json_str("en"))]), false, 1000L) {
+    Err(e) => panic("shared_reword_test: prefs: " + e)
+    Ok(_) => ()
+  }
+  // (as an older core kept them in English)
+  let doc = fn(id : String) -> String { "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"New chat\"}" }
+  srw_put(first, st, "c-old", 1, doc("c-old"))
+  srw_sidecar(first, st, "c-old", "{\"thread\":{\"surface\":\"chat\"}}")
+  srw_put(first, st, "c-hand", 2, doc("c-hand"))
+  srw_sidecar(first, st, "c-hand", "{\"thread\":{\"surface\":\"chat\",\"title\":\"New chat\"}}")
+  let before = srw_text(first, "SELECT group_concat(json, '|') FROM (SELECT json FROM chat ORDER BY id)", [])
+  // (made again on the same database: its language its prefs', nothing written as it is made)
+  let core = ClientCore::new(CF_WS, st, rt, first.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  srw_must(core.lang == "en", "English as its prefs say: " + core.lang)
+  srw_must(srw_text(core, "SELECT group_concat(json, '|') FROM (SELECT json FROM chat ORDER BY id)", []) == before, "no row written as it starts")
+  srw_must(srw_title(core, st, "c-old") == "New chat", "still as an older core kept it")
+  // (the language said again as the account mounts: the rows left to `shared.reword`, still to come)
+  core.set_row_language("zh", reword=false)
+  core.set_row_language("en", reword=false)
+  srw_must(srw_title(core, st, "c-old") == "New chat", "nothing written at once as a mount says it")
+  let mut steps = 0
+  while !(core.shared_reword_step(None, 64) is store::MaintStepped::More(false)) {
+    steps += 1
+    srw_must(steps < 4, "ends")
+  }
+  srw_must(srw_title(core, st, "c-old") == "", "no one named it: \"\"")
+  srw_must(srw_title(core, st, "c-hand") == "New chat", "named so by hand: kept")
+  core.stop()
+}
+
+test "shared.reword: a page of rows archived, gone or naming nothing moves its cursor past them; one out of its budget rolls back whole and goes on after" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-shared-reword-sparse")
+  let st = CF_WS + "/maple"
+  let unnamed = "{\"thread\":{\"surface\":\"chat\"}}"
+  // (first by its key: rows naming nothing, archived, or with no chat; then the ones to word)
+  for i in 0..<4 {
+    let id = "a-none-" + i.to_string()
+    srw_put(core, st, id, i, "{\"id\":\"" + id + "\",\"title\":\"新对话\"}") // non-ui: an older core's kept words
+    match core.db.run("INSERT INTO shared_sidecar (station, id, digest, named, quoted_only, local_admin) VALUES (?, ?, 'd', NULL, 0, 0)", params=[base_codec::json_str(st), base_codec::json_str(id)]) {
+      sql::SqlResult::Err(e) => panic("shared_reword_test: sidecar: " + e.message)
+      _ => ()
+    }
+  }
+  for i in 0..<3 {
+    let id = "b-arch-" + i.to_string()
+    srw_put(core, st, id, 10 + i, "{\"id\":\"" + id + "\",\"title\":\"新对话\"}") // non-ui: an older core's kept words
+    let _ = core.db.run("UPDATE chat SET archived = 1 WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(id)])
+    srw_sidecar(core, st, id, unnamed)
+  }
+  srw_sidecar(core, st, "c-gone", unnamed)
+  for i in 0..<3 {
+    let id = "d-old-" + i.to_string()
+    srw_put(core, st, id, 20 + i, "{\"id\":\"" + id + "\",\"title\":\"新对话\"}") // non-ui: an older core's kept words
+    srw_sidecar(core, st, id, unnamed)
+  }
+  // (no budget at all: out, nothing written, its cursor where it was)
+  srw_must(core.shared_reword_step(Some(sql::budget(steps=Some(1L))), 2) is store::MaintStepped::Out, "out of its budget")
+  srw_must(srw_cursor(core) == "<none>" && srw_title(core, st, "d-old-0") == "新对话", "rolled back whole") // non-ui: an older core's kept words
+  let mut steps = 0
+  let mut cursors : Array[String] = []
+  let mut told = false
+  while true {
+    steps += 1
+    srw_must(steps < 20, "ends")
+    let r = core.shared_reword_step(None, 2)
+    for e in core.outbox.take() { if srw_told([e], st, "d-old-2") { told = true } }
+    match r {
+      store::MaintStepped::More(true) => {
+        let c = srw_cursor(core)
+        srw_must(cursors.length() == 0 || c > cursors[cursors.length() - 1], "its cursor moves on: " + c)
+        cursors.push(c)
+      }
+      store::MaintStepped::More(false) => break
+      _ => panic("shared_reword_test: a step not done")
+    }
+  }
+  // (11 rows of shared_sidecar, two a step: five whole pages, then one short)
+  srw_must(steps == 6, "steps by the sidecar's rows, whatever they hold: " + steps.to_string())
+  srw_must(srw_cursor(core) == "<none>" && srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == core.lang && srw_meta(core, store::SHARED_REWORD_V_KEY) == "1", "done")
+  for i in 0..<3 {
+    srw_must(srw_title(core, st, "d-old-" + i.to_string()) == "", "worded: d-old-" + i.to_string())
+    srw_must(srw_title(core, st, "b-arch-" + i.to_string()) == "新对话", "archived: left") // non-ui: an older core's kept words
+  }
+  srw_must(srw_title(core, st, "a-none-0") == "新对话", "naming nothing: left") // non-ui: an older core's kept words
+  srw_must(told, "the rows it wrote told changed")
+  core.stop()
+}
+
+test "shared.reword: a person's switch of language words the rows at once and marks them done in it; a mount in another leaves them to the task" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-shared-reword-switch")
+  let st = CF_WS + "/maple"
+  srw_put(core, st, "c-dm", 1, "{\"id\":\"c-dm\",\"title\":\"私信\"}") // non-ui: an older core's kept words
+  srw_sidecar(core, st, "c-dm", "{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\"}}")
+  // (a person's switch: at once, in their words, `shared.reword` done in it)
+  core.set_row_language("en")
+  srw_must(srw_title(core, st, "c-dm") == "DM", "at once: " + srw_title(core, st, "c-dm"))
+  srw_must(srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "en" && !store::maint_shared_reword_pending(core.db, "en"), "done in English")
+  // (a mount saying another: nothing at once, the task to come in it)
+  core.set_row_language("zh", reword=false)
+  srw_must(srw_title(core, st, "c-dm") == "DM", "nothing written at once")
+  srw_must(store::maint_shared_reword_pending(core.db, "zh") && core.maint_has("shared.reword"), "the task to come")
+  srw_must(core.shared_reword_step(None, 64) is store::MaintStepped::More(false), "one step")
+  srw_must(srw_title(core, st, "c-dm") == "私信", "worded after: " + srw_title(core, st, "c-dm")) // non-ui: the station's words in Chinese
+  core.stop()
+}
+
+test "shared.reword: a cursor of one language never carries another's on: a step in English, then Chinese said, every row in Chinese" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-shared-reword-cursor-lang")
+  let st = CF_WS + "/maple"
+  for id in ["a", "b"] {
+    srw_put(core, st, id, if id == "a" { 1 } else { 2 }, "{\"id\":\"" + id + "\",\"title\":\"\"}")
+    srw_sidecar(core, st, id, "{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\"}}")
+  }
+  core.set_row_language("en", reword=false)
+  srw_must(core.shared_reword_step(None, 1) is store::MaintStepped::More(true), "one row in English")
+  srw_must(srw_title(core, st, "a") == "DM" && srw_title(core, st, "b") == "", "a alone: " + srw_title(core, st, "a"))
+  core.set_row_language("zh", reword=false)
+  let mut steps = 0
+  while !(core.shared_reword_step(None, 1) is store::MaintStepped::More(false)) {
+    steps += 1
+    srw_must(steps < 5, "ends")
+  }
+  srw_must(srw_title(core, st, "a") == "私信" && srw_title(core, st, "b") == "私信", "both in Chinese: " + srw_title(core, st, "a") + " " + srw_title(core, st, "b")) // non-ui: the station's words in Chinese
+  srw_must(srw_cursor(core) == "<none>" && srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "zh" && !store::maint_shared_reword_pending(core.db, "zh"), "done in Chinese")
+  core.stop()
+}
+
+fn srw_dm_pair(core : ClientCore, st : String) -> Unit {
+  for id in ["a", "b"] {
+    srw_put(core, st, id, if id == "a" { 1 } else { 2 }, "{\"id\":\"" + id + "\",\"title\":\"\"}")
+    srw_sidecar(core, st, id, "{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\"}}")
+  }
+}
+
+fn srw_run_out(core : ClientCore, n : Int) -> Unit {
+  let mut steps = 0
+  while !(core.shared_reword_step(None, n) is store::MaintStepped::More(false)) {
+    steps += 1
+    srw_must(steps < 8, "ends")
+  }
+}
+
+test "shared.reword: a page in another language lets go of the language said of every row, so a switch back words them again" {
+  for back_at_once in [false, true] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = cf_core(rt, s, "acct-shared-reword-back")
+    let st = CF_WS + "/maple"
+    srw_dm_pair(core, st)
+    core.set_row_language("zh", reword=false)
+    srw_run_out(core, 64)
+    srw_must(srw_meta(core, store::SHARED_REWORD_V_KEY) == "1" && srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "zh" && !store::maint_shared_reword_pending(core.db, "zh"), "done in Chinese")
+    srw_must(srw_title(core, st, "a") == "私信" && srw_title(core, st, "b") == "私信", "both in Chinese") // non-ui: the station's words in Chinese
+    // (one page in English: a in English, b still in Chinese)
+    core.set_row_language("en", reword=false)
+    srw_must(core.shared_reword_step(None, 1) is store::MaintStepped::More(true), "one row in English")
+    srw_must(srw_title(core, st, "a") == "DM" && srw_title(core, st, "b") == "私信", "a alone: " + srw_title(core, st, "a") + " " + srw_title(core, st, "b")) // non-ui: the station's words in Chinese
+    srw_must(srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "<none>", "no language said of every row mid-way")
+    // (back to Chinese: still to do, never skipped as done)
+    srw_must(store::maint_shared_reword_pending(core.db, "zh"), "pending in Chinese again")
+    if back_at_once {
+      core.set_row_language("zh")
+    } else {
+      core.set_row_language("zh", reword=false)
+      srw_run_out(core, 1)
+    }
+    srw_must(srw_title(core, st, "a") == "私信" && srw_title(core, st, "b") == "私信", "both in Chinese again: " + srw_title(core, st, "a")) // non-ui: the station's words in Chinese
+    srw_must(!store::maint_shared_reword_pending(core.db, "zh"), "done in Chinese again")
+    core.stop()
+  }
+}
+
+test "shared.reword: a row naming nothing that only quotes has its last line put in words again, its title as it is" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-shared-reword-quoted")
+  let st = CF_WS + "/maple"
+  srw_put(core, st, "q", 1, "{\"id\":\"q\",\"title\":\"Given\",\"last\":{\"authorKind\":\"person\",\"author\":\"x\",\"text\":\"引用了一条消息\"}}") // non-ui: the station's words in Chinese
+  match core.db.run("INSERT INTO shared_sidecar (station, id, digest, named, quoted_only, local_admin) VALUES (?, 'q', 'd', NULL, 1, 0)", params=[base_codec::json_str(st)]) {
+    sql::SqlResult::Err(e) => panic("shared_reword_test: sidecar: " + e.message)
+    _ => ()
+  }
+  core.set_row_language("en", reword=false)
+  srw_must(core.shared_reword_step(None, 64) is store::MaintStepped::More(false), "one step")
+  srw_must(srw_title(core, st, "q") == "Given", "its title as it is")
+  srw_must(srw_text(core, "SELECT json_extract(json, '$.last.text') FROM chat WHERE id = 'q'", []) == "Quoted a message", "its last line in English")
+  core.stop()
+}
+
+test "shared.reword: a database said to be in its language before titles were kept \"\" is worded again once, then a start in it reads none; a row worded in another lets go of the mark" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "acct-shared-reword-marked")
+  let st = CF_WS + "/maple"
+  // (as a core of #12961's kept it: said to be in Chinese, the new chat's words kept in its rows)
+  srw_put(core, st, "c-old", 1, "{\"id\":\"c-old\",\"title\":\"新对话\"}") // non-ui: an older core's kept words
+  srw_sidecar(core, st, "c-old", "{\"thread\":{\"surface\":\"chat\"}}")
+  let _ = core.db.run(store::sql_meta_put(), params=[base_codec::json_str(store::SHARED_ROWS_LANG_META_KEY), base_codec::json_str("zh")])
+  srw_must(core.lang == "zh" && store::maint_shared_reword_pending(core.db, "zh"), "pending though said to be in Chinese")
+  // (the same language said again as an account mounts: left to the task)
+  core.set_row_language("zh", reword=false)
+  srw_must(srw_title(core, st, "c-old") == "新对话", "the same language said again on a mount writes nothing at once") // non-ui: an older core's kept words
+  srw_must(core.shared_reword_step(None, 64) is store::MaintStepped::More(false), "one step")
+  srw_must(srw_title(core, st, "c-old") == "", "worded again: \"\"")
+  srw_must(srw_meta(core, store::SHARED_REWORD_V_KEY) == "1" && srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "zh" && srw_cursor(core) == "<none>", "marked as it ends")
+  srw_must(!store::maint_shared_reword_pending(core.db, "zh"), "nothing left in Chinese")
+  // (said done: a step after reads and writes no row)
+  let before = srw_text(core, "SELECT json FROM chat WHERE id = 'c-old'", [])
+  srw_must(core.shared_reword_step(None, 64) is store::MaintStepped::More(false) && srw_text(core, "SELECT json FROM chat WHERE id = 'c-old'", []) == before, "nothing written")
+  // (a row worded in another language by a stream lets go of the mark: pending again)
+  let _ = core.db.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(store::SHARED_ROWS_LANG_META_KEY)])
+  srw_must(store::maint_shared_reword_pending(core.db, "zh"), "pending again once the mark is let go of")
+  core.stop()
+}

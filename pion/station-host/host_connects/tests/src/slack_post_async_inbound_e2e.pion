@@ -110,29 +110,30 @@ fn test_slack_mcp_chat_post_apk_zip_and_long_split_e2e(w : World, base : String)
               spawn(s, fn() -> Unit {
                 let (path, _, body_b) = slack_e2e_read_http_req(w, fd)
                 let body = body_b.to_string()
-                let st = st_mu.lock()
-                let resp_body = if path == "/conversations.info" {
-                  if w7_form_param(body, "channel") == "CX" { st.conv_info_cx += 1 }
-                  "{\"ok\":true,\"channel\":{\"id\":\"CX\",\"name\":\"ext\",\"is_ext_shared\":true}}"
-                } else if path == "/files.getUploadURLExternal" {
-                  st.get_upload_names.push(w7_form_param(body, "filename"))
-                  "{\"ok\":true,\"upload_url\":\"" + slack_base + "/upload-bin\",\"file_id\":\"F1\"}"
-                } else if path == "/upload-bin" {
-                  st.uploads_b64.push(base_codec::base64_encode(body_b))
-                  "{\"ok\":true}"
-                } else if path == "/files.completeUploadExternal" {
-                  st.complete_files.push(w7_form_param(body, "files"))
-                  "{\"ok\":true,\"ts\":\"99.1\"}"
-                } else if path == "/chat.postMessage" {
-                  st.seq += 1
-                  let ts = "5000." + st.seq.to_string()
-                  st.post_texts.push(w7_form_param(body, "text"))
-                  st.post_ts.push(ts)
-                  "{\"ok\":true,\"ts\":\"" + ts + "\"}"
-                } else {
-                  "{\"ok\":true}"
-                }
-                st_mu.unlock()
+                let resp_body = st_mu.with_lock(fn(st) {
+                  let resp_body = if path == "/conversations.info" {
+                    if w7_form_param(body, "channel") == "CX" { st.conv_info_cx += 1 }
+                    "{\"ok\":true,\"channel\":{\"id\":\"CX\",\"name\":\"ext\",\"is_ext_shared\":true}}"
+                  } else if path == "/files.getUploadURLExternal" {
+                    st.get_upload_names.push(w7_form_param(body, "filename"))
+                    "{\"ok\":true,\"upload_url\":\"" + slack_base + "/upload-bin\",\"file_id\":\"F1\"}"
+                  } else if path == "/upload-bin" {
+                    st.uploads_b64.push(base_codec::base64_encode(body_b))
+                    "{\"ok\":true}"
+                  } else if path == "/files.completeUploadExternal" {
+                    st.complete_files.push(w7_form_param(body, "files"))
+                    "{\"ok\":true,\"ts\":\"99.1\"}"
+                  } else if path == "/chat.postMessage" {
+                    st.seq += 1
+                    let ts = "5000." + st.seq.to_string()
+                    st.post_texts.push(w7_form_param(body, "text"))
+                    st.post_ts.push(ts)
+                    "{\"ok\":true,\"ts\":\"" + ts + "\"}"
+                  } else {
+                    "{\"ok\":true}"
+                  }
+                  resp_body
+                })
                 let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + resp_body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + resp_body
                 let _ = tcp_write(w, fd, resp)
                 tcp_close(w, fd)
@@ -157,10 +158,10 @@ fn test_slack_mcp_chat_post_apk_zip_and_long_split_e2e(w : World, base : String)
     let sess_box = match sess_res { Ok(b) => b; Err(e) => { err_opt = Some(e); admin_box.release(w); events_box.release(w); mcp_pub_box.release(w); tcp_close(w, mcp_listener); host_runtime::cancel(stop); return } }
 
     let mcp_ready : Channel[Bool] = Channel::new(1)
-    let mcp_routes = host_http::Routes::new()
-    host_sessions::register_mcp(mcp_routes, sess_box)
     spawn(s, fn() -> Unit {
-      let _ = host_http::serve_routes(w, None, stop, mcp_listener, host_http::Door::Agents, mcp_pub_box, fn() -> String { "{}" }, mcp_ready, move mcp_routes)
+      let mcp_routes = host_http::Routes::new()
+      host_sessions::register_mcp(mcp_routes, sess_box)
+      let _ = host_http::serve_routes(w, None, stop, mcp_listener, host_http::Door::Agents, mcp_pub_box, fn() -> String { "{}" }, mcp_ready, mcp_routes)
     })
     let _ = mcp_ready.recv_timeout(5000L)
 
@@ -227,18 +228,19 @@ fn test_slack_mcp_chat_post_apk_zip_and_long_split_e2e(w : World, base : String)
     }
 
     if err_opt.is_none() {
-      let st = st_mu.lock()
-      let ok_zip_calls = st.conv_info_cx >= 1 && st.get_upload_names.length() == 1 && st.get_upload_names[0] == "rv-app.apk.zip" && st.uploads_b64.length() == 1 && st.complete_files.length() == 1 && st.complete_files[0].contains("rv-app.apk.zip")
-      let zip_b = if st.uploads_b64.length() == 1 { base_codec::base64_decode(st.uploads_b64[0]).unwrap_or(Bytes::new(0)) } else { Bytes::new(0) }
-      let ok_zip_sig = zip_b.length() > 4096 && zip_b[0] == (0x50 as Byte) && zip_b[1] == (0x4B as Byte) && zip_b[2] == (0x03 as Byte) && zip_b[3] == (0x04 as Byte)
-      // 1 post for apk + >=4 posts for 13,000-char message
-      let seg_count = st.post_texts.length() - 1
-      let mut all_under_3500 = seg_count >= 4
-      for i in 1..<st.post_texts.length() {
-        if st.post_texts[i].length() > 3500 { all_under_3500 = false }
-      }
-      let first_big_ts = if st.post_ts.length() >= 2 { st.post_ts[1] } else { "" }
-      st_mu.unlock()
+      let (ok_zip_calls, ok_zip_sig, seg_count, all_under_3500, first_big_ts) = st_mu.with_lock(fn(st) {
+        let ok_zip_calls = st.conv_info_cx >= 1 && st.get_upload_names.length() == 1 && st.get_upload_names[0] == "rv-app.apk.zip" && st.uploads_b64.length() == 1 && st.complete_files.length() == 1 && st.complete_files[0].contains("rv-app.apk.zip")
+        let zip_b = if st.uploads_b64.length() == 1 { base_codec::base64_decode(st.uploads_b64[0]).unwrap_or(Bytes::new(0)) } else { Bytes::new(0) }
+        let ok_zip_sig = zip_b.length() > 4096 && zip_b[0] == (0x50 as Byte) && zip_b[1] == (0x4B as Byte) && zip_b[2] == (0x03 as Byte) && zip_b[3] == (0x04 as Byte)
+        // 1 post for apk + >=4 posts for 13,000-char message
+        let seg_count = st.post_texts.length() - 1
+        let mut all_under_3500 = seg_count >= 4
+        for i in 1..<st.post_texts.length() {
+          if st.post_texts[i].length() > 3500 { all_under_3500 = false }
+        }
+        let first_big_ts = if st.post_ts.length() >= 2 { st.post_ts[1] } else { "" }
+        (ok_zip_calls, ok_zip_sig, seg_count, all_under_3500, first_big_ts)
+      })
       if !ok_zip_calls || !ok_zip_sig {
         err_opt = Some("P0-1 MCP chat_post apk auto-zip verification failed")
       } else if !all_under_3500 {
@@ -591,8 +593,8 @@ fn test_slack_nonblocking_and_inbound_parity_e2e(w : World, base : String) -> Re
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
       let on_change : Channel[Bool] = Channel::new(16)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(8)
-      host_connects::start_live_connects(w, s, dir, h, inbound, on_change, stop, ctl)
+      let ctl = host_connects::ConnectsCtlQueue::new()
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_nb = fn(msg : String) -> Unit { let _ = release_fi.send(true); err_opt = Some(msg); host_runtime::cancel(stop); ctl.close() }
 
       if sock_ev.recv_timeout(5000L) != Ok(Some(true)) { fail_nb("nb ws not connected"); return }
@@ -722,8 +724,8 @@ fn test_slack_event_pool_no_deadlock_over_capacity_e2e(w : World, base : String)
     let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(128)
       let on_change : Channel[Bool] = Channel::new(16)
-      let ctl : Channel[host_connects::ConnectsCtl] = Channel::new(8)
-      host_connects::start_live_connects(w, s, dir, h, inbound, on_change, stop, ctl)
+      let ctl = host_connects::ConnectsCtlQueue::new()
+      host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctl)
       let fail_cap = fn(msg : String) -> Unit {
         for _ in 0..<4 { let _ = release_ch.send(true) }
         err_opt = Some(msg)

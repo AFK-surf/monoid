@@ -73,7 +73,8 @@ fn rd_ask_raw(
   }
 }
 
-test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/prepareWorkspaceUpJobs signals" {
+test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/prepareWorkspaceUpJobs signals" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   rd_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(
@@ -127,13 +128,6 @@ test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/pre
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-    }
-    match t.run(
-      "INSERT INTO decision_checks(id,session,created_at,result) VALUES(1,'s1',150,'keep')",
-      [],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
     }
     Ok(())
   })
@@ -209,7 +203,8 @@ test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/pre
   db.close()
 }
 
-test "p3br: reader-data: checkpoint(hard=true) busy=1 under contention, post-unlock PASSIVE completion, and external commit visibility" {
+test "p3br: reader-data: checkpoint(hard=true) busy=1 under contention, post-unlock PASSIVE completion, and external commit visibility" (w : World) {
+  host_shim::set_world(w)
   let tmp_dir = station_sys::tmpdir() + "/reader-data-ckpt-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(tmp_dir), "mkdir tmp_dir")
   let db_path = tmp_dir + "/stillfail.db"

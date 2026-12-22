@@ -1,0 +1,195 @@
+// What a Telegram update says besides its words (the pure parts of `station/src/telegram/surface.ts`): where a forwarded
+// message came from, the message a reply quotes, the entities a card's edit keeps, and a card's edit once it is answered.
+// Each is held to the shared vectors (`station/test/fixtures/telegram-vectors.json`), byte for byte, by `telegram_vectors_test.pion`.
+
+import "base_codec"
+import "js_json"
+import "jscase"
+import "station_common"
+
+/// `text` with the first `placeholder` in `template` replaced by it (and no later one: what `text` holds is never read again).
+pub fn tg_fill(template : String, placeholder : String, text : String) -> String {
+  let at = str_index_of(template, placeholder, 0)
+  if at < 0 { return template }
+  let b = template.to_bytes()
+  station_common::slice_bytes_str(b, 0, at) + text + station_common::slice_bytes_str(b, at + placeholder.to_bytes().length(), b.length())
+}
+
+/// The words that say where a forward came from: `template` (`Forwarded from {name}`) with the name where `{name}` first is.
+pub fn tg_forward_prefix(template : String, name : String) -> String {
+  tg_fill(template, "{name}", name)
+}
+
+/// Who a forwarded message came from (`forward_origin`), as a line of words; "" when it names no one (or is of a kind not
+/// known), and the message is then taken as none forwarded.
+pub fn tg_forward_name(origin : base_codec::Json) -> String {
+  let handle = fn(u : String) -> String {
+    if u != "" { " (@" + u + ")" } else { "" }
+  }
+  let signed = fn(s : String) -> String {
+    let t = jscase::trim(s)
+    if t != "" { " · " + t } else { "" }
+  }
+  let title = fn(c : Option[base_codec::Json]) -> String {
+    match c {
+      Some(x) => jscase::trim(tg_str_or(x, "title"))
+      None => ""
+    }
+  }
+  let username = fn(c : Option[base_codec::Json]) -> String {
+    match c {
+      Some(x) => tg_str_or(x, "username")
+      None => ""
+    }
+  }
+  let kind = tg_str_or(origin, "type")
+  if kind == "user" {
+    let sender = tg_get(origin, "sender_user")
+    let name = tg_name_of(sender)
+    if jscase::trim(name) == "" { return "" }
+    let at = username(sender)
+    return if at != "" && name != "@" + at { name + handle(at) } else { name }
+  }
+  if kind == "hidden_user" { return jscase::trim(tg_str_or(origin, "sender_user_name")) }
+  if kind == "chat" || kind == "channel" {
+    let from = tg_get(origin, if kind == "chat" { "sender_chat" } else { "chat" })
+    let name = title(from)
+    if name == "" { return "" }
+    return name + handle(username(from)) + signed(tg_str_or(origin, "author_signature"))
+  }
+  ""
+}
+
+/// A whole number (`Number.isInteger`), as `Int64`.
+fn tg_whole(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr != "" {
+        if station_common::str_contains(repr, ".") || station_common::str_contains(repr, "e") || station_common::str_contains(repr, "E") { return None }
+        return base_codec::parse_int64_str(repr)
+      }
+      if n.to_int64().to_double() == n { Some(n.to_int64()) } else { None }
+    }
+    _ => None
+  }
+}
+
+/// The entities of a card's message (`entities`) to keep when it is edited: all but a custom emoji (it needs a sticker the
+/// bot has not got) and one whose place is not one; each as it came.
+pub fn tg_kept_entities(msg : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for e in tg_arr_of(msg, "entities") {
+    match e {
+      base_codec::Json::Obj(_) => {
+        let kind = tg_str_of(e, "type")
+        let offset = tg_whole(e, "offset")
+        let length = tg_whole(e, "length")
+        match (kind, offset, length) {
+          (Some(k), Some(o), Some(n)) => if k != "custom_emoji" && o >= 0L && n > 0L { out.push(e) }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+pub struct TgAnsweredEdit {
+  pub text : String
+  pub entities : Array[base_codec::Json]
+}
+
+/// A card's message with its answer under it in italics: the words, then the entities of the words and of the answer's line,
+/// offsets and lengths in UTF-16 units as Telegram counts them.
+pub fn tg_answered_edit(text : String, entities : Array[base_codec::Json], line : String) -> TgAnsweredEdit {
+  let all : Array[base_codec::Json] = []
+  for e in entities { all.push(e) }
+  all.push(base_codec::json_obj([
+    ("type", base_codec::json_str("italic")),
+    ("offset", base_codec::json_int64((js_json::utf16_units(text).length() + 2).to_int64())),
+    ("length", base_codec::json_int64(js_json::utf16_units(line).length().to_int64())),
+  ]))
+  TgAnsweredEdit::{ text: text + "\n\n" + line, entities: all }
+}
+
+pub fn tg_answered_edit_json(e : TgAnsweredEdit) -> base_codec::Json {
+  base_codec::json_obj([("text", base_codec::json_str(e.text)), ("entities", base_codec::json_arr(e.entities))])
+}
+
+/// The message a reply answers, as the hub's quoted block takes it.
+pub struct TgReplied {
+  pub ts : String
+  pub user : String
+  pub text : String
+  pub from_bot : Bool
+  pub files : Array[InboundFile]
+}
+
+/// The message a reply answers (`reply_to_message`): a part the person picked (`quote`) before the whole text or caption,
+/// (a sticker's emoji where it has no words), and the files of a person's message (a bot's are the agent's own uploads).
+/// None where it has neither words nor files.
+pub fn tg_replied_of(msg : base_codec::Json, bot_id : String) -> Option[TgReplied] {
+  let r = match tg_get(msg, "reply_to_message") {
+    Some(r) => r
+    None => return None
+  }
+  let from = tg_get(r, "from")
+  let from_bot = match from {
+    Some(f) => base_codec::json_get(f, "is_bot") is Some(base_codec::Json::Bool(true)) || tg_js_string(tg_get(f, "id")) == bot_id
+    None => false
+  }
+  let picked = match tg_get(msg, "quote") {
+    Some(q) => jscase::trim(tg_str_or(q, "text"))
+    None => ""
+  }
+  let whole = match tg_str_of(r, "text") {
+    Some(t) => t
+    None => tg_str_or(r, "caption")
+  }
+  let said = jscase::trim(whole)
+  let text = if picked != "" { picked } else if said != "" { said } else { tg_sticker_emoji(r) }
+  let files = if from_bot { [] } else { tg_files_of(r) }
+  if text == "" && files.length() == 0 { return None }
+  let user = match from {
+    Some(f) => match tg_get(f, "id") {
+      Some(i) => tg_js_string(Some(i))
+      None => ""
+    }
+    None => ""
+  }
+  Some(TgReplied::{ ts: tg_js_string(base_codec::json_get(r, "message_id")), user: user, text: text, from_bot: from_bot, files: files })
+}
+
+/// `r` as the JSON `JSON.stringify(repliedOf(…))` gives (the shared vectors' shape).
+pub fn tg_replied_json(r : Option[TgReplied]) -> base_codec::Json {
+  match r {
+    None => base_codec::json_null()
+    Some(m) => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("ts", base_codec::json_str(m.ts)),
+        ("user", base_codec::json_str(m.user)),
+        ("text", base_codec::json_str(m.text)),
+        ("fromBot", base_codec::json_bool(m.from_bot)),
+      ]
+      if m.files.length() > 0 {
+        let files : Array[base_codec::Json] = []
+        for f in m.files { files.push(tg_file_json(f)) }
+        fields.push(("files", base_codec::json_arr(files)))
+      }
+      base_codec::json_obj(fields)
+    }
+  }
+}
+
+/// Whether Telegram refused an edit only because the message is already as it would make it ("message is not modified"):
+/// the edit counts as made.
+pub fn tg_not_modified(status : Int, description : String) -> Bool {
+  status == 400 && tg_contains_ci(description, "message is not modified")
+}
+
+/// Whether an answered card's edit that Telegram refused is tried once more as plain words: a refusal (400) other than "not
+/// modified" (the card is as the edit would make it). A stop given or a failure of the network (status 0) is never tried again.
+pub fn tg_answered_retry(status : Int, description : String) -> Bool {
+  status == 400 && !tg_not_modified(status, description)
+}

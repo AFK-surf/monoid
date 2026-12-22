@@ -9,7 +9,8 @@ import "view"
 
 // A job's parts every list of them shares (中屏 and 大屏's 服务和后台任务 popover, the 任务 tab beside a chat, 待处理's
 // and the sidebar foot's 运行中): the tone its dot is drawn in (@sf.state_dot_node, breathing), and what it said, each
-// notice its time then its words, the newest first; none said, how a job says something. Laid out by the old view's
+// notice its time then its words, the newest first (the 任务 tab's as a timeline: job_timeline_node.pion); none said,
+// how a job says something. Laid out by the old view's
 // styles (sfdesk's jobs.mbt).
 
 ///|
@@ -52,7 +53,7 @@ pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most
         let nv = fn() { collections::arr_get(notices(), i) }
         n.box(fn(line) {
           sf::style_node(line, fn() { job_notice_row() }, loc="src/sfpages/job_parts_node.pion@stillfail")
-          job_notice_node(line, fn() { settings::text(nv(), "ago") }, fn() { settings::text(nv(), "text") }, false)
+          job_notice_node(line, fn() { settings::text(nv(), "ago") }, fn() { settings::text(nv(), "text") })
         }, loc="src/sfpages/job_parts_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/job_parts_node.pion@stillfail")
@@ -62,9 +63,10 @@ pub fn job_notices_node(body : view::View, job : () -> Option[codec::Json], most
 }
 
 ///|
-/// What a job said, newest first, each with the time of day in the row's words (job_notices' `clock`, the 任务 tab's),
-/// in `v`: a list of its own, a notice a block; none said, how a job says something.
-pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json]) -> Unit {
+/// What a job said, newest first, as a timeline (job_notice_line_node's: its days apart, the newest whole, an older long
+/// one folded till pressed, `open` those opened whole; its newest dot green while `live`), in `v`: a list of its own, a
+/// notice a block; none said, how a job says something.
+pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json], live : () -> Bool, open : signals::Signal[Array[String]]) -> Unit {
   let notices = fn() { settings::items(job(), "notices") }
   // (a notice's block taken by the next to show as it no more does, its number that one's: words for none made once)
   v.scrolls_reused(view::Scroll::list(), fn() {
@@ -80,9 +82,7 @@ pub fn job_notices_list_node(v : view::View, job : () -> Option[codec::Json]) ->
       job_notices_none_node(row)
       return
     }
-    let nv = fn() { collections::arr_get(notices(), i()) }
-    sf::style_node(row, fn() { if i() > 0 { job_notice_after() } else { job_notice_row() } }, loc="src/sfpages/job_parts_node.pion@stillfail")
-    job_notice_node(row, fn() { settings::text(nv(), "clock") }, fn() { settings::text(nv(), "text") }, true)
+    job_notice_line_node(row, notices, i, live, open)
   }, est=job_notice_est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar())
   |> ignore
 }
@@ -98,22 +98,17 @@ fn job_notices_none_node(w : view::View) -> Unit {
 }
 
 ///|
-/// A notice in `line` (a row, its own style its list's): its `time` in a column of its own, then its `words`, taking
-/// what the line leaves them, wrapped. By the time of day (`clock`, the 任务 tab's: a 44 column, its words the ui's
-/// size), else by how long ago (64 at least, as wide as its words where they are wider: at the system's words set to
-/// 1.3 「10 分钟前」 is 70, cut in the old view's 64 column; at the default size the same 64).
-fn job_notice_node(line : view::View, time : () -> String, words : () -> String, clock : Bool) -> Unit {
+/// A notice in `line` (a row, its own style its list's): how long ago it was said in a column of its own (64 at least,
+/// as wide as its words where they are wider: at the system's words set to 1.3 「10 分钟前」 is 70), then its `words`,
+/// taking what the line leaves them, wrapped.
+fn job_notice_node(line : view::View, time : () -> String, words : () -> String) -> Unit {
   line.box(fn(a) {
-    if clock {
-      sf::style_node(a, fn() { job_notice_clock_col() }, in_row=true, loc="src/sfpages/job_parts_node.pion@stillfail")
-    } else {
-      a.width(.Is(Option::None), loc="src/sfpages/job_parts_node.pion@stillfail").min_width(.Is(Some(job_notice_ago_w)), loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
-    }
+    a.width(.Is(Option::None), loc="src/sfpages/job_parts_node.pion@stillfail").min_width(.Is(Some(job_notice_ago_w)), loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
     a.shrink(.Is(0.0), loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
     sf::words_node(a, time, fn() { job_notice_time_words }, loc="src/sfpages/job_parts_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/job_parts_node.pion@stillfail")
   |> ignore
-  sf::words_node(line, words, fn() { if clock { job_notice_ui_words } else { job_notice_meta_words } }, loc="src/sfpages/job_parts_node.pion@stillfail")
+  sf::words_node(line, words, fn() { job_notice_meta_words }, loc="src/sfpages/job_parts_node.pion@stillfail")
   .grow(.Is(1.0), loc="src/sfpages/job_parts_node.pion@stillfail")
   .basis(.Is(Some(0.0)), loc="src/sfpages/job_parts_node.pion@stillfail")
   .min_width(.Is(Some(0.0)), loc="src/sfpages/job_parts_node.pion@stillfail")
@@ -130,25 +125,16 @@ fn job_notice_node(line : view::View, time : () -> String, words : () -> String,
 // moved to 00_init_order.pion: job_notice_row
 
 ///|
-/// What a job said after its newest in the 任务 tab, 12 under the one over it (job_notices_clock's gap); how tall each
-/// is taken to be till it is laid out.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_notice_after
-
-///|
+/// How tall a notice of the 任务 tab's timeline is taken to be till it is laid out (two lines and the room under them).
 // moved to 00_init_order.pion: job_notice_est
 
 ///|
-/// How wide a notice's time is at least (job_notice_ago's S16); by the time of day its column (3.4em of 13, about 44).
+/// How wide a notice's time is at least (job_notice_ago's S16).
 // kept across runs: a value
 // moved to 00_init_order.pion: job_notice_ago_w
 
 ///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_notice_clock_col
-
-///|
-/// Its time (12, subtle), its words (12 in the popover, 13 in the tab), words for none (12, muted).
+/// Its time (12, subtle), its words (12), words for none (12, muted).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_notice_time_words
 
@@ -158,8 +144,25 @@ fn job_notice_node(line : view::View, time : () -> String, words : () -> String,
 
 ///|
 // kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_notice_ui_words
-
-///|
-// kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_quiet_words
+
+pub fn job_exec_station(job : Option[codec::Json], fallback : String) -> String {
+  match settings::text(job, "station") { "" => fallback; station => station }
+}
+
+pub fn job_group(job : Option[codec::Json]) -> String {
+  if settings::flag(job, "service") { return "services" }
+  match job_kind_of(job) {
+    "service" => "services"
+    "schedule" | "watch" => "watches"
+    _ => "jobs"
+  }
+}
+
+pub fn job_group_title(group : String) -> String {
+  sf::t(match group {
+    "services" => "core-logic.jobs.every.services"
+    "watches" => "core-logic.jobs.every.watches"
+    _ => "core-logic.jobs.every.jobs"
+  })
+}

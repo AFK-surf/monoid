@@ -103,22 +103,27 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
           }
           const rem = deadline - Date.now();
           if (rem <= 0) throw new Error(`timeout waiting for ${label} (buffered=${this.buf.length})`);
+          let timer: ReturnType<typeof setTimeout> | undefined;
           const chunk = await Promise.race([
             this.reader.chunk(),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`timeout waiting for ${label}`)), rem)),
-          ]);
+            new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout waiting for ${label}`)), rem); }),
+          ]).finally(() => clearTimeout(timer));
           if (chunk === null) return null;
           this.buf = Buffer.concat([this.buf, chunk]);
         }
       }
     }
 
-    // 3a. Read-only viewer cannot open a new terminal (403).
+    // 3a. Read-only viewer cannot open a new terminal (403, uncoded body).
     const vNew = await homeViewer.conn.openBi();
     await writeLine(vNew, { method: "POST", path: "/admin/api/terminals/new/view", headers: { "stillfail-lang": "en" }, terminal: { cols: 80, rows: 24 } });
     await vNew.finish();
-    const vNewHead = await new LineReader(vNew).line();
+    const vNewReader = new LineReader(vNew);
+    const vNewHead = await vNewReader.line();
     assert.equal(vNewHead.status, 403, JSON.stringify(vNewHead));
+    // The exact bytes, as station/test/terminals.test.ts says them (`refusal()`: what follows the head line, no code).
+    const vNewText = (await vNewReader.rest()).toString("utf8");
+    assert.equal(vNewText, '{"error":"a read-only member does not open a terminal"}');
 
     // 3b. Owner opens a real PTY terminal.
     const s1 = await homeOwner.conn.openBi();
@@ -245,8 +250,11 @@ test("blackbox HTTP: GET /terminals & POST /terminals/:id/end enforce RBAC, 404 
       const s17 = await homeOwner.conn.openBi();
       await writeLine(s17, { method: "POST", path: "/admin/api/terminals/new/view", headers: { "stillfail-lang": "en" }, terminal: { cols: 80, rows: 24 } });
       await s17.finish();
-      const h17 = await new LineReader(s17).line();
+      const h17Reader = new LineReader(s17);
+      const h17 = await h17Reader.line();
       assert.equal(h17.status, 429, `17th terminal must be rejected 429, got ${JSON.stringify(h17)}`);
+      const h17Text = (await h17Reader.rest()).toString("utf8");
+      assert.equal(h17Text, '{"error":"a station keeps 16 terminals at most: end one first","errorCode":{"key":"station.refused.terminal.limit","args":{"limit":16}}}');
     } finally {
       for (const eid of extraIds) {
         await ask(homeOwner, "POST", `/terminals/${eid}/end`, {});

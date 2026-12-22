@@ -24,7 +24,9 @@ import "utf16"
 /// Gone to inside the chat as it shows, placed, more than a list's height from its end (`keep_place`: not where the
 /// go-to opens the chat, a notification's, a search's): where the reader was is kept (place_kept), unless a place is
 /// kept already, for the way to the newest to go back to first.
-pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool) -> Unit {
+/// Gone to for what it asks (`ask`: a notice's, a row of 待处理): while it still waits on its person, its card is what is
+/// brought before the eyes, never a long report's top with the card screens under it (go_to_asks).
+pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, ask? : Bool) -> Unit {
   let passage = match passage { Some(v) => v, None => "" }
   let keep_place = match keep_place { Some(v) => v, None => true }
 
@@ -32,7 +34,9 @@ pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool) -
   if keep_place {
     keep_place_of(k)
   }
+  if ask.unwrap_or(false) { go_to_asks.set(k, seq) } else { go_to_asks.remove(k) }
   go_tos.set(k, seq)
+  go_tos_rev.set(k, collections::ordered_map_get_mapkey(go_tos_rev, k).unwrap_or(0) + 1)
   go_tos_said.set(go_tos_said.untracked() + 1)
   if utf16::trim(passage, chars=" \n\t") != "" {
     go_to_passages.set(k, passage)
@@ -172,12 +176,14 @@ pub fn go_back_to(r : ChatRef) -> Bool {
       place_forget(k)
       go_tos.set(k, seq)
       go_to_passages.remove(k) |> ignore
+      go_to_asks.remove(k)
       go_to_words.remove(k) |> ignore
       go_back_offsets.set(k, off)
       match piece {
         Some(p) => go_back_pieces.set(k, p)
         Option::None => go_back_pieces.remove(k)
       }
+      go_tos_rev.set(k, collections::ordered_map_get_mapkey(go_tos_rev, k).unwrap_or(0) + 1)
       go_tos_said.set(go_tos_said.untracked() + 1)
       true
     }

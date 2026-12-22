@@ -192,6 +192,11 @@ fn ClientCore::notices_of_all(self : ClientCore) -> Array[views::NoticeItemInput
 /// `notify` with every account's workspaces (`#workspaces`: each once, as the first account to list it lists it), the
 /// workspaces turned off and the notices shown now of all of them.
 fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
+  self.notify_with_rest(self.notify_of_all_cores(own))
+}
+
+/// `notify_of_all` before its rest is put in: every core's workspaces and notices shown.
+fn ClientCore::notify_of_all_cores(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return own
@@ -502,7 +507,8 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
         if xshare_place(out, id).is_some() || !self.can_read_workspace(id) {
           continue
         }
-        out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon") })
+        let (org, outside) = xshare_org_of(w)
+        out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside, share_hidden: xshare_share_hidden_of(w) })
       }
     }
     _ => ()
@@ -531,6 +537,13 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
     }
   }
   out
+}
+
+/// Every account's workspaces a chat of workspace `here` may be shared with, and `here` itself, as `(id, role)` pairs
+/// for `views::project_chat_row_*` (`views.ts` `#rowMenu`): those its org keeps it from left out (xshare_roles_for).
+/// Returns `None` when `/v1/me` has no workspaces loaded yet so `sfreplay_views` falls back to `store::list_workspaces`.
+fn ClientCore::xshare_place_roles(self : ClientCore, here : String) -> Option[Array[(String, Option[String])]] {
+  xshare_roles_for(self.xshare_places(), here)
 }
 
 // ── a new device met face to face, of another account's lock ──
@@ -620,4 +633,37 @@ fn ClientCore::pair_hand_over(self : ClientCore, s : PairServe, other : ClientCo
   s.phase = 3
   s.handed = Some(PairHanded::{ core: other, serve: there })
   other.pair_served_hello(there, Some(hello))
+}
+
+// ── per-account classic mode switches ──
+
+/// Per-account effective classic mode switches keyed by signed-in account `sub` (`prefs.classicByAccount`).
+/// Returns `None` when no signed-in account is active.
+fn ClientCore::classic_by_account_json(self : ClientCore) -> Option[base_codec::Json] {
+  let cores = match self.slot_peers {
+    Some(p) if (p.answers_all)() => {
+      let cs = (p.cores)()
+      if cs.length() > 0 { cs } else { [self] }
+    }
+    _ => [self]
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let pairs : Array[(String, base_codec::Json)] = []
+  for c in cores {
+    let sub = c.membership.effective_sub()
+    if sub.length() == 0 || seen.contains(sub) {
+      continue
+    }
+    seen.set(sub, true)
+    let eff = match store::classic_sync_effective(c.load_classic_sync_doc()) {
+      Some(j) => j
+      None => base_codec::json_obj([])
+    }
+    pairs.push((sub, eff))
+  }
+  if pairs.length() == 0 {
+    None
+  } else {
+    Some(base_codec::json_obj(pairs))
+  }
 }

@@ -70,12 +70,27 @@ test("dynamic, no-store, wildcard Vary, cookies, and oversized answers are not c
     answer({ headers: [...answer().headers.filter(([k]) => k !== "cache-control"), ["cache-control", "no-store"]] }),
     answer({ headers: [...answer().headers, ["vary", "*"]] }),
     answer({ headers: [...answer().headers, ["set-cookie", "session=a"]] }),
-    answer({ body: new Uint8Array(4 * 1024 * 1024 + 1) }),
+    answer({ body: new Uint8Array(16 * 1024 * 1024 + 1) }),
   ]) {
     const cache = new PreviewCache(); cache.prepare(asked()).save(response);
     assert.equal(cache.prepare(asked()).fresh, undefined);
     assert.equal(new Headers(cache.prepare(asked()).headers).has("if-none-match"), false);
   }
+});
+
+test("wasm and static assets above 4 MiB (up to 16 MiB) are cached and reused", () => {
+  const cache = new PreviewCache();
+  const wasmBody = new Uint8Array(5 * 1024 * 1024);
+  wasmBody[0] = 0x00; wasmBody[1] = 0x61; wasmBody[2] = 0x73; wasmBody[3] = 0x6d;
+  const wasmReq = asked({ path: "/app.wasm" });
+  cache.prepare(wasmReq).save(answer({
+    headers: [["content-type", "application/wasm"], ["cache-control", "max-age=3600"], ["etag", '"wasm-v1"']],
+    body: wasmBody,
+  }));
+  const hit = cache.prepare(wasmReq).fresh;
+  assert.ok(hit);
+  assert.equal(hit.body.length, wasmBody.length);
+  assert.equal(hit.body[1], 0x61);
 });
 
 test("mutations clear cached resources and prevent older in-flight requests from repopulating them", () => {
@@ -129,9 +144,9 @@ test("entry and byte budgets evict resources", () => {
   for (let i = 0; i < 257; i++) cache.prepare(asked({ path: `/${i}.js` })).save(answer());
   assert.equal(cache.prepare(asked({ path: "/0.js" })).fresh, undefined);
   cache.clear();
-  for (let i = 0; i < 9; i++) cache.prepare(asked({ path: `/${i}.js` })).save(answer({ body: new Uint8Array(4 * 1024 * 1024) }));
+  for (let i = 0; i < 5; i++) cache.prepare(asked({ path: `/${i}.js` })).save(answer({ body: new Uint8Array(15 * 1024 * 1024) }));
   assert.equal(cache.prepare(asked({ path: "/0.js" })).fresh, undefined);
-  assert.ok(cache.prepare(asked({ path: "/8.js" })).fresh);
+  assert.ok(cache.prepare(asked({ path: "/4.js" })).fresh);
 });
 
 test("the real message bridge streams once, reuses immutable bytes, revalidates source, and fetches changed source", async () => {

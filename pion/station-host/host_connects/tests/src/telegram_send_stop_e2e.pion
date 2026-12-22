@@ -1,0 +1,272 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+
+// A send to Telegram ends when its connect stops, the way a download does (`telegram_download_stop_e2e.pion`): a Bot API
+// call (`tg_api`, `tg_send_file`) over a stop's descriptor, a stop given first (nothing is asked), and the wait Telegram's
+// 429 asks (`telegram_post_typed`). A loopback stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`) takes the request.
+// Event-driven, no clock waits: the stop is given once the server has the request (or has answered it), and from the stop
+// until the call returned takes less than half `TG_API_DEADLINE_MS` (a lost stop would end a call at its deadline, a lost wait
+// stop 30 s on, with the same transport error).
+
+fn tg_send_stop_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+}
+
+fn tg_send_stop_check(stop_ms : Int64, what : String) -> Result[Unit, String] {
+  // (half the API deadline: a call left to its own 30 s deadline, or a 429's 30 s wait, never passes)
+  let limit = (host_connects::TG_API_DEADLINE_MS / 2).to_int64()
+  if stop_ms < limit { Ok(()) }
+  else {
+    Err(what + " took " + stop_ms.to_string() + " ms to end after the stop, the limit is " + limit.to_string() + " ms")
+  }
+}
+
+fn tg_send_stop_read_head(w : World, fd : Int) -> String {
+  let mut acc = ""
+  while !acc.contains("\r\n\r\n") {
+    let chunk = tcp_read(w, fd, 8192)
+    if chunk == "" { break }
+    acc = acc + chunk
+    if acc.length() > 16384 { break }
+  }
+  acc
+}
+
+/// A stand-in Bot API for one call of the kind `tg_send_stop_call` names. It reads the request, then answers `reply` ("" for
+/// nothing: the request hangs). `first` is the word that the stop may be given: the server's 1 (a request came: at once for
+/// a hanging request, for an answered one once the client took the answer and closed its socket, it waits then, as
+/// `telegram_post` does, what the answer asks), its 0 (no valid request came), or the call's own 2 (it returned: it
+/// ended without asking Telegram, which a sentinel connection to the server's accept tells). The stop is given at the first
+/// word whatever it is, and the call must return within half `TG_API_DEADLINE_MS`; a request asked again after it (the
+/// server's second accept: a sentinel connection ends it) is an error. Gives the ms from stop to return.
+fn tg_send_stop_run(w : World, reply : String, kind : Int) -> Result[Int64, String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let stop = host_runtime::CancelToken::new()
+  let fd = host_runtime::subscribe(stop)
+  if fd < 0 {
+    tcp_close(w, listener)
+    return Err("host_runtime::subscribe gave no descriptor")
+  }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let first : Channel[Int] = Channel::new(2)
+  let client_gone : Channel[Int] = Channel::new(1)
+  let asked_again : Channel[Bool] = Channel::new(1)
+  let outcome : Channel[Result[Unit, String]] = Channel::new(1)
+  let mut stop_ms = 0L
+  let mut result : Result[Unit, String] = Err("no outcome")
+  let mut again = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let client = tcp_accept(w, listener)
+      if client < 0 {
+        // (no request came: nothing waits for a word that will not be given)
+        let _ = first.send(0)
+        return
+      }
+      let head = tg_send_stop_read_head(w, client)
+      if !head.contains("POST ") {
+        // (not the request: a sentinel, or a call that asked otherwise)
+        tcp_close(w, client)
+        let _ = first.send(0)
+        return
+      }
+      if reply != "" {
+        let _ = tcp_write(w, client, reply)
+        // (the client closes its socket once it read the answer)
+        while tcp_read(w, client, 1) != "" {}
+        tcp_close(w, client)
+        let _ = first.send(1)
+        let _ = client_gone.send(1)
+      } else {
+        let _ = first.send(1)
+        // (the client closes its socket as the stop cuts the request short)
+        while tcp_read(w, client, 1) != "" {}
+        tcp_close(w, client)
+        let _ = client_gone.send(1)
+      }
+      let next = tcp_accept(w, listener)
+      if next < 0 {
+        let _ = asked_again.send(false)
+        return
+      }
+      let head = tg_send_stop_read_head(w, next)
+      tcp_close(w, next)
+      let _ = asked_again.send(head.contains("POST "))
+    })
+    spawn(s, fn() -> Unit {
+      let _ = outcome.send(tg_send_stop_call(w, kind, fd, stop))
+      let _ = first.send(2)
+    })
+    let word = first.recv().unwrap_or(0)
+    let stopped_at = clock_monotonic_us()
+    host_runtime::cancel(stop)
+    if word == 2 {
+      // (the call ended with no request: the server waits at its accept, a sentinel connection ends that)
+      let ended = match outcome.recv().unwrap_or(Err("no outcome")) { Ok(_) => "it returned"; Err(e) => e }
+      stop_ms = (clock_monotonic_us() - stopped_at) / 1000L
+      result = Err("the call ended before Telegram was asked: " + ended)
+      let sentinel = tcp_connect(w, "127.0.0.1", port)
+      if sentinel >= 0 { tcp_close(w, sentinel) }
+      return
+    }
+    if word == 0 {
+      stop_ms = (clock_monotonic_us() - stopped_at) / 1000L
+      result = Err("the stand-in took no request of the call (tcp_accept failed or another request)")
+      return
+    }
+    let _ = client_gone.recv()
+    let called = outcome.recv().unwrap_or(Err("no outcome"))
+    stop_ms = (clock_monotonic_us() - stopped_at) / 1000L
+    result = called
+    // (the sentinel: ends the server's wait for a second request, which a stopped send never makes)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+    again = asked_again.recv().unwrap_or(false)
+  })
+  tcp_close(w, listener)
+  host_runtime::unsubscribe(w, stop, fd)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  match result {
+    Err(e) => Err(e)
+    Ok(_) => if again { Err("a stopped send asked Telegram again") } else { Ok(stop_ms) }
+  }
+}
+
+/// 0: `tg_api`, 1: `tg_send_file`, 2: a post (`telegram_post`, which waits what a 429 asks), 3: a post that fails before
+/// any request (a chat no address is made of), 4: an album's request (`tg_send_multipart`), 5: a post with a photo (short
+/// words, so its caption: one `sendPhoto`) that waits what a 429 asks; the answer of a call that must not end without asking
+/// Telegram.
+fn tg_send_stop_call(w : World, kind : Int, fd : Int, stop : host_runtime::CancelToken) -> Result[Unit, String] {
+  // a call over the stop's descriptor ends at the stop: a transport error, no answer
+  let transport_only = fn(r : Result[base_codec::Json, host_connects::TgApiError]) -> Result[Unit, String] {
+    match r {
+      Ok(_) => Err("a stopped call gave an answer")
+      Err(e) => if e.status == 0 { Ok(()) } else { Err("a stopped call got an answer: status " + e.status.to_string()) }
+    }
+  }
+  if kind == 0 {
+    transport_only(host_connects::tg_api("1:x", "sendMessage", base_codec::json_obj([]), cancel_fd=fd))
+  } else if kind == 1 {
+    transport_only(host_connects::tg_send_file("1:x", "document", "1", None, "a.txt", "hi".to_bytes(), cancel_fd=fd))
+  } else if kind == 4 {
+    let files = [("photo0", "a.png", "x".to_bytes()), ("photo1", "b.png", "y".to_bytes())]
+    transport_only(host_connects::tg_send_multipart("1:x", "sendMediaGroup", [("chat_id", "1"), ("media", "[]")], files, cancel_fd=fd))
+  } else if kind == 5 {
+    let dir = station_sys::tmpdir() + "/tg_send_stop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+    if !fs_mkdir_p(w, dir) { return Err("mkdir " + dir) }
+    if !station_sys::write_file_atomic(dir + "/a.png", "png".to_bytes()) { return Err("write a.png") }
+    let posted = host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "tg_5", "tg_5", None, "hi", None, [host_connects::TgOutFile::{ path: dir + "/a.png", name: "a.png" }])
+    let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
+    match posted {
+      Ok(_) => Err("a stopped send was made")
+      Err(e) => if e == "Telegram connect stopped; cannot send" { Ok(()) } else { Err("not said as stopped: " + e) }
+    }
+  } else if kind == 3 {
+    match host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "x", "y", None, "hi", None, []) {
+      Ok(_) => Err("a post to no chat was made")
+      Err(e) => Err(e)
+    }
+  } else {
+    match host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "tg_5", "tg_5", None, "hi", None, []) {
+      Ok(_) => Err("a stopped send was made")
+      Err(e) => if e == "Telegram connect stopped; cannot send" { Ok(()) } else { Err("not said as stopped: " + e) }
+    }
+  }
+}
+
+/// A 429 that is no JSON (a proxy's page) gives its wait in the `Retry-After` header: one past the wait a post takes once
+/// (45 s) is told to people in seconds, asking Telegram once. Gives the words and how many requests came.
+fn tg_send_retry_header_run(w : World, header : String) -> Result[(String, Int), String] {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let asked = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+  let mut said = ""
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(stop) {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = tg_send_stop_read_head(w, fd)
+        let _ = asked.fetch_add(1)
+        let body = "<html>slow down</html>"
+        let _ = tcp_write(w, fd, "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\n" + header + "Connection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body)
+        tcp_close(w, fd)
+      }
+    })
+    match host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "tg_5", "tg_5", None, "hi", None, []) {
+      Ok(_) => said = "went through"
+      Err(e) => said = e
+    }
+    host_runtime::cancel(stop)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  Ok((said, asked.load()))
+}
+
+fn test_telegram_send_stop_e2e(w : World) -> Result[Unit, String] {
+  let (words, asked) = tg_send_retry_header_run(w, "Retry-After: 45\r\n")?
+  if !words.contains("45") || asked != 1 { return Err("a 429 page with Retry-After 45 said: " + words + " after " + asked.to_string() + " requests") }
+  let ms = tg_send_stop_run(w, "", 0)?
+  tg_send_stop_check(ms, "tg_api")?
+  let ms2 = tg_send_stop_run(w, "", 1)?
+  tg_send_stop_check(ms2, "tg_send_file")?
+  // Telegram asks a wait (429, retry_after 30): a stop ends the wait at once and the send is never asked again
+  let limited = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: 95\r\n\r\n" +
+  "{\"ok\":false,\"error_code\":429,\"description\":\"Too Many Requests\",\"parameters\":{\"retry_after\":30}}"
+  let ms3 = tg_send_stop_run(w, limited, 2)?
+  tg_send_stop_check(ms3, "the wait of a 429")?
+  // the same wait given as a page's header alone is waited as well, and a stop ends it
+  let limited_page = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\nRetry-After: 30\r\nConnection: close\r\nContent-Length: 4\r\n\r\nslow"
+  let ms3b = tg_send_stop_run(w, limited_page, 2)?
+  tg_send_stop_check(ms3b, "the wait of a 429 page")?
+  // an album's request is cut short by a stop, and a photo's post stops in the wait of a 429 as a text's does
+  let ms4 = tg_send_stop_run(w, "", 4)?
+  tg_send_stop_check(ms4, "tg_send_multipart")?
+  let ms5 = tg_send_stop_run(w, limited, 5)?
+  tg_send_stop_check(ms5, "the wait of a 429 after a photo")?
+  // a call that ends before it asks Telegram is an error at once, never a wait for a request that will not come
+  let before = clock_monotonic_us()
+  match tg_send_stop_run(w, "", 3) {
+    Ok(_) => return Err("a call that asked nothing passed")
+    Err(e) => if !e.contains("before Telegram was asked") { return Err("the early end was not named: " + e) }
+  }
+  tg_send_stop_check((clock_monotonic_us() - before) / 1000L, "a call that ends before it asks")?
+  // a stop given first asks Telegram nothing, for a post and a pairing's answer
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let started = clock_monotonic_us()
+  let posted = host_connects::telegram_post(w, stop, tg_send_stop_words(), "1:x", "tg_5", "tg_5", None, "hi", None, [])
+  let said = host_connects::telegram_say(w, stop, "1:x", "5", "hi")
+  let took = (clock_monotonic_us() - started) / 1000L
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  tcp_close(w, listener)
+  match posted {
+    Err(e) => if e != "Telegram connect stopped; cannot send" { return Err("post: not said as stopped: " + e) }
+    Ok(_) => return Err("a stopped post was made")
+  }
+  match said {
+    Err(e) => if !e.contains("Telegram connect stopped; cannot send") { return Err("say: not said as stopped: " + e) }
+    Ok(_) => return Err("a stopped say was made")
+  }
+  // (a request made would hang at the silent stand-in up to its deadline)
+  tg_send_stop_check(took, "a send with a stop given first")
+}

@@ -7,6 +7,7 @@ import "js_json"
 import "jscase"
 import "nodepath"
 import "reader_serve"
+import "readops_core"
 import "sql_db"
 import "station_cloud"
 import "station_drivers"
@@ -29,13 +30,11 @@ pub struct MemberOps {
   workload : Option[WorkloadSampler]
   // Windows elevation controller (`host_upkeep/src/elevation.pion`): Some on Windows, None elsewhere.
   elevation : Option[host_upkeep::ElevationDoor]
-  // Single-flight coordinator for automatic-decisions review sweeps.
-  decisions_sweep : ReviewSweep
   // Cancellation channels for no-watcher / Windows `GET /resources` SSE streams, closed on `MemberNote::Gone`.
   sse_cancels : Mutex[Map[Int64, Channel[Bool]]]
 }
 
-pub fn MemberOps::none() -> MemberOps { MemberOps::{ resources: None, updates: None, workload: None, elevation: None, decisions_sweep: ReviewSweep::new(), sse_cancels: Mutex::new(Map::new()) } }
+pub fn MemberOps::none() -> MemberOps { MemberOps::{ resources: None, updates: None, workload: None, elevation: None, sse_cancels: Mutex::new(Map::new()) } }
 
 pub fn MemberOps::new(
   resources : host_upkeep::ProcessWatchHandle,
@@ -43,14 +42,15 @@ pub fn MemberOps::new(
   workload : Option[WorkloadSampler] = None,
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> MemberOps {
-  MemberOps::{ resources: Some(resources), updates: Some(updates), workload: workload, elevation: elevation, decisions_sweep: ReviewSweep::new(), sse_cancels: Mutex::new(Map::new()) }
+  MemberOps::{ resources: Some(resources), updates: Some(updates), workload: workload, elevation: elevation, sse_cancels: Mutex::new(Map::new()) }
 }
 
 fn MemberOps::sse_gone(self : MemberOps, token : Int64) -> Unit {
-  let m = self.sse_cancels.lock()
-  let ch = m.get(token)
-  let _ = m.remove(token)
-  self.sse_cancels.unlock()
+  let ch = self.sse_cancels.with_lock(fn(m) {
+    let ch = m.get(token)
+    let _ = m.remove(token)
+    ch
+  })
   match ch { Some(c) => c.close(); None => () }
 }
 
@@ -88,7 +88,10 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
   let pairs = reader_serve::query_pairs(query)
   let later = fn(job : OpsJob) -> Option[Option[host_http::Reply]] { submit_ops(pool, job) }
   if ask.method == "GET" && path == "/usage" {
-    return Some(get_usage(w, db, owner, ask, pairs))
+    return Some(get_usage(db, owner, ask, pairs))
+  }
+  if ask.method == "GET" && (path == "/usage/recap" || path == "/usage/recap/") {
+    return Some(get_usage_recap(db, owner, ask, pairs))
   }
   if ask.method == "GET" && path == "/resources" {
     let copied : Map[String, String] = Map::new()
@@ -97,7 +100,7 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
       start_resources_sse(w, s, owner.stop, owner.data, copied, ops.resources, ops.sse_cancels, ask)
       return Some(None)
     }
-    return later(OpsJob::{ ask: ask, data: owner.data, names: copied, stop: owner.stop, work: GetResources(ops.resources) })
+    return later(OpsJob::{ ask: ask, data: owner.data, names: names_copy(copied), stop: owner.stop, work: GetResources(ops.resources) })
   }
   if ask.method == "GET" && path == "/usage/workload" {
     return Some(Some(usage_workload(w, db, owner, ops, ask, pairs)))
@@ -107,7 +110,7 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
   if ask.method == "PUT" && (path == "/auto-chats" || loose_path(path, ["auto-chats"])) { return Some(put_auto_chats(w, db, owner, ask, overview, changed, pending)) }
   if ask.method == "PUT" && (path == "/runtimes" || loose_path(path, ["runtimes"])) { return Some(put_runtimes(w, db, owner, ask, overview, changed, pending)) }
   if ask.method == "GET" && path == "/link-preview" {
-    return later(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: LinkPreview(find_param(pairs, "url").unwrap_or("")) })
+    return later(OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: LinkPreview(find_param(pairs, "url").unwrap_or("")) })
   }
   if ask.method == "POST" && path == "/mode" { return post_mode(w, owner, pool, plane, ask) }
   if ask.method == "PUT" && path == "/elevation" {
@@ -115,10 +118,6 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
       Some(elev) => return Some(Some(put_elevation(w, owner, pool, elev, ask, changed)))
       None => return None
     }
-  }
-  match decisions_route(w, db, owner, pool, ops.decisions_sweep, ask, path, overview, changed, pending, share=share) {
-    Some(r) => return Some(r)
-    None => ()
   }
   segment_route(w, db, owner, pool, ops, ask, path, pairs)
 }
@@ -243,9 +242,59 @@ fn usage_workload(w : World, db : sql_db::Db, owner : TurnOwner, ops : MemberOps
   let upper = if to < server_now { to } else { server_now }
   let asked = as_of_o.unwrap_or(upper)
   let as_of = if asked < from { from } else if asked > upper { upper } else { asked }
+  let extra = from.to_string() + "\u{0}" + to.to_string() + "\u{0}" + step.to_string()
+  // Asked again as of the same moment with nothing written since: 304 where the asker holds it, else what was answered,
+  // with no read (`workload_kept.pion`); otherwise read, its answer kept beside its tag.
+  // (the kept answers are the process's: a key names the store (`owner.data`) as well as the viewer and the window)
+  let key = owner.data + "\u{0}" + readops_core::viewer_scope_of(viewer_json(ask.viewer)) + "\u{0}" + extra
+  let sig = workload_db_sig(db)
+  match sig {
+    Some(sg) => match workload_kept_get(key, sg, as_of) {
+      Some((tag, body)) => {
+        let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
+        if readops_core::if_none_match_hit(header_ci_opt(heads, "if-none-match"), tag) {
+          ask.answer_headers(304, [("etag", tag), (WORKLOAD_AS_OF_HEADER, as_of.to_string())], "")
+        } else {
+          ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], body)
+        }
+        return later_reply(owner.data)
+      }
+      None => ()
+    }
+    None => ()
+  }
   op_later(owner, ask, reader_lang(ask.headers), "usageWorkload", [
     ("from", int_text(from)), ("to", int_text(to)), ("stepMs", int_text(step)), ("asOf", int_text(as_of)), ("viewer", viewer_json(ask.viewer)),
-  ])
+  ], after=LaneAfter::Workload(own_str(extra), own_str(key), own_str(sig.unwrap_or("")), as_of))
+}
+
+/// The `asOf` a 304 of `GET /usage/workload` stands for (api/routes/usage.ts `WORKLOAD_AS_OF_HEADER`): the asker moves
+/// the window it holds on to it, its buckets unchanged.
+let WORKLOAD_AS_OF_HEADER : String = "x-stillfail-as-of"
+
+/// A workload window's ETag (api/routes/usage.ts `workloadTag`): of its window (`extra`) and the asker, and of what it
+/// says but `asOf` (the read's own clock, moving with every read of a window still running), so a window nothing was
+/// written to since is answered 304 (0 B) however late it is asked again.
+fn workload_tag(viewer : base_codec::Json, extra : String, body : String) -> String {
+  match base_codec::json_parse(body) {
+    Ok(Obj(fields)) => {
+      let plain : Array[(String, base_codec::Json)] = []
+      let mut had = false
+      for f in fields {
+        if f.0 == "asOf" {
+          had = true
+          plain.push((f.0, base_codec::json_null()))
+        } else {
+          plain.push(f)
+        }
+      }
+      if !had {
+        plain.push(("asOf", base_codec::json_null()))
+      }
+      readops_core::s1a_etag("workload", viewer, extra, base_codec::json_stringify(base_codec::json_obj(plain)))
+    }
+    _ => readops_core::s1a_etag("workload", viewer, extra, body)
+  }
 }
 
 // ---- a chat's process ended (api/routes/usage.ts `resourceRoutes`) ----
@@ -334,21 +383,32 @@ fn lower_hex64(s : String) -> Bool {
   true
 }
 
+let NOT_WHOLE_STATION : String = "this station is not a whole station in this workspace"
+
+// POST /mode refused (409) for a station that is no whole station in the workspace: the plane says it by these words
+// (`rig_store.pion` `persist_rig_pending_in_store`), as does a station with no plane.
+fn not_whole_station() -> host_http::Reply {
+  coded(409, NOT_WHOLE_STATION, "station.refused.rig.notWholeStation")
+}
+
 fn post_mode(w : World, owner : TurnOwner, pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk) -> Option[Option[host_http::Reply]] {
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) { Ok(Obj(fs)) => base_codec::json_obj(fs); Ok(_) => base_codec::json_obj([]); Err(_) => return Some(Some(said(400, "invalid JSON"))) }
   let person = match base_codec::json_get(body, "person") { Some(Str(p)) if lower_hex64(p) => p; _ => return Some(Some(said(400, "mode tasks, with its person's own lock"))) }
   if !(base_codec::json_get(body, "mode") is Some(Str("tasks"))) { return Some(Some(said(400, "mode tasks, with its person's own lock"))) }
-  let p = match plane { Some(p) => p; None => return Some(Some(said(409, "this station is not a whole station in this workspace"))) }
+  let p = match plane { Some(p) => p; None => return Some(Some(not_whole_station())) }
   let v = ask.viewer
   let rig = station_cloud::RigSelf::{ owner: v.sub, owner_email: v.email, owner_name: v.name, person: person }
-  submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: SetMode(p, v.workspace, rig, clock_now_ms(w) / 1000L) })
+  submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: SetMode(p, v.workspace, rig, clock_now_ms(w) / 1000L) })
 }
 
 // ---- Windows administrator elevation (elevation/module.ts `PUT /elevation`) ----
 
 fn put_elevation(w : World, owner : TurnOwner, pool : WaitPool, elev : host_upkeep::ElevationDoor, ask : host_mesh::MemberAsk, changed : () -> Unit) -> host_http::Reply {
   let words = member_words(w, owner.data, ask.headers)
-  if !ask.viewer.manages() { return said(403, words.tr("station.elevation.managersOnly", [])) }
+  if !ask.viewer.manages_station() {
+    if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
+    return said(403, words.tr("station.elevation.managersOnly", []))
+  }
   let body = match base_codec::json_parse(if ask.body == "" { "{}" } else { ask.body }) {
     Ok(j) => j
     Err(_) => return said(400, "invalid JSON")
@@ -361,7 +421,7 @@ fn put_elevation(w : World, owner : TurnOwner, pool : WaitPool, elev : host_upke
     Err("error") => said(500, words.tr("station.elevation.error", []))
     Err(key) => said(409, words.tr("station.elevation." + key, []))
     Ok((apply_path, elevate_uac)) => {
-      if !pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ElevationFinish(elev, on, apply_path, elevate_uac, owner.box) })) {
+      if !pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: ElevationFinish(elev, on, apply_path, elevate_uac, owner.box) })) {
         elev.rollback_asking()
         return said(503, "the station is busy; try again shortly")
       }
@@ -384,10 +444,6 @@ enum OpsWork {
   UpdatesAsked(host_upkeep::UpdatesDoor, String)
   // POST /mode: persist rig_pending on the plane off the sessions actor.
   SetMode(host_mesh::PlaneInbox, String, station_cloud::RigSelf, Int64)
-  // POST /automatic-decisions/refresh: probe enabled profiles and report back to actor.
-  RefreshDecisions(ImmArray[String], host_runtime::Mailbox[Request], Option[host_upkeep::ShareHandle])
-  // POST /automatic-decisions/review: gather undecided sessions and review them off-thread, reporting back to actor.
-  ReviewDecisionsGather(String, ImmArray[(String, DecisionConfig)], ReviewSweep, host_runtime::Mailbox[Request])
   // PUT /elevation: run UAC prompt and follow run/elevation.json off-thread.
   ElevationFinish(host_upkeep::ElevationDoor, Bool, String, Bool, host_runtime::Mailbox[Request])
 }
@@ -395,7 +451,7 @@ enum OpsWork {
 struct OpsJob {
   ask : host_mesh::MemberAsk
   data : String
-  names : Map[String, String]
+  names : ImmArray[(String, String)]
   stop : host_runtime::CancelToken
   work : OpsWork
 }
@@ -403,7 +459,7 @@ struct OpsJob {
 fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
   let r = match self.work {
     GetResources(watch) => {
-      run_get_resources(w, self.stop, self.data, self.names, watch, self.ask)
+      run_get_resources(w, self.stop, self.data, names_of(self.names), watch, self.ask)
       return
     }
     EndProcess(watch, pid, session) => process_ended(w, watch, pid, session)
@@ -411,35 +467,8 @@ fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
     UpdatesAsked(door, path) => updates_asked(w, self.data, door, self.ask, path)
     SetMode(p, ws, rig, now_s) => match p.persist_rig_pending(ws, rig, now_s) {
       Ok(_) => reply(200, "{\"ok\":true}")
+      Err((409, e)) if e == NOT_WHOLE_STATION => not_whole_station()
       Err((status, e)) => said(status, e)
-    }
-    RefreshDecisions(profiles, box, share) => {
-      let results = run_refresh_decisions(w, self.stop, self.data, profiles, assets=assets, share=share)
-      if box.send(Request::Decisions(DecisionsDone::Refreshed(self.ask, results))) { wake() }
-      return
-    }
-    ReviewDecisionsGather(model, cands, sweep, box) => {
-      let gathered : Result[Array[ReviewTask], String] = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=2000) {
-        Ok(rdb) => {
-          let res = dec_gather_undecided(w, rdb, self.data, model, cands)
-          rdb.close()
-          res
-        }
-        Err(e) => Err("cannot open database: " + e.message)
-      }
-      match gathered {
-        Err(why) => {
-          if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, Err(why)))) { wake() }
-          return
-        }
-        Ok(tasks) => {
-          if box.send(Request::Decisions(DecisionsDone::ReviewQueued(self.ask, Ok(tasks.length())))) { wake() }
-          if tasks.length() > 0 && !host_runtime::cancelled(self.stop) && sweep.try_begin() {
-            run_decisions_sweep_loop(w, self.stop, self.data, sweep, box)
-          }
-          return
-        }
-      }
     }
     ElevationFinish(elev, on, apply_path, elevate_uac, box) => {
       elev.finish_change(w, self.stop, on, apply_path, elevate_uac, fn() -> Unit {
@@ -451,124 +480,6 @@ fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
   self.ask.answer(r.status, "application/json", r.body)
 }
 
-/// Runs review passes under `sweep`, reloading live enabled/model/candidates on every pass (including manual pass 1)
-/// and waiting for the sessions actor to persist each pass before starting any coalesced follow-up pass.
-fn run_decisions_sweep_loop(w : World, stop : host_runtime::CancelToken, data : String, sweep : ReviewSweep, box : host_runtime::Mailbox[Request]) -> Unit {
-  while !host_runtime::cancelled(stop) {
-    let tasks = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
-      Ok(rdb) => {
-        let ts = match dec_current_rule_and_candidates(w, rdb, data) {
-          Some((model, cands)) => dec_gather_undecided(w, rdb, data, model, cands).unwrap_or([])
-          None => []
-        }
-        rdb.close()
-        ts
-      }
-      Err(_) => []
-    }
-    if tasks.length() > 0 && !host_runtime::cancelled(stop) {
-      let outcomes = run_review_tasks(w, stop, data, tasks.to_imm())
-      if outcomes.length() > 0 {
-        let ack : Channel[Bool] = Channel::new(1)
-        if box.send(Request::Decisions(DecisionsDone::Reviewed(outcomes, ack))) {
-          wake()
-          while !host_runtime::cancelled(stop) {
-            match ack.recv_timeout(100L) {
-              Ok(Some(_)) | Ok(None) => break
-              Err(_) => ()
-            }
-          }
-        }
-      }
-    }
-    if !sweep.finish() { break }
-  }
-}
-
-struct OpsSweepJob {
-  data : String
-  stop : host_runtime::CancelToken
-  sweep : ReviewSweep
-  box : host_runtime::Mailbox[Request]
-}
-
-fn OpsSweepJob::run(self : OpsSweepJob, w : World) -> Unit {
-  run_decisions_sweep_loop(w, self.stop, self.data, self.sweep, self.box)
-}
-
-fn dec_with_accepted(detail_json : String, accepted : Bool, stale : Bool) -> String {
-  match base_codec::json_parse(detail_json) {
-    Ok(Obj(fs)) => {
-      let next : Array[(String, base_codec::Json)] = []
-      for kv in fs { if kv.0 != "accepted" && kv.0 != "stale" { next.push(kv) } }
-      next.push(("accepted", base_codec::json_bool(accepted)))
-      if stale { next.push(("stale", base_codec::json_bool(true))) }
-      base_codec::json_stringify(base_codec::json_obj(next))
-    }
-    _ => detail_json
-  }
-}
-
-fn dec_apply_review_outcome_tx(db : sql_db::Db, o : ReviewOutcome, cur_policy_at : Int64, now_enabled : Bool, now_model : String, now : Int64) -> Result[Bool, String] {
-  let mut versions_ok = o.versions.length() > 0
-  for v in o.versions {
-    let cur = match db.first("SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread = ?1", [sql_db::int64_to_json(v.0)]) {
-      Ok(Some(mr)) => match sql_db::row_val(mr, "m") { Num(x, _) => x.to_int64(); _ => -1L }
-      Ok(None) => -1L
-      Err(e) => return Err("failed to read entries max: " + e.message)
-    }
-    if cur != v.1 { versions_ok = false; break }
-  }
-  let unchanged = versions_ok && now_enabled && now_model == o.rule_model && cur_policy_at == o.policy_at
-  let detail_out = dec_with_accepted(o.record_detail_json, o.accepted && unchanged, !unchanged)
-  match db.run(
-    "INSERT INTO decision_checks(session, created_at, result) VALUES(?1, ?2, ?3)",
-    [base_codec::json_str(o.session), sql_db::int64_to_json(now), base_codec::json_str(detail_out)],
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err("failed to insert decision_checks: " + e.message)
-  }
-  if !unchanged { return Ok(false) }
-  for v in o.versions {
-    match db.run(
-      "INSERT INTO archive_verdicts(thread, version, at, verdict) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at, verdict=excluded.verdict",
-      [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now), base_codec::json_str(o.verdict_json)],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err("failed to upsert archive_verdicts: " + e.message)
-    }
-    if o.accepted {
-      match db.run(
-        "INSERT INTO archive_suggestions(thread, version, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread) DO UPDATE SET version=excluded.version, at=excluded.at",
-        [sql_db::int64_to_json(v.0), sql_db::int64_to_json(v.1), sql_db::int64_to_json(now)],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err("failed to upsert archive_suggestions: " + e.message)
-      }
-    } else {
-      match db.run("DELETE FROM archive_suggestions WHERE thread = ?1", [sql_db::int64_to_json(v.0)]) {
-        Ok(_) => ()
-        Err(e) => return Err("failed to delete archive_suggestions: " + e.message)
-      }
-    }
-  }
-  Ok(true)
-}
-
-fn dec_apply_review_outcome_with_policy(db : sql_db::Db, o : ReviewOutcome, cur_policy_at : Int64, now_enabled : Bool, now_model : String, now : Int64) -> Result[Bool, String] {
-  match db.exec("BEGIN IMMEDIATE") {
-    Ok(_) => ()
-    Err(e) => return Err("failed to begin review transaction: " + e.message)
-  }
-  match dec_apply_review_outcome_tx(db, o, cur_policy_at, now_enabled, now_model, now) {
-    Ok(applied) => match db.exec("COMMIT") {
-      Ok(_) => Ok(applied)
-      Err(e) => { let _ = db.exec("ROLLBACK"); Err("failed to commit review transaction: " + e.message) }
-    }
-    Err(e) => { let _ = db.exec("ROLLBACK"); Err(e) }
-  }
-}
-
 // A chat's process ended from its station's page (api/routes/usage.ts `resourceRoutes`), its chat already read as the
 // asker's (`process_end`).
 fn process_ended(w : World, watch : host_upkeep::ProcessWatchHandle, pid : Int, session : String) -> host_http::Reply {
@@ -577,6 +488,12 @@ fn process_ended(w : World, watch : host_upkeep::ProcessWatchHandle, pid : Int, 
       io_eprintln(w, "resources: a chat's process ended from its station's page pid=" + pid.to_string() + " session=" + session)
       reply(200, base_codec::json_stringify(base_codec::json_obj([("pid", base_codec::json_int(pid)), ("name", base_codec::json_str(name))])))
     }
-    Err(e) => if e == "gone" || e == "not a chat's" { said(409, e) } else { said(503, e) }
+    Err(e) => if e == "gone" {
+      coded(409, e, "station.refused.usage.processGone")
+    } else if e == "not a chat's" {
+      coded(409, e, "station.refused.usage.processNotChats")
+    } else {
+      said(503, e)
+    }
   }
 }

@@ -1,0 +1,300 @@
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn mn_to_list(n : base_codec::Json) -> Array[String] {
+  match prop(n, "to") {
+    Arr(xs) => {
+      let out : Array[String] = []
+      for x in xs {
+        match x { Str(s) => out.push(s); _ => () }
+      }
+      out
+    }
+    _ => []
+  }
+}
+
+test "parity(notify): said_notices puts @mentioned first (25 participants + 1 mentioned), bypasses mute, skips self/code/escape/plain-mailto, caps at MAX_MENTION_NOTICES" (w : World) {
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("notify-member-mentions")
+  let store = match station_store::Store::open(dir + "/stillfail.db", 1000) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s1','chat','s1','claude','cc',?1,'tok',1,1,'ada@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1.1','s1','Release','ada@example.com',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','chat',1)", []).is_ok(), "ts")
+  // Seed 25 participants in the thread
+  for i in 0..<25 {
+    let p = "p" + i.to_string() + "@example.com"
+    debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,?1,?2,'message','person',?3,'hi',500)", [sql_db::int64_to_json((i + 1).to_int64()), base_codec::json_str("1." + (i + 1).to_string()), base_codec::json_str(p)]).is_ok(), "seed participant")
+  }
+  // Mute ada@example.com (starter)
+  debug_assert(db.run("INSERT INTO muted_chats(viewer,thread) VALUES('ada@example.com',1)", []).is_ok(), "mute ada")
+
+  // 1) Person message mentioning non-participant zhou@example.com + muted ada@example.com + self bob@example.com
+  let e1 = base_codec::json_obj([
+    ("n", base_codec::json_int(30)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("bob@example.com")),
+    ("text", base_codec::json_str("请 [@Zhou](mailto:ZHOU@example.com) 和 [@Ada](mailto:ada@example.com) 看下，不通知自己 [@Bob](mailto:bob@example.com)，跳过 `[@No1](mailto:no1@example.com)`、\\[@No2](mailto:no2@example.com) 和 [plain](mailto:plain@example.com)")),
+    ("at", base_codec::json_int(2000)),
+  ])
+  let raw1 = cloud_notify_gather_said_notices_json(db, dir, 1L, base_codec::json_stringify(base_codec::json_arr([e1])), 1000L, "zh")
+  let notices1 = match base_codec::json_parse(raw1) { Ok(Arr(xs)) => xs; _ => panic("expected array: " + raw1) }
+  debug_assert(notices1.length() == 1, "expected 1 notice")
+  let to1 = mn_to_list(notices1[0])
+  // Mentioned recipients MUST come FIRST (before the 25 participants) so cloud push's 20-recipient cap never drops them!
+  debug_assert(to1.length() >= 2 && to1[0] == "zhou@example.com" && to1[1] == "ada@example.com", "mentioned must be first in to (before 25 participants): " + base_codec::json_stringify(notices1[0]))
+  debug_assert(!to1.contains("bob@example.com"), "author self must be excluded")
+  debug_assert(!to1.contains("no1@example.com") && !to1.contains("no2@example.com") && !to1.contains("plain@example.com"), "code/escape/plain-mailto must be excluded")
+
+  // 2) Cap test: 25 distinct mentions -> capped at MAX_MENTION_NOTICES (20)
+  let sb = StringBuilder::new()
+  for i in 0..<25 {
+    sb.write_string("[@U" + i.to_string() + "](mailto:u" + i.to_string() + "@example.com) ")
+  }
+  let parsed_cap = readops_chats::member_mentions_in(sb.to_string())
+  debug_assert(parsed_cap.length() == readops_chats::MAX_MENTION_NOTICES, "member_mentions_in capped at MAX_MENTION_NOTICES")
+
+  // 3) Multi-entry batch: person entry 1 mentions @Ana, person entry 2 mentions @Bo -> neither is dropped;
+  //    agent entry 1 mentions @Ana, agent entry 2 mentions @Bo -> neither is dropped.
+  let p_batch_1 = base_codec::json_obj([
+    ("n", base_codec::json_int(40)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("bob@example.com")),
+    ("text", base_codec::json_str("先请 [@Ana](mailto:ana@example.com) 看")),
+    ("at", base_codec::json_int(2100)),
+  ])
+  let p_batch_2 = base_codec::json_obj([
+    ("n", base_codec::json_int(41)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("bob@example.com")),
+    ("text", base_codec::json_str("再请 [@Bo](mailto:bo@example.com) 看")),
+    ("at", base_codec::json_int(2200)),
+  ])
+  let a_batch_1 = base_codec::json_obj([
+    ("n", base_codec::json_int(42)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("s1")),
+    ("text", base_codec::json_str("Agent 提醒 [@Ana](mailto:ana@example.com)")),
+    ("at", base_codec::json_int(2300)),
+  ])
+  let a_batch_2 = base_codec::json_obj([
+    ("n", base_codec::json_int(43)),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str("s1")),
+    ("text", base_codec::json_str("Agent 提醒 [@Bo](mailto:bo@example.com)")),
+    ("at", base_codec::json_int(2400)),
+  ])
+  let raw_batch = cloud_notify_gather_said_notices_json(db, dir, 1L, base_codec::json_stringify(base_codec::json_arr([p_batch_1, p_batch_2, a_batch_1, a_batch_2])), 1000L, "zh")
+  let notices_batch = match base_codec::json_parse(raw_batch) { Ok(Arr(xs)) => xs; _ => panic("expected array: " + raw_batch) }
+  debug_assert(notices_batch.length() == 4, "expected 4 notices (2 person + 2 agent) in multi-mention batch, got " + notices_batch.length().to_string())
+  debug_assert(mn_to_list(notices_batch[0]) == ["ana@example.com"], "first person mention notice only to ana")
+  debug_assert(mn_to_list(notices_batch[1])[0] == "bo@example.com", "second person mention notice puts bo first")
+  debug_assert(mn_to_list(notices_batch[2]) == ["ana@example.com"], "first agent mention notice only to ana")
+  debug_assert(mn_to_list(notices_batch[3]) == ["bo@example.com"], "second agent mention notice only to bo")
+
+  store.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(notify): post_state_core agent chat_post dispatches cloud push notice once to mentioned member (on-actor and off-actor)" (w : World) {
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("notify-agent-post")
+  let store = match station_store::Store::open(dir + "/stillfail.db", 1000) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-ag','chat','s-ag','claude','cc',?1,'tok',1,1,'ada@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','1.1','s-ag','AgentMention','ada@example.com',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-ag','chat',1)", []).is_ok(), "ts")
+  debug_assert(station_sys::mkdir_p(dir + "/shell"), "mkdir shell")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let owner = wt_test_owner(dir)
+  owner.failover.cloud_notifier.since = 1000L
+  let t0 = 5000L
+  let cloud = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://app.still.fail")),
+    ("station", base_codec::json_str("s")),
+    ("workspace", base_codec::json_str("ws-home")),
+    ("name", base_codec::json_str("willow")),
+    ("joined", base_codec::json_arr([])),
+  ])
+  // 1) On-actor agent chat_post with @mention via `post_state_core` -> dispatches exactly 1 notice to mentioned member only
+  let args_mention = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/1.1")),
+    ("text", base_codec::json_str("请 [@Zhou](mailto:zhou@example.com) 看一下")),
+  ])
+  match post_state_core(db, Some(owner), dir, "s-ag", args_mention, true, t0, now_mono_ms=t0, try_now=true, expected_turn="", allow_sync_prep=false) {
+    Ok(res) => debug_assert(!(prop(res, "isError") is Bool(true)), "post_state_core mention ok: " + base_codec::json_stringify(res))
+    Err(e) => panic("post_state_core mention failed: " + e)
+  }
+  let batches = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 1500L)
+  debug_assert(batches.length() == 1 && batches[0].1.length() == 1, "expected exactly 1 notice (no duplicate)")
+  debug_assert(mn_to_list(batches[0].1[0]) == ["zhou@example.com"], "agent @mention notice must go only to zhou@example.com")
+
+  // 2) Off-actor `post_state_core` (`owner_opt=None`, `out_posted=Some`) + `cloud_notify_agent_posted` -> exactly 1 notice
+  let out_posted : Array[base_codec::Json] = []
+  let args_off = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/1.1")),
+    ("text", base_codec::json_str("再请 [@Ana](mailto:ana@example.com) 复核")),
+  ])
+  match post_state_core(db, None, dir, "s-ag", args_off, true, t0 + 2000L, now_mono_ms=-1L, try_now=false, expected_turn="", allow_sync_prep=false, out_posted=Some(out_posted)) {
+    Ok(res) => debug_assert(!(prop(res, "isError") is Bool(true)), "off-actor post_state_core ok")
+    Err(e) => panic("off-actor post_state_core failed: " + e)
+  }
+  cloud_notify_agent_posted(None, db, dir, owner, out_posted, t0 + 2000L)
+  let batches_off = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 3500L)
+  debug_assert(batches_off.length() == 1 && batches_off[0].1.length() == 1, "off-actor agent @mention dispatches exactly 1 notice")
+  debug_assert(mn_to_list(batches_off[0].1[0]) == ["ana@example.com"], "off-actor notice goes only to ana@example.com")
+
+  // 3) Plain agent chat_post without @mention -> produces 0 push notices
+  let args_plain = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/1.1")),
+    ("text", base_codec::json_str("普通回复无提及")),
+  ])
+  match post_state_core(db, Some(owner), dir, "s-ag", args_plain, true, t0 + 4000L, now_mono_ms=t0 + 4000L, try_now=true, expected_turn="", allow_sync_prep=false) {
+    Ok(res) => debug_assert(!(prop(res, "isError") is Bool(true)), "post_state_core plain ok")
+    Err(e) => panic("post_state_core plain failed: " + e)
+  }
+  let batches2 = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 6000L)
+  debug_assert(batches2.length() == 0, "plain agent chat_post must not produce push notices")
+
+  host_native::release_shell()
+  store.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(mentions): shared vectors, opt-in insert_message_in_tx, watermark model, agent keeps owner, and handover rollback" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  // Shared parser vectors (#11): same fixture read by Node `station/test/notify.test.ts`.
+  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
+  let raw_vecs = match station_sys::read_file_strict(root + "/station/test/fixtures/mention-vectors.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read mention-vectors.json")
+  }
+  let vecs = match base_codec::json_parse(raw_vecs) { Ok(Arr(xs)) => xs; _ => panic("parse mention-vectors.json") }
+  for v in vecs {
+    let name = match prop(v, "name") { Str(s) => s; _ => "" }
+    let text = match prop(v, "text") { Str(s) => s; _ => "" }
+    let exclude = match prop(v, "exclude") { Str(s) => Some(s); _ => None }
+    let expected : Array[String] = []
+    match prop(v, "expected") {
+      Arr(xs) => { for x in xs { if x is Str(s) { expected.push(s) } } }
+      _ => ()
+    }
+    let got = readops_chats::member_mentions_in(text, exclude=exclude)
+    debug_assert(got == expected, "vector " + name + ": got [" + got.join(",") + "], expected [" + expected.join(",") + "]")
+  }
+  let long_code = StringBuilder::new()
+  long_code.write_string("`")
+  for _ in 0..<2100 { long_code.write_string("x") }
+  long_code.write_string("[@No](mailto:no@example.com)`")
+  debug_assert(readops_chats::member_mentions_in(long_code.to_string()).length() == 0, "inline code >2048 skipped")
+
+  let dir = lrm_tmp_dir("mentions-marks-tx")
+  let store = match station_store::Store::open(dir + "/stillfail.db", 1000) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s-m','chat','s-m','claude','cc',?1,'tok',1,1,'lin@example.com','ws-home')", [base_codec::json_str(dir)]).is_ok(), "sess")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(1,'chat','CHAT','2.1','s-m','Marks','lin@example.com',1)", []).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-m','chat',1)", []).is_ok(), "ts")
+
+  // Opt-in (#10 / Fix 3): same opening text as Node notify.test.ts with mentioned_out=None writes NO row and emits NO event
+  let r_opt = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    let msg = station_store::NewMessage::{ thread: 1L, ts: None, author_kind: "agent", author: "s-m", agent_identity: None, text: Some("Opening [@Nobody](mailto:nobody@example.com)"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 1900L }
+    station_store::insert_message_in_tx(t, msg)
+  })
+  debug_assert(r_opt is Ok((1L, true)), "opt-in default insert ok")
+  debug_assert(db.first("SELECT 1 FROM thread_mentions WHERE viewer='nobody@example.com'", []).unwrap_or(None).is_none(), "mentioned_out=None must not write thread_mentions")
+
+  // 1) Person message writes normalized lowercase viewer, excludes author self
+  let m1 : Array[String] = []
+  let r1 = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    let msg = station_store::NewMessage::{ thread: 1L, ts: None, author_kind: "person", author: "bob@example.com", agent_identity: None, text: Some("请 [@Alice](mailto:ALICE@Example.com) 和 [@Bob](mailto:bob@example.com) 看"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 2000L }
+    station_store::insert_message_in_tx(t, msg, mentioned_out=Some(m1))
+  })
+  debug_assert(r1 is Ok((2L, true)) && m1 == ["alice@example.com"], "person mention recorded in same tx")
+
+  // 2) Rollback: if tx fails after insert_message_in_tx, no orphan thread_mentions row remains
+  let m_rb : Array[String] = []
+  let r_rb : Result[Unit, sql_db::SqlError] = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let msg = station_store::NewMessage::{ thread: 1L, ts: None, author_kind: "person", author: "bob@example.com", agent_identity: None, text: Some("回滚 [@Ghost](mailto:ghost@example.com)"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 2100L }
+    let _ = station_store::insert_message_in_tx(t, msg, mentioned_out=Some(m_rb))?
+    Err(sql_db::SqlError::{ code: 1, message: "injected rollback" })
+  })
+  debug_assert(r_rb is Err(_), "rollback failed as expected")
+  debug_assert(db.first("SELECT 1 FROM thread_mentions WHERE viewer='ghost@example.com'", []).unwrap_or(None).is_none(), "rollback must leave no orphan thread_mentions")
+
+  // 3) Agent message does NOT exclude its own owner (lin@example.com)
+  let m2 : Array[String] = []
+  let r2 = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
+    let msg = station_store::NewMessage::{ thread: 1L, ts: None, author_kind: "agent", author: "s-m", agent_identity: None, text: Some("回复 [@Lin](mailto:lin@example.com) 并通知 [@Zhou](mailto:zhou@example.com)"), attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: 2200L }
+    station_store::insert_message_in_tx(t, msg, mentioned_out=Some(m2))
+  })
+  debug_assert(r2 is Ok((3L, true)) && m2 == ["lin@example.com", "zhou@example.com"], "agent keeps owner and records zhou")
+
+  // 4) Watermark model: writing reads NEVER deletes thread_mentions
+  debug_assert(db.run("INSERT INTO reads(viewer,thread,n,at) VALUES('Zhou@Example.com',1,5,2300) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", []).is_ok(), "set read ok")
+  debug_assert(db.first("SELECT n FROM thread_mentions WHERE viewer='zhou@example.com' AND thread=1", []).unwrap_or(None).is_some(), "watermark must NOT be deleted on read")
+
+  // 4b) Case mismatch (#8): reads has mixed-case `Lin@Example.com`, thread_mentions has lowercase `lin@example.com`.
+  //     Projection checks `mention.n (3) > read.n` for `Lin@Example.com`: shows at read=2, hides at read=3.
+  debug_assert(db.run("INSERT INTO reads(viewer,thread,n,at) VALUES('Lin@Example.com',1,2,2350) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", []).is_ok(), "lin read 2")
+  let v_lin = base_codec::json_obj([("email", base_codec::json_str("Lin@Example.com")), ("workspace", base_codec::json_str("ws-home")), ("home", base_codec::json_bool(false))])
+  let chats_before = mb_views_ok(db, "chats", base_codec::json_obj([("viewer", v_lin), ("scope", base_codec::json_null())]))
+  debug_assert(chats_before.contains("\"mentionedSeq\":3"), "Lin@Example.com at read=2 must see mentionedSeq:3: " + chats_before)
+  debug_assert(db.run("INSERT INTO reads(viewer,thread,n,at) VALUES('Lin@Example.com',1,3,2360) ON CONFLICT(viewer,thread) DO UPDATE SET n=MAX(n,excluded.n),at=excluded.at", []).is_ok(), "lin read 3")
+  let chats_after = mb_views_ok(db, "chats", base_codec::json_obj([("viewer", v_lin), ("scope", base_codec::json_null())]))
+  debug_assert(!chats_after.contains("\"mentionedSeq\""), "Lin@Example.com at read=3 must clear mentionedSeq: " + chats_after)
+
+  // 5) Handover import conflict takes MAX(n), reads import does NOT delete thread_mentions,
+  //    and drop_import_in_tx restores local n=2 instead of deleting the row (#6).
+  let ctx = station_store::HandoverImportState::new("other", dir, dir, "ws-home")
+  ctx.threads.push(station_store::HandoverThreadMap::{ remote_id: 1L, local_id: 1L, fresh: false, linear: true, letters_linear: true, ns: [], ls: [] })
+  let m_row : Map[String, base_codec::Json] = Map::new()
+  m_row.set("viewer", base_codec::json_str("ALICE@Example.com"))
+  m_row.set("thread", base_codec::json_int(1))
+  m_row.set("n", base_codec::json_int(8))
+  m_row.set("at", base_codec::json_int(3000))
+  let ctx2 = match station_store::import_rows_tx(db, ctx, "thread_mentions", [m_row]) {
+    Ok((_, next)) => next
+    Err(e) => panic("handover import thread_mentions n=8 failed: " + e.message)
+  }
+  let alice_n = match db.first("SELECT n FROM thread_mentions WHERE viewer='alice@example.com' AND thread=1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(alice_n == 8, "handover conflict must take MAX(n)=8, got " + alice_n.to_string())
+  let r_row : Map[String, base_codec::Json] = Map::new()
+  r_row.set("viewer", base_codec::json_str("alice@example.com"))
+  r_row.set("thread", base_codec::json_int(1))
+  r_row.set("n", base_codec::json_int(9))
+  r_row.set("at", base_codec::json_int(3100))
+  let ctx3 = match station_store::import_rows_tx(db, ctx2, "reads", [r_row]) {
+    Ok((_, next)) => next
+    Err(e) => panic("handover import reads n=9 failed: " + e.message)
+  }
+  debug_assert(db.first("SELECT 1 FROM thread_mentions WHERE viewer='alice@example.com' AND thread=1", []).unwrap_or(None).is_some(), "handover reads import must NOT delete thread_mentions")
+  let drop_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    station_store::drop_import_in_tx(t, ctx3)
+  })
+  debug_assert(drop_res is Ok(_), "drop_import_in_tx ok")
+  let alice_restored = match db.first("SELECT n FROM thread_mentions WHERE viewer='alice@example.com' AND thread=1", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
+    _ => 0
+  }
+  debug_assert(alice_restored == 2, "drop_import_in_tx must restore previous local watermark n=2, got " + alice_restored.to_string())
+
+  store.close()
+  lrm_rm_dir(dir)
+}

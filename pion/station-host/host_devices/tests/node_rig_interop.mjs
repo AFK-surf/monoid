@@ -8,8 +8,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { signedBytes as rigSignedBytes, wellFormed } from "../../../../client/core-ts/src/rig-form.ts";
-import { entryHash, personFold, signedBytes as entryBytes } from "../../../../shared/lock.ts";
+import { signedBytes as rigSignedBytes, wellFormed } from "../../../../shared/rig-form.ts";
+import { entryHash, personChain, personFold, signedBytes as entryBytes } from "../../../../shared/lock.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "../../../..");
@@ -46,8 +46,6 @@ const device = "0123456789abcdef";
 const nowSecs = Math.floor(Date.now() / 1000);
 
 const devA = ed();
-const devB = ed();
-const devC = ed();
 
 // Production personal lock format (`person:<sub>`, `body.device`, `device`, `device.remove`):
 const e0 = signEntry(
@@ -64,19 +62,28 @@ const e0 = signEntry(
 );
 const h0 = entryHash(e0);
 
-const e1 = signEntry(
-  {
-    v: 1,
-    ws: `person:${sub}`,
-    seq: 1,
-    prev: h0,
-    at: nowSecs - 200,
-    kind: "device",
-    body: { key: devB.id, id: ed().hex, label: "Lin Tablet B" },
-  },
-  devA,
-);
+// e1 adds device B; e1Fork is its sibling adding device C (same parent, signer, weight, no removal), so fork choice
+// settles them on the smaller entry hash alone (pion/rules/packages/fork/src/fork.pion `ahead`). Random keys would make
+// the fork win half the time and be taken as the newer chain, so of two such entries the one with the smaller hash is
+// e1 and its key is B: the fork checked below loses every run.
+const sibling = (key) =>
+  signEntry(
+    {
+      v: 1,
+      ws: `person:${sub}`,
+      seq: 1,
+      prev: h0,
+      at: nowSecs - 200,
+      kind: "device",
+      body: { key: key.id, id: ed().hex, label: "Lin Tablet" },
+    },
+    devA,
+  );
+const [[devB, e1], [devC, e1Fork]] = [ed(), ed()]
+  .map((key) => [key, sibling(key)])
+  .sort(([, x], [, y]) => (entryHash(x) < entryHash(y) ? -1 : 1));
 const h1 = entryHash(e1);
+assert.ok(h1 < entryHash(e1Fork), "e1 must win fork choice over e1Fork");
 
 const e2 = signEntry(
   {
@@ -87,19 +94,6 @@ const e2 = signEntry(
     at: nowSecs - 100,
     kind: "device.remove",
     body: { key: devB.id },
-  },
-  devA,
-);
-
-const e1Fork = signEntry(
-  {
-    v: 1,
-    ws: `person:${sub}`,
-    seq: 1,
-    prev: h0,
-    at: nowSecs - 150,
-    kind: "device",
-    body: { key: devC.id, id: ed().hex, label: "Fork Device C" },
   },
   devA,
 );
@@ -116,6 +110,16 @@ assert.ok(folded2.devices.some((d) => d.key === devB.id), "Node personFold chain
 const folded3 = personFold(chain3, sub);
 assert.ok(folded3.devices.some((d) => d.key === devA.id), "Node personFold chain3 must keep A");
 assert.ok(!folded3.devices.some((d) => d.key === devB.id), "Node personFold chain3 must remove B");
+
+// Node's fork choice keeps chain3 over the losing fork, beaten on the entry hash.
+const withFork = [...chain3, e1Fork];
+const chosen = personChain(withFork, h0);
+assert.deepEqual(chosen.at, [0, 1, 2], "Node personChain must keep chain3 over the losing fork");
+assert.deepEqual(
+  chosen.off.map(({ at, why, winner, step }) => ({ at, why, winner, step })),
+  [{ at: 3, why: "beaten", winner: h1, step: "hash" }],
+  "Node personChain must beat the fork on its entry hash",
+);
 
 const grantA = signGrant(
   {
@@ -210,6 +214,10 @@ try {
   writeFileSync(join(dir, "grant_b.json"), JSON.stringify(grantB));
   writeFileSync(join(dir, "grant_b_retry.json"), JSON.stringify(grantBRetry));
   writeFileSync(join(dir, "grant_b_rig2.json"), JSON.stringify(grantBRig2));
+  // Each scenario's store keeps `rig/grants.json` beside its DB, so each gets its own directory.
+  for (const scenario of ["auth0", "cold_reload", "p0_two_rigs", "idle_reload", "legacy_mig", "exp_chain", "cross_rev"]) {
+    mkdirSync(join(dir, scenario));
+  }
   mkdirSync(join(dir, "legacy_node", "rig"), { recursive: true });
   writeFileSync(join(dir, "legacy_node", "rig", "grants.json"), JSON.stringify({ chains: { [h0]: chain3 } }));
   mkdirSync(join(dir, "legacy_top_chain", "rig"), { recursive: true });

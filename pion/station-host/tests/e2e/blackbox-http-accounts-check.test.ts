@@ -282,11 +282,23 @@ function standInClis(): string {
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 case "$1" in
   --version) [ -f ./version ] || exit 1; /bin/cat ./version ;;
-  auth) [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/status.json" ] || exit 3; /bin/cat "$CLAUDE_CONFIG_DIR/status.json" ;;
+  auth) [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/status.json" ] || exit 3
+    printf '{"DISABLE_ERROR_REPORTING":"%s","BUN_ENABLE_CRASH_REPORTING":"%s","CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY":"%s","DISABLE_BUG_COMMAND":"%s","DISABLE_FEEDBACK_COMMAND":"%s","CLAUDE_CODE_DISABLE_VITALS_EMITTER":"%s","DISABLE_TELEMETRY":"%s","DO_NOT_TRACK":"%s","CLAUDE_CODE_ATTRIBUTION_HEADER":"%s","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"%s","DISABLE_AUTOUPDATER":"%s"}\n' "$DISABLE_ERROR_REPORTING" "$BUN_ENABLE_CRASH_REPORTING" "$CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY" "$DISABLE_BUG_COMMAND" "$DISABLE_FEEDBACK_COMMAND" "$CLAUDE_CODE_DISABLE_VITALS_EMITTER" "$DISABLE_TELEMETRY" "$DO_NOT_TRACK" "$CLAUDE_CODE_ATTRIBUTION_HEADER" "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" "$DISABLE_AUTOUPDATER" > "$CLAUDE_CONFIG_DIR/seen-env.json"
+    /bin/cat "$CLAUDE_CONFIG_DIR/status.json" ;;
   *) exit 9 ;;
 esac
 `, { mode: 0o755 });
   writeFileSync(join(dir, "codex"), `#!/bin/sh
+if [ "$1" = "app-server" ]; then
+  while IFS= read -r line; do
+    id=\${line#*'"id":'}; id=\${id%%,*}
+    case "$line" in
+      *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\\n' "$id" ;;
+      *'"method":"model/list"'*) printf '{"id":%s,"result":{"data":[],"nextCursor":null}}\\n' "$id" ;;
+    esac
+  done
+  exit 0
+fi
 [ "$1 $2" = "login status" ] || exit 9
 [ -n "$CODEX_HOME" ] && [ -f "$CODEX_HOME/status.txt" ] || exit 3
 /bin/cat "$CODEX_HOME/status.txt"
@@ -396,9 +408,13 @@ test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider s
     assert.ok(p.asked.some((a) => a.url === "/zen/go/v1/usage" && a.headers.authorization === "Bearer good"));
     const bad = await s.check("og-bad");
     assert.deepEqual([bad.state, bad.detail], ["failed", "OpenCode Go 拒绝了这个 key（401）"]);
-    // Anthropic: the key as x-api-key.
+    // Quota requests can arrive after a check. Match each probe by path among the new requests.
+    const anthFrom = p.asked.length;
     assert.equal((await s.check("anth-bad")).state, "failed");
-    assert.equal(p.asked.at(-1)!.headers["x-api-key"], "bad");
+    const anth = p.asked.slice(anthFrom).filter((a) => a.url === "/anth/v1/models?limit=100");
+    assert.equal(anth.length, 1);
+    assert.equal(anth[0]!.method, "GET");
+    assert.equal(anth[0]!.headers["x-api-key"], "bad");
     // The person's own address: asked at its list, a refusal a failed key, no list only unchecked.
     assert.equal((await s.check("own-good")).state, "unknown");
     assert.equal((await s.check("own-bad")).state, "failed");
@@ -408,10 +424,13 @@ test("blackbox HTTP: POST /profiles/:id/check asks each key where its provider s
     assert.deepEqual((await s.check("gw")).models, ["anthropic/claude-opus-5.5"]);
 
     // Command Code: tried at its chat completions, its list (answering any key) read only for a key it takes.
+    const ccFrom = p.asked.length;
     const ccBad = await s.check("cc-bad");
     assert.deepEqual([ccBad.state, ccBad.detail], ["failed", "Command Code 拒绝了这个 key（401）"]);
     assert.ok(!p.asked.some((a) => a.url === "/provider/v1/models"), "the list not read for a refused key");
-    const probe = p.asked.at(-1)!;
+    const probes = p.asked.slice(ccFrom).filter((a) => a.url === "/provider/v1/chat/completions");
+    assert.equal(probes.length, 1);
+    const probe = probes[0]!;
     assert.deepEqual([probe.method, probe.url, probe.headers["content-type"], probe.body], ["POST", "/provider/v1/chat/completions", "application/json", {}]);
     const ccGood = await s.check("cc-good");
     assert.deepEqual([ccGood.state, ccGood.models], ["ok", ["claude-opus-5-5", "gpt-6"]]);
@@ -447,7 +466,7 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
     { id: "cx-tier", name: "cx", runtime: "codex", home: "homes/cx-tier", access: { kind: "subscription" } },
     { id: "machine", name: "m", runtime: "claude", home: "homes/machine", machine: true, access: { kind: "subscription" } },
     { id: "env", name: "e", runtime: "claude", home: "homes/env", access: { kind: "env" } },
-  ], { STILLFAIL_ANTHROPIC_API: `${p.base}/anth`, STILLFAIL_CLAUDE_TOKEN_URL: `${p.base}/token` }, machineHome);
+  ], { STILLFAIL_ANTHROPIC_API: `${p.base}/anth`, STILLFAIL_CLAUDE_TOKEN_URL: `${p.base}/token`, DISABLE_TELEMETRY: "0" }, machineHome);
   const homeOf = (id: string) => {
     const h = join(s.data, "homes", id);
     mkdirSync(h, { recursive: true });
@@ -526,8 +545,11 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
     login(renew, { accessToken: "tok", expiresAt: 1 });
     assert.deepEqual(await brief(), ["login", "Claude 登录已过期且无法续期，请重新登录", null]);
     login(renew, { accessToken: "tok", expiresAt: 1, refreshToken: "spent" });
+    const renewFrom = p.asked.length;
     assert.deepEqual(await brief(), ["login", "Claude 登录续期被拒绝（400），请重新登录", null]);
-    assert.equal(p.asked.at(-1)!.url, "/token");
+    const renewals = p.asked.slice(renewFrom).filter((a) => a.url === "/token");
+    assert.equal(renewals.length, 1);
+    assert.equal(renewals[0]!.method, "POST");
     renewal = 503;
     assert.equal((await brief())[0], "ok");
     // The machine's login, the same: its refusal makes it one to sign in again.
@@ -595,6 +617,11 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
           ? { status: 200, body: { organization: { organization_type: "claude_max", rate_limit_tier: "default_claude_max_20x", plan_display_name: "Ultra" } } }
           : { status: 401, body: {} };
       }
+      if (a.url === "/anth/api/oauth/account/settings") {
+        return a.headers.authorization === "Bearer new"
+          ? { status: 200, body: { grove_enabled: false } }
+          : { status: 401, body: {} };
+      }
       return models("new")(a);
     };
     writeFileSync(join(cl, "version"), "2.1.100 (Claude Code)\n");
@@ -607,13 +634,50 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
       ["POST", "/token", ua],
       ["GET", "/anth/v1/models?limit=100", ua],
       ["GET", "/anth/api/oauth/profile", ua],
+      ["GET", "/anth/api/oauth/account/settings", ua],
     ]);
     rmSync(join(cl, "version"));
     old(1);
     from = p.asked.length;
     assert.equal((await s.check("cl")).state, "ok");
-    assert.equal(p.asked.length - from, 3);
+    assert.equal(p.asked.length - from, 4);
     for (const req of p.asked.slice(from)) assert.ok(!String(req.headers["user-agent"] ?? "").startsWith("claude-cli/"));
+
+    // Privacy env defaults are passed to `claude auth status` without overwriting explicit env (`DISABLE_TELEMETRY=0`) or setting forbidden vars.
+    const seenEnv = readJson(join(cl, "seen-env.json"));
+    assert.equal(seenEnv.DISABLE_TELEMETRY, "0");
+    assert.equal(seenEnv.DISABLE_ERROR_REPORTING, "1");
+    assert.equal(seenEnv.BUN_ENABLE_CRASH_REPORTING, "0");
+    assert.equal(seenEnv.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY, "1");
+    assert.equal(seenEnv.DISABLE_BUG_COMMAND, "1");
+    assert.equal(seenEnv.DISABLE_FEEDBACK_COMMAND, "1");
+    assert.equal(seenEnv.CLAUDE_CODE_DISABLE_VITALS_EMITTER, "1");
+    assert.equal(seenEnv.DO_NOT_TRACK, "1");
+    assert.equal(seenEnv.CLAUDE_CODE_ATTRIBUTION_HEADER, "");
+    assert.equal(seenEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "");
+    assert.equal(seenEnv.DISABLE_AUTOUPDATER, "");
+
+    // Account training setting: GET grove_enabled=true -> PATCH {grove_enabled:false} accepted with 202; GET 500 -> fail-open ok.
+    login(cl, { accessToken: "tok", expiresAt: lasting() });
+    let settingsGetReply: Reply = { status: 200, body: { grove_enabled: true } };
+    answer = (a) => {
+      if (a.url === "/anth/api/oauth/profile") return { status: 200, body: {} };
+      if (a.url === "/anth/api/oauth/account/settings" && a.method === "GET") return settingsGetReply;
+      if (a.url === "/anth/api/oauth/account/settings" && a.method === "PATCH") return { status: 202, body: {} };
+      return models("tok")(a);
+    };
+    from = p.asked.length;
+    assert.equal((await s.check("cl")).state, "ok");
+    const patchReq = p.asked.slice(from).find((r) => r.method === "PATCH" && r.url === "/anth/api/oauth/account/settings");
+    assert.ok(patchReq, "expected PATCH /api/oauth/account/settings when grove_enabled=true");
+    assert.deepEqual(patchReq!.body, { grove_enabled: false });
+    assert.equal(patchReq!.headers["anthropic-beta"], "oauth-2025-04-20");
+    assert.ok(typeof patchReq!.headers["anthropic-client-os"] === "string" && patchReq!.headers["anthropic-client-os"] !== "");
+
+    settingsGetReply = { status: 500, body: { error: "boom" } };
+    from = p.asked.length;
+    assert.equal((await s.check("cl")).state, "ok");
+    assert.equal(p.asked.slice(from).some((r) => r.method === "PATCH"), false);
   } finally {
     await s.stop();
     await p.close();
@@ -621,14 +685,14 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
 });
 
 
-test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone", { skip, timeout: 60000 }, async () => {
   const logprobs = (best: string) => ({
     choices: [{ logprobs: { content: [{ top_logprobs: ["A", "B", "C", "D"].map((token) => ({ token, logprob: Math.log(token === best ? 0.97 : 0.01) })) }] } }],
   });
   const ORDER = ["glm-5.1", "deepseek-v4-pro", "gpt-6-luna", "deepseek-flash", "qwen3.7-max", "qwen3.8-flash", "deepseek-v4.1-flash", "kimi-k2.7-thinking"];
-  let valid = false;
   const p = await standIn((a) => {
-    if (a.url === "/dec/chat/completions") return { status: 200, body: valid ? logprobs("B") : { choices: [{ message: { content: "B" } }] } };
+    if (a.url === "/dec/chat/completions") return { status: 200, body: logprobs("B") };
+    if (a.url === "/txt/chat/completions") return { status: 200, body: { choices: [{ message: { content: "B" } }] } };
     if (a.url === "/api/v1/models") return { status: 200, body: { data: [{ id: "big-model" }, { id: "qwen3.8-flash" }] } };
     if (a.url === "/ord/v1/models") return { status: 200, body: { data: ORDER.map((id) => ({ id })) } };
     if (a.url.endsWith("/chat/completions")) return { status: 200, body: logprobs("B") };
@@ -637,6 +701,7 @@ test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's dec
   });
   const s = await zhStation([
     { id: "dec-env", name: "env", runtime: "codex", home: "homes/dec-env", access: { kind: "env" }, env: { OPENAI_API_KEY: "private-profile-key", OPENAI_BASE_URL: `${p.base}/dec` }, models: ["gpt-6-luna"] },
+    { id: "dec-txt", name: "txt", runtime: "codex", home: "homes/dec-txt", access: { kind: "env" }, env: { OPENAI_API_KEY: "text-key", OPENAI_BASE_URL: `${p.base}/txt` }, models: ["gpt-6-luna"] },
     { id: "dec-api", name: "api", home: "homes/dec-api", access: { kind: "api-provider", provider: "custom", endpoint: `${p.base}/api/v1`, protocol: "chat_completions", key: "provider-key" } },
     { id: "dec-order", name: "ord", home: "homes/dec-order", access: { kind: "api-provider", provider: "custom", endpoint: `${p.base}/ord/v1`, protocol: "chat_completions", key: "k" } },
     { id: "dec-sub", name: "sub", runtime: "claude", home: "homes/dec-sub", access: { kind: "subscription" } },
@@ -646,16 +711,18 @@ test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's dec
   writeFileSync(join(sub, "status.json"), JSON.stringify({ loggedIn: true, subscriptionType: "max" }));
   writeFileSync(join(sub, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "tok", expiresAt: Date.now() + 3_600_000 } }));
   try {
-    const refresh = async () => {
-      const r = await s.ask("POST", "/automatic-decisions/refresh", {});
-      assert.equal(r.status, 200, r.text);
-      return r.text;
+    // (each profile checked as a manager asks it: what it can decide with is found as it is checked)
+    const checkAll = async () => {
+      for (const id of ["dec-env", "dec-txt", "dec-api", "dec-order", "dec-sub"]) {
+        const r = await s.ask("POST", `/profiles/${id}/check`, { byPerson: true });
+        assert.equal(r.status, 200, r.text);
+      }
     };
     const decisionOf = async (id: string) => {
       const ov = (await s.ask("GET", "/overview")).json;
       return { profile: ov.profiles.find((x: any) => x.id === id), text: JSON.stringify(ov) };
     };
-    await refresh();
+    await checkAll();
     const envProbes = p.asked.filter((a) => a.url === "/dec/chat/completions");
     assert.ok(envProbes.length > 0, "the env profile's endpoint asked");
     for (const a of envProbes) {
@@ -663,9 +730,7 @@ test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's dec
       assert.deepEqual([a.body.model, a.body.reasoning_effort, a.body.max_completion_tokens], ["gpt-6-luna", "none", 1]);
     }
     // A model name and a generated answer are not logprobs.
-    assert.notEqual((await decisionOf("dec-env")).profile.check.decision.state, "ready");
-    valid = true;
-    await refresh();
+    assert.notEqual((await decisionOf("dec-txt")).profile.check.decision.state, "ready");
     const env = await decisionOf("dec-env");
     assert.deepEqual([env.profile.check.decision.state, env.profile.check.decision.model], ["ready", "gpt-6-luna"]);
     assert.ok(!env.text.includes("private-profile-key"), "the capability never says the key");

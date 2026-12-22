@@ -5,7 +5,7 @@ import "sffixture"
 import "ui"
 
 // Async URL launch failure reported on @hostapi.system_channel (`{"url_failed": ...}`): shows the "cannot open link"
-// toast so offloading Android PackageManager resolution off mbui-logic never silently drops user-visible failure feedback.
+// toast so offloading Android PackageManager resolution off the app's logic thread never silently drops user-visible failure feedback.
 
 ///|
 test "system_said: async url_failed event shows cantOpen toast" {

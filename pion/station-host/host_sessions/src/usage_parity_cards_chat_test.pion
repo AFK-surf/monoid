@@ -215,7 +215,8 @@ fn uc_actual_summary(db : sql_db::Db, ws : Option[String], home : Bool) -> (Stri
   (ps, archived, cards, picked)
 }
 
-test "usage-card-index: answering new cards seeks past old answered cards and upgrades legacy trigger" {
+test "usage-card-index: answering new cards seeks past old answered cards and upgrades legacy trigger" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-card-scale")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)
@@ -231,12 +232,11 @@ test "usage-card-index: answering new cards seeks past old answered cards and up
   let db2 = uc_open(path)
   let thread = uc_open_thread(db2, "chat", "CHAT", "scale")
   let _ = db2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for n in 1..<2001 {
-      let _ = t.run(
-        "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) VALUES(?1,?2,'agent','[]',1,0)",
-        [sql_db::int64_to_json(thread), base_codec::json_int(n)],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 2000) " +
+      "INSERT INTO card_outcomes(thread,n,author,labels,answered,said) SELECT ?1,n,'agent','[]',1,0 FROM seq",
+      [sql_db::int64_to_json(thread)],
+    )?
     Ok(())
   })
   let ins_p = "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','person',?3,?4)"
@@ -270,7 +270,8 @@ test "usage-card-index: answering new cards seeks past old answered cards and up
   uc_rm_rf(dir)
 }
 
-test "usage-card-index: decision cards kept as answered match ground truth, survive reopen, never scan entries, and drop on delete" {
+test "usage-card-index: decision cards kept as answered match ground truth, survive reopen, never scan entries, and drop on delete" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-card-outcomes")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)
@@ -351,7 +352,8 @@ test "usage-card-index: decision cards kept as answered match ground truth, surv
   uc_rm_rf(dir)
 }
 
-test "usage-chat-backfill: old chat totals fill in bounded resumable batches while writes and workspace moves continue" {
+test "usage-chat-backfill: old chat totals fill in bounded resumable batches while writes and workspace moves continue" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-chat-index")
   let path = dir + "/stillfail.db"
   let db = uc_open(path)

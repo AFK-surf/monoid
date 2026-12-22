@@ -1,0 +1,312 @@
+// What a chat's `refresh:chat` (`client.focus`) reads again of what it held, on real SQLite (`sqlite_shell`), each
+// answer checked against the same read made cold:
+//
+// - `sql_chat_linked_meta_bounded` names a station keeping more than `store::LINKED_META_STATION_MOST` targets of the
+//   covering `chat_linked_meta_id` alone, never reading its records;
+// - `LinkedMetaKept` carried over this core's own `linked_meta_fetched` write (nothing let go of, no deferred commit
+//   lost), every other station and target still held; let go of where a write trims, comes raw, is rolled back, its
+//   deferred commit is lost, or the handle's rows are not kept;
+// - a leader's opened list held over a `workspace` write that moves no place it shows, let go of by one that does;
+// - a leader's opened list let go of by a `chat` write it was not told of mended of its pack, its dirty edges alone read.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn rcr_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("refresh chat reuse: " + what)
+  }
+}
+
+/// A target of `st` kept with a record of about 2 KB, read at `at`.
+fn rcr_meta_put(db : sql::Sql, st : String, req : String, at : Int64) -> Unit {
+  match db.run(
+    "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, 1, 1, ?2, 'T ' || ?2, NULL, 1, '{\"pad\":\"' || hex(zeroblob(1000)) || '\"}', ?3, 0)",
+    params=[base_codec::json_str(st), base_codec::json_str(req), base_codec::json_int64(at)],
+  ) {
+    sql::SqlResult::Err(e) => panic("refresh chat reuse: meta: " + e.message)
+    _ => ()
+  }
+}
+
+/// A station's archived chat as `/chats?archived=1` answers it.
+fn rcr_row(id : String, title : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int64(1L))])),
+  ])
+}
+
+fn rcr_fetched(core : ClientCore, st : String, rows : Array[base_codec::Json]) -> Unit {
+  let ids : Array[String] = []
+  for r in rows { ids.push(j_str(r, "id")) }
+  core.linked_meta_fetched(st, ids, true, effect::Exit::Succeeded(Some(rows)))
+}
+
+fn rcr_held(core : ClientCore, st : String) -> String {
+  match core.linked_meta_asks.kept.stations.get(st) {
+    Some(Some(of)) => "whole:" + of.length().to_string()
+    Some(None) => "keyed"
+    None => "none"
+  }
+}
+
+// ── chat_linked_meta: a station keeping many named of its covering index alone ──
+
+test "refresh chat reuse: linked meta of a station keeping many read of its covering index alone, as made cold" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-rcr-bounded")
+  let db = core.db
+  let plan = dob_plan_ok(db, store::sql_chat_linked_meta_bounded(), [base_codec::json_str("[\"ws/a\"]"), base_codec::json_str("[[\"ws/a\",\"x\"]]")])
+  rcr_must(plan.contains("SEARCH s USING COVERING INDEX chat_linked_meta_id (station=?)"), "count of the covering index: " + plan)
+  rcr_must(plan.contains("SEARCH m USING PRIMARY KEY (station=?)") && plan.contains("SEARCH m USING PRIMARY KEY (station=? AND req_id=?)"), "rows by key: " + plan)
+  for i in 0..<150 { rcr_meta_put(db, "ws/big", "big-" + i.to_string(), 1000L) }
+  for i in 0..<10 { rcr_meta_put(db, "ws/small", "small-" + i.to_string(), 1000L) }
+  let res = match store::read_linked_meta_bounded(db, ["ws/big", "ws/small", "ws/empty"], [("ws/big", "big-7"), ("ws/big", "nope")]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("refresh chat reuse: bounded: " + e.message)
+  }
+  rcr_must(match res.stations.get("ws/big") { Some(None) => true; _ => false }, "150: none whole")
+  rcr_must(match res.stations.get("ws/small") { Some(Some(of)) => of.length() == 10; _ => false }, "10: whole")
+  rcr_must(match res.stations.get("ws/empty") { Some(Some(of)) => of.length() == 0; _ => false }, "none kept: whole and empty")
+  rcr_must(res.targets.contains("ws/big\u{1}big-7") && !res.targets.contains("ws/big\u{1}nope"), "the big one's targets by key")
+  // (the station of 150 costs about what one of 10 does: its records never read)
+  let n = s.ran.length()
+  let _ = store::read_linked_meta_bounded(db, ["ws/big"], [])
+  let big_steps = s.ran_steps[n]
+  let m = s.ran.length()
+  let _ = store::read_linked_meta_bounded(db, ["ws/small"], [])
+  let small_steps = s.ran_steps[m]
+  rcr_must(big_steps <= small_steps * 2L, "150 named of the index: " + big_steps.to_string() + " vs " + small_steps.to_string())
+  let ask = [("ws/big", "big-3"), ("ws/big", "nope"), ("ws/small", "small-4"), ("ws/small", "nope"), ("ws/empty", "x")]
+  rcr_must(dob_meta(core, ask) == dob_meta_truth(core, ask), "as made cold")
+  s.dispose()
+}
+
+// ── LinkedMetaKept: carried over this core's own write ──
+
+test "refresh chat reuse: linked meta held carried over a fetched write, every other station still held" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-rcr-advance")
+  let db = core.db
+  let now = core.rt.now()
+  for i in 0..<10 { rcr_meta_put(db, CO_ST, "a-" + i.to_string(), now) }
+  for i in 0..<150 { rcr_meta_put(db, "ws/b", "b-" + i.to_string(), now) }
+  let ask = [(CO_ST, "a-1"), (CO_ST, "new-1"), ("ws/b", "b-1"), ("ws/b", "b-new")]
+  rcr_must(dob_meta(core, ask) == dob_meta_truth(core, ask), "warm as made cold")
+  rcr_must(rcr_held(core, CO_ST) == "whole:10" && rcr_held(core, "ws/b") == "keyed", "held: " + rcr_held(core, CO_ST) + " " + rcr_held(core, "ws/b"))
+  // (a target of each written back: nothing read again, each as made cold)
+  rcr_fetched(core, CO_ST, [rcr_row("new-1", "New one")])
+  rcr_fetched(core, "ws/b", [rcr_row("b-new", "New b")])
+  let from = s.ran.length()
+  let got = dob_meta(core, ask)
+  rcr_must(s.ran.length() == from, "carried: nothing read: " + dob_ran(s, from))
+  rcr_must(got == dob_meta_truth(core, ask) && got.contains("new-1=new-1|true|New one") && got.contains("b-new=b-new|true|New b"), "carried as made cold: " + got)
+  rcr_must(rcr_held(core, CO_ST) == "whole:11", "whole took it: " + rcr_held(core, CO_ST))
+  // (past 64: held by key from then on, none of before standing)
+  let more : Array[base_codec::Json] = []
+  for i in 0..<54 { more.push(rcr_row("more-" + i.to_string(), "M " + i.to_string())) }
+  rcr_fetched(core, CO_ST, more)
+  rcr_must(rcr_held(core, CO_ST) == "keyed", "65: by key: " + rcr_held(core, CO_ST))
+  let from2 = s.ran.length()
+  let written = [(CO_ST, "more-53"), (CO_ST, "more-0"), ("ws/b", "b-new")]
+  let got2 = dob_meta(core, written)
+  rcr_must(s.ran.length() == from2, "written: held by key, nothing read: " + dob_ran(s, from2))
+  rcr_must(got2 == dob_meta_truth(core, written), "written: as made cold: " + got2 + " vs " + dob_meta_truth(core, written))
+  let older = [(CO_ST, "a-1"), (CO_ST, "new-1"), (CO_ST, "gone")]
+  let from3 = s.ran.length()
+  let got3 = dob_meta(core, older)
+  rcr_must(s.ran.length() - from3 == 1, "of before: read by key: " + dob_ran(s, from3))
+  rcr_must(got3 == dob_meta_truth(core, older), "of before: as made cold: " + got3)
+  s.dispose()
+}
+
+test "refresh chat reuse: linked meta held let go of by a trim, a raw write, a rollback and a handle whose rows are not kept" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = dob_core(rt, s, "acct-rcr-fail")
+  let db = core.db
+  let now = core.rt.now()
+  for i in 0..<10 { rcr_meta_put(db, CO_ST, "a-" + i.to_string(), now) }
+  for i in 0..<150 { rcr_meta_put(db, "ws/b", "b-" + i.to_string(), now) }
+  // (a write letting one go of: nothing carried)
+  rcr_meta_put(db, CO_ST, "old", now - store::LINKED_META_KEEP_MS - 1L)
+  let ask = [(CO_ST, "a-1"), (CO_ST, "old"), (CO_ST, "t-1"), ("ws/b", "b-1")]
+  let _ = dob_meta(core, ask)
+  rcr_fetched(core, CO_ST, [rcr_row("t-1", "Trimmed by")])
+  let from = s.ran.length()
+  let after_trim = dob_meta(core, ask)
+  rcr_must(s.ran.length() > from, "trimmed: read again")
+  rcr_must(after_trim == dob_meta_truth(core, ask) && after_trim.contains("/old=none") && after_trim.contains("t-1=t-1|true|Trimmed by"), "trimmed as made cold: " + after_trim)
+  // (a raw write after a carried one)
+  rcr_fetched(core, CO_ST, [rcr_row("t-2", "Two")])
+  rcr_meta_put(db, CO_ST, "a-1", now + 5L)
+  let raw = dob_meta(core, [(CO_ST, "a-1")])
+  rcr_must(raw == dob_meta_truth(core, [(CO_ST, "a-1")]) && raw.contains((now + 5L).to_string()), "raw write seen: " + raw)
+  // (carried, then taken away in a transaction rolled back)
+  let _ = dob_meta(core, ask)
+  rcr_fetched(core, CO_ST, [rcr_row("rb-1", "Rolled back")])
+  rcr_must(dob_meta(core, [(CO_ST, "rb-1")]).contains("rb-1=rb-1|true"), "carried")
+  match db.exec("BEGIN") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  match db.run("DELETE FROM chat_linked_meta WHERE station = ?1 AND req_id = 'rb-1'", params=[base_codec::json_str(CO_ST)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  rcr_must(dob_meta(core, [(CO_ST, "rb-1")]).contains("rb-1=none"), "deleted in its transaction")
+  match db.exec("ROLLBACK") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  let rolled = dob_meta(core, [(CO_ST, "rb-1"), (CO_ST, "a-2")])
+  rcr_must(rolled == dob_meta_truth(core, [(CO_ST, "rb-1"), (CO_ST, "a-2")]) && rolled.contains("rb-1=rb-1|true"), "rolled back: " + rolled)
+  // (a deferred commit lost: what it wrote gone)
+  let schedule = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  match db.run_soon("INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES ('" + CO_ST + "', 'soon-1', 1, 0, 'soon-1', 'S', NULL, 0, NULL, " + now.to_string() + ", 0)", [], schedule) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  rcr_must(dob_meta(core, [(CO_ST, "soon-1")]).contains("soon-1=soon-1|true"), "seen in the deferred batch")
+  let losses = db.soon_rollback_count()
+  match db.run("INSERT INTO no_such_table_here VALUES (1)") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("refresh chat reuse: a failing write")
+  }
+  rcr_must(db.soon_rollback_count() == losses + 1L, "the deferred batch lost")
+  let lost = dob_meta(core, [(CO_ST, "soon-1"), (CO_ST, "rb-1")])
+  rcr_must(lost == dob_meta_truth(core, [(CO_ST, "soon-1"), (CO_ST, "rb-1")]) && lost.contains("soon-1=none"), "deferred commit lost: " + lost)
+  // (a handle whose rows are not kept: nothing held, read each time)
+  db.verified_tables.remove("station_fit")
+  rcr_fetched(core, CO_ST, [rcr_row("u-1", "Untrusted")])
+  let from4 = s.ran.length()
+  let untrusted = dob_meta(core, [(CO_ST, "u-1")])
+  rcr_must(untrusted == dob_meta_truth(core, [(CO_ST, "u-1")]) && untrusted.contains("u-1=u-1|true"), "untrusted as made cold")
+  rcr_must(s.ran.length() > from4 && core.linked_meta_asks.kept.stations.length() == 0, "untrusted: nothing held")
+  db.verified_tables.set("station_fit", true)
+  // (a handle held read-only writes nothing and carries nothing)
+  let _ = dob_meta(core, ask)
+  db.set_read_only(true)
+  rcr_fetched(core, CO_ST, [rcr_row("ro-1", "Read only")])
+  db.set_read_only(false)
+  rcr_must(dob_meta(core, [(CO_ST, "ro-1")]) == dob_meta_truth(core, [(CO_ST, "ro-1")]) && dob_meta(core, [(CO_ST, "ro-1")]).contains("=none"), "read-only: none written")
+  s.dispose()
+}
+
+// ── chat_opened: a workspace write moving no place held over ──
+
+fn rcr_children(n : Int) -> Array[base_codec::Json] {
+  let raw : Array[base_codec::Json] = []
+  for i in 0..<n {
+    raw.push(base_codec::json_obj([
+      ("station", base_codec::json_str(if i % 4 == 3 { "b" } else { "a" })),
+      ("session", base_codec::json_str("sub-" + i.to_string())),
+      ("title", base_codec::json_str("")),
+    ]))
+  }
+  raw
+}
+
+fn rcr_named_reads(s : sqlite_shell::SqliteShell, from : Int) -> Int {
+  co_ran(s, from, "chat_opened_named") + co_ran(s, from, store::sql_chat_named_many())
+}
+
+test "refresh chat reuse: an opened list held over a workspace write moving no place, let go of by one that does" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-rcr-ws"
+  let c = co_open(rt, s, name, 0)
+  let raw = rcr_children(120)
+  let first = pack_show(c, raw)
+  rcr_must(first.contains("Station A") && first.contains("Station B"), "places shown: " + first.slice(0, 200))
+  // (another field, the members, another workspace: held, nothing named read)
+  for step in 0..<3 {
+    let from = s.ran.length()
+    match step {
+      0 => { let _ = store::upsert_workspace(c.db, CO_WS, co_workspace().replace("\"rev\":1", "\"rev\":2"), confirmed=Some(1001L)) }
+      1 => { let _ = store::upsert_workspace(c.db, CO_WS, co_workspace().replace("m3@example.com", "m3b@example.com"), confirmed=Some(1002L)) }
+      _ => { let _ = store::upsert_workspace(c.db, "ws2", co_workspace().replace("\"id\":\"ws\"", "\"id\":\"ws2\""), confirmed=Some(1003L)) }
+    }
+    let again = pack_show(c, raw)
+    rcr_must(again == first, "held bytes " + step.to_string())
+    rcr_must(rcr_named_reads(s, from) == 0, "held: nothing named read " + step.to_string() + ": " + dob_ran(s, from))
+  }
+  // (a place moved: made again, as made cold)
+  let renamed = co_workspace().replace("Station A", "Renamed A")
+  let _ = store::upsert_workspace(c.db, CO_WS, renamed, confirmed=Some(1004L))
+  let after_rename = pack_show(c, raw)
+  rcr_must(after_rename.contains("Renamed A") && after_rename == pack_full(rt, s, name, raw), "renamed: " + after_rename.slice(0, 200))
+  let emoji = renamed.replace("🚀", "🛸")
+  let _ = store::upsert_workspace(c.db, CO_WS, emoji, confirmed=Some(1005L))
+  let after_emoji = pack_show(c, raw)
+  rcr_must(after_emoji != after_rename && after_emoji == pack_full(rt, s, name, raw), "emoji")
+  let icon = emoji.replace("\"name\":\"Station B\"", "\"name\":\"Station B\",\"icon\":\"cpu\"")
+  let _ = store::upsert_workspace(c.db, CO_WS, icon, confirmed=Some(1006L))
+  let after_icon = pack_show(c, raw)
+  rcr_must(after_icon != after_emoji && after_icon == pack_full(rt, s, name, raw), "icon")
+  // (a station gone: `several` turns and b's place is none)
+  let one = icon.replace(",{\"id\":\"b\",\"name\":\"Station B\",\"icon\":\"cpu\"}", "")
+  rcr_must(one != icon, "one station left")
+  let _ = store::upsert_workspace(c.db, CO_WS, one, confirmed=Some(1007L))
+  let after_one = pack_show(c, raw)
+  rcr_must(after_one != after_icon && after_one == pack_full(rt, s, name, raw), "several turned")
+  // (an authorization lowered: made again at once)
+  let _ = store::upsert_workspace(c.db, CO_WS, co_workspace(), confirmed=Some(1008L))
+  let back = pack_show(c, raw)
+  rcr_must(back == first, "back as first")
+  let next_ag = (c.auth.workspace_auth_gen(CO_WS) + 1).to_int64()
+  let _ = c.membership.install_pending_auth_confirm(CO_WS, next_ag, 2L)
+  let _ = c.auth.bump_workspace(CO_WS)
+  let lowered = pack_show(c, raw)
+  rcr_must(lowered != back && !lowered.contains("Station A"), "lowered: no place shown")
+  c.membership.clear_pending_auth_confirm(CO_WS)
+  s.dispose()
+}
+
+// ── chat_opened: a chat write not told of mended of the pack ──
+
+fn rcr_subs(core : ClientCore, from : Int, to : Int) -> Unit {
+  let extra : Array[base_codec::Json] = []
+  for i in from..<to { extra.push(co_parent("sub-" + i.to_string(), 100 + i, [])) }
+  let _ = dns_ok(core.events.apply_snapshot(base_codec::json_arr(extra)))
+}
+
+test "refresh chat reuse: an opened list let go of by a chat write not told of mended of its pack, its dirty edges alone read" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-rcr-pack"
+  let c = co_open(rt, s, name, 0)
+  rcr_subs(c, 20, 120)
+  let raw = pack_children(120)
+  let _ = pack_show(c, raw)
+  c.flush_all_md_stores()
+  rcr_must(om_int(c.db, "SELECT count(*) FROM chat_opened_pack") == 1, "pack kept")
+  let calls : Array[String] = []
+  let t = pack_traced(rt, s, name, calls)
+  let held = pack_show(t, raw)
+  rcr_must(held == pack_full(rt, s, name, raw), "held as made cold")
+  t.flush_all_md_stores()
+  // (two children written raw, the core told nothing: what it holds is clean but of an older `chat`)
+  om_run(t.db, "UPDATE chat SET archived=1 WHERE id='sub-1'")
+  om_run(t.db, "DELETE FROM chat WHERE id='sub-2'")
+  rcr_must(om_int(t.db, "SELECT count(*) FROM chat_opened_edge WHERE dirty=1") == 2, "two dirty edges")
+  calls.clear()
+  let from = s.ran.length()
+  let mended = pack_show(t, raw)
+  rcr_must(co_ran(s, from, "FROM chat_opened_pack") == 1, "mended of the pack: " + dob_ran(s, from))
+  let keys = pack_array([base_codec::json_str("sub-1"), base_codec::json_str("sub-2")])
+  rcr_must(calls.length() >= 1 && calls[0] == pack_array([base_codec::json_str(CO_ST), base_codec::json_str(keys), base_codec::json_int(0)]), "the dirty two alone: " + calls.join(";"))
+  rcr_must(mended == pack_full(rt, s, name, raw) && mended != held, "mended as made cold")
+  // (one told dirty: never of the pack, made whole)
+  t.flush_all_md_stores()
+  om_run(t.db, "UPDATE chat SET archived=1 WHERE id='sub-5'")
+  t.opened_kept_dirty_prefix(CO_ST)
+  calls.clear()
+  let from2 = s.ran.length()
+  let whole = pack_show(t, raw)
+  rcr_must(co_ran(s, from2, "FROM chat_opened_pack") == 0, "told dirty: no pack read")
+  rcr_must(whole == pack_full(rt, s, name, raw), "told dirty as made cold")
+  s.dispose()
+}

@@ -8,6 +8,8 @@ version = "0.1.0"
 base_codec = { workspace = true }
 effect = { workspace = true }
 shell = { workspace = true }
+sql = { workspace = true }
+store = { workspace = true }
 sqlite_ffi = { workspace = true }
 
 [link.linux]
@@ -17,7 +19,3 @@ libs = ["pthread", "sqlite3"]
 [link.macos]
 c_sources = ["../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
 libs = ["pthread", "sqlite3"]
-
-[dev-dependencies]
-sql = { workspace = true }
-store = { workspace = true }

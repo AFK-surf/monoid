@@ -14,6 +14,9 @@ pub let tag_item : String = "stillfail-vault-item/1"
 pub let tag_grant : String = "stillfail-vault-grant/1"
 pub let tag_deny : String = "stillfail-vault-deny/1"
 pub let tag_browse : String = "stillfail-vault-browse/1"
+/// A grant held on a station taken back, or given another end (授权管理, `TAG.grantRevoke`, `TAG.grantAmend`).
+pub let tag_grant_revoke : String = "stillfail-vault-grant-revoke/1"
+pub let tag_grant_amend : String = "stillfail-vault-grant-amend/1"
 
 /// `record` without its `sig` (an object), in order.
 fn without_sig(record : form::Json) -> Option[Array[(String, form::Json)]] {

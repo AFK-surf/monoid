@@ -1,0 +1,462 @@
+import "base_codec"
+import "crypto"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn hhp_check(ok : Bool, why : String) -> Unit {
+  if !ok {
+    panic(why)
+  }
+}
+
+fn hhp_words() -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+}
+
+fn hhp_init_station(dir : String) -> sql_db::Db {
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Demo\",\"runtime\":\"claude\",\"share\":{\"id\":\"S-DEMO\"}}]}"
+  hhp_check(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), mode=384), "write config.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  hhp_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  db
+}
+
+fn hhp_spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Spooled] {
+  let rel = host_upkeep::HANDOVER_SPOOL + "/" + f.handle.to_string() + ".part"
+  let out = match station_sys::create_excl_open_under_nofollow(root, rel) {
+    Ok(h) => h
+    Err(_) => {
+      let _ = f.close()
+      return None
+    }
+  }
+  let h = crypto::Sha256::new()
+  let mut at = 0L
+  while at < f.size {
+    match f.pread(at, 65536L) {
+      Ok(b) if b.length() > 0 => {
+        let _ = station_sys::file_pwrite(out, at, b)
+        h.update(b)
+        at = at + b.length().to_int64()
+      }
+      _ => break
+    }
+  }
+  let _ = f.close()
+  let _ = station_sys::file_rw_close(out)
+  Some(host_mesh::Spooled::{ path: root + "/" + rel, sha256: h.finalize_hex(), error: "" })
+}
+
+fn hhp_noop_flush(_dir : String) -> Result[Unit, String] {
+  Ok(())
+}
+
+test "hub_handover_in_with -> HandIns::answer_from -> handover_routes_with e2e for Hub-hosted Feishu chat" (w : World) {
+  host_shim::set_world(w)
+  let dir_a = rc_test_dir("hhp-a")
+  let dir_b = rc_test_dir("hhp-b")
+  let db_a = hhp_init_station(dir_a)
+  let db_b = hhp_init_station(dir_b)
+  db_b.close()
+
+  // Source station st-a knows a Hub-hosted Feishu connect "bot" (wire id "hc-feishu-1").
+  let hub_desc = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_a, "bot", station_mesh::HUB_PEER, hub_desc, wire_id="hc-feishu-1").is_ok(), "learn hub connect on st-a")
+
+  let key = "feishu:oc_test:om_hub1"
+  let room = dir_a + "/sessions/feishu/oc_test-om_hub1/workspace"
+  hhp_check(station_sys::mkdir_p(room), "mkdir room")
+  hhp_check(station_sys::write_file_atomic(room + "/readme.txt", "hub feishu\n".to_bytes()), "write readme.txt")
+  hhp_check(
+    db_a.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'bot',?1,'claude','cc',?2,'tok-hub',1000,1000,NULL)",
+      [base_codec::json_str(key), base_codec::json_str(room)],
+    ).is_ok(),
+    "insert session on st-a",
+  )
+  hhp_check(
+    db_a.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'feishu:bot','oc_test','om_hub1',1000,NULL)",
+      [],
+    ).is_ok(),
+    "insert feishu thread on st-a",
+  )
+  hhp_check(
+    db_a.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'bot',1000)",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "insert thread_sessions on st-a",
+  )
+  hhp_check(
+    db_a.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'om_hub1','message','person','lin@example.com','hi via hub','[]',1001)",
+      [],
+    ).is_ok(),
+    "insert entry on st-a",
+  )
+
+  let packed = match pack_chat_connects_described(dir_a, "st-a", "w1", "w1", hhp_words(), key, [("bot", "feishu:bot")]) {
+    Ok(v) => v
+    Err(e) => panic("pack_chat_connects_described failed: " + e)
+  }
+  hhp_check(packed.length() == 1, "one packed hub described entry")
+
+  let ins = host_upkeep::HandIns::{
+    data: dir_b,
+    here: "st-b",
+    home: "w1",
+    lang: hhp_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let hooks = host_upkeep::HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = host_upkeep::HandOut::{
+    data: dir_a,
+    here: "st-a",
+    home: "w1",
+    id: "h-hub-e2e",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key],
+    lang: hhp_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+
+  let mut saw_hub_cap = false
+  let mut route_updated = false
+  let routes_cb = fn(o : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
+    handover_routes_with(
+      o,
+      db,
+      "w1",
+      fn(ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        hhp_check(ws == "w1", "route read ws")
+        hhp_check(field(req, "connectId") == "hc-feishu-1", "route read connectId")
+        Ok(base_codec::json_obj([
+          ("found", base_codec::json_bool(true)),
+          ("station", base_codec::json_str("st-a")),
+          ("revision", base_codec::json_int(7)),
+        ]))
+      },
+      fn(ws : String, connect : String, channel : String, thread : String, to : String, rev : base_codec::Json) -> Result[Unit, String] {
+        hhp_check(ws == "w1" && connect == "hc-feishu-1" && channel == "oc_test" && thread == "om_hub1" && to == "st-b", "hub route CAS args")
+        hhp_check(match rev { Num(d, _) => d.to_int() == 7; _ => false }, "hub route CAS revision")
+        route_updated = true
+        Ok(())
+      },
+      fn(_, _, _) { panic("hub route must not call peer") },
+    )
+  }
+
+  let plane = host_mesh::PlaneInbox::new()
+  let res = host_upkeep::hand_over(
+    w,
+    out,
+    hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      let method = field(req, "method")
+      if method == "handover.begin" {
+        let req_with_desc = with_key(req, "described", base_codec::json_arr(packed))
+        let peer_req = host_mesh::PeerRequest::local("w1", "st-a", base_codec::json_stringify(req_with_desc), plane)
+        let (prepared, has_hub, has_station) = match hub_handover_in_with(dir_b, "st-b", "w1", peer_req, fn(ws : String) -> Result[base_codec::Json, String] {
+          hhp_check(ws == "w1", "check_hub ws")
+          Ok(base_codec::json_obj([("connects", base_codec::json_arr([]))]))
+        }) {
+          Ok(Some(v)) => v
+          Ok(None) => panic("expected Some prepared req from hub_handover_in_with")
+          Err(e) => return Err(e)
+        }
+        hhp_check(has_hub && !has_station, "has_hub true and has_station false")
+        let ans = ins.answer_from(w, "st-a", "w1", prepared.request, bytes, flushing=Some(hhp_noop_flush))?
+        let ans2 = with_key(ans, "hubConnectors", base_codec::json_bool(true))
+        check_connects_handover_caps(packed, ans2)?
+        saw_hub_cap = true
+        Ok(ans2)
+      } else {
+        ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
+      }
+    },
+    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
+    },
+    routes=Some(routes_cb),
+  )
+  ins.release_all_update_holds()
+  match res {
+    Ok(_) => ()
+    Err(e) => panic("hub e2e hand_over failed: " + e)
+  }
+  hhp_check(saw_hub_cap, "hubConnectors capability negotiated")
+  hhp_check(route_updated, "Hub route CAS updated to st-b")
+
+  // Verify st-b learned remote connect and persisted the Feishu session, thread, and entry.
+  match remote_connect_of(dir_b, "bot@st-a") {
+    Some((st, d)) => hhp_check(st == station_mesh::HUB_PEER && field(d, "kind") == "feishu", "st-b learned bot@st-a")
+    None => panic("st-b missing remote connect bot@st-a")
+  }
+  let dst_db = match sql_db::Db::attach(dir_b + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match dst_db.first("SELECT ws, connect FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      hhp_check(sql_db::row_val(r, "ws") is Null, "st-b session ws is NULL")
+      hhp_check(sql_db::row_val(r, "connect") is Str("bot@st-a"), "st-b session connect is bot@st-a")
+    }
+    _ => panic("st-b session missing")
+  }
+  match dst_db.first("SELECT surface, home FROM threads WHERE channel='oc_test' AND thread_ts='om_hub1'", []) {
+    Ok(Some(r)) => {
+      hhp_check(sql_db::row_val(r, "surface") is Str("feishu:bot@st-a"), "st-b thread surface is feishu:bot@st-a")
+      hhp_check(sql_db::row_val(r, "home") is Null, "st-b thread home is NULL")
+    }
+    _ => panic("st-b thread missing")
+  }
+  match dst_db.first("SELECT COUNT(*) AS n FROM entries", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") {
+      Num(d, _) => hhp_check(d.to_int() == 1, "st-b entry landed")
+      _ => panic("entry count not a number")
+    }
+    _ => panic("st-b entry count failed")
+  }
+  dst_db.close()
+  db_a.close()
+  hhp_check(fs_exists(w, dir_b + "/sessions/feishu/oc_test-om_hub1/workspace/readme.txt"), "carried readme.txt exists on st-b")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "migrated Feishu thread receives subsequent Hub inbound non-mention (team='') and mention (team='tenant_x') replies and isolates other ws/connect" (w : World) {
+  host_shim::set_world(w)
+  let dir_b = rc_test_dir("hhp-inbound-b")
+  let db_b = hhp_init_station(dir_b)
+
+  let key = "feishu:oc_test:om_mig1"
+  let room = dir_b + "/sessions/feishu/oc_test-om_mig1/workspace"
+  hhp_check(station_sys::mkdir_p(room), "mkdir migrated room")
+
+  // Seed st-b with a migrated Feishu session whose thread surface was remapped to "feishu:bot@st-a" (home ws "w1").
+  let hub_desc_no_team = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_b, "bot@st-a", station_mesh::HUB_PEER, hub_desc_no_team, wire_id="hc-feishu-1").is_ok(), "learn hub connect on st-b")
+  hhp_check(
+    db_b.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + key + "','bot@st-a','" + key + "','claude','cc','" + room + "','tok-m',1000,1000,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'feishu:bot@st-a','oc_test','om_mig1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','bot@st-a',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'om_mig1','message','person','lin@example.com','original msg','[]',1001);",
+    ).is_ok(),
+    "seed migrated feishu thread on st-b",
+  )
+
+  let count_of = fn(sql : String) -> Int {
+    match db_b.first(sql, []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+      _ => -1
+    }
+  }
+
+  // 1. Hub inbound non-mention reply with team == "" (ev.surface == "feishu").
+  let req_non_mention = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-feishu-1@hub")),
+    ("described", hub_desc_no_team),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("oc_test")),
+        ("threadTs", base_codec::json_str("om_mig1")),
+        ("ts", base_codec::json_str("om_mig2")),
+        ("user", base_codec::json_str("ou_user1")),
+        ("userName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("follow-up without mention")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  match handle_connect_event_db(db_b, dir_b, "st-b", Some("w1"), 2000L, station_mesh::HUB_PEER, "w1", req_non_mention) {
+    Ok(_) => ()
+    Err(e) => panic("non-mention inbound reply failed: " + e)
+  }
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM sessions") == 1, "still 1 session after non-mention reply")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM threads") == 1, "still 1 thread after non-mention reply")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 2, "non-mention reply appended to migrated thread")
+
+  // 2. Hub inbound mention message with team == "tenant_x" (ev.surface == "feishu:tenant_x").
+  // Mark thread manually hidden first to verify `addressed: true` actually triggers the mention-restore branch.
+  hhp_check(
+    db_b.exec("UPDATE threads SET hidden_at=1500, hidden_by='manual' WHERE id=1").is_ok(),
+    "mark thread manually hidden before mention",
+  )
+  let hub_desc_team = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("team", base_codec::json_str("tenant_x")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+  let req_mention = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-feishu-1@hub")),
+    ("described", hub_desc_team),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("oc_test")),
+        ("threadTs", base_codec::json_str("om_mig1")),
+        ("ts", base_codec::json_str("om_mig3")),
+        ("user", base_codec::json_str("ou_user1")),
+        ("userName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("@bot follow-up with team")),
+        ("addressed", base_codec::json_bool(true)),
+      ])),
+    ])),
+  ])
+  match handle_connect_event_db(db_b, dir_b, "st-b", Some("w1"), 3000L, station_mesh::HUB_PEER, "w1", req_mention) {
+    Ok(_) => ()
+    Err(e) => panic("mention inbound reply failed: " + e)
+  }
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM sessions") == 1, "still 1 session after mention reply")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM threads") == 1, "still 1 thread after mention reply")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 3, "mention reply appended to migrated thread")
+  match db_b.first("SELECT hidden_by FROM threads WHERE id=1", []) {
+    Ok(Some(r)) => hhp_check(sql_db::row_val(r, "hidden_by") is Null, "addressed=true mention must clear hidden_by")
+    _ => panic("query hidden_by failed")
+  }
+
+  // 3. Negative isolation: different workspace or different connect_id must NOT match the migrated thread.
+  match find_workspace_thread_in_tx(db_b, "feishu", "oc_test", "om_mig1", "w2", "w1", "bot@st-a") {
+    Ok((None, _)) => ()
+    Ok((Some(_), _)) => panic("different workspace w2 must not match w1 migrated thread")
+    Err(e) => panic(e.message)
+  }
+  match find_workspace_thread_in_tx(db_b, "feishu", "oc_test", "om_mig1", "w1", "w1", "other@st-a") {
+    Ok((None, _)) => ()
+    Ok((Some(_), _)) => panic("different connect_id must not match bot@st-a migrated thread")
+    Err(e) => panic(e.message)
+  }
+
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "Remoting::connect_event relays in-flight Hub event for home-workspace (handed_over.ws IS NULL) migrated thread" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir_a = rc_test_dir("hhp-relay-a")
+  let db_a = hhp_init_station(dir_a)
+  hhp_check(station_sys::mkdir_p(dir_a + "/mesh"), "mkdir mesh")
+  hhp_check(
+    station_sys::write_file_atomic(dir_a + "/mesh/cloud.json", "{\"workspace\":\"w1\"}\n".to_bytes(), mode=384),
+    "write cloud.json with home workspace w1",
+  )
+
+  let hub_desc = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-feishu-1")),
+    ("kind", base_codec::json_str("feishu")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Feishu Hub Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_a, "bot", station_mesh::HUB_PEER, hub_desc, wire_id="hc-feishu-1").is_ok(), "learn hub connect on st-a")
+  let key = "feishu:oc_test:om_relay1"
+  hhp_check(
+    db_a.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + key + "','bot','" + key + "','claude','cc','" + dir_a + "/ws','tok-r',1000,1000,'handed:w1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'feishu:bot','oc_test','om_relay1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','bot',1000);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('" + key + "','st-b',NULL,NULL,NULL,2000);",
+    ).is_ok(),
+    "seed home-ws handed_over thread on st-a",
+  )
+
+  let owner = wt_test_owner(dir_a)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir_a, admin)
+  let jobs = station_jobs::JobManager::new(dir_a, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, dir_a, dir_a, 0, db_a, jobs, owner.notices, Some(plane), box, admin, None)
+
+  let body = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-feishu-1@hub")),
+    ("described", hub_desc),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("oc_test")),
+        ("threadTs", base_codec::json_str("om_relay1")),
+        ("ts", base_codec::json_str("om_relay2")),
+        ("user", base_codec::json_str("ou_user1")),
+        ("text", base_codec::json_str("in-flight message")),
+      ])),
+    ])),
+  ])
+  let req = host_mesh::PeerRequest::local("w1", station_mesh::HUB_PEER, base_codec::json_stringify(body), plane)
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    remoting.connect_event(w, s, engine, owner, req, body)
+  })
+  let mut relayed_to_b = false
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Ask(ws_opt, target, ask_body, _, _, _))) => {
+        hhp_check(ws_opt == Some("w1"), "relay ask workspace must be w1")
+        hhp_check(target == "st-b", "relay ask target must be st-b, got: " + target)
+        hhp_check(ask_body.contains("\"hubRelay\":true"), "relay ask must set hubRelay:true")
+        relayed_to_b = true
+        break
+      }
+      Ok(Some(_)) => continue
+      _ => break
+    }
+  }
+  hhp_check(relayed_to_b, "expected Remoting::connect_event to relay in-flight home-ws event to st-b")
+  match db_a.first("SELECT COUNT(*) AS n FROM sessions", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "n") {
+      Num(d, _) => hhp_check(d.to_int() == 1, "st-a must not create duplicate session on relay")
+      _ => panic("session count not a number")
+    }
+    _ => panic("session count failed")
+  }
+
+  engine.close()
+  db_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+}

@@ -1,0 +1,54 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "signals"
+
+/// A lasting archive may still be shown after the host has dropped its subscription.
+pub fn archive_typed_of(v : codec::Json) -> Option[core_bus::TypedArchiveView] {
+  match (chats_typed_lookup.v)(v) {
+    Some(core_bus::TypedView::Archive(snap)) => return Some(snap)
+    _ => ()
+  }
+  let mut i = last_said.v.length() - 1
+  while i >= 0 {
+    let l = last_said.v[i]
+    if physical_equal(l.value, v) && l.typed is Some(core_bus::TypedView::Archive(snap)) { return Some(snap) }
+    i -= 1
+  }
+  Option::None
+}
+
+fn archive_item_of_json(j : codec::Json) -> core_bus::TypedArchiveItem {
+  let v = Some(j)
+  core_bus::TypedArchiveItem::{
+    station: settings::text(v, "station"), id: settings::text(v, "id"), session: settings::text(v, "session"),
+    thread: opt_number(v, "thread"), title: settings::text(v, "title"), last: settings::text(v, "last"),
+    at: settings::number(v, "at"), clock: settings::text(v, "clock"), how: settings::text(v, "how"),
+    deletable: settings::flag(v, "deletable"), has_opened: settings::flag(v, "hasOpened"), place: settings::text(v, "place"),
+    station_emoji: settings::text(v, "stationEmoji"), station_icon: settings::text(v, "stationIcon"),
+  }
+}
+
+pub fn archive_days_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedArchiveDay] {
+  guard v is Some(head) else { return [].take_imm() }
+  if archive_typed_of(head) is Some(snap) { return snap.days }
+  collections::arr_map(settings::items(v, "days"), fn(d) {
+    core_bus::TypedArchiveDay::{ label: settings::text(Some(d), "label"), items: collections::arr_map(settings::items(Some(d), "items"), archive_item_of_json).take_imm() }
+  }).take_imm()
+}
+
+/// Keep the rows with their head while a page waits for a new filter or limit.
+pub fn archive_days_held(last : signals::Ref[(Option[codec::Json], ImmArray[core_bus::TypedArchiveDay])], v : Option[codec::Json]) -> ImmArray[core_bus::TypedArchiveDay] {
+  if v is Some(h) && last.v.0 is Some(was) && physical_equal(h, was) { return last.v.1 }
+  let read = archive_days_of(v)
+  last.v = (v, read)
+  read
+}
+
+pub fn archive_empty_item() -> core_bus::TypedArchiveItem {
+  core_bus::TypedArchiveItem::{
+    station: "", id: "", session: "", thread: Option::None, title: "", last: "", at: 0.0, clock: "", how: "",
+    deletable: false, has_opened: false, place: "", station_emoji: "", station_icon: "",
+  }
+}

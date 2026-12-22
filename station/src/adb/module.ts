@@ -40,10 +40,13 @@ export const AdbLive = Layer.effectDiscard(
     // The emulators and phones on this machine's own adb, each a screen while it is.
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        const androids = new AndroidScreens({ screens, adb: adbPath });
-        // Followed as the screens are asked for (`refresh`), not from the start.
+        const androids = new AndroidScreens({ screens, adb: adbPath, stopping: () => screens.close() });
+        // Followed as the screens are asked for (`refresh`) or told (`told`), not from the start.
         const unrefresh = screens.refresher(() => androids.refresh());
-        return () => (unrefresh(), androids.close());
+        const untell = screens.teller(androids);
+        // A view of one waits, a little, for the list to be read and for a device away for the moment to be back.
+        const unfind = screens.finder((id, o) => (id.startsWith("android:") ? androids.ready(id, o) : undefined));
+        return () => (unrefresh(), untell(), unfind(), androids.close());
       }),
       (stop) => Effect.sync(stop),
     );
@@ -137,18 +140,15 @@ export const AdbLive = Layer.effectDiscard(
       }
       // A grant decided, taken back, or the owner's grants listed (from their app).
       const ask = head.adb ?? {};
-      if (ask.op === "decide" || ask.op === "revoke" || ask.op === "grants" || ask.op === "lasts" || ask.op === "sign") {
+      if (ask.op === "decide" || ask.op === "revoke" || ask.op === "grants" || ask.op === "sign") {
         const reply = async (status: number, body: unknown) => {
           await writeLine(stream, { status, headers: { "content-type": "application/json" } });
           await stream.write(Buffer.from(JSON.stringify(body)));
           await stream.finish();
         };
         const email = viewer.email.toLowerCase();
-        // (`lasts`, and the `lasts` op answered with it: for cores from before, whose 默认最长授权 capped a card's
-        // lengths; nothing caps them now. Goes 7 days after this ships.)
         // (`revokes`: what their devices signed to take grants back, each phone checking it, whichever station's grant)
-        if (ask.op === "grants") return reply(200, { grants: grants.ofOwner(email, viewer.workspace), revokes: grants.revokesOfOwner(email), lasts: "chat", signs: true });
-        if (ask.op === "lasts") return reply(200, { lasts: "chat" });
+        if (ask.op === "grants") return reply(200, { grants: grants.ofOwner(email, viewer.workspace), revokes: grants.revokesOfOwner(email), signs: true });
         // A taking back of a grant another station holds, brought here by the owner's device to be told to their phones
         // (the grant's own station may never say it ended).
         if (ask.op === "revoke" && ask.relay === true) {

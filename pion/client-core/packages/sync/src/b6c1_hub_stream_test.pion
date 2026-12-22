@@ -47,6 +47,20 @@ test "b6c1 #10279-1: hub_iroh_only matches exact /lock, /lock/*, and /mesh/leaf*
   b6c1_must(!hub_iroh_only("/chats?shared=1", []), "/chats goes over hub")
 }
 
+test "hub_iroh_only: device-proved vault writes go on P2P alone, their reads on the Hub" {
+  for path in ["/vault/boxes", "/vault/asks", "/vault/joins", "/vault/joins/dismiss", "/admin/api/vault/boxes?x=1", "/admin/api/vault/joins/dismiss"] {
+    b6c1_must(hub_iroh_only(path, [], method_name="PUT"), "PUT " + path + " is iroh-only")
+    b6c1_must(hub_iroh_only(path, [], method_name="put"), "put " + path + " is iroh-only")
+    b6c1_must(!hub_iroh_only(path, [], method_name="GET"), "GET " + path + " goes over hub")
+    b6c1_must(!hub_iroh_only(path, [], method_name="HEAD"), "HEAD " + path + " goes over hub")
+    b6c1_must(!hub_iroh_only(path, []), path + " without a method goes over hub")
+  }
+  b6c1_must(!hub_iroh_only("/vault/vaults", [], method_name="PUT"), "PUT /vault/vaults goes over hub")
+  b6c1_must(!hub_iroh_only("/vault/vaults", [], method_name="GET"), "GET /vault/vaults goes over hub")
+  b6c1_must(!hub_iroh_only("/vault/boxesx", [], method_name="PUT"), "PUT /vault/boxesx goes over hub")
+  b6c1_must(!hub_iroh_only("/vault/joins/dismissed", [], method_name="PUT"), "PUT /vault/joins/dismissed goes over hub")
+}
+
 test "b6c1 #10279-2: via==hub disables STREAM_IDLE_MS, mesh healthChange, and mesh replaced" {
   let rt = effect::Runtime::new()
   let db = b6c1_make_db(rt, "b6c1-hub-1")
@@ -61,7 +75,7 @@ test "b6c1 #10279-2: via==hub disables STREAM_IDLE_MS, mesh healthChange, and me
   }
   let hub_ev_stream = StationEventStream::{
     open_k: fn(_p, _h, _oh, _oc, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-    open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _k) -> Unit {
+    open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _on_fallback, _k) -> Unit {
       open_count[0] = open_count[0] + 1
       on_live()
       on_headers([])
@@ -158,6 +172,7 @@ test "b6c1 stream-build: screen and preview streams send stillfail-build (and 0.
     let seen_paths : Array[String] = []
     let seen_headers : Array[Array[(String, String)]] = []
     let base_streams = StationStreams::{
+      note_answering: None,
       bulk_lanes: fn() -> Int { 1 },
       read_k: fn(_m, path, headers, _b, on_head, _on_piece, k) -> Unit {
         seen_paths.push(path)
@@ -414,7 +429,7 @@ fn b6c1_established_told(name : String, via_hub : Bool, chunk : String) -> Int {
   let es = if via_hub {
     StationEventStream::{
       open_k: fn(_p, _h, _oh, _oc, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-      open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _k) -> Unit {
+      open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _on_fallback, _k) -> Unit {
         on_live()
         open(on_headers, on_chunk)
       }),

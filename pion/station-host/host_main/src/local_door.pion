@@ -1,0 +1,116 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_common"
+import "station_sys"
+
+// The way in for the app beside this station, with no account and no workspace: `/app/<a member's route>` on the
+// station's local port, for whoever can read `<data>/run/app.json` (0600: this system user alone), which says the port,
+// the token to show and whose door it is. What it asks goes to the plane as this machine's own person (host_mesh local_member.pion).
+//
+// A page in a browser never gets in: the port takes no request with an Origin (`allowed`), and none knows the token.
+// The token is this process's: the app reads the file again where one is refused.
+
+let LOCAL_PREFIX : String = "/app"
+// The most of a request's body, as a member's over the mesh.
+let LOCAL_BODY : Int64 = 16777216L
+
+fn write_local_door(dir : String, port : Int, token : String, station : String) -> Result[Unit, String] {
+  let line = base_codec::json_stringify(base_codec::json_obj([
+    ("port", base_codec::json_int(port)),
+    ("token", base_codec::json_str(token)),
+    ("station", base_codec::json_str(station)),
+  ]))
+  write_volatile_run_file(dir + "/app.json", line.to_bytes())
+}
+
+// This process's own file alone taken away: the next station's may be there already.
+fn leave_local_door(dir : String, token : String) -> Unit {
+  if token == "" { return }
+  if let Ok(text) = station_sys::read_file_strict(dir + "/app.json") {
+    if text.to_string().contains("\"" + token + "\"") { let _ = station_sys::unlink(dir + "/app.json") }
+  }
+}
+
+fn register_local_door(routes : host_http::Routes, plane : host_mesh::PlaneInbox, token : String) -> Unit {
+  // (no randomness: no door, rather than one with a token anybody can say)
+  if token == "" { return }
+  routes.prefix_any(LOCAL_PREFIX + "/", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+    if !constant_time_eq(req.head.header("authorization").unwrap_or(""), "Bearer " + token) {
+      return host_http::HijackDecision::Reject(host_http::Reply::{ status: 401, body: "{\"error\":\"unauthorized\"}" })
+    }
+    let len = req.head.content_length().unwrap_or(0L)
+    if len > LOCAL_BODY { return host_http::HijackDecision::Reject(host_http::Reply::{ status: 413, body: "{\"error\":\"request too large\"}" }) }
+    let method = req.head.method
+    let path = req.raw_path.slice(LOCAL_PREFIX.length(), req.raw_path.length())
+    let fields : Array[(String, base_codec::Json)] = []
+    for h in req.head.headers {
+      let name = station_common::ascii_lower(h.name)
+      if name != "authorization" && name != "host" && name != "connection" { base_codec::json_obj_set(fields, name, base_codec::json_str(h.value)) }
+    }
+    let headers = base_codec::json_stringify(base_codec::json_obj(fields))
+    let chunked = req.head.is_chunked()
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(w : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
+          let _ = host_fd_set_nonblocking(fd)
+          let cfd = host_runtime::subscribe(stop)
+          serve_local(fd, leftover, cfd, stop, plane, method, path, headers, len, chunked)
+          if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }
+        })
+      })
+    })
+  }))
+}
+
+fn serve_local(fd : Int, leftover : Bytes, cfd : Int, stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, method : String, path : String, headers : String, len : Int64, chunked : Bool) -> Unit {
+  let body = match read_preview_req_body(fd, leftover, len, chunked, cfd) {
+    Ok(b) => b
+    Err((status, msg)) => { if status != "" { send_plain_error(fd, status, msg, cfd) }; return }
+  }
+  let reply = host_mesh::LocalReply::new()
+  if !plane.local_ask(method, path, headers, body.to_string(), reply) {
+    send_plain_error(fd, "503 Service Unavailable", "the station is stopping\n", cfd)
+    return
+  }
+  let mut held : Option[String] = None
+  while true {
+    let note = match reply.notes.recv_timeout(1000L) {
+      Ok(Some(n)) => n
+      Ok(None) => break
+      Err(_) => { if host_runtime::cancelled(stop) { break }; continue }
+    }
+    let (out, n) = match note {
+      // (a whole answer's head waits for its part, so its length is said and both go in one write)
+      Head(status, kind, true) => { held = Some(local_head(status, kind)); continue }
+      Head(status, kind, false) => (local_head(status, kind) + "\r\n", 0)
+      Part(text) => match held {
+        Some(head) => { held = None; (head + "content-length: " + text.length().to_string() + "\r\n\r\n" + text, 0) }
+        None => (text, text.length())
+      }
+      End => {
+        if let Some(head) = held { let _ = write_bytes_fd(fd, (head + "content-length: 0\r\n\r\n").to_bytes(), cfd, 15000) }
+        break
+      }
+    }
+    if !write_bytes_fd(fd, out.to_bytes(), cfd, 15000) { break }
+    reply.wrote(n)
+  }
+  reply.close()
+}
+
+// The head of an answer, its last blank line left to the caller.
+fn local_head(status : Int, kind : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string("HTTP/1.1 " + status.to_string() + " " + (if status < 300 { "OK" } else { "Answer" }) + "\r\nconnection: close\r\n")
+  let fields = match base_codec::json_parse(kind) { Ok(Obj(fs)) => fs; _ => [] }
+  for f in fields {
+    let (name, value) = f
+    let low = station_common::ascii_lower(name)
+    if low == "content-length" || low == "connection" || low == "transfer-encoding" { continue }
+    if let Str(v) = value { if !v.contains("\n") && !v.contains("\r") { sb.write_string(low + ": " + v + "\r\n") } }
+  }
+  sb.to_string()
+}

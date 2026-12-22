@@ -65,20 +65,20 @@ fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : 
     }
     p.box(fn(list) {
       sf::style_node(list, fn() { jobs_list() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
-      let of_kind = fn(services : Bool) {
-        collections::arr_map(collections::arr_filter(jobs(), fn(j) { settings::flag(Some(j), "service") == services }), fn(j) { settings::text(Some(j), "id") })
+      let of_kind = fn(kind : String) {
+        collections::arr_map(collections::arr_filter(jobs(), fn(j) { sfpages::job_group(Some(j)) == kind }), fn(j) { settings::text(Some(j), "id") })
       }
       // (its jobs by id once: each row reads its own, told only as that one changes)
       let by_id = list.keyed_by(jobs, fn(j) { settings::text(Some(j), "id") })
       // (its services, then its jobs: each group while it has any, each row by its job's id)
-      let group = fn(services : Bool) {
-        list.show(fn() { of_kind(services).length() > 0 }, fn(g) {
+      let group = fn(kind : String) {
+        list.show(fn() { of_kind(kind).length() > 0 }, fn(g) {
           sf::style_node(g, fn() { jobs_group() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
-          jobs_pop_head(g, sf::t(if services { "web-main.jobs.services" } else { "web-main.jobs.jobs" }), fn() { settings::text(view(), if services { "servicesNote" } else { "jobsNote" }) })
-          g.each(fn() { of_kind(services) }, fn(id) { id }, fn(row, said) {
+          jobs_pop_head(g, sfpages::job_group_title(kind), fn() { if kind == "services" { settings::text(view(), "servicesNote") } else { "" } })
+          g.each(fn() { of_kind(kind) }, fn(id) { id }, fn(row, said) {
             let id = said.untracked()
             let job = fn() { by_id.get(id) }
-            if services {
+            if kind == "services" {
               let failed = fn() { settings::text(job(), "tone") == "fail" }
               jobs_pop_row(row, job, fn() { if failed() { "chevron-right" } else { "arrow-right" } }, fn() { false }, fn() {
                 if signals::untracked(failed) {
@@ -93,9 +93,10 @@ fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : 
           }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
         }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       }
-      group(true)
+      group("services")
       if !services_only {
-        group(false)
+        group("watches")
+        group("jobs")
       }
     }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
     |> ignore
@@ -188,14 +189,18 @@ fn jobs_pop_meta(w : view::View, job : () -> Option[codec::Json]) -> Unit {
         "fail" => t.p.red
         _ => 0L
       }
-      collections::arr_map(settings::items(j, "meta"), fn(p) {
+      let runs = collections::arr_map(settings::items(j, "meta"), fn(p) {
         let pv = Some(p)
         match settings::text(pv, "kind") {
           "word" => text::span(settings::text(pv, "text"), color=word)
           "notice" => text::span(settings::text(pv, "text"), color=t.p.text)
-          _ => text::span(settings::text(pv, "text"))
+          _ => text::span(settings::text(pv, "text").split(" · ").join("  "))
         }
       })
+      if sfpages::job_kind_of(j) == "task" && settings::text(j, "stationName") != "" {
+        runs.push(text::span("  " + settings::text(j, "stationName")))
+      }
+      runs
     }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
     .words_look(.By(fn() { ui::style_words(job_meta_words) }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
     .ink(.By(fn() { ui::style_ink(job_meta_words) }), loc="src/sfdesk/jobs_pop_node.pion@stillfail")
@@ -216,15 +221,16 @@ fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : 
     jobs_pop_row(f, job, fn() { if open() { "chevron-down" } else { "chevron-right" } }, open, fold=open, fn() {
       own.open.set(if own.open.get() == id { "" } else { id })
     })
-    f.show(open, fn(body) {
+    sf::fold_part_node(f, open, fn(body) {
       sf::style_node(body, fn() { jobs_fold_body() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       sfpages::job_notices_node(body, job)
-      jobs_pop_last(body, src, station, job)
+      let exec = fn() { sfpages::job_exec_station(job(), station) }
+      body.pick(exec, fn(p, st) { jobs_pop_last(p, src, st, job) }, contents=true, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
       body.box(fn(acts) {
         sf::style_node(acts, fn() { job_actions() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
         acts.show(fn() { settings::text(job(), "state") == "running" }, fn(s) {
-          let doing = fn() { job_stopping(src, station, job()) }
-          jobs_pop_action(s, sf::t("web-main.jobs.stop"), fn() { !doing().0 }, fn(m) {
+          let doing = fn() { job_stopping(src, exec(), job()) }
+          jobs_pop_action(s, sf::t("web-main.jobs.stop"), fn() { !doing().0 && !sfpages::job_chat_moving(src, sfbase::job_chat(job())) }, fn(m) {
             m.pick(fn() { doing().0 || doing().1 is Some(_) }, fn(k, busy) {
               if busy {
                 sfpages::doing_mark_node(k, fn() { doing().0 }, fn() { doing().1 }, tips=tips)
@@ -232,7 +238,7 @@ fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : 
                 sf::icon_node(k, "stop", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/jobs_pop_node.pion@stillfail") |> ignore
               }
             }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
-          }, fn() { job_stop(src, station, signals::untracked(job)) })
+          }, fn() { let j = signals::untracked(job); job_stop(src, signals::untracked(exec), j, sfbase::job_chat(j)) })
         }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
         jobs_pop_action(acts, sf::t("web-main.jobs.inPanel"), fn() { true }, fn(m) {
           sf::icon_node(m, "panel-open", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/jobs_pop_node.pion@stillfail") |> ignore

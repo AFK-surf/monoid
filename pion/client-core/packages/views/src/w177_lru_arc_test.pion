@@ -1,0 +1,202 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "store"
+
+test "w177 chats lru keeps two lists and evicts the oldest untouched rows after compaction" {
+  let memo = RowsMemo::new()
+  let entry = MemoEntry::{ index_fp: "", meta_fp: "", raw_json: "", db_unread: None, row: base_codec::json_null(),
+    pinned_at: None, created_at: 0L, last_active: 0L, archived: false, client_key: None, db: None, chat_gen: -1L,
+    session: "", thread: None, ov_thread: None, asked: None, answered: false }
+  for i in 0..<600 { memo_put(memo, i.to_string(), entry) }
+  for i in 0..<600 { assert(memo.rows.contains(i.to_string())) }
+  for i in 600..<1024 { memo_put(memo, i.to_string(), entry) }
+  for turn in 0..<20 {
+    if turn == 12 { memo.lru_clock = 1000000000 }
+    for i in 0..<350 { memo_touch(memo, i.to_string()) }
+  }
+  for i in 1024..<1274 { memo_put(memo, i.to_string(), entry) }
+  assert_eq(memo.rows.length(), 1024)
+  assert_eq(memo.lru_gen.length(), 1024)
+  for i in 0..<1274 {
+    let live = i < 350 || i >= 600
+    assert(memo.rows.contains(i.to_string()) == live && memo.lru_gen.contains(i.to_string()) == live)
+  }
+}
+
+test "w177 arc apart additions and folder deletion invalidate body and one count at fixed generation" {
+  let stations : Array[String] = []
+  for i in 0..<30 { stations.push("s" + i.to_string()) }
+  let memo = RowsMemo::new()
+  let list = memo.list_for("arc")
+  let q = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 40 }
+  let f = store::ChatListFilter::{ project_mode: 0, project: "", unread: false, tag: None }
+  list.begin(q, f, None, gen=7L)
+  for st in stations { list.counts.set(st, (1,0)) }
+  for add in [true,false] {
+    let next = if add { store::ChatWindowQuery::{ ..q, apart_threads: ["s3\u{1}1"], apart_sessions: ["s3\u{1}a"] } } else { q }
+    list.window = Some([])
+    list.body = Some(base_codec::json_null())
+    assert(!list.same_arc_apart((next.apart_threads, next.apart_sessions)))
+    list.begin(next, f, Some([]), gen=7L)
+    assert(physical_equal(list, memo.list_for("arc")))
+    assert(list.window.is_none() && list.body.is_none())
+    assert(list.counts.length() == 29 && !list.counts.contains("s3"))
+    list.counts.set("s3", (1,0))
+    list.arc_threads = next.apart_threads.copy()
+    list.arc_sessions = next.apart_sessions.copy()
+  }
+}
+
+test "w177 personal arc collapsed summary matches sorted rows with open pin and deleted folder" {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"},\"gone\":{\"name\":\"G\",\"gone\":true}}}")
+  let body = parse_json_or_null("{\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"a\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":1,\"unread\":true,\"tone\":\"wait\"},{\"id\":\"b\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":9,\"state\":\"run\",\"tone\":\"alert\"},{\"id\":\"p\",\"station\":\"s\",\"pinFolder\":\"f\",\"pinned\":true},{\"id\":\"g\",\"station\":\"s\",\"pinFolder\":\"gone\"}]}]}")
+  let rows = j_arr(j_arr(body,"days")[0],"items")
+  let items : Array[DayRow] = []
+  for i in 0..<2 { items.push(DayRow::{ label:"D", row:rows[i], created_at:0L, last_active:j_opt_int64(rows[i],"lastActiveAt").unwrap_or(0L) }) }
+  let sorted = personal_bucket(items,[])
+  let expected = make_group("folder:f","folder","F",None,sorted,Map::new(),"en",shown=GroupBucket::{items:[],breaks:[]},collapsed=true)
+  let pg = group_paging_of("{\"d\":true,\"x\":[]}",Some(("s","a")),Map::new())
+  let memo = PersonalArcMemo::new()
+  let made = personal_arc_kept(memo,body,doc,pg,"en",false,40,Map::new(),None)
+  let again = personal_arc_kept(memo,body,doc,pg,"en",false,40,Map::new(),None)
+  assert_eq(memo.held.length(),1)
+  assert_eq(base_codec::json_stringify(made),base_codec::json_stringify(again))
+  let mut seen = false
+  for group in j_arr(made,"groups") {
+    assert(j_str(group,"key") != "folder:gone")
+    if j_str(group,"key") == "folder:f" {
+      seen = true
+      assert_eq(base_codec::json_stringify(group),base_codec::json_stringify(cl_with(expected,"items",base_codec::json_arr([rows[0]]))))
+    }
+  }
+  assert(seen)
+}
+
+test "w177 non-personal arc pins keep separate readers with and without apart rows" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "apart-readers")
+  let memo = RowsMemo::new()
+  let stations = [make_station("w/s", "s", "Station")]
+  let marks = ViewerMarks::new("lin@example.com")
+  let read = fn(keys : Array[String]) -> ListReads {
+    let pg = group_paging_of("", None, Map::new())
+    assert(!pg.arc)
+    let _ = cab_ok(project_chats(db, "w", stations, 100L, memo, marks, paging=Some(pg), arc_pins=Some([]), arc_apart=(keys, [])))
+    guard pg.reads is Some(list) else { panic("no reader") }
+    list
+  }
+  let keys = ["w/s\u{1}1"]
+  let plain = read([])
+  let apart = read(keys)
+  assert(!physical_equal(plain, apart))
+  assert(physical_equal(plain, read([])) && physical_equal(apart, read(keys)))
+  assert(plain.same_arc_apart(([], [])) && apart.same_arc_apart((keys, [])))
+  db.close()
+  sh.dispose()
+}
+
+test "w177 collapsed folder focuses the first open row in expanded order" {
+  let body = parse_json_or_null("{\"days\":[{\"items\":[{\"id\":\"a\",\"session\":\"open\",\"station\":\"s\",\"pinFolder\":\"f\",\"createdAt\":1},{\"id\":\"b\",\"session\":\"open\",\"station\":\"s\",\"pinFolder\":\"f\",\"createdAt\":9}]}]}")
+  for manual in ["[]", "[\"s/a\"]", "[\"s/b\"]"] {
+    let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}},\"order\":{\"byFolder\":{\"f\":" + manual + "}}}")
+    let items = fn(collapsed : String) -> Array[base_codec::Json] {
+      let pg = group_paging_of(collapsed, Some(("s","open")), Map::new())
+      let made = personal_arc(body, doc, pg, "en", false, 40, Map::new())
+      j_arr(j_arr(made,"groups")[0],"items")
+    }
+    let full = items("")
+    let folded = items("{\"d\":true,\"x\":[]}")
+    assert(full.length() == 2 && folded.length() == 1)
+    assert_eq(base_codec::json_stringify(folded[0]), base_codec::json_stringify(full[0]))
+  }
+}
+
+test "personal arc collapses unclassified under top groups, keeps active chat, suppresses tail more, and stays open when alone" {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}}}")
+  let body = parse_json_or_null("{\"more\":5,\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"a\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":9},{\"id\":\"u1\",\"station\":\"s\",\"lastActiveAt\":7,\"unread\":true},{\"id\":\"u2\",\"station\":\"s\",\"lastActiveAt\":5}]}]}")
+  let pg_closed = group_paging_of("{\"d\":false,\"x\":[\"unclassified\"]}", Some(("s", "u2")), Map::new())
+  let made = personal_arc(body, doc, pg_closed, "en", false, 40, Map::new())
+  assert(base_codec::json_get(made, "more").is_none())
+  let mut found = false
+  for group in j_arr(made, "groups") {
+    if j_str(group, "key") == "unclassified" {
+      found = true
+      assert(j_bool(group, "collapsed"))
+      assert_eq(j_opt_int(group, "chatCount"), Some(7))
+      let items = j_arr(group, "items")
+      assert_eq(items.length(), 1)
+      assert_eq(j_str(items[0], "id"), "u2")
+    }
+  }
+  assert(found)
+  // Without any folders or pins above it, bare unclassified stays open so chats are never stranded.
+  let empty_doc = parse_json_or_null("{\"folders\":{}}")
+  let loose_only = parse_json_or_null("{\"more\":5,\"days\":[{\"label\":\"D\",\"items\":[{\"id\":\"u1\",\"station\":\"s\",\"lastActiveAt\":7},{\"id\":\"u2\",\"station\":\"s\",\"lastActiveAt\":5}]}]}")
+  let pg_all = group_paging_of("{\"d\":true,\"x\":[]}", None, Map::new())
+  let alone = personal_arc(loose_only, empty_doc, pg_all, "en", false, 40, Map::new())
+  assert_eq(j_opt_int(alone, "more"), Some(5))
+  let alone_u = j_arr(alone, "groups")[0]
+  assert_eq(j_str(alone_u, "key"), "unclassified")
+  assert(!j_bool(alone_u, "collapsed"))
+  assert_eq(j_arr(alone_u, "items").length(), 2)
+}
+
+test "personal arc collapsed unclassified uses full-scope loose_summary without double-counting openChat and invalidates memo" {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}}}")
+  // `u_open` came from `open_cand` (already in `rest`); `u_changing` came from `apart` (in `extra`).
+  let body = parse_json_or_null("{\"days\":[{\"label\":\"Yesterday\",\"items\":[{\"id\":\"f1\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":9},{\"id\":\"u_open\",\"station\":\"s\",\"lastActiveAt\":4,\"state\":\"run\"},{\"id\":\"u_changing\",\"station\":\"s\",\"lastActiveAt\":12,\"tone\":\"alert\"}]}]}")
+  let pg = group_paging_of("{\"d\":false,\"x\":[\"unclassified\"]}", Some(("s", "u_open")), Map::new())
+  let sum1 = PersonalLooseSummary::{
+    rest: GroupCounts::{ chat_count: 50, running_count: 3, alert_count: 1, asking_count: 2, unread_count: 4, active_count: 10, latest_active_at: 10L },
+    extra: Map::new(),
+  }
+  sum1.extra.set("s/u_changing", (Some(false), Some(Some("alert"))))
+  let memo = PersonalArcMemo::new()
+  let made1 = personal_arc_kept(memo, body, doc, pg, "en", false, 40, Map::new(), None, loose_summary=Some(sum1))
+  assert(base_codec::json_get(made1, "more").is_none())
+  let mut loose1 = base_codec::Json::Null
+  for g in j_arr(made1, "groups") { if j_str(g, "key") == "unclassified" { loose1 = g } }
+  assert(j_bool(loose1, "collapsed"))
+  assert_eq(j_opt_int(loose1, "chatCount"), Some(51))
+  assert_eq(j_opt_int(loose1, "runningCount"), Some(3))
+  assert_eq(j_opt_int(loose1, "alertCount"), Some(2))
+  assert_eq(j_opt_int(loose1, "askingCount"), Some(2))
+  assert_eq(j_opt_int(loose1, "unreadCount"), Some(4))
+  assert_eq(j_opt_int64(loose1, "latestActiveAt"), Some(12L))
+  let items1 = j_arr(loose1, "items")
+  assert_eq(items1.length(), 1)
+  assert_eq(j_str(items1[0], "id"), "u_open")
+  // Same loose_summary hits memo; changed loose_summary rebuilds.
+  let same1 = personal_arc_kept(memo, body, doc, pg, "en", false, 40, Map::new(), None, loose_summary=Some(sum1))
+  assert(physical_equal(base_codec::json_get(made1, "groups").unwrap_or(base_codec::Json::Null), base_codec::json_get(same1, "groups").unwrap_or(base_codec::Json::Null)))
+  let sum2 = PersonalLooseSummary::{ rest: GroupCounts::{ ..sum1.rest, running_count: 4 }, extra: sum1.extra }
+  let made2 = personal_arc_kept(memo, body, doc, pg, "en", false, 40, Map::new(), None, loose_summary=Some(sum2))
+  let mut loose2 = base_codec::Json::Null
+  for g in j_arr(made2, "groups") { if j_str(g, "key") == "unclassified" { loose2 = g } }
+  assert_eq(j_opt_int(loose2, "runningCount"), Some(4))
+}
+
+test "personal arc retaining a truncated unclassified openChat updates dayBreaks across day boundaries" {
+  let doc = parse_json_or_null("{\"folders\":{\"f\":{\"name\":\"F\"}}}")
+  let body = parse_json_or_null("{\"days\":[{\"label\":\"Today\",\"items\":[{\"id\":\"f1\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":10},{\"id\":\"f2\",\"station\":\"s\",\"pinFolder\":\"f\",\"lastActiveAt\":9},{\"id\":\"u1\",\"station\":\"s\",\"lastActiveAt\":8},{\"id\":\"u2\",\"station\":\"s\",\"lastActiveAt\":7}]},{\"label\":\"Yesterday\",\"items\":[{\"id\":\"u3\",\"station\":\"s\",\"lastActiveAt\":5}]}]}")
+  // Window = 3: folder takes 2, unclassified takes 1 (`u1` from Today); retaining `u3` from Yesterday adds dayBreak at index 1.
+  let pg_yest = group_paging_of("", Some(("s", "u3")), Map::new())
+  let made_yest = personal_arc(body, doc, pg_yest, "en", false, 3, Map::new())
+  let mut u_yest = base_codec::Json::Null
+  for g in j_arr(made_yest, "groups") { if j_str(g, "key") == "unclassified" { u_yest = g } }
+  assert_eq(j_arr(u_yest, "items").length(), 2)
+  assert_eq(j_str(j_arr(u_yest, "items")[1], "id"), "u3")
+  let breaks = j_arr(u_yest, "dayBreaks")
+  assert_eq(breaks.length(), 1)
+  assert_eq(j_opt_int(breaks[0], "at"), Some(1))
+  assert_eq(j_str(breaks[0], "label"), "Yesterday")
+  // Retaining `u2` from the same day (Today) adds no duplicate dayBreak.
+  let pg_same = group_paging_of("", Some(("s", "u2")), Map::new())
+  let made_same = personal_arc(body, doc, pg_same, "en", false, 3, Map::new())
+  let mut u_same = base_codec::Json::Null
+  for g in j_arr(made_same, "groups") { if j_str(g, "key") == "unclassified" { u_same = g } }
+  assert_eq(j_arr(u_same, "items").length(), 2)
+  assert_eq(j_str(j_arr(u_same, "items")[1], "id"), "u2")
+  assert_eq(j_arr(u_same, "dayBreaks").length(), 0)
+}

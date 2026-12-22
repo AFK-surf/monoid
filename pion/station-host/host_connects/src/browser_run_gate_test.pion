@@ -1,0 +1,69 @@
+import "station_sys"
+// Unit tests for browser_run_cmd quoting/absolute path resolution and Gate OOPIF takeover enforcement.
+
+import "base_codec"
+import "station_common"
+
+test "browser_run_cmd quotes paths across POSIX and Windows and resolves absolute path when app is empty or dot" (w : World) {
+  station_sys::set_world(w)
+  let posix_cmd = browser_run_cmd_for("/opt/my app/it's here", false)
+  debug_assert(
+    posix_cmd.contains("'/opt/my app/it'\\''s here/station/browser-run.mjs'"),
+    "POSIX path with spaces and single quote must be single-quoted: " + posix_cmd,
+  )
+  let win_cmd = browser_run_cmd_for("C:\\Program Files\\Monoid", true)
+  debug_assert(
+    win_cmd.contains("\"C:\\Program Files\\Monoid\\station\\browser-run.mjs\""),
+    "Windows path with spaces must be double-quoted: " + win_cmd,
+  )
+  let empty_cmd = browser_run_cmd_for("", false)
+  debug_assert(!empty_cmd.contains(" browser-run.mjs"), "empty app must not emit bare relative browser-run.mjs: " + empty_cmd)
+  debug_assert(empty_cmd.contains("'/"), "empty app must resolve to an absolute path on POSIX: " + empty_cmd)
+  let dot_cmd = browser_run_cmd_for(".", false)
+  debug_assert(!dot_cmd.contains("'./"), "dot app must resolve to an absolute path: " + dot_cmd)
+}
+
+test "chrome_gate: OOPIF child iframe and nested iframe inherit top-level page target for takeover checks with data=taken" {
+  let act_targets : Array[String] = []
+  let hooks = GateHooks::{
+    context_of: fn(tid : String) -> Option[String] {
+      if tid == "PAGE1" || tid == "IF1" || tid == "IF2" { Some("ctx-1") } else { None }
+    },
+    on_opened: fn(_tid : String) -> Unit { () },
+    on_used: fn(_tid : String, _url : Option[String]) -> Unit { () },
+    on_act: fn(tid : String, method : String) -> Option[String] {
+      act_targets.push(tid + ":" + method)
+      if tid == "PAGE1" { Some("alice is controlling browser:PAGE1 right now") } else { None }
+    },
+  }
+  let gate = Gate::new("ctx-1", hooks)
+
+  // 1. Attach top-level page PAGE1 -> session S_PAGE
+  let _ = gate.from_client("{\"id\":1,\"method\":\"Target.attachToTarget\",\"params\":{\"targetId\":\"PAGE1\",\"flatten\":true}}")
+  let _ = gate.from_chrome("{\"id\":1,\"result\":{\"sessionId\":\"S_PAGE\"}}")
+
+  // 2. Chrome auto-attaches OOPIF iframe IF1 under S_PAGE -> session S_IF1
+  let _ = gate.from_chrome("{\"sessionId\":\"S_PAGE\",\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S_IF1\",\"targetInfo\":{\"targetId\":\"IF1\",\"type\":\"iframe\",\"browserContextId\":\"ctx-1\"}}}")
+
+  // 3. Chrome auto-attaches nested OOPIF iframe IF2 under S_IF1 -> session S_IF2
+  let _ = gate.from_chrome("{\"sessionId\":\"S_IF1\",\"method\":\"Target.attachedToTarget\",\"params\":{\"sessionId\":\"S_IF2\",\"targetInfo\":{\"targetId\":\"IF2\",\"type\":\"iframe\",\"browserContextId\":\"ctx-1\"}}}")
+
+  // 4. Acting on S_IF1 must check PAGE1 and return error.data == "taken"
+  let r1 = gate.from_client("{\"id\":2,\"sessionId\":\"S_IF1\",\"method\":\"Input.dispatchMouseEvent\",\"params\":{\"type\":\"mousePressed\"}}")
+  debug_assert(r1.up.length() == 0 && r1.down.length() == 1, "OOPIF mouse event must be refused")
+  let j1 = match base_codec::json_parse(r1.down[0]) { Ok(v) => v; Err(_) => panic("invalid json") }
+  let e1 = match base_codec::json_get(j1, "error") { Some(v) => v; None => panic("missing error") }
+  debug_assert(station_common::json_str_field(e1, "data") == Some("taken"), "OOPIF refusal must carry data=taken")
+
+  // 5. Acting on nested S_IF2 must also check PAGE1 and return error.data == "taken"
+  let r2 = gate.from_client("{\"id\":3,\"sessionId\":\"S_IF2\",\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"1+1\"}}")
+  debug_assert(r2.up.length() == 0 && r2.down.length() == 1, "nested OOPIF Runtime.evaluate must be refused")
+  let j2 = match base_codec::json_parse(r2.down[0]) { Ok(v) => v; Err(_) => panic("invalid json") }
+  let e2 = match base_codec::json_get(j2, "error") { Some(v) => v; None => panic("missing error") }
+  debug_assert(station_common::json_str_field(e2, "data") == Some("taken"), "nested OOPIF refusal must carry data=taken")
+
+  // 6. Verify on_act received PAGE1 (never IF1 or IF2)
+  debug_assert(act_targets.length() == 2, "expected 2 on_act checks")
+  debug_assert(act_targets[0] == "PAGE1:Input.dispatchMouseEvent", "first act target must be PAGE1")
+  debug_assert(act_targets[1] == "PAGE1:Runtime.evaluate", "second act target must be PAGE1")
+}

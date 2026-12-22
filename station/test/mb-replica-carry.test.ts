@@ -13,16 +13,18 @@ import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { platform } from "../src/platform/index.ts";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject } from "../src/read/transcript.ts";
-import { type CarryIndex, type Gathered, gatherSoon, inProgram, placeSoon, previewSoon, sizesSoon } from "../src/replica/carry.ts";
+import { CARRY_IDLE_MS, CarryProgram, type CarryIndex, type Gathered, closeCarryProgram, gatherSoon, inProgram, placeSoon, previewSoon, sizesSoon } from "../src/replica/carry.ts";
 import { type Sending, lackingIn, receiveFile, sendGathered } from "../src/replica/sending.ts";
 import { Store } from "../src/store/store.ts";
 import { gather, linesOf, place, preview, sizes } from "./carry-reference.ts";
 import { HOME, OTHER, chat, dataDir as madeDir, station as madeStation } from "./replica-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 // What ends this file's process, said as it ends (scripts/check.sh shows each `as it ended:` line of a failing slice):
 // CI's Linux slice failed this file whole at 299b40fd64 and b6631c119d, every line of its own out of the tail, nothing
@@ -516,15 +518,167 @@ test("a room's own clone and a linked worktree of it walked after it: the clone'
   const { ref, mb } = await bothGather(data, db, HOME, true);
   assert.equal(indexOf(mb).gits.length, 1);
   assert.equal(indexOf(mb).gits[0]!.dir, `${farview}-wt`);
+  assert.equal(indexOf(mb).gits[0]!.remote, "");
+  assert.equal(indexOf(mb).gits[0]!.head, "");
+  assert.equal(indexOf(mb).gits[0]!.localAdmin, join(farview, ".git", "worktrees", "farview-wt"));
+  assert.equal(indexOf(mb).gits[0]!.localCommon, undefined);
   await asListed(ref, farview, "the worker thread, then");
   await asListed(mb, farview, "the program, after it");
 });
 
-test("a gathering called off is answered at once, its program ended; one called off before it began starts none; one answered has ended as it is", { skip }, async () => {
+test("intra-room worktree byte parity: bare sorted before worktree, build-filtered main repo, symlink dataDir, abs commondir, and symlink escape", { skip }, async () => {
+  const realData = dataDir("iw-real");
+  const aliasParent = dataDir("iw-alias-p");
+  const aliasData = join(aliasParent, "data");
+  symlinkSync(realData, aliasData);
+  const db = join(aliasData, "stillfail.db");
+  const made = madeStation(aliasData);
+  made.store.close();
+  const realWs = join(realData, "sessions", "chat", "chat:a", "workspace");
+  const aliasWs = join(aliasData, "sessions", "chat", "chat:a", "workspace");
+  mkdirSync(realWs, { recursive: true });
+
+  // 1. Bare repo sorted before its worktree (`a_bare.git` + `b_wt`).
+  const bareSeed = dataDir("iw-bare-seed");
+  const bareRem = dataDir("iw-bare-rem");
+  git(bareRem, "init", "-q", "--bare", "-b", "main");
+  git(bareSeed, "init", "-q", "-b", "main");
+  writeFileSync(join(bareSeed, "b.txt"), "bare\n");
+  git(bareSeed, "add", "b.txt");
+  git(bareSeed, "commit", "-q", "-m", "bare");
+  git(bareSeed, "remote", "add", "origin", bareRem);
+  git(bareSeed, "push", "-q", "origin", "main");
+  const bareRepo = join(realWs, "a_bare.git");
+  git(realWs, "clone", "-q", "--bare", bareRem, bareRepo);
+  git(bareRepo, "worktree", "add", "-q", "-b", "fb", join(realWs, "b_wt"), "main");
+
+  // 2. Main repo inside filtered `build/` directory.
+  const buildRepo = join(realWs, "build", "repo");
+  mkdirSync(buildRepo, { recursive: true });
+  git(buildRepo, "init", "-q", "-b", "main");
+  writeFileSync(join(buildRepo, "m.txt"), "build\n");
+  git(buildRepo, "add", "m.txt");
+  git(buildRepo, "commit", "-q", "-m", "build");
+  git(buildRepo, "worktree", "add", "-q", "-b", "fbld", join(realWs, "wt-build"));
+
+  // 3. Worktree with absolute `commondir`.
+  const absRepo = join(realWs, "abs-repo");
+  mkdirSync(absRepo, { recursive: true });
+  git(absRepo, "init", "-q", "-b", "main");
+  writeFileSync(join(absRepo, "a.txt"), "abs\n");
+  git(absRepo, "add", "a.txt");
+  git(absRepo, "commit", "-q", "-m", "abs");
+  git(absRepo, "worktree", "add", "-q", "-b", "fabs", join(realWs, "wt-abs"));
+  writeFileSync(join(absRepo, ".git", "worktrees", "wt-abs", "commondir"), `${join(absRepo, ".git")}\n`);
+
+  // 4. Symlink escape worktree (falls back to external `linked`).
+  const escRem = dataDir("iw-esc-rem");
+  git(escRem, "init", "-q", "--bare", "-b", "main");
+  const escOut = dataDir("iw-esc-out");
+  git(escOut, "init", "-q", "-b", "main");
+  writeFileSync(join(escOut, "e.txt"), "esc\n");
+  git(escOut, "add", "e.txt");
+  git(escOut, "commit", "-q", "-m", "esc");
+  git(escOut, "remote", "add", "origin", escRem);
+  git(escOut, "push", "-q", "origin", "main");
+  const escWt = join(realWs, "wt-esc");
+  git(escOut, "worktree", "add", "-q", "-b", "fesc", escWt);
+  const escLink = join(realWs, "esc-link");
+  symlinkSync(join(escOut, ".git", "worktrees", "wt-esc"), escLink);
+  writeFileSync(join(escWt, ".git"), `gitdir: ${escLink}\n`);
+
+  const { mb } = await bothGather(aliasData, db, HOME, true, null, ["chat:a"]);
+  const idx = indexOf(mb);
+  assert.equal(idx.gits.length, 4);
+  const byName = new Map(idx.gits.map((g) => [g.dir.split(sep).pop()!, g]));
+  assert.equal(byName.get("b_wt")?.remote, "");
+  assert.equal(byName.get("b_wt")?.localAdmin, join(aliasWs, "a_bare.git", "worktrees", "b_wt"));
+  assert.equal(byName.get("b_wt")?.localCommon, undefined);
+  assert.equal(byName.get("wt-build")?.remote, "");
+  assert.equal(byName.get("wt-build")?.localAdmin, join(aliasWs, "build", "repo", ".git", "worktrees", "wt-build"));
+  assert.equal(byName.get("wt-abs")?.remote, "");
+  assert.equal(byName.get("wt-abs")?.localCommon, join(aliasWs, "abs-repo", ".git"));
+  assert.equal(byName.get("wt-esc")?.remote, escRem);
+  assert.equal(byName.get("wt-esc")?.localAdmin, undefined);
+
+  const listed = idx.sessions.flatMap((s) => [...linesOf(s.at)].map((l) => JSON.parse(l).path as string));
+  for (const omitted of [
+    join(aliasWs, "b_wt", ".git"),
+    join(aliasWs, "a_bare.git", "worktrees", "b_wt", "gitdir"),
+    join(aliasWs, "wt-build", ".git"),
+    join(aliasWs, "build", "repo", ".git", "worktrees", "wt-build", "gitdir"),
+    join(aliasWs, "wt-abs", ".git"),
+    join(aliasWs, "abs-repo", ".git", "worktrees", "wt-abs", "gitdir"),
+    join(aliasWs, "abs-repo", ".git", "worktrees", "wt-abs", "commondir"),
+  ]) {
+    assert.ok(!listed.includes(omitted), `must omit ${omitted}`);
+  }
+  assert.ok(listed.includes(join(aliasWs, "build", "repo", ".git", "HEAD")), "filtered build/ main repo HEAD must be carried");
+  assert.ok(listed.includes(join(aliasWs, "a_bare.git", "HEAD")), "bare repo HEAD must be carried");
+  void made;
+});
+
+test("intra-room worktree R2 byte parity: bare repo nested worktree (r.git/topic) and separate-git-dir", { skip }, async () => {
+  const { data, db, store } = station();
+  store.close();
+  const ws = join(data, "sessions", "chat", "chat:a", "workspace");
+  mkdirSync(ws, { recursive: true });
+
+  const seed = dataDir("iw-r2-seed");
+  const rem = dataDir("iw-r2-rem");
+  git(rem, "init", "-q", "--bare", "-b", "main");
+  git(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "f.txt"), "nested\n");
+  git(seed, "add", "f.txt");
+  git(seed, "commit", "-q", "-m", "nested");
+  git(seed, "remote", "add", "origin", rem);
+  git(seed, "push", "-q", "origin", "main");
+  const bare = join(ws, "r.git");
+  git(ws, "clone", "-q", "--bare", rem, bare);
+  const topic = join(bare, "topic");
+  git(bare, "worktree", "add", "-q", "-b", "topic", topic, "main");
+  writeFileSync(join(topic, ".gitignore"), "secret.tmp\n");
+  git(topic, "add", ".gitignore");
+  git(topic, "commit", "-q", "-m", "ignore");
+  writeFileSync(join(topic, "secret.tmp"), "IGNORED\n");
+
+  const sepGit = join(ws, "meta", "repo.git");
+  const sepCo = join(ws, "checkout");
+  mkdirSync(join(ws, "meta"), { recursive: true });
+  mkdirSync(sepCo, { recursive: true });
+  mkdirSync(join(ws, "other", "node_modules"), { recursive: true });
+  git(sepCo, "init", "-q", `--separate-git-dir=${sepGit}`, "-b", "main");
+  writeFileSync(join(sepCo, ".gitignore"), "ignored.bin\n");
+  writeFileSync(join(sepCo, "a.txt"), "ok\n");
+  writeFileSync(join(sepCo, "ignored.bin"), "NO\n");
+  writeFileSync(join(ws, "other", "node_modules", "pkg.js"), "NO\n");
+  git(sepCo, "add", ".gitignore", "a.txt");
+  git(sepCo, "commit", "-q", "-m", "sep");
+
+  const { mb } = await bothGather(data, db, HOME, true, null, ["chat:a"]);
+  const idx = indexOf(mb);
+  assert.equal(idx.gits.length, 1);
+  assert.equal(idx.gits[0]!.dir, topic);
+  assert.equal(idx.gits[0]!.localAdmin, join(bare, "worktrees", "topic"));
+  const listed = idx.sessions.flatMap((s) => [...linesOf(s.at)].map((l) => JSON.parse(l).path as string));
+  for (const omitted of [
+    join(topic, ".git"),
+    join(bare, "worktrees", "topic", "gitdir"),
+    join(topic, "secret.tmp"),
+    join(sepCo, "ignored.bin"),
+    join(ws, "other", "node_modules", "pkg.js"),
+  ]) {
+    assert.ok(!listed.includes(omitted), `must omit ${omitted}`);
+  }
+});
+
+test("a gathering called off is answered at once, its program ended; one called off before it began starts none; one answered reuses its idle program until closed", { skip }, async () => {
+  await closeCarryProgram();
   const made = station();
   made.store.close();
-  // (this station's: each program says its shell's folder, in the data directory)
-  const programs = () => MbProcess.live().filter((p) => p.args.includes("replica-carry") && p.args.includes(join(made.data, "shell"))).length;
+  // (this station's: the spawned program records the first shell folder in its args)
+  const liveCarry = () => MbProcess.live().filter((p) => p.args.includes("replica-carry") && p.args.includes(join(made.data, "shell")));
+  const programs = () => liveCarry().length;
   const before = new AbortController();
   before.abort();
   await assert.rejects(inProgram({ op: "gather", dataDir: made.data }, before.signal, "/no/such/program"), /called off/, "none started");
@@ -537,7 +691,213 @@ test("a gathering called off is answered at once, its program ended; one called 
   // (settled only once it has ended: nothing of it left running as its caller goes on, setup-env.mjs's leftover)
   assert.equal(programs(), 0, "the program called off has ended as it is answered");
   await gatherSoon(made.data, made.db, HOME, true, dataDir("scratch-2"));
-  assert.equal(programs(), 0, "the program that answered has ended as its answer is given");
+  assert.equal(programs(), 1, "one idle keep-open program stays parked after answering");
+  const parkedPid = liveCarry()[0]!.pid;
+  await gatherSoon(made.data, made.db, HOME, true, dataDir("scratch-3"));
+  assert.equal(programs(), 1, "sequential gather reuses the parked program");
+  assert.equal(liveCarry()[0]!.pid, parkedPid, "same worker PID reused");
+  await closeCarryProgram();
+  assert.equal(programs(), 0, "closeCarryProgram ends the parked program");
+});
+
+test("CarryProgram reuses one idle worker across different dataDirs and structured errors, isolates concurrent aborts, and trims idle", { skip }, async () => {
+  const a = station();
+  const b = station();
+  a.store.close();
+  b.store.close();
+  let fireIdle: (() => void) | null = null;
+  let idleArmed = 0;
+  let armedMs = 0;
+  const program = new CarryProgram({
+    binary: binary!,
+    after: (ms, fn) => {
+      idleArmed++;
+      armedMs = ms;
+      fireIdle = fn;
+      return () => { if (fireIdle === fn) fireIdle = null; };
+    },
+  });
+  try {
+    const first = await program.run<{ chats: number; archived: number; outside: number }>({
+      op: "preview", dataDir: a.data, db: a.db, ws: HOME, home: true,
+    });
+    assert.equal(program.started, 1);
+    assert.equal(program.hasIdle, true);
+    const liveAfterFirst = MbProcess.live().filter((p) => p.args.includes("replica-carry") && p.args.includes("--keep-open"));
+    assert.ok(liveAfterFirst.length >= 1);
+    const pid = liveAfterFirst.at(-1)!.pid;
+
+    // Sequential calls across a different dataDir reuse the same worker PID.
+    const second = await program.run<{ chats: number; archived: number; outside: number }>({
+      op: "preview", dataDir: b.data, db: b.db, ws: HOME, home: true,
+    });
+    assert.deepEqual(second, first);
+    assert.equal(program.started, 1, "cross-dataDir sequential calls reuse one worker");
+
+    // Structured error rejects and keeps the healthy worker parked.
+    await assert.rejects(
+      program.run({ op: "nope", dataDir: b.data }),
+      /no such ask/,
+    );
+    const afterError = await program.run<{ chats: number; archived: number; outside: number }>({
+      op: "preview", dataDir: a.data, db: a.db, ws: HOME, home: true,
+    });
+    assert.deepEqual(afterError, first);
+    assert.equal(program.started, 1, "structured errors keep the same worker alive");
+    assert.ok(MbProcess.live().some((p) => p.pid === pid), "same worker PID remained alive");
+
+    // Concurrent calls: aborting one waits for its exit and leaves the other intact; at most 1 idle worker remains.
+    const bigWs = join(a.data, "sessions", "chat", "chat:big");
+    for (let d = 0; d < 8; d++) {
+      mkdirSync(join(bigWs, `d${d}`), { recursive: true });
+      for (let f = 0; f < 50; f++) writeFileSync(join(bigWs, `d${d}`, `f${f}`), "x".repeat(16));
+    }
+    const ac = new AbortController();
+    const p1 = program.run({ op: "gather", dataDir: a.data, db: a.db, ws: HOME, home: true, scratch: dataDir("conc-s1"), agent: null, keys: null, own: [] }, ac.signal);
+    const p2 = program.run<{ chats: number; archived: number; outside: number }>({ op: "preview", dataDir: b.data, db: b.db, ws: HOME, home: true });
+    ac.abort();
+    await assert.rejects(p1, /called off/);
+    const res2 = await p2;
+    assert.deepEqual(res2, first);
+    assert.equal(program.started, 2, "concurrent call spawned an isolated second worker");
+    assert.equal(program.hasIdle, true);
+
+    // Idle timer uses CARRY_IDLE_MS and releases the parked worker cleanly.
+    assert.ok(idleArmed > 0 && fireIdle !== null);
+    assert.equal(armedMs, CARRY_IDLE_MS);
+    (fireIdle as () => void)();
+    assert.equal(program.hasIdle, false);
+    assert.equal(program.trimIdle(), 0);
+
+    // Next call after idle release spawns fresh; trimIdle() drops it returning 1.
+    const third = await program.run<{ chats: number; archived: number; outside: number }>({
+      op: "preview", dataDir: a.data, db: a.db, ws: HOME, home: true,
+    });
+    assert.deepEqual(third, first);
+    assert.equal(program.started, 3);
+    assert.equal(program.trimIdle(), 1);
+    assert.equal(program.hasIdle, false);
+  } finally {
+    await program.close();
+  }
+});
+
+test("CarryProgram retries once on one-shot worker exit and evicts idle worker on binary switch", { skip: platform.os === "windows" ? "POSIX shell fake binary" : false }, async () => {
+  const dir = dataDir("carry-oneshot");
+  const makeScript = (name: string, val: number) => {
+    const script = join(dir, name);
+    writeFileSync(script, `#!/bin/sh\nread _line\nprintf '{"answer":{"ok":${val}}}\\n'\nexit 0\n`, { mode: 0o755 });
+    return script;
+  };
+  const oneShotA = makeScript("one-shot-a.sh", 1);
+  const oneShotB = makeScript("one-shot-b.sh", 2);
+  let activeBin = oneShotA;
+  const program = new CarryProgram({ binary: () => activeBin });
+  try {
+    const r1 = await program.run<{ ok: number }>({ op: "preview", dataDir: dir });
+    assert.deepEqual(r1, { ok: 1 });
+    const r2 = await program.run<{ ok: number }>({ op: "preview", dataDir: dir });
+    assert.deepEqual(r2, { ok: 1 });
+    assert.ok(program.started >= 2, "one-shot worker exited and retried cleanly");
+    activeBin = oneShotB;
+    const r3 = await program.run<{ ok: number }>({ op: "preview", dataDir: dir });
+    assert.deepEqual(r3, { ok: 2 });
+  } finally {
+    await program.close();
+  }
+});
+
+test("CarryProgram handles direct-spawn ENOENT racing with abort or close() without unhandled error or hang", async () => {
+  const dir = dataDir("carry-enoent");
+  const missing = join(dir, "definitely-missing-carry-bin");
+  const origBackgrounded = platform.backgrounded;
+  (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = (cmd, args) => [cmd, args];
+  try {
+    const p1 = new CarryProgram({ binary: missing });
+    const ac = new AbortController();
+    const m1 = p1.run({ op: "preview", dataDir: dir }, ac.signal);
+    ac.abort();
+    await assert.rejects(m1, /called off/);
+    await p1.close();
+
+    const p2 = new CarryProgram({ binary: missing });
+    const m2 = p2.run({ op: "preview", dataDir: dir });
+    const closing = p2.close();
+    await assert.rejects(m2, /station stopping|ENOENT/);
+    await closing;
+  } finally {
+    (platform as { backgrounded: typeof platform.backgrounded }).backgrounded = origBackgrounded;
+  }
+});
+
+test("CarryProgram rejects and kills persistent workers on malformed non-JSON, empty, bytes-header, invalid-envelope, or capped lines", { skip: platform.os === "windows" ? "POSIX shell fake binary" : false }, async () => {
+  const dir = dataDir("carry-malformed");
+  const makeHangingBadHelper = (name: string, body: string) => {
+    const script = join(dir, name);
+    writeFileSync(script, `#!/bin/sh\nread _line\n${body}\nwhile read _rest; do :; done\n`, { mode: 0o755 });
+    return script;
+  };
+  const nonJson = makeHangingBadHelper("bad-nonjson.sh", `printf 'not valid json\\n'`);
+  const emptyLine = makeHangingBadHelper("bad-empty.sh", `printf '\\n'`);
+  const bytesHeader = makeHangingBadHelper("bad-bytes.sh", `printf '{"bytes":999999}\\n'`);
+  const badEnvelope = makeHangingBadHelper("bad-envelope.sh", `printf '{"unexpected":1}\\n'`);
+  const oversized = makeHangingBadHelper("bad-oversized.sh", `printf '{"answer":{"pad":"%0300d"}}\\n' 0`);
+
+  for (const [label, script, pattern, opts] of [
+    ["non-JSON", nonJson, /non-JSON|empty line|malformed/, {}],
+    ["empty line", emptyLine, /non-JSON|empty line|malformed/, {}],
+    ["bytes frame lookalike", bytesHeader, /non-JSON|empty line|malformed/, {}],
+    ["missing answer/error envelope", badEnvelope, /malformed/, {}],
+    ["explicit maxLineBytes", oversized, /exceeding/, { maxLineBytes: 128 }],
+  ] as const) {
+    const program = new CarryProgram({ binary: script, ...opts });
+    try {
+      await assert.rejects(
+        program.run({ op: "preview", dataDir: dir }),
+        pattern,
+        `expected immediate rejection for ${label}`,
+      );
+      assert.equal(program.hasIdle, false, `${label} worker must not be parked idle`);
+      assert.equal(MbProcess.live().filter((p) => p.binary === script).length, 0, `${label} worker exited before reject`);
+    } finally {
+      await program.close();
+    }
+  }
+});
+
+test("CarryProgram close() waits until concurrent extra workers have fully exited", { skip }, async () => {
+  const a = station();
+  a.store.close();
+  const program = new CarryProgram({ binary: binary! });
+  const beforePids = new Set(MbProcess.live().map((p) => p.pid));
+  const [r1, r2] = await Promise.all([
+    program.run<{ chats: number; archived: number; outside: number }>({ op: "preview", dataDir: a.data, db: a.db, ws: HOME, home: true }),
+    program.run<{ chats: number; archived: number; outside: number }>({ op: "preview", dataDir: a.data, db: a.db, ws: HOME, home: true }),
+  ]);
+  assert.deepEqual(r1, r2);
+  assert.equal(program.started, 2);
+  await program.close();
+  const leftover = MbProcess.live().filter((p) => !beforePids.has(p.pid) && p.args.includes("replica-carry") && p.args.includes("--keep-open"));
+  assert.equal(leftover.length, 0, "close() must not return while any spawned worker is still in MbProcess.live()");
+});
+
+test("an archived room that cannot be listed (mode 0111) is counted as unreadable by both the program and the worker thread", { skip }, async () => {
+  if (root || process.platform === "win32") return;
+  const { data, db, store } = station();
+  store.close();
+  const room = join(data, "sessions", "chat", "chat:b");
+  mkdirSync(room, { recursive: true });
+  writeFileSync(join(room, "workspace.tar.zst"), "packed");
+  chmodSync(room, 0o111);
+  try {
+    const { ref, mb } = await bothGather(data, db, HOME, true, null, ["chat:b"]);
+    assert.equal(ref.unreadableCount, 1, "worker thread counts unreadable room");
+    assert.equal(mb.unreadableCount, 1, "program counts unreadable room");
+    assert.deepEqual(ref.unreadable, [room], "worker thread lists unreadable room");
+    assert.deepEqual(mb.unreadable, [room], "program lists unreadable room");
+  } finally {
+    chmodSync(room, 0o700);
+  }
 });
 
 test("nothing this file made is left that its station could not remove: every directory open to its owner", () => {

@@ -1,0 +1,172 @@
+// The shared list read whole and what changed of it say the event head taken before their read (`stillfail-event`,
+// station/src/api/routes/chats.ts `wholeShared`), on the 200, the `304` and `check=1`'s `{"changed":true}` alike, and
+// keep their ETag: station/test/hub-routes.test.ts "the shared list read whole and its changes say the event head".
+
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn seh_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("shared_event_head_test: " + what) }
+}
+
+// status, its ETag, its event head ("" for none), its body
+fn seh_take(inbox : host_mesh::PlaneInbox) -> (Int, String, String, String) {
+  match inbox.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Told(_, status, kind, body))) => {
+      let (etag, at) = match base_codec::json_parse(kind) {
+        Ok(j) => (field(j, "etag"), field(j, "stillfail-event"))
+        _ => ("", "")
+      }
+      (status, etag, at, body)
+    }
+    _ => panic("shared_event_head_test: expected an answer")
+  }
+}
+
+test "shared event head: taken on the actor before the lane reads, said on 200, 304 and check=1 with the ETag kept" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("shared-event-head")
+  let _ = host_shim::start(dir, true)
+  // (made here, never under a `debug_assert` a `--release` test leaves out: `si_open_store`)
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("shared_event_head_test: " + e.message) }
+  seh_must(station_store::init_schema(db, 1).is_ok() && station_store::install_session_binding_index(db).is_ok(), "schema")
+  seh_must(read_indexes(db).is_ok(), "read indexes")
+  seh_must(db.exec(
+    "INSERT INTO sessions(key,connect,runtime,profile,workspace,token,scope,created_at,last_active_at,created_by,ws) VALUES('s1','ember','claude','cc','/w','s1','chat',1,100,'lin@example.com','ws-a');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'chat','CHAT','s1','Shared 1',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1','message','person','lin@example.com','one',100);",
+  ).is_ok(), "seed shared")
+  let ev = open_member_events(dir, events_db(dir), None)
+  let owner = wt_test_owner(dir)
+  let lane = capture_lane(dir)
+  let inbox = host_mesh::PlaneInbox::new()
+  let lin = s1a_viewer("u-lin", "lin@example.com")
+  let h_en = "{\"stillfail-runtimes\":\"claude,codex\",\"stillfail-lang\":\"en\"}"
+  // (kept as members.pion keeps it, a write told after it was kept, then read on the lane)
+  let read = fn(method : String, path : String, query : String, headers : String, body : String, tok : Int64) -> (Int, String, String, String) {
+    let ask = host_mesh::MemberAsk::new(lin, method, if query == "" { path } else { path + "?" + query }, headers, body, tok, inbox)
+    let changed = if method == "POST" { Some(body) } else { None }
+    // (as members.pion's `read_after` decides it: shared_read_whole_test.pion)
+    let shared = query.contains("shared=1") && !query.contains("session=") && !query.contains("archived=1") || path == "/changed/shared"
+    let after = if shared { LaneAfter::AnswerWithEvent(ev.event_head()) } else { LaneAfter::Answer }
+    let _ = read_later(owner, ask, LaneAsked::Route(path, query, changed), after=after)
+    ev.tell("muted", base_codec::json_obj([]), base_codec::json_obj([]), None)
+    hand_reads(dir)
+    match lane.take() {
+      Some(LaneJob::Read(r)) => r.run(w, ReadConn::of(db), 1000L)
+      _ => panic("shared_event_head_test: the read on the lane")
+    }
+    seh_take(inbox)
+  }
+  // (no stream follows the log: no head)
+  let (st0, tag0, at0, _) = read("GET", "/chats", "shared=1", h_en, "", 1L)
+  seh_must(st0 == 200 && tag0.starts_with("\"") && at0 == "", "none said while none listens: " + at0)
+  ev.listened = events_now()
+  let head = ev.log.at()
+  let (st1, tag1, at1, body1) = read("GET", "/chats", "shared=1", h_en, "", 2L)
+  seh_must(st1 == 200 && tag1 == tag0 && body1.contains("Shared 1"), "whole list keeps its ETag")
+  seh_must(at1 == head && at1 != ev.log.at(), "the head before the read, not the write told after it was kept: " + at1)
+  let hit = "{\"stillfail-runtimes\":\"claude,codex\",\"stillfail-lang\":\"en\",\"if-none-match\":\"" + tag1.replace("\"", "\\\"") + "\"}"
+  let head2 = ev.log.at()
+  let (st2, tag2, at2, body2) = read("GET", "/chats", "shared=1", hit, "", 3L)
+  seh_must(st2 == 304 && body2 == "" && tag2 == tag1 && at2 == head2, "304 keeps its ETag and says the head")
+  let head3 = ev.log.at()
+  let (st3, tag3, at3, body3) = read("GET", "/chats", "shared=1&check=1", hit, "", 4L)
+  seh_must(st3 == 304 && body3 == "" && tag3 == tag1 && at3 == head3, "check=1 304 keeps its ETag and says the head")
+  let miss = "{\"stillfail-runtimes\":\"claude,codex\",\"stillfail-lang\":\"en\",\"if-none-match\":\"\\\"other\\\"\"}"
+  let head4 = ev.log.at()
+  let (st4, tag4, at4, body4) = read("GET", "/chats", "shared=1&check=1", miss, "", 5L)
+  seh_must(st4 == 200 && body4 == "{\"changed\":true}" && tag4 == tag1 && at4 == head4, "check=1 changed says the head")
+  let head5 = ev.log.at()
+  let (st5, tag5, at5, body5) = read("POST", "/changed/shared", "", h_en, "{\"held\":{}}", 6L)
+  seh_must(st5 == 200 && tag5 == tag1 && at5 == head5 && body5.contains("\"order\""), "what changed says the head and its ETag")
+  let slim = h_en.replace("{", "{\"Stillfail-Shared-Slim\":\"1\",")
+  let before = ev.log.at()
+  let (status, tag, at, body) = read("GET", "/chats", "shared=1", slim, "", 9L)
+  seh_must(status == 200 && tag != tag1 && body == body1 && at == before, "shared slim ordinary bytes, distinct ETag")
+  let delta_head = ev.log.at()
+  let (_, delta_tag, delta_at, delta) = read("POST", "/changed/shared", "", slim, "{\"held\":{}}", 10L)
+  seh_must(delta_tag == tag && delta_at == delta_head && delta == body5, "shared slim delta")
+  let check_head = ev.log.at()
+  let (code, checked, watermark, _) = read("GET", "/chats", "shared=1&check=1", slim.replace("{", "{\"if-none-match\":\"" + tag.replace("\"", "\\\"") + "\","), "", 11L)
+  seh_must(code == 304 && checked == tag && watermark == check_head, "slim check")
+  // (a scoped or archived read, and the marks, say none)
+  let (_, _, at6, _) = read("GET", "/chats", "shared=1&session=s1", h_en, "", 7L)
+  let (_, _, at7, _) = read("GET", "/chats", "shared=1&archived=1", h_en, "", 8L)
+  let (_, _, at8, _) = read("GET", "/chats", "marks=1&own=1", h_en, "", 9L)
+  seh_must(at6 == "" && at7 == "" && at8 == "", "only the whole list is read under the head")
+  let report = StringBuilder::new()
+  for large in [false, true] {
+    if large {
+      seh_must(db.exec(
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,card) VALUES" +
+        "(1,2,'2','message','person','lin@example.com','two',101,NULL)," +
+        "(1,3,'3','message','agent','worker','pick',102,'{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}');" +
+        "INSERT OR REPLACE INTO card_post_scopes(thread,last_n,end_n,phase) VALUES(1,3,3,2);" +
+        "INSERT OR REPLACE INTO card_posts(thread,n) VALUES(1,3);" +
+        "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<80) " +
+        "INSERT INTO opened_chats(parent_station,parent,child_station,child,key,title,led,state,created_at) " +
+        "SELECT '','s1','remote','child-'||n,'key-'||n,'Child '||n,1,'working',1000+n FROM seq;",
+      ).is_ok(), "seed children")
+    }
+    let label = if large { "large" } else { "plain" }
+    let (code1, full_tag, _, full) = read("GET", "/chats", "shared=1", h_en, "", 21L)
+    let (code2, slim_tag, _, small) = read("GET", "/chats", "shared=1", slim, "", 22L)
+    seh_must(code1 == 200 && code2 == 200 && full_tag != slim_tag, "GET " + full)
+    let (_, _, _, delta_full) = read("POST", "/changed/shared", "", h_en, "{\"held\":{}}", 23L)
+    let (_, changed_tag, _, delta_small) = read("POST", "/changed/shared", "", slim, "{\"held\":{}}", 24L)
+    seh_must(changed_tag == slim_tag, "GET and POST tags")
+    let rows = match base_codec::json_parse(full) { Ok(base_codec::Json::Arr(xs)) => xs; _ => panic("full") }
+    let one = rows[0]
+    if large {
+      let card = readops_core::json_val_or_null(one, "card")
+      seh_must(readops_core::json_val(card, "before") is Some(base_codec::Json::Arr(xs)) && xs.length() == 2 && full.contains("\"decision\""), "full ask " + full)
+      seh_must(small.contains("\"openedCounts\":[80,") && !small.contains("\"before\"") && !small.contains("\"decision\""), "compact " + small)
+      let (_, _, _, scoped) = read("GET", "/chats", "shared=1&session=s1&thread=1", slim, "", 25L)
+      seh_must(scoped.contains("\"opened\"") && scoped.contains("\"before\""), "scoped reply")
+    }
+    let live_pair = fn(compact : Bool) -> (String, String) {
+      let stream = open_member_events(scratch("slim-" + label + compact.to_string()), db, None)
+      let box = host_mesh::PlaneInbox::new()
+      let open_stream = fn(tok : Int64, query : String) -> String {
+        let ask = host_mesh::MemberAsk::new(lin, "GET", "/events?noping=1" + query, if compact { slim } else { h_en }, "", tok, box)
+        seh_must(stream.open_ready(ask, true, fn(_) { None }), "stream")
+        match box.input.try_recv() {
+          Ok(Some(host_mesh::PlaneMessage::Streamed(_, 200, _, first, _))) => first
+          _ => panic("missing stream")
+        }
+      }
+      let _ = open_stream(1L, "")
+      let since = stream.log.at()
+      stream.shared.told = Some(Map::new())
+      stream.apply_shared_diff(to([("rows", base_codec::json_arr(rows)), ("scope", base_codec::json_null())]))
+      let frame = match box.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::More(_, text, _))) => text
+        _ => panic("missing live")
+      }
+      let replay = open_stream(2L, "&since=" + since)
+      seh_must(replay.contains(frame), "resumed frame " + replay)
+      let data = fn(text : String) -> String { text.split("event: chat-shared\ndata: ")[1].split("\n")[0] }
+      (data(frame), data(replay))
+    }
+    let (live, replay) = live_pair(false)
+    let (small_live, small_replay) = live_pair(true)
+    seh_must("[" + live + "]" == full && "[" + small_live + "]" == small, "SSE and GET")
+    for sample in [("GET", full, small), ("POST", delta_full, delta_small), ("live", live, small_live), ("replay", replay, small_replay)] {
+      let f = sample.1.to_bytes().length()
+      let c = sample.2.to_bytes().length()
+      seh_must(if large { c < f } else { sample.1 == sample.2 }, label + sample.0)
+      report.write_string("B3 Pion " + label + " " + sample.0 + " " + f.to_string() + " " + c.to_string() + "\n")
+    }
+  }
+  if let Some(path) = station_sys::env_get("STILLFAIL_SHARED_BYTES_FILE") {
+    seh_must(station_sys::write_file_atomic(path, report.to_string().to_bytes()), "write report")
+  }
+  db.close()
+}

@@ -33,7 +33,7 @@ fn BrowserManager::open_screen(self : BrowserManager, w : World, s : Scope, id :
         let url = tab.address()
         let tab_title = tab.current_title()
         let title = if tab_title != "" { tab_title } else { site_of_browser_url(url).unwrap_or("") }
-        return Ok(BrowserViewOpen::{ws:"",stop:tab.token,target:id,title,url,owner:session,login_workspace:None,passkeys:None,frame_port:tab.frame_port})
+        return Ok(BrowserViewOpen::{ws:"",stop:tab.token,target:id,title,url,owner:session,login_workspace:None,passkeys:None,target_meta:None,frame_port:tab.frame_port})
       }
     }
     return Err((404,"This screen is no longer on this station"))
@@ -288,5 +288,5 @@ fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen
   let clipboard = BrowserClipboardPort::{state:clip,watch:fn(_ : Bool) -> Unit { () },paste:fn(text : String) -> Result[Unit,String] {
     farview_send(w,link,"text",base_codec::json_str(text))
   }}
-  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true})
+  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None})
 }

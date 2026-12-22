@@ -1,0 +1,75 @@
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_drivers"
+import "station_sessions"
+
+// What a station asks of itself before it takes a new chat another station forwarded: an account that can run the
+// chat's `(runtime, model)` now. The runtimes turned on are not enough: an account signed out, with its quota used up
+// or that does not run the model would take the chat only to fail its first turn, where the station that placed it
+// could still have tried the next (`connect.event refused`).
+
+/// Whether usable account `a` can run a chat of `(rt, model)`, as its summary says it to the stations that place chats
+/// (account_summary.pion): of that runtime, the model not turned off and, where the account keeps to a list, listed
+/// (one that keeps to none takes any model), or of another runtime that lists the model itself (never an ACP one). A
+/// model whose own quota is spent on it is not run, under any of its names (an effort or a context of it too).
+fn account_runs_chat(a : UsableAccount, rt : String, model : Option[String]) -> Bool {
+  let named = match model { Some(m) if m != "" => m; _ => "" }
+  if named != "" {
+    if summary_names_model(a.runtime, a.spent_models, named) { return false }
+    if named.index_of("[") >= 0 && summary_names_model(a.runtime, a.spent_models, station_sessions::base_model_key(named)) { return false }
+  }
+  if a.runtime == rt {
+    return !station_drivers::profile_refuses_model(a.prof, model) && (named == "" || a.models.is_none() || station_drivers::profile_serves_model(a.prof, model))
+  }
+  named != "" && a.runtime != "acp" && a.models.is_some() && !station_drivers::profile_refuses_model(a.prof, model) && station_drivers::profile_serves_model(a.prof, model)
+}
+
+/// Refuses a peer-forwarded new chat ("no profile to run on") when no usable account of this station in `ws` can run
+/// its runtime and model: the tier's where it is placed by one (`auto_runtime`, `auto_model`), else the message's own,
+/// else its connect's (`bind_model` the bind's model), `"claude"` and any model where none is named
+/// (connect_peer_forward.pion). `cfg` is config.json as its caller read it: never read again here.
+///
+/// Accounts all at their session cap do not refuse it: the chat waits in its account's queue here, where a person may
+/// let it start (cap_queue.pion). Where the workspace's policy is in force, `connect_run` judged capacity before this.
+/// An account out for its circuit alone does not refuse it either: with no other to go to it still runs what a person
+/// says.
+/// Nor does one whose check failed (`failed`), as the pick still runs on it (`select_profile`): a check that did not
+/// go through for a while would refuse every chat of a connect with no other station to go to. Only an account signed
+/// out (`login`), its quota used up, or no account of the runtime and model refuses it.
+fn peer_connect_missing_runtime_refusal(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  ws : String,
+  ev : host_connects::ConnectInboundEvent,
+  now_ms : Int64,
+  auto_runtime : String = "",
+  auto_model : String = "",
+  bind_model : String = "",
+) -> String {
+  if ev.kind == "slack-edit" { return "" }
+  let rt = if auto_runtime != "" {
+    auto_runtime
+  } else if ev.explicit_runtime != "" {
+    ev.explicit_runtime
+  } else if ev.bind_runtime != "" {
+    ev.bind_runtime
+  } else {
+    "claude"
+  }
+  let named = if auto_runtime != "" || auto_model != "" {
+    auto_model
+  } else if ev.explicit_model != "" {
+    ev.explicit_model
+  } else {
+    bind_model
+  }
+  let model = if named != "" { Some(named) } else { None }
+  let at = if ws != "" { ws } else { home.unwrap_or("") }
+  for a in usable_accounts(db, owner, cfg, home, at, active_by_account(owner), now_ms, allow_failed_check=true) {
+    if account_runs_chat(a, rt, model) { return "" }
+  }
+  "no profile to run on"
+}

@@ -1,0 +1,96 @@
+// Another topic's subscription than a chat's gives way to the app's messages waiting (`drain.pion` `drain_giving_way`,
+// `core_pion.c` `queue_locked`): its first value said at once, what it set going and its frame's refreshes left to the
+// wake after them, and everything said in the end as if nothing had waited.
+
+extern "C" fn pion_rt_test_queue_open() -> Unit
+
+fn sgw_subs() -> Array[(Int64, String)] {
+  [
+    (81L, "{\"id\":81,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}"),
+    (82L, "{\"id\":82,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\"}}"),
+    (83L, "{\"id\":83,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + IT_WS1 + "\"}}"),
+  ]
+}
+
+fn sgw_chat() -> String {
+  "{\"id\":84,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"thread\":42}}"
+}
+
+/// The last line each subscription was sent, in id order, after the wakes left nothing.
+fn sgw_settled(sess : RuntimeSession) -> String {
+  fsl_wakes(sess)
+  for _ in 0..<8 {
+    if sess.sh.rt.idle() && sess.refreshes.left() == 0 { break }
+    let _ = pion_core_runtime_on_wake()
+  }
+  must_hold(sess.sh.rt.idle() && sess.refreshes.left() == 0, "wakes left work " + emitted_text())
+  let out : Array[String] = []
+  for id in [81L, 82L, 83L, 84L] {
+    let lines = fus_lines(id)
+    must_hold(lines.length() > 0, "nothing said to " + id.to_string() + " " + emitted_text())
+    out.push(lines[lines.length() - 1])
+  }
+  out.join("\n")
+}
+
+/// The other subscriptions sent one at a time, the app's messages waiting (`queued`) or not, then the chat opened.
+/// Answers how many tasks they made ready, how many of those were left to the wake, and what each was said in the end.
+fn sgw_run(queued : Bool) -> (Int64, Int, String) {
+  let sess = refresh_scene(true)
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(if queued { 1L } else { 0L }, 0L)
+  let rt = sess.sh.rt
+  let mark = rt.ready_mark()
+  for sub in sgw_subs() {
+    pf_send(sub.1)
+    must_hold(fus_lines(sub.0).length() == 1, "first value at once " + sub.1 + " " + emitted_text())
+  }
+  let readied = rt.ready_mark() - mark
+  // (what they set going and their own turns did not run: run here, as the wake after them would)
+  let left = rt.run_ready_from(mark)
+  pion_rt_test_set_queued(0L, 0L)
+  pf_send(sgw_chat())
+  must_hold(fus_lines(84L).length() > 0, "chat opened " + emitted_text())
+  let settled = sgw_settled(sess)
+  stop_runtime_session(sess)
+  set_current_session(None)
+  (readied, left, settled)
+}
+
+test "a list's subscription leaves what it set going to the wake while the app's messages wait, and settles the same" {
+  let (readied_alone, left_alone, alone) = sgw_run(false)
+  let (readied_waiting, left_waiting, waiting) = sgw_run(true)
+  must_hold(readied_alone > 0L && left_alone == 0, "alone: what they set going ran in their own turns " + readied_alone.to_string() + "/" + left_alone.to_string())
+  must_hold(readied_waiting > 0L && left_waiting > 0, "waiting: left to the wake " + readied_waiting.to_string() + "/" + left_waiting.to_string())
+  must_hold(alone == waiting, "same in the end\n" + alone + "\n---\n" + waiting)
+}
+
+test "a chat's subscription queued behind a workspace's subscriptions is taken and said first" {
+  let sess = refresh_scene(true)
+  fsl_wakes(sess)
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_queue_open()
+  let msgs : Array[String] = []
+  for sub in sgw_subs() { msgs.push(sub.1) }
+  msgs.push(sgw_chat())
+  for m in msgs {
+    let b = m.to_bytes()
+    pion_rt_test_enqueue(bytes_data_ptr(b), b.length().to_int64())
+  }
+  let none = Bytes::new(0)
+  pion_rt_test_run_queue(0, bytes_data_ptr(none), 0L)
+  must_hold(!app_waits(), "queue taken")
+  let first = fus_first_at(84L)
+  must_hold(first >= 0, "chat said " + emitted_text())
+  for id in [81L, 82L, 83L] {
+    let at = fus_first_at(id)
+    must_hold(at > first, "chat before " + id.to_string() + " " + emitted_text())
+  }
+  let queued = sgw_settled(sess)
+  stop_runtime_session(sess)
+  set_current_session(None)
+  let (_, _, alone) = sgw_run(false)
+  must_hold(queued == alone, "same in the end\n" + alone + "\n---\n" + queued)
+}

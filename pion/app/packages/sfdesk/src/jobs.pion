@@ -1,3 +1,4 @@
+import "sfpages"
 import "codec"
 import "collections"
 import "paint"
@@ -21,6 +22,8 @@ struct JobsOwn {
   open : signals::Signal[String]
   picked : signals::Signal[String]
   output : signals::Signal[Bool]
+  // (a watch's or schedule's second view chosen (its command and output) kept apart from a task's: one never opens the other's)
+  config : signals::Signal[Bool]
 }
 
 ///|
@@ -38,6 +41,7 @@ fn jobs_own_for(wid : Int) -> JobsOwn {
         open: signals::signal("", same=fn(a, b) { a == b }),
         picked: signals::signal("", same=fn(a, b) { a == b }),
         output: signals::signal(false, same=fn(a, b) { a == b }),
+        config: signals::signal(false, same=fn(a, b) { a == b }),
       }
       windows_jobs_own.set(wid, o)
       o
@@ -46,7 +50,7 @@ fn jobs_own_for(wid : Int) -> JobsOwn {
 }
 
 fn jobs_own_here() -> JobsOwn {
-  jobs_own_for(ui::current_window_id())
+  jobs_own_for(ui::reactive_window_id())
 }
 
 ///|
@@ -55,12 +59,19 @@ fn jobs_reset() -> Unit {
   jobs_own.open.set("")
   jobs_own.picked.set("")
   jobs_own.output.set(false)
+  jobs_own.config.set(false)
 }
 
 ///|
 /// The job picked in the 任务 tab (a row of the popover, a search's find).
 pub fn pick_job(id : String) -> Unit {
   jobs_own_here().picked.set(id)
+}
+
+///|
+/// A watch's or schedule's second view (配置与日志) shown in the 任务 tab (a screen's fixture).
+pub fn show_job_config() -> Unit {
+  jobs_own_here().config.set(true)
 }
 
 ///|
@@ -73,12 +84,18 @@ pub fn open_job_pop(id : String) -> Unit {
 /// Stopping a job from the page (useStopJob, JobStop): its agent is told who did; turning, not pressed again, while
 /// it is being stopped wherever that was asked (the core's `doing`), a red mark a few seconds when that failed.
 fn job_stopping(src : sfbase::Source, station : String, job : Option[codec::Json]) -> (Bool, Option[String]) {
+  let station = sfpages::job_exec_station(job, station)
   let on = [("station", station), ("id", settings::text(job, "id"))]
   (sfbase::core_doing(src, ["job.stop"], on), sfbase::core_failed(src, ["job.stop"], on))
 }
 
 ///|
-fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json]) -> Unit {
+fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json], chat : Option[sfbase::ChatRef]) -> Unit {
+  let station = sfpages::job_exec_station(job, station)
+  if signals::untracked(fn() { sfpages::job_chat_moving(src, chat) }) {
+    sfbase::moving_refused_said()
+    return
+  }
   sfbase::act(src, sf::t("web-main.jobs.stopWhat", args=[("name", settings::text(job, "name"))]), "", "job.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(settings::text(job, "id")))])))
 }
 
@@ -128,7 +145,7 @@ fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json]) -
 
 ///|
 /// Its dot and words; over, its name stepped back to the muted grey (data-off), not faded (at 55% its words were 2.3 to
-/// 1: mbui ui/contrast.mbt).
+/// 1: Invar's ui/contrast.pion).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_row_on
 
@@ -169,7 +186,7 @@ fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json]) -
 
 ///|
 /// Its actions (jobActions): 2 apart, 6 under what is over them, 8 out at their start; each 26 high, 8 in, its mark and
-/// words 5 apart, the pointer's ground on hover (over the row's, lit with it: mbui ui/hand_moves.mbt).
+/// words 5 apart, the pointer's ground on hover (over the row's, lit with it: Invar's ui/hand_moves.pion).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_actions
 
@@ -279,49 +296,22 @@ fn job_stop(src : sfbase::Source, station : String, job : Option[codec::Json]) -
 // moved to 00_init_order.pion: jobs_tab_list_room
 
 ///|
-/// The job picked (jobDetail): a card across the tab's foot (in a panel's foot corners, concentric with them:
-/// @sf.pane_foot_card), 14 at its start, on the paper; over and at its end as its head stands (job_detail_at).
+/// The job picked (jobDetail): on the panel's own ground as every tab beside a chat is, 14 over it and 16 at its sides
+/// (a hairline over it where the list is over it).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_detail_box
 
 ///|
-/// Where its head stands in it: its stop while it runs (round) in its top end corner as far in as makes it concentric
-/// with it (capsule_in), the head's middle on the stop's (the choice beside it the head's tallest); else 10 over, 6 at
-/// its end.
-fn job_detail_at(running : Bool) -> ui::Style {
-  if !running {
-    return job_detail_alone()
-  }
-  let d = paint::capsule_in(sf::card_corner, job_stop_side)
-  // (the head's middle the stop's: as much less over it as the choice is taller)
-  let over = d - (sf::dmax(sf::segmented_height(), job_stop_side) - job_stop_side) / 2.0
-  ui::style(pt=sf::room_of(over), pr=sf::room_of(d))
-}
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_detail_alone
-
-///|
-/// Its stop's side (job_detail_stop's S7).
-// moved to 00_init_order.pion: job_stop_side
-
-///|
-/// Its head (jobDetailHead): 8 apart, its name 13 in 600, its state 12 muted; the choice 120 wide; the stop 28.
+/// Its head (jobDetailHead): 8 apart, its name 13 in 500 taking what is left beside its stop (28, on red:
+/// job_stop_share); under the name what it is for, the line saying how it stands and its pulse (job_detail_meta, as far
+/// in as its name); its two views' choice across under them, 12 under (job_detail_choice), or a task's command 10 under;
+/// 10 under all of it, a hairline (job_detail_top).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_detail_head
 
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_detail_name
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_detail_state
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_detail_grow
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -332,16 +322,13 @@ fn job_detail_at(running : Bool) -> ui::Style {
 // moved to 00_init_order.pion: job_detail_stop
 
 ///|
-/// Its command (jobDetailCommand): 4 over, 6 under, 11.5 mono on 1.5, subtle, a line.
+/// Its command (sfpages' job_command_node), 10 under the line over it.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_detail_command
 
 ///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: job_command_words
-
-///|
-/// What it said (jobDetailNotices): the rest of it, 8 over, 10 at its end; its last output 8 over, 12 under.
+/// What it said (jobDetailNotices): the rest of it, 8 over, 10 at its end; its last output (sfpages' job_last_bar_node)
+/// 10 at its end.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_detail_notices
 
@@ -350,7 +337,8 @@ fn job_detail_at(running : Bool) -> ui::Style {
 // moved to 00_init_order.pion: job_detail_last
 
 ///|
-/// Its output (jobOutput): the rest of it, 4 over, 8 under and at its end; 11.5 mono on 1.6, the words' ink.
+/// Its output (jobOutput): the rest of it, 10 under the hairline, 8 under and 10 at its end; 11.5 mono on 1.6, the
+/// words' ink.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: job_output_box
 

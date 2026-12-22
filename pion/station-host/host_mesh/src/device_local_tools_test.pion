@@ -10,7 +10,7 @@ import "station_sys"
 // through the real production `PresenceTools::handle` entry point.
 
 fn dt_mktemp(tag : String) -> String {
-  let dir = "/tmp/stillfail-dt-" + tag + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-dt-" + tag + "-" + clock_monotonic_us().to_string()
   let ok = station_sys::mkdir_p(dir)
   debug_assert(ok, "mkdir_p temp dir " + dir)
   dir
@@ -102,7 +102,8 @@ fn dt_assert_err(resp : base_codec::Json, code : String, label : String) -> Unit
   debug_assert(got == code, label + ": expected code=" + code + ", got " + got + " (" + base_codec::json_stringify(resp) + ")")
 }
 
-test "device local tools: access levels (off/read/full), workspace mismatch, and unknown_op through PresenceTools::handle" {
+test "device local tools: access levels (off/read/full), workspace mismatch, and unknown_op through PresenceTools::handle" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("access")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -131,7 +132,8 @@ test "device local tools: access levels (off/read/full), workspace mismatch, and
   dt_rm_tree(root)
 }
 
-test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout kill, and invalid_request" {
+test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout kill, and invalid_request" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("exec")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -253,7 +255,8 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
   dt_rm_tree(root)
 }
 
-test "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list (sorted + symlink), fs.stat, not_found" {
+test "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list (sorted + symlink), fs.stat, not_found" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("fs")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -323,7 +326,8 @@ test "device local tools: fs.write, append, fs.read (full/partial/eof), fs.list 
   dt_rm_tree(root)
 }
 
-test "device local tools: path protection blocks station data, symlinks, traversal, profiles, and logins while allowing siblings" {
+test "device local tools: path protection blocks station data, symlinks, traversal, profiles, and logins while allowing siblings" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("protect")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -385,7 +389,8 @@ test "device local tools: path protection blocks station data, symlinks, travers
   dt_rm_tree(root)
 }
 
-test "device local tools: runtime.probe discovers runtimes, versions, signed_in, and handles failing stubs" {
+test "device local tools: runtime.probe discovers runtimes, versions, signed_in, and handles failing stubs" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("probe")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -442,7 +447,8 @@ test "device local tools: runtime.probe discovers runtimes, versions, signed_in,
   dt_rm_tree(root)
 }
 
-test "device local tools: session.status reads real SQLite turns and session.start/say validate args and unavailability" {
+test "device local tools: session.status reads real SQLite turns and session.start/say validate args and unavailability" (w : World) {
+  station_sys::set_world(w)
   let root = dt_mktemp("sessions")
   let home = root + "/home"
   let data = home + "/.stillfail"
@@ -521,7 +527,7 @@ test "device local tools: stale ws_gen ToolResult is dropped across presence rec
   debug_assert(!dropped && p.queued.length() == 0, "stale ws_gen ToolResult dropped")
   // Current generation (5L == 5L) is queued onto the active socket
   let accepted = p.take_tool_result("live-call", 5L, "{\"ok\":true,\"result\":{}}", 1000L, 100L)
-  debug_assert(accepted && p.queued.length() == 1 && p.queued[0].contains("\"live-call\""), "matching ws_gen ToolResult queued")
+  debug_assert(accepted && p.queued.length() == 1 && p.queued.to_array()[0].contains("\"live-call\""), "matching ws_gen ToolResult queued")
   // Disconnect bumps ws_gen and clears ws_handle so any in-flight 5L result is dropped
   p.disconnect(None, "membership changed", 2000L, 101L)
   debug_assert(p.tools.ws_gen == 6L, "disconnect bumps ws_gen")

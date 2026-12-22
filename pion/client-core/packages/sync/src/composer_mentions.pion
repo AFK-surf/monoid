@@ -1,8 +1,7 @@
-// Draft encoding version, content revision checks (`composer.take` / `chat.outsideShare`), and conditional legacy
-// draft migration write-back (`composer.text` with `ifDraftId` / `ifContentRev` / `ifLegacy`), aligned with
-// `client/core-ts/src/composer.ts`.
+// Legacy draft projection and text write acknowledgements.
 
 import "base_codec"
+import "effect"
 import "protocol"
 
 /// Encoding version for serialized-form drafts (`[title](chat_link)` inline, never expanded via legacy title->link table).
@@ -26,57 +25,12 @@ fn ComposerManager::shown_text_of(self : ComposerManager, key : String, s : Comp
   (self.expand_legacy)(key, s.text)
 }
 
-/// Atomically verify a draft's identity and content revision before a take or side-effecting cross-workspace share.
-pub fn ComposerManager::check_revision(
-  self : ComposerManager,
-  key : String,
-  expected_draft_id : Option[String] = None,
-  expected_content_rev : Option[Int] = None,
-) -> Result[Unit, protocol::CoreError] {
-  let s = match self.try_state_for(key) {
-    Some(s) => s
-    None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
-  }
-  let mut mismatch = false
-  match expected_draft_id {
-    Some(want) => {
-      let cur = self.ensure_id(s)
-      if cur != want {
-        mismatch = true
-      }
-    }
-    None => ()
-  }
-  match expected_content_rev {
-    Some(want) => if s.content_rev != want {
-      mismatch = true
-    }
-    None => ()
-  }
-  if mismatch {
-    let keys = self.alias_keys(key)
-    if !self.telling {
-      self.telling = true
-      (self.on_tell)(keys)
-      self.telling = false
-    }
-    return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
-  }
-  Ok(())
-}
-
-/// `composer.text` with optional encoding version and conditional migration preconditions
-/// (`if_draft_id` + `if_content_rev` + `if_legacy`). When any precondition is supplied, all supplied preconditions
-/// must hold atomically before mutating or persisting; on mismatch, leaves the draft untouched and returns
-/// `draft_changed`.
 pub fn ComposerManager::text_checked(
   self : ComposerManager,
   key : String,
   text : String,
   encoding : Option[Int] = None,
-  if_draft_id : Option[String] = None,
-  if_content_rev : Option[Int] = None,
-  if_legacy : Bool = false,
+  soon : Option[effect::Runtime] = None,
 ) -> Result[(Int, String, Int, Int), protocol::CoreError] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
@@ -96,27 +50,9 @@ pub fn ComposerManager::text_checked(
       return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
     }
   }
-  let has_cond = if_draft_id.is_some() || if_content_rev.is_some() || if_legacy
-  if has_cond {
-    match if_draft_id {
-      Some(want) => if self.ensure_id(s) != want {
-        return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
-      }
-      None => ()
-    }
-    match if_content_rev {
-      Some(want) => if s.content_rev != want {
-        return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
-      }
-      None => ()
-    }
-    if if_legacy && s.encoding >= DRAFT_ENCODING_SERIALIZED {
-      return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
-    }
-  }
   let next_enc = match encoding {
     Some(e) => if e >= DRAFT_ENCODING_SERIALIZED { DRAFT_ENCODING_SERIALIZED } else { s.encoding }
-    None => if has_cond && if_legacy { DRAFT_ENCODING_SERIALIZED } else { s.encoding }
+    None => s.encoding
   }
   let text_changed = s.text != text
   let enc_changed = s.encoding != next_enc
@@ -125,29 +61,33 @@ pub fn ComposerManager::text_checked(
   }
   s.text = text
   s.encoding = next_enc
-  let ver = self.changed(key, s, count=false)
+  let ver = self.changed(key, s, count=false, soon=soon)
   Ok((ver, self.ensure_id(s), s.content_rev, s.encoding))
 }
 
-/// `composer.take` with atomic expected `(draftId, contentRev)` verification.
-pub fn ComposerManager::take_checked(
-  self : ComposerManager,
-  key : String,
-  station : Option[String] = None,
-  lang : String = "zh",
-  station_down : Bool = false,
-  words : Option[String] = None,
-  expected_draft_id : Option[String] = None,
-  expected_content_rev : Option[Int] = None,
-) -> Result[base_codec::Json, protocol::CoreError] {
-  if expected_draft_id.is_some() || expected_content_rev.is_some() {
-    match self.check_revision(key, expected_draft_id=expected_draft_id, expected_content_rev=expected_content_rev) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+/// What draft `key` is at now, as its topic says it (`project_value`): its `draftId` (made where it has none) and
+/// `contentRev`. `None` where it cannot be read.
+pub fn ComposerManager::rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
   }
-  match self.take(key, station=station, lang=lang, station_down=station_down, words=words) {
-    Some(res) => Ok(res)
-    None => Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+}
+
+/// What draft `key` is at before a write, of what is held in memory alone (`rev_of`'s fields): a draft not held is not
+/// read for it, so a write refused leaves what is held as it was (no other draft let go of for its room). `None` there:
+/// the page has nothing of it newer than its topic, which says what it is.
+pub fn ComposerManager::held_rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.states.get(self.alias_keys(key)[0]) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// Draft `key`'s `version` now, as its topic says it. `None` where it cannot be read.
+pub fn ComposerManager::version_of(self : ComposerManager, key : String) -> Option[Int] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some(s.version)
+    None => None
   }
 }

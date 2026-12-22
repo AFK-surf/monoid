@@ -1,5 +1,5 @@
 // Shrinkable command-driven runs of a station's `/events` behind a Hub (`chaos_hub_events_test.pion`'s `He` on the
-// real `StationEvents` / `HubWrappedStation` / `HubClientPool`), checked by `prop::check_commands`. Every choice a
+// real `StationEvents` / `Transport` / `HubClientPool`), checked by `prop::check_commands`. Every choice a
 // step makes is in its `HeCmd` (which pending open or write it answers and how, which socket and stream, the fault,
 // the clock's step): a replay draws nothing from `cx.rt.rng`, so a case with steps cut still means what it said, and a
 // failure shrinks to the few steps that make it, printed as a `PROP-FAIL` line and as `HeCmd`s to paste below.

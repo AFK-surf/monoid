@@ -1,0 +1,150 @@
+import "base_codec"
+
+fn ov_keyed(id : String, group : String, st : String, used : Int) -> base_codec::Json {
+  cj_with(ov_test_item(id, group, st, used), "key", base_codec::json_str(id))
+}
+
+fn ov_with_speed(value : base_codec::Json, model : String, count : Int) -> base_codec::Json {
+  let sample = fn(at : Int) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_obj([
+      ("model", base_codec::json_str(model)), ("at", base_codec::json_int(at)),
+      ("output", base_codec::json_int(count)), ("ms", base_codec::json_int(333)),
+    ])])
+  }
+  cj_with(cj_with(value, "speedQuarters", sample(2000000)), "speedHours", sample(500000))
+}
+
+test "overview keeps the bytes of a fresh projection after each input change" {
+  let now = 1800000000000L
+  let m = ProfilesOverviewMemo::new()
+  let values : Map[String, base_codec::Json] = Map::new()
+  let pace = fn(st : String) -> base_codec::Json { values.get(st).unwrap_or(base_codec::Json::Null) }
+  let a = ov_keyed("a", "claude", "w/st-1", 21)
+  let b = ov_keyed("b", "chatgpt", "w/st-1", 48)
+  let c = ov_keyed("c", "chatgpt", "w/st-2", 67)
+  let d = ov_keyed("d", "claude", "w/st-3", 29)
+  let check = fn(items : Array[base_codec::Json], at : Int64, offset : Int, said : String) -> Unit {
+    let before = m.work()
+    let got = m.project("w", items, pace, at, offset, said~)
+    let fresh = profiles_overview(items, pace, at, offset)
+    if base_codec::json_stringify(got) != base_codec::json_stringify(fresh) { panic("overview bytes differ") }
+    if m.work().0 != before.0 + 1 { panic("project must count one request") }
+  }
+  let first = ov_with_speed(ov_test_pace("a", "0.4"), "claude", 25)
+  values.set("w/st-1", first)
+  values.set("w/st-2", ov_with_speed(ov_test_pace("c", "0.3"), "gpt-5", 19))
+  check([a,b,c], now, 0, "one")
+  let cold = m.work()
+  check([a,b,c], now, 0, "one")
+  if cold.1 != 3 || cold.2 == 0 || m.work().1 != cold.1 || m.work().2 != cold.2 { panic("warm read did work") }
+  let b1 = ov_keyed("b", "chatgpt", "w/st-1", 90)
+  check([a,b1,c], now, 0, "one")
+  if m.work().1 != cold.1 + 1 || m.work().2 != cold.2 { panic("single account read siblings") }
+  let a1 = ov_keyed("a", "claude", "w/st-1", 68)
+  check([a1,b,c], now, 0, "one")
+  let changed = m.work()
+  if changed.1 != cold.1 + 3 { panic("two changed accounts") }
+  values.set("w/st-1", ov_with_speed(first, "claude", 83))
+  check([a1,b,c], now, 0, "one")
+  values.set("w/st-1", ov_with_speed(first, "gpt-5", 17))
+  check([a1,b,c], now, 0, "one")
+  if m.work().1 != changed.1 || m.work().2 != changed.2 { panic("speed update read profiles") }
+  values.set("w/st-1", cj_with(pace("w/st-1"), "profiles", cj_at(ov_test_pace("a", "1.2"), "profiles")))
+  check([a1,b,c], now, 0, "one")
+  if m.work().1 != changed.1 || m.work().2 != changed.2 + 1 { panic("hours update read siblings") }
+  let whole = pace("w/st-1")
+  values.set("w/st-1", cj_with(whole, "compact", base_codec::json_int(1)))
+  check([a1,b,c], now, 0, "one")
+  values.set("w/st-1", whole)
+  check([a1,b,c], now, 0, "one")
+  check([a1,c], now, 0, "one")
+  check([b,a1,c,d], now, 0, "one")
+  check([c,a1,b], now, 0, "one")
+  check([c,a1,b1], now + 60000L, 0, "one")
+  check([c,a1,b1], now + 900000L, 0, "one")
+  check([c,a1,b1], now + 900000L, -330, "one")
+  check([c,a1,b1], now + 960000L, -330, "two")
+  m.forget_station("w", "w/st-1")
+  if m.has_pace_station("w/st-1") || !m.has_pace_station("w/st-2") { panic("station scope") }
+  check([c,a1,b1], now, 0, "two")
+  m.forget_workspace("w")
+  if m.has_pace_station("w/st-2") { panic("workspace scope") }
+  check([a1,b], now, 0, "two")
+  m.clear()
+  if m.has_pace_station("w/st-1") { panic("clear") }
+  check([a1,b], now, 0, "two")
+  check([], now, 0, "two")
+}
+
+/// Compare each simulated hour with independent accounts, including short
+/// resets, a locked account, and an extra unit after the final run.
+test "equal tank runs preserve every addition and transition" {
+  let tank = fn(left : Double, locked : Double) -> OvTank {
+    OvTank::{ share: 7.1, left, reset_in: 33.5, cycle: 64.5, locked_till: locked, has_short: true,
+      short_used: 12.3, short_reset_in: Some(2.5), short_hours: 5.0, short_of_long: 11.7 }
+  }
+  let a = tank(3.3, 0.0)
+  let b = tank(3.3, 7.5)
+  let c = tank(3.2, 0.0)
+  let tanks = [a,a,a,b,b,c,a,a]
+  let n = tanks.length()
+  let grouped = ov_load(tanks, 0.97, n + 1)
+  let separate = OvBuf::make(n + 1)
+  for i, t in tanks {
+    ov_put_unit(separate, i, t.share * 0.97, 1.0, t.cycle, Some((t.short_hours, t.short_of_long)))
+    separate.left[i] = t.left * 0.97
+    separate.reset_in[i] = t.reset_in
+    separate.locked_till[i] = t.locked_till
+    separate.short_used[i] = t.short_used
+    separate.short_reset_in[i] = 2.5
+  }
+  if grouped.copies[0] != 3 || grouped.copies[3] != 2 { panic("unexpected runs") }
+  for buf in [grouped, separate] { ov_put_unit(buf,n,7.0,1.0,168.0,None) }
+  for h in 1..=168 {
+    let want = (h % 11).to_double() * 0.37
+    let left = ov_step_hour(grouped,n+1,h.to_double(),want)
+    let expected = ov_step_hour(separate,n+1,h.to_double(),want)
+    if left.to_bits() != expected.to_bits() { panic("unmet demand changed") }
+    let mut i = 0
+    while i <= n {
+      for j in i..<(i + grouped.copies[i]) {
+        if grouped.left[i].to_bits() != separate.left[j].to_bits() || grouped.short_used[i].to_bits() != separate.short_used[j].to_bits() {
+          panic("account state changed")
+        }
+      }
+      i += grouped.copies[i]
+    }
+  }
+}
+
+test "overview keeps unit weights for fixed pools and reads the Claude plan" {
+  let now = 1800000000000L
+  let pace = fn(_st : String) -> base_codec::Json { base_codec::Json::Null }
+  let memo = ProfilesOverviewMemo::new()
+  let items : Array[base_codec::Json] = []
+  let fixed = [("grok", "SuperGrok"), ("kimi", "Kimi Code"), ("opencode", "OpenCode Go"),
+    ("cursor", "Cursor"), ("devin", "Devin"), ("copilot", "GitHub Copilot"), ("kiro", "Kiro")]
+  let make = fn(group : String) -> base_codec::Json {
+    let item = ov_keyed(group, group, "w/st-1", 35)
+    cj_with(item, "profile", cj_with(cj_at(item, "profile"), "planText", base_codec::json_str("Max 20x")))
+  }
+  for pair in fixed { items.push(make(pair.0)) }
+  items.push(make("claude"))
+  let fresh = base_codec::json_stringify(profiles_overview(items, pace, now, 0))
+  for _ in 0..<2 {
+    if base_codec::json_stringify(memo.project("w", items, pace, now, 0)) != fresh {
+      panic("fixed pool projection differs from a fresh calculation")
+    }
+  }
+  let pools = match memo.scopes.get("w") { Some(v) => v.pools; None => panic("missing overview") }
+  let weight = fn(title : String) -> Double {
+    match pools.get(title) {
+      Some(pool) if pool.slots.length() == 1 => pool.slots[0].weight
+      _ => panic("missing slot for " + title)
+    }
+  }
+  for pair in fixed {
+    if weight(pair.1) != 1.0 { panic("plan changed fixed weight for " + pair.1) }
+  }
+  if weight("Claude") != 20.0 { panic("Claude lost its plan weight") }
+}

@@ -466,7 +466,10 @@ test "runtime: 8A R2 a start whose data directory could not be synced mounts the
   send(h, sess, "{\"id\":83,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + sess.core.workspace + "\"}}")
   rgn_settle(h, sess)
   rap_must(emitted("\"id\":83,\"value\"") == 1, "chats delivered: " + emitted_text())
-  rap_must(sess.pool.slot("u-b").is_some() && h.opened_count("account-u-b") == 1, "u-b opened after first chats: " + h.db_log.join(" "))
+  rap_must(sess.pool.slot("u-b").is_none() && h.opened_count("account-u-b") == 0, "u-b not opened in the chats' own turn: " + h.db_log.join(" "))
+  h.rt.advance(STARTUP_YIELD_MS)
+  rgn_settle(h, sess)
+  rap_must(sess.pool.slot("u-b").is_some() && h.opened_count("account-u-b") == 1, "u-b opened in a turn of its own after first chats: " + h.db_log.join(" "))
 }
 
 test "runtime: 8A R3 another account's /v1/me of someone else is never kept as its own; one landing after its own was kept meanwhile writes nothing over it" {

@@ -1,0 +1,50 @@
+// A move normally deletes its source rows. Keep only exceptions, so reading the
+// list need not seek into chat_session once for every move in the account.
+import "sql"
+
+fn moved_listed_defs(filling : Bool) -> Array[(String, String)] {
+  let name = if filling { "moved_listed_fill" } else { "moved_listed" }
+  let table = if filling {
+    "CREATE TABLE IF NOT EXISTS moved_listed_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, session TEXT) WITHOUT ROWID"
+  } else {
+    "CREATE TABLE IF NOT EXISTS moved_listed (station TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (station, session)) WITHOUT ROWID"
+  }
+  // A missing cursor includes nothing. Old keys can only be in the prefix.
+  let prefix = if filling { "(NEW.station, NEW.session) <= (SELECT station, session FROM moved_listed_fill WHERE k = 1) AND " } else { "" }
+  let old_key = "station = OLD.station AND session = OLD.session"
+  let new_key = "station = NEW.station AND session = NEW.session"
+  let held = "EXISTS (SELECT 1 FROM moved_listed WHERE " + old_key + ")"
+  let was = "OLD.archived = 0 AND OLD.session IS NOT NULL"
+  let listed = was + " AND " + held
+  let now = "NEW.archived = 0 AND NEW.session IS NOT NULL AND " + prefix + "EXISTS (SELECT 1 FROM moved WHERE " + new_key + ")"
+  let live = prefix + "EXISTS (SELECT 1 FROM chat WHERE " + new_key + " AND archived = 0)"
+  let new_pair = "NEW.station, NEW.session"
+  let put = "INSERT OR IGNORE INTO moved_listed (station, session) VALUES (" + new_pair + ");"
+  let add = "INSERT OR IGNORE INTO moved_listed (station, session) SELECT " + new_pair + " WHERE "
+  let drop = "DELETE FROM moved_listed WHERE " + old_key
+  // Several chat ids may name one session. Only the last listed row releases it.
+  let last = " AND NOT EXISTS (SELECT 1 FROM chat WHERE " + old_key + " AND archived = 0);"
+  let trigger = fn(suffix : String, event : String, condition : String, body : String) -> (String, String) {
+    let key = name + "_" + suffix
+    (key, "CREATE TRIGGER IF NOT EXISTS " + key + " " + event + " WHEN " + condition + " BEGIN " + body + " END")
+  }
+  [
+    (name, table),
+    trigger("chat_put", "AFTER INSERT ON chat", now, put),
+    trigger("chat_set", "AFTER UPDATE OF station, session, archived ON chat",
+      "(OLD.station, OLD.session, OLD.archived) IS NOT (NEW.station, NEW.session, NEW.archived) AND ((" + listed + ") OR (" + now + "))",
+      drop + " AND " + was + last + " " + add + now + ";"),
+    trigger("chat_drop", "AFTER DELETE ON chat", listed, drop + last),
+    trigger("moved_put", "AFTER INSERT ON moved", live, put),
+    trigger("moved_set", "AFTER UPDATE OF station, session ON moved", "(OLD.station, OLD.session) IS NOT (NEW.station, NEW.session)", drop + "; " + add + live + ";"),
+    trigger("moved_drop", "AFTER DELETE ON moved", held, drop + ";"),
+  ]
+}
+
+fn moved_listed_page(page : String) -> String {
+  "INSERT OR IGNORE INTO moved_listed (station, session) SELECT m.station, m.session FROM (SELECT station, session" + page + ") AS m WHERE EXISTS (SELECT 1 FROM chat AS c WHERE c.station = m.station AND c.session = m.session AND c.archived = 0)"
+}
+
+pub fn maint_moved_listed(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_counts(db, b, n, CountSource::MovedListed)
+}

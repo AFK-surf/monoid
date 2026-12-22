@@ -1,0 +1,429 @@
+// Unit tests for phone grant session notices (`phone_notices.pion`), `told_link` deduplication,
+// already-connected regrant sync, and `DeviceEventsQueue::new(notices=false)`.
+
+import "adb_proto"
+import "base_codec"
+import "grant_proto"
+import "host_runtime"
+import "sqlite_ffi"
+import "station_ops"
+import "station_sys"
+
+fn pnt_setup_store(tag : String) -> (DevicesStore, String) {
+  let path = station_sys::tmpdir() + "/sf-pnt-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+  let store = match DevicesStore::open(path, "ws-a", station_id="ws-a/st1") {
+    Ok(s) => s
+    Err(e) => panic("DevicesStore::open failed: " + e)
+  }
+  let ddl =
+  "CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, surface TEXT NOT NULL DEFAULT 'web', channel TEXT NOT NULL DEFAULT 'CHAT', thread_ts TEXT NOT NULL DEFAULT '1.0', title TEXT, auto_title TEXT);" +
+  "CREATE TABLE IF NOT EXISTS thread_sessions (session TEXT NOT NULL, thread INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (session, thread));" +
+  "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT);"
+  debug_assert(store.db.exec(ddl).is_ok(), "create chat tables")
+  (store, path)
+}
+
+fn pnt_seed_session(store : DevicesStore, session : String, ws : String, tid : Int64, title : String, archived_at : Option[Int64] = None) -> Unit {
+  debug_assert(devices_seed_session(store, session, "/tmp/" + session, Some(ws), archived_at).is_ok(), "seed session")
+  let s1 = match store.db.prepare("INSERT OR REPLACE INTO threads(id, surface, channel, thread_ts, title) VALUES (?1, 'chat', 'CHAT', ?2, ?3)") {
+    Ok(s) => s
+    Err(e) => panic(sql_err(e))
+  }
+  let _ = s1.bind_int64(1, tid)
+  let _ = s1.bind_text(2, tid.to_string() + ".0")
+  let _ = s1.bind_text(3, title)
+  debug_assert(s1.step() == sqlite_ffi::SQLITE_DONE, "insert thread")
+  let _ = s1.finalize()
+  let s2 = match store.db.prepare("INSERT OR REPLACE INTO thread_sessions(session, thread, left_at) VALUES (?1, ?2, NULL)") {
+    Ok(s) => s
+    Err(e) => panic(sql_err(e))
+  }
+  let _ = s2.bind_text(1, session)
+  let _ = s2.bind_int64(2, tid)
+  debug_assert(s2.step() == sqlite_ffi::SQLITE_DONE, "insert thread_sessions")
+  let _ = s2.finalize()
+}
+
+fn pnt_make_req(id : String, session : String, owner : String, at_secs : Int64) -> grant_proto::PhoneRequestRecord {
+  grant_proto::PhoneRequestRecord::{
+    id: id,
+    session: session,
+    chat: "CHAT/1.0",
+    owner: owner,
+    reason: "debug app",
+    at: at_secs,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: None,
+    exp: None,
+    thread: None,
+    card_ts: None,
+    why: None,
+    last_used_at: None,
+    signed: None,
+    link: None,
+    told_link: None,
+  }
+}
+
+fn pnt_create_card(store : DevicesStore, req : grant_proto::PhoneRequestRecord, at_ms : Int64) -> Unit {
+  match store.create_phone_request_with_card(req, at_ms) {
+    Ok(_) => ()
+    Err(e) => panic("create_phone_request_with_card: " + e)
+  }
+}
+
+fn pnt_recv_str(ch : Channel[Result[String, String]]) -> Result[String, String] {
+  match ch.recv() {
+    Some(r) => r
+    None => panic("channel closed")
+  }
+}
+
+fn pnt_recv_unit(ch : Channel[Result[Unit, String]]) -> Result[Unit, String] {
+  match ch.recv() {
+    Some(r) => r
+    None => panic("channel closed")
+  }
+}
+
+fn pnt_get_req(store : DevicesStore, id : String) -> grant_proto::PhoneRequestRecord {
+  match store.get_phone_request(id) {
+    Ok(Some(r)) => r
+    _ => panic("missing request " + id)
+  }
+}
+
+fn pnt_control_decide(
+  store : DevicesStore,
+  subs : Array[DeviceEventsQueue],
+  req_id : String,
+  owner : String,
+  ws : String,
+  scope_json : String,
+  now_ms : Int64,
+  on_granted : () -> Unit = fn() -> Unit { () },
+) -> PhoneControlReply {
+  let reply : Channel[PhoneControlReply] = Channel::new(1)
+  let head = "{\"adb\":{\"op\":\"decide\",\"request\":\"" + req_id + "\",\"scope\":" + scope_json + "}}"
+  handle_phone_control_op(
+    store, Map::new(), Map::new(), subs, station_ops::stillfail_product(),
+    now_ms, now_ms / 1000L, owner, ws, head, reply, on_granted=on_granted,
+  )
+  match reply.recv() {
+    Some(r) => r
+    None => panic("control reply closed")
+  }
+}
+
+fn pnt_control_revoke(
+  store : DevicesStore,
+  subs : Array[DeviceEventsQueue],
+  req_id : String,
+  owner : String,
+  ws : String,
+  now_ms : Int64,
+) -> PhoneControlReply {
+  let reply : Channel[PhoneControlReply] = Channel::new(1)
+  let head = "{\"adb\":{\"op\":\"revoke\",\"request\":\"" + req_id + "\"}}"
+  handle_phone_control_op(
+    store, Map::new(), Map::new(), subs, station_ops::stillfail_product(),
+    now_ms, now_ms / 1000L, owner, ws, head, reply,
+  )
+  match reply.recv() {
+    Some(r) => r
+    None => panic("control reply closed")
+  }
+}
+
+fn pnt_active_phone(key : String, owner : String, ws : String, adb_state : String) -> ActivePhone {
+  let st = adb_proto::AdbStateEvent::{ serial: "127.0.0.1:5555", adb: adb_state, message: "", screens: None }
+  let wake_res : Result[host_runtime::Mailbox[Int], String] = host_runtime::Mailbox::new(4)
+  let state_wake = match wake_res { Ok(m) => m; Err(e) => panic(e) }
+  ActivePhone::{
+    key: key,
+    offer_id: 1L,
+    workspace: ws,
+    owner_email: owner,
+    owner_name: owner,
+    device_name: "Pixel",
+    android: "15",
+    package_name: "surf.stillfail.app",
+    pair_open: false,
+    serial: "127.0.0.1:5555",
+    listen_port: 0,
+    transport_host: "",
+    transport_port: 0,
+    reverse_handoff: None,
+    state: st,
+    state_wake: state_wake,
+    state_queue: Mutex::new([]),
+    token: host_runtime::CancelToken::new(),
+    alive: AtomicInt::new(1),
+    tunnel_tokens: Mutex::new([]),
+    link: new_phone_link_state(station_ops::Lang::En, true, Some(5555), host_runtime::CancelToken::new()),
+  }
+}
+
+test "phone notices: control decide emits exact grant/deny wording and actor decide gates on_granted" (w : World) {
+  station_sys::set_world(w)
+  let (store, path) = pnt_setup_store("decide")
+  let t0 = 1800000000000L
+  let s0 = t0 / 1000L
+  pnt_seed_session(store, "s1", "ws-a", 1L, "Chat 1")
+  let q = DeviceEventsQueue::new()
+  let subs = [q]
+
+  let cases = [
+    ("p-hour", "\"hour\"", "for an hour"),
+    ("p-idle", "\"idle\"", "until this chat has used it for nothing for an hour"),
+    ("p-eight", "\"eight\"", "for eight hours"),
+    ("p-chat", "\"chat\"", "until this chat is archived"),
+  ]
+  for c in cases {
+    let (id, scope_json, scope_words) = c
+    pnt_create_card(store, pnt_make_req(id, "s1", "lin@example.com", s0), t0)
+    let rep = pnt_control_decide(store, subs, id, "lin@example.com", "ws-a", scope_json, t0 + 1000L)
+    debug_assert(rep.status == 200, "decide ok: " + id)
+    let notes = q.drain_notices()
+    let want = "Your request " + id + " to debug lin@example.com's phone was granted (" + scope_words + "). Call phone_use again for how to reach it."
+    debug_assert(notes.length() == 1 && notes[0].0 == "s1" && notes[0].1 == want, "grant notice " + id + ": " + notes.length().to_string())
+  }
+
+  pnt_create_card(store, pnt_make_req("p-deny", "s1", "lin@example.com", s0), t0)
+  let rep_deny = pnt_control_decide(store, subs, "p-deny", "lin@example.com", "ws-a", "null", t0 + 2000L)
+  debug_assert(rep_deny.status == 200, "control deny ok")
+  let deny_rec = pnt_get_req(store, "p-deny")
+  debug_assert(deny_rec.why.is_none(), "control deny keeps why None")
+  let deny_notes = q.drain_notices()
+  debug_assert(deny_notes.length() == 1 && deny_notes[0].1 == "Your request p-deny to debug lin@example.com's phone was refused.", "control deny notice")
+
+  // handle_decide_phone_grant emits notices on approve/deny and skips notice + on_granted on stale replay.
+  pnt_create_card(store, pnt_make_req("p-act", "s1", "lin@example.com", s0), t0)
+  let fired = AtomicInt::new(0)
+  let c_ok : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_phone_grant(store, t0 + 3000L, s0 + 3L, grant_proto::PhoneDecideRequest::{
+    request_id: "p-act", email: "lin@example.com", workspace: "ws-a", grant_scope: Some(grant_proto::GrantScope::Idle), thread: None, card_n: None,
+  }, c_ok, event_subs=subs, on_granted=fn() -> Unit { fired.store(fired.load() + 1) })
+  debug_assert(pnt_recv_str(c_ok).is_ok(), "actor decide ok")
+  debug_assert(fired.load() == 1, "on_granted fired once")
+  let act_notes = q.drain_notices()
+  debug_assert(act_notes.length() == 1 && act_notes[0].1.contains("p-act") && act_notes[0].1.contains("until this chat has used it for nothing for an hour"), "actor grant notice")
+
+  let c_stale : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_phone_grant(store, t0 + 4000L, s0 + 4L, grant_proto::PhoneDecideRequest::{
+    request_id: "p-act", email: "lin@example.com", workspace: "ws-a", grant_scope: Some(grant_proto::GrantScope::Hour), thread: None, card_n: None,
+  }, c_stale, event_subs=subs, on_granted=fn() -> Unit { fired.store(fired.load() + 1) })
+  debug_assert(pnt_recv_str(c_stale).is_err(), "stale decide fails")
+  debug_assert(fired.load() == 1, "on_granted skipped on failure")
+  debug_assert(q.drain_notices().length() == 0, "no notice on failed decide")
+
+  pnt_create_card(store, pnt_make_req("p-act-deny", "s1", "lin@example.com", s0), t0)
+  let c_deny : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_phone_grant(store, t0 + 5000L, s0 + 5L, grant_proto::PhoneDecideRequest::{
+    request_id: "p-act-deny", email: "lin@example.com", workspace: "ws-a", grant_scope: None, thread: None, card_n: None,
+  }, c_deny, event_subs=subs, on_granted=fn() -> Unit { fired.store(fired.load() + 1) })
+  debug_assert(pnt_recv_str(c_deny).is_ok(), "actor deny ok")
+  debug_assert(fired.load() == 1, "on_granted skipped on deny")
+  let ad_notes = q.drain_notices()
+  debug_assert(ad_notes.length() == 1 && ad_notes[0].1 == "Your request p-act-deny to debug lin@example.com's phone was refused.", "actor deny notice")
+
+  store.close()
+  let _ = station_sys::unlink(path)
+}
+
+test "phone notices: told_link deduplicates linkSaid and already-connected regrant notifies only new grant" (w : World) {
+  station_sys::set_world(w)
+  let (store, path) = pnt_setup_store("link")
+  let t0 = 1800000000000L
+  let s0 = t0 / 1000L
+  pnt_seed_session(store, "s1", "ws-a", 1L, "Chat 1")
+  pnt_seed_session(store, "s2", "ws-a", 2L, "Chat 2")
+  let q = DeviceEventsQueue::new()
+  let subs = [q]
+
+  pnt_create_card(store, pnt_make_req("g1", "s1", "pat@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "g1", "pat@example.com", "ws-a", "\"chat\"", t0 + 1000L).status == 200, "grant g1")
+  let _ = q.drain()
+  let _ = q.drain_notices()
+
+  // Untracked / non-notifying states produce zero notices.
+  for st in ["connecting", "off", "unauthorized", "missing", "failed", "gone"] {
+    notify_phone_link_change(store, subs, "pat@example.com", "ws-a", st, t0 + 2000L)
+    debug_assert(q.drain_notices().length() == 0, "no notice for " + st)
+  }
+
+  // unpaired emits once and sets told_link.
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "unpaired", t0 + 3000L)
+  let g1u = pnt_get_req(store, "g1")
+  debug_assert(g1u.link == Some("unpaired") && g1u.told_link == Some("unpaired"), "told_link unpaired")
+  let nu = q.drain_notices()
+  debug_assert(nu.length() == 1 && nu[0].1.contains("pairing is still needed"), "unpaired notice")
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "unpaired", t0 + 3500L)
+  debug_assert(q.drain_notices().length() == 0, "repeat unpaired deduplicated")
+
+  // connected emits once and updates told_link.
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "connected", t0 + 4000L)
+  let g1c = pnt_get_req(store, "g1")
+  debug_assert(g1c.link == Some("connected") && g1c.told_link == Some("connected"), "told_link connected")
+  let nc = q.drain_notices()
+  debug_assert(nc.length() == 1 && nc[0].1 == "pat@example.com's phone (your grant g1) is connected to this station's adb now: call phone_use for its adb server and serial.", "connected notice")
+
+  // Transient gone -> connected does NOT re-emit connected (told_link stays "connected").
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "gone", t0 + 5000L)
+  debug_assert(q.drain_notices().length() == 0, "gone emits no notice")
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "connected", t0 + 6000L)
+  debug_assert(q.drain_notices().length() == 0, "gone->connected does not repeat notice")
+
+  // unpaired -> connected DOES re-emit both because told_link changed.
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "unpaired", t0 + 7000L)
+  debug_assert(q.drain_notices().length() == 1, "connected->unpaired notifies")
+  notify_phone_link_change(store, subs, "pat@example.com", "ws-a", "connected", t0 + 8000L)
+  debug_assert(q.drain_notices().length() == 1, "unpaired->connected notifies")
+  let _ = q.drain()
+
+  // Approve g2 while phone is ALREADY connected: regrant updates only g2 and sends "was granted" before "is connected".
+  let phones : Map[String, ActivePhone] = Map::new()
+  phones.set("ws-a/pat/dev1", pnt_active_phone("ws-a/pat/dev1", "pat@example.com", "ws-a", "connected"))
+  pnt_create_card(store, pnt_make_req("g2", "s2", "pat@example.com", s0), t0)
+  scope(w, fn(s : Scope) -> Unit {
+    let mb_res : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(4)
+    let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
+    let tcp_asked : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+    let rep = pnt_control_decide(store, subs, "g2", "pat@example.com", "ws-a", "\"chat\"", t0 + 9000L, on_granted=fn() -> Unit {
+      regrant_owner_phones_in_actor(w, s, store, mb, phones, subs, tcp_asked, station_ops::stillfail_product(), "pat@example.com", "ws-a", t0 + 9000L)
+    })
+    debug_assert(rep.status == 200, "decide g2 ok")
+  })
+  let g2 = pnt_get_req(store, "g2")
+  debug_assert(g2.link == Some("connected") && g2.told_link == Some("connected"), "g2 synced to connected")
+  let g2_notes = q.drain_notices()
+  debug_assert(g2_notes.length() == 2 && g2_notes[0].0 == "s2" && g2_notes[0].1.contains("was granted") && g2_notes[1].0 == "s2" && g2_notes[1].1.contains("is connected"), "grant notice precedes connected notice")
+
+  store.close()
+  let _ = station_sys::unlink(path)
+}
+
+test "phone notices: revoke, expiry, sweep notify; release, sign, archive, quiet expiry and notices=false do not" (w : World) {
+  station_sys::set_world(w)
+  let (store, path) = pnt_setup_store("lifecycle")
+  let t0 = 1800000000000L
+  let s0 = t0 / 1000L
+  pnt_seed_session(store, "s1", "ws-a", 1L, "Chat 1")
+  pnt_seed_session(store, "s2", "ws-a", 2L, "Chat 2")
+  let q = DeviceEventsQueue::new()
+  let q_no_notice = DeviceEventsQueue::new(notices=false)
+  let subs = [q, q_no_notice]
+  let words = default_adb_words()
+  let revoked_word = adb_ended_why_text(words, "revoked")
+  let expired_word = adb_ended_why_text(words, "expired")
+  let idle_word = adb_ended_why_text(words, "idle")
+
+  // control revoke on Granted -> Ended and on Pending -> Denied
+  pnt_create_card(store, pnt_make_req("r1", "s1", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "r1", "lin@example.com", "ws-a", "\"chat\"", t0 + 1000L).status == 200, "grant r1")
+  let _ = q.drain_notices()
+  debug_assert(pnt_control_revoke(store, subs, "r1", "lin@example.com", "ws-a", t0 + 2000L).status == 200, "revoke r1")
+  let r1n = q.drain_notices()
+  debug_assert(r1n.length() == 1 && r1n[0].1 == "Your grant r1 of lin@example.com's phone ended (" + revoked_word + "): adb no longer reaches it.", "control revoke granted notice")
+
+  pnt_create_card(store, pnt_make_req("r2", "s1", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_revoke(store, subs, "r2", "lin@example.com", "ws-a", t0 + 2500L).status == 200, "revoke pending r2")
+  let r2n = q.drain_notices()
+  debug_assert(r2n.length() == 1 && r2n[0].1 == "Your request r2 to debug lin@example.com's phone was refused (" + revoked_word + ").", "control revoke pending notice")
+
+  // handle_revoke_phone_grant on Granted, Pending, and already-ended refusal
+  pnt_create_card(store, pnt_make_req("r3", "s1", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "r3", "lin@example.com", "ws-a", "\"chat\"", t0 + 3000L).status == 200, "grant r3")
+  let _ = q.drain_notices()
+  let cr3 : Channel[Result[Unit, String]] = Channel::new(1)
+  handle_revoke_phone_grant(store, Map::new(), Map::new(), t0 + 3100L, s0 + 3L, "r3", "lin@example.com", "ws-a", cr3, event_subs=subs)
+  debug_assert(pnt_recv_unit(cr3).is_ok(), "actor revoke r3 ok")
+  let r3n = q.drain_notices()
+  debug_assert(r3n.length() == 1 && r3n[0].1.contains("r3") && r3n[0].1.contains(revoked_word), "actor revoke granted notice")
+  let cr3_dup : Channel[Result[Unit, String]] = Channel::new(1)
+  handle_revoke_phone_grant(store, Map::new(), Map::new(), t0 + 3200L, s0 + 3L, "r3", "lin@example.com", "ws-a", cr3_dup, event_subs=subs)
+  debug_assert(pnt_recv_unit(cr3_dup).is_err(), "actor revoke already ended refused")
+  debug_assert(q.drain_notices().length() == 0, "refused duplicate revoke sends no notice")
+
+  pnt_create_card(store, pnt_make_req("r4", "s1", "lin@example.com", s0), t0)
+  let cr4 : Channel[Result[Unit, String]] = Channel::new(1)
+  handle_revoke_phone_grant(store, Map::new(), Map::new(), t0 + 3300L, s0 + 3L, "r4", "lin@example.com", "ws-a", cr4, event_subs=subs)
+  debug_assert(pnt_recv_unit(cr4).is_ok(), "actor revoke pending r4 ok")
+  let r4n = q.drain_notices()
+  debug_assert(r4n.length() == 1 && r4n[0].1 == "Your request r4 to debug lin@example.com's phone was refused (" + revoked_word + ").", "actor revoke pending notice")
+  debug_assert(pnt_get_req(store, "r4").status is grant_proto::GrantStatus::Denied, "pending revoked becomes denied")
+
+  // expire_owner_grants emits notices for expired and idle
+  pnt_create_card(store, pnt_make_req("e-hour", "s1", "lin@example.com", s0), t0)
+  pnt_create_card(store, pnt_make_req("e-idle", "s1", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "e-hour", "lin@example.com", "ws-a", "\"hour\"", t0 + 4000L).status == 200, "grant e-hour")
+  debug_assert(pnt_control_decide(store, subs, "e-idle", "lin@example.com", "ws-a", "\"idle\"", t0 + 4000L).status == 200, "grant e-idle")
+  let _ = q.drain_notices()
+  debug_assert(expire_owner_grants(store, "lin@example.com", t0 + 3604000L, subs).is_ok(), "expire_owner_grants")
+  let en = q.drain_notices()
+  debug_assert(en.length() == 2, "expired + idle notices: " + en.length().to_string())
+  let mut saw_exp = false
+  let mut saw_idle = false
+  for n in en {
+    if n.1 == "Your grant e-hour of lin@example.com's phone ended (" + expired_word + "): adb no longer reaches it." { saw_exp = true }
+    if n.1 == "Your grant e-idle of lin@example.com's phone ended (" + idle_word + "): adb no longer reaches it." { saw_idle = true }
+  }
+  debug_assert(saw_exp && saw_idle, "saw both expired and idle notices")
+
+  // sweep_expired_phone_tunnels notifies once for expired (even with 2 tunnel tokens), NOT for archived
+  pnt_create_card(store, pnt_make_req("sw-exp", "s1", "lin@example.com", s0), t0)
+  pnt_create_card(store, pnt_make_req("sw-dup", "s1", "lin@example.com", s0), t0)
+  pnt_create_card(store, pnt_make_req("sw-arch", "s2", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "sw-exp", "lin@example.com", "ws-a", "\"hour\"", t0 + 5000L).status == 200, "grant sw-exp")
+  debug_assert(pnt_control_decide(store, subs, "sw-dup", "lin@example.com", "ws-a", "\"hour\"", t0 + 5000L).status == 200, "grant sw-dup")
+  debug_assert(pnt_control_decide(store, subs, "sw-arch", "lin@example.com", "ws-a", "\"chat\"", t0 + 5000L).status == 200, "grant sw-arch")
+  let _ = q.drain_notices()
+  debug_assert(store.db.exec("UPDATE sessions SET archived_at = 1800000006000 WHERE key = 's2'").is_ok(), "archive s2")
+  let doors : Map[String, ActiveDoor] = Map::new()
+  doors.set("sw-exp", ActiveDoor::{
+    grant_id: "sw-exp", port: 0, adb_server_port: 0, adb_server_pid: 0, adb_door_token: None,
+    token: host_runtime::CancelToken::new(), tunnel_tokens: [], internal_tokens: [],
+  })
+  let ph = pnt_active_phone("ws-a/lin/dev1", "lin@example.com", "ws-a", "connected")
+  ph.tunnel_tokens.with_lock(fn(ts) {
+    ts.push(("sw-dup", "s1", host_runtime::CancelToken::new()))
+    ts.push(("sw-dup", "s1", host_runtime::CancelToken::new()))
+    ts.push(("sw-arch", "s2", host_runtime::CancelToken::new()))
+  })
+  let phones : Map[String, ActivePhone] = Map::new()
+  phones.set(ph.key, ph)
+  let _ = sweep_expired_phone_tunnels(store, doors, phones, subs, t0 + 3605000L, s0 + 3605L)
+  let swn = q.drain_notices()
+  let mut saw_sw_exp = false
+  let mut sw_dup_count = 0
+  for n in swn {
+    if n.0 == "s1" && n.1.contains("sw-exp") { saw_sw_exp = true }
+    if n.0 == "s1" && n.1.contains("sw-dup") { sw_dup_count = sw_dup_count + 1 }
+  }
+  debug_assert(swn.length() == 2 && saw_sw_exp && sw_dup_count == 1, "sweep notifies sw-exp once and sw-dup once, skips archived: " + swn.length().to_string())
+
+  // Non-notifying paths: release, sign, archive, quiet expiry
+  pnt_create_card(store, pnt_make_req("rel1", "s1", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "rel1", "lin@example.com", "ws-a", "\"chat\"", t0 + 6000L).status == 200, "grant rel1")
+  let _ = q.drain_notices()
+  let sig = base_codec::json_obj([("body", base_codec::json_obj([("request", base_codec::json_str("rel1"))])), ("sig", base_codec::json_obj([("alg", base_codec::json_str("ed25519"))]))])
+  debug_assert(store.sign_phone_request("lin@example.com", "rel1", "ws-a", sig, now_ms=t0 + 6100L).is_ok(), "sign ok")
+  debug_assert(release_session_phone_grants(store, "s1", None, t0 + 6200L, subs).is_ok(), "release ok")
+  debug_assert(q.drain_notices().length() == 0, "sign and release emit 0 notices")
+
+  pnt_create_card(store, pnt_make_req("arch1", "s1", "lin@example.com", s0), t0)
+  debug_assert(pnt_control_decide(store, subs, "arch1", "lin@example.com", "ws-a", "\"chat\"", t0 + 6300L).status == 200, "grant arch1")
+  let _ = q.drain_notices()
+  end_session_phone_grants_on_archive(store, Map::new(), Map::new(), None, None, subs, "s1", t0 + 6400L)
+  debug_assert(q.drain_notices().length() == 0, "archive emits 0 notices")
+
+  // DeviceEventsQueue::new(notices=false) receives member events but drops every notice and never wakes on push_notice.
+  debug_assert(q_no_notice.drain_notices().length() == 0, "notices=false queue kept 0 notices")
+  debug_assert(q_no_notice.drain().length() > 0, "notices=false queue still receives member events")
+  q_no_notice.push_notice("s1", "ignored")
+  debug_assert(q_no_notice.wait(retry_ms=0L) == Some(false), "notices=false queue not woken by notices")
+  debug_assert(q_no_notice.drain_notices().length() == 0, "notices=false queue drops direct push_notice")
+
+  store.close()
+  let _ = station_sys::unlink(path)
+}

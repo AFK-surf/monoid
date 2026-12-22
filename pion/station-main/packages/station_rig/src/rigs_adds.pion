@@ -95,9 +95,14 @@ pub fn add_refusal(
     }
   }
   let own = own_by_signer || own_in_all
-  let bound_ok = match lock_state.persons.get(b.sub) {
-    Some(genesis) => person_has_key(genesis, b.sub, s.sig.key)
-    None => false
+  // (a key the lock knows as the member's own needs no fold of their person's chain)
+  let bound_ok = if own {
+    false
+  } else {
+    match lock_state.persons.get(b.sub) {
+      Some(genesis) => person_has_key(genesis, b.sub, s.sig.key)
+      None => false
+    }
   }
   if !own && !bound_ok {
     return Some("signed by a key the workspace's lock does not know as that member's own")
@@ -136,8 +141,7 @@ pub struct RigAdds {
   deps : RigAddsDeps
   stored : Map[String, form::Json]
   checked : Map[String, CachedHold]
-  missing : Map[String, Bool]
-  missing_order : Array[String]
+  missing : station_common::BoundedFifoMap[Bool]
   mut get_persisted_override : Option[(String, String) -> Result[Option[form::Json], String]]
   mut put_persisted_override : Option[(String, String, form::Json) -> Result[Unit, String]]
   mut delete_persisted_override : Option[(String, String) -> Result[Bool, String]]
@@ -148,8 +152,7 @@ pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
     deps: deps,
     stored: Map::new(),
     checked: Map::new(),
-    missing: Map::new(),
-    missing_order: [],
+    missing: station_common::BoundedFifoMap::new(RIG_MISSING_CACHE_MAX),
     get_persisted_override: None,
     put_persisted_override: None,
     delete_persisted_override: None,
@@ -171,7 +174,6 @@ pub fn RigAdds::set_persistence(
   self.delete_persisted_override = delete_fn
   self.checked.clear()
   self.missing.clear()
-  self.missing_order.clear()
   let errs : Array[String] = []
   let ks = self.stored.keys()
   for i in 0..<ks.length() {
@@ -205,40 +207,11 @@ fn add_key(ws : String, rig_id : String) -> String {
 }
 
 fn RigAdds::remove_missing(self : RigAdds, k : String) -> Unit {
-  if !self.missing.contains(k) {
-    return
-  }
-  self.missing.remove(k)
-  let kept : Array[String] = []
-  for i in 0..<self.missing_order.length() {
-    if self.missing_order[i] != k {
-      kept.push(self.missing_order[i])
-    }
-  }
-  self.missing_order.clear()
-  for i in 0..<kept.length() {
-    self.missing_order.push(kept[i])
-  }
+  ignore(self.missing.remove(k))
 }
 
 fn RigAdds::record_missing(self : RigAdds, k : String) -> Unit {
-  if self.missing.contains(k) {
-    return
-  }
-  while self.missing.length() >= RIG_MISSING_CACHE_MAX && self.missing_order.length() > 0 {
-    let oldest = self.missing_order[0]
-    let rest : Array[String] = []
-    for i in 1..<self.missing_order.length() {
-      rest.push(self.missing_order[i])
-    }
-    self.missing_order.clear()
-    for i in 0..<rest.length() {
-      self.missing_order.push(rest[i])
-    }
-    self.missing.remove(oldest)
-  }
-  self.missing.set(k, true)
-  self.missing_order.push(k)
+  ignore(self.missing.put(k, true))
 }
 
 fn RigAdds::person_has_key(self : RigAdds, genesis : String, sub : String, key_id : String) -> Bool {
@@ -305,23 +278,31 @@ pub fn RigAdds::take_result(
   rig_owner : String,
   signed_json : form::Json,
   persist_override : Option[(String, String, form::Json) -> Result[Unit, String]] = None,
+  has_pin : Bool = false,
 ) -> Result[Unit, RigAddTakeError] {
   let (lock_state, _) = match (self.deps.lock_for)(ws) {
     Some(pair) => pair
     None => return Err(RigAddTakeError::Validation("this workspace is not in security mode here: its rigs are the control plane's to say"))
   }
-  let why = add_refusal(
-    signed_json,
-    ws,
-    rig_id,
-    rig_owner,
-    lock_state,
-    fn(gen : String, sub : String, key_id : String) -> Bool { self.person_has_key(gen, sub, key_id) },
-    (self.deps.now_secs)(),
-    self.deps.crypto,
-  )
+  let now_s = (self.deps.now_secs)()
+  let person_has_key = fn(gen : String, sub : String, key_id : String) -> Bool { self.person_has_key(gen, sub, key_id) }
+  let why = add_refusal(signed_json, ws, rig_id, rig_owner, lock_state, person_has_key, now_s, self.deps.crypto)
   match why {
     Some(w) => return Err(RigAddTakeError::Validation(w))
+    None => ()
+  }
+  // A delayed rig.proof must not replace a newer proof unless the latter no longer holds.
+  let mut body_to_save = signed_json
+  match self.get(ws, rig_id) {
+    Some(prev_json) => match (parse_signed_add(signed_json), parse_signed_add(prev_json)) {
+      (Some(inc), Some(prev)) if inc.body.at < prev.body.at => {
+        if add_refusal(prev_json, ws, rig_id, rig_owner, lock_state, person_has_key, now_s, self.deps.crypto) == None {
+          if !has_pin { return Ok(()) }
+          body_to_save = prev_json
+        }
+      }
+      _ => ()
+    }
     None => ()
   }
   let saver = match persist_override {
@@ -333,7 +314,7 @@ pub fn RigAdds::take_result(
   }
   match saver {
     Some(save_fn) => {
-      match save_fn(ws, rig_id, signed_json) {
+      match save_fn(ws, rig_id, body_to_save) {
         Ok(_) => ()
         Err(e) => return Err(RigAddTakeError::Persist("failed to persist rig add: " + e))
       }
@@ -341,7 +322,7 @@ pub fn RigAdds::take_result(
     None => ()
   }
   let k = add_key(ws, rig_id)
-  self.stored.set(k, signed_json)
+  self.stored.set(k, body_to_save)
   self.remove_missing(k)
   self.checked.remove(k)
   (self.deps.on_changed)()

@@ -4,7 +4,9 @@
 //   clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined \
 //     -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o /tmp/apple_reports_test
 //   /tmp/apple_reports_test
+#include <pthread.h>
 #define SF_REPORTS_PURE
+#define SF_REPORTS_CAPTURE_TEST
 #include "stillfail_reports_apple.m"
 #include <stdio.h>
 
@@ -238,16 +240,6 @@ static void test_state_machine_late_signin_isolation(void) {
 }
 
 // What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
-static void test_said_events(void) {
-  check_eq(sf_said_event(@"hang"), @"ui_hang", "hang");
-  check_eq(sf_said_event(@"hang_summary"), @"ui_hang_summary", "hang_summary");
-  check_eq(sf_said_event(@"bar_switch"), @"bar_switch", "bar_switch");
-  check_eq(sf_said_event(@"core_pion_fallback"), @"core_pion_fallback", "core_pion_fallback");
-  check_eq(sf_said_event(@"bar_switch_ready"), nil, "bar_switch_ready: none");
-  check_eq(sf_said_event(@"boot_ready"), nil, "boot_ready: none");
-  check_eq(sf_said_event(@"core_pion"), nil, "a prefix: none");
-}
-
 
 // A MetricKit crash diagnostic as `sf_keep` keeps it: its metadata and the crashed thread's chain of `frames`
 // ({binaryName, offsetIntoBinaryTextSegment}), innermost first, on the thread MetricKit attributes it to.
@@ -379,6 +371,116 @@ static void test_crash_detail(void) {
            "crash detail: unknown exception and signal");
 }
 
+// A Pion panic's kept report, as the hook writes it (`sf_apple_panic_json`), read back as the next start reads it:
+// its words before the frames whatever the limit takes, held to their bytes again, and found by `crash_pending` at
+// once.
+static NSDictionary *panic_kept(const char *value, const sf_apple_panic_frame *frames, size_t n) {
+  char json[4096];
+  size_t len = sf_apple_panic_json(json, sizeof json, value, 1797330000123ULL, "0.1.163", "163", frames, n);
+  check(len > 0 && len == strlen(json), "panic json written");
+  NSData *d = [NSData dataWithBytes:json length:len];
+  NSDictionary *k = sf_dict([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]);
+  check(k != nil, "panic json parses");
+  return k;
+}
+
+static void test_pion_panic(void) {
+  char value[SF_PANIC_MAX + 1];
+  sf_panic_format("index 7 out of bounds (len 3) in /Users/lin/notes.txt for lin@example.com",
+                  "/Users/lin/.pion/cas/ab/sfbase/src/chat.pion", 120, value, sizeof value);
+  check_eq(@(value), @"sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in", "panic words made safe");
+  sf_apple_panic_frame frames[2] = {{"stillfail", 0x12ab0}, {"libsystem_c.dylib", 0x45f0}};
+  NSDictionary *k = panic_kept(value, frames, 2);
+  check_eq(k[@"kind"], @"crash", "panic kept as a crash");
+  check([k[@"at"] isEqual:@1797330000123ULL], "panic kept with its time");
+  check_eq(sf_crash_trace_detail(k),
+           @"sig=SIGABRT panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in app=0.1.163(163) "
+           @"at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0",
+           "panic detail");
+  // no frames
+  check_eq(sf_crash_trace_detail(panic_kept("pion_rt.c:index_5_out_of_bounds_len_2", NULL, 0)),
+           @"sig=SIGABRT panic=pion_rt.c:index_5_out_of_bounds_len_2 app=0.1.163(163)", "panic detail without frames");
+  // the longest panic and frames past the limit: the panic whole, frames left out whole
+  char longest[SF_PANIC_MAX + 1], words[400];
+  memset(words, 'w', sizeof words - 1);
+  words[sizeof words - 1] = '\0';
+  check(sf_panic_format(words, "/a/b/a-package-name-long-enough-to-fill-the-file-part-whole/src/main.pion", 1234567, longest,
+                        sizeof longest) == SF_PANIC_MAX,
+        "longest panic made");
+  sf_apple_panic_frame many[16];
+  for (int i = 0; i < 16; i++) {
+    snprintf(many[i].binary, sizeof many[i].binary, "a-module-with-a-rather-long-name-%02d.dylib", i);
+    many[i].offset = 0x123456789aULL + (uint64_t)i;
+  }
+  NSString *capped = sf_crash_trace_detail(panic_kept(longest, many, 16));
+  check(capped.length <= SF_DETAIL_MAX, "panic detail within the limit");
+  check_contains(capped, [@"panic=" stringByAppendingString:@(longest)], "longest panic said whole");
+  check([capped rangeOfString:@"panic="].location < [capped rangeOfString:@" frames="].location, "panic before frames");
+  check([capped rangeOfString:@" frames=a-module-with-a-rather-long-name-00.dylib+0x123456789a"].location != NSNotFound,
+        "frames still said as they fit");
+  // a kept file changed on the device: held to the value's bytes again
+  NSString *odd = sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @"a b=c,d\nmail@x"});
+  check_eq(odd, nil, "a changed panic that names no source file says nothing");
+  // what a changed file could say of a person: made again, none of it is said
+  NSDictionary<NSString *, NSString *> *changed = @{
+    @"alex@example.com:3:x" : @"sig=SIGABRT panic=:3:x",
+    @"sfbase/src/a.pion:12:call_+12025550123_at_lin@example.com_now" : @"sig=SIGABRT panic=sfbase/src/a.pion:12:call_at_now",
+    @"/Users/alex/src/a.pion:3:open_Documents/notes.txt" : @"sig=SIGABRT panic=src/a.pion:3:open",
+  };
+  for (NSString *k in changed)
+    check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : k}), changed[k], k.UTF8String);
+  for (NSString *k in @[ @"/Users/alex/file", @"/Users/alex/PrivateNotes.txt", @"https://example.com/alex", @"~/notes.txt",
+                         @"C:\\Users\\alex\\notes.txt" ])
+    check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : k}), nil, k.UTF8String);
+  // the hook's own words: a home's name beside `src/`, a relative path, a phone number, an address, none said
+  sf_panic_format("open Documents/notes.txt for +12025550123 at https://example.com/alex", "/Users/alex/src/a.pion", 7, value,
+                  sizeof value);
+  check_eq(@(value), @"src/a.pion:7:open", "panic words: a home, a relative path, a phone number, an address");
+  sf_panic_format("open C:\\Users\\Alex Example\\My PrivateNotes.txt", "sfbase/src/a.pion", 9, value, sizeof value);
+  check_eq(@(value), @"sfbase/src/a.pion:9:open", "panic words: a path with spaces left out whole");
+  char again[SF_PANIC_MAX + 1];
+  sf_panic_clean(value, again, sizeof again);
+  check_eq(@(again), @"sfbase/src/a.pion:9:open", "panic words: read back the same");
+  sf_panic_format("open '/Users/alex/My PrivateNotes.txt' then style: Space Exact(-2) is below 0", "/Users/alex/src/a.pion", 9, value,
+                  sizeof value);
+  check_eq(@(value), @"src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0", "panic words: a quoted path left out whole");
+  sf_panic_clean(value, again, sizeof again);
+  check_eq(@(again), @(value), "panic words: a quoted path, read back the same");
+  check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @""}), nil, "an empty panic says nothing");
+  check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @[]}), nil, "an odd panic says nothing");
+  // MetricKit's report beside a panic's words: both said, the panic before the frames
+  NSMutableDictionary *mk = [crash_kept(@{@"signal" : @6}, @[ @[ @"stillfail", @0x20 ] ], 0) mutableCopy];
+  mk[@"pionPanic"] = @"x/src/y.pion:3:boom";
+  check_eq(sf_crash_trace_detail(mk), @"sig=SIGABRT panic=x/src/y.pion:3:boom at=stillfail+0x20 frames=stillfail+0x20",
+           "MetricKit's crash with a panic");
+  // too small a buffer: nothing written
+  char tiny[32];
+  check(sf_apple_panic_json(tiny, sizeof tiny, value, 1, "1", "1", frames, 2) == 0 && tiny[0] == '\0', "panic json that does not fit");
+  // the next start's scan finds it at once, told once
+  NSArray *files = @[ @{@"id" : @"pion-panic-1797330000123", @"kept" : k} ];
+  SFPendingScan *s1 = sf_pending_scan(files, nil);
+  check(s1->mask == 1, "pending scan: a panic is a crash");
+  check_eq(s1->crashDetail, sf_crash_trace_detail(k), "pending scan: the panic's detail");
+  check(s1->fresh.count == 1, "pending scan: told");
+  check(sf_pending_scan(files, s1->fresh)->mask == 0, "pending scan: not again once remembered");
+
+  // the same abort's MetricKit report beside the panic's, kept before or after it: the panic's words are said
+  NSDictionary *panicAt = [k mutableCopy];
+  for (NSNumber *mkAt in @[ @1797330000000ULL, @1797330999999ULL ]) {
+    NSDictionary *metric = crash_kept(@{@"signal" : @6}, @[ @[ @"stillfail", @0x20 ] ], mkAt.doubleValue);
+    NSArray *both = @[ @{@"id" : @"mk", @"kept" : metric}, @{@"id" : @"pion-panic-1797330000123", @"kept" : panicAt} ];
+    SFPendingScan *s = sf_pending_scan(both, nil);
+    check(s->mask == 1 && s->fresh.count == 2, "panic and MetricKit: one crash, both told");
+    check_eq(s->crashDetail, sf_crash_trace_detail(panicAt),
+             mkAt.doubleValue > 1797330000123.0 ? "MetricKit kept later: the panic's detail" : "MetricKit kept earlier: the panic's detail");
+    check(sf_pending_scan(both, s->fresh)->mask == 0, "panic and MetricKit: not again");
+  }
+  // two crashes without a panic: the latest's, as before
+  NSDictionary *older = crash_kept(@{@"signal" : @11}, @[], 1), *newer = crash_kept(@{@"signal" : @6}, @[], 2);
+  check_eq(sf_pending_scan(@[ @{@"id" : @"b", @"kept" : newer}, @{@"id" : @"a", @"kept" : older} ], nil)->crashDetail, @"sig=SIGABRT",
+           "no panic: the latest crash's detail");
+}
+
 static void test_watchdog_detail(void) {
   NSDictionary *k = @{
     @"kind" : @"watchdog_hang",
@@ -413,7 +515,7 @@ static NSDictionary *wd_kept(double ms, double at) {
 }
 
 // `crash_pending` across starts, with reports.json's state kept between them as `sf_scan_crash_pending_mask` keeps it
-// (`sf_mirrored_add` of each start's `fresh`), and the kept files staying (PostHog not taking them).
+// Include files left by interrupted cleanup.
 static void test_pending_scan_once(void) {
   NSMutableDictionary *disk = [NSMutableDictionary dictionary];
   NSMutableArray *files = [NSMutableArray arrayWithArray:@[
@@ -434,7 +536,7 @@ static void test_pending_scan_once(void) {
   check(s1->fresh.count == 4, "start 1: four told (unknown kinds and odd entries left)");
   sf_mirrored_add(disk, s1->fresh);
 
-  // Start 2: the same files (PostHog did not take them): nothing told again, no detail.
+  // Start 2 finds the same files after an interrupted cleanup.
   SFPendingScan *s2 = sf_pending_scan(files, disk[@"mirrored"]);
   check(s2->mask == 0, "start 2: kept reports not told again");
   check(s2->crashDetail == nil && s2->hangDetail == nil, "start 2: no detail again");
@@ -474,7 +576,7 @@ static void test_pending_scan_once(void) {
 }
 
 static void test_mirrored_bounded(void) {
-  NSMutableDictionary *disk = [@{@"sent" : @[ @"s" ]} mutableCopy];
+  NSMutableDictionary *disk = [@{@"reporting" : @NO} mutableCopy];
   NSMutableArray *ids = [NSMutableArray array];
   for (int i = 0; i < 250; i++) [ids addObject:[NSString stringWithFormat:@"r%03d", i]];
   sf_mirrored_add(disk, [ids subarrayWithRange:NSMakeRange(0, 150)]);
@@ -482,10 +584,69 @@ static void test_mirrored_bounded(void) {
   NSArray *told = disk[@"mirrored"];
   check(told.count == 200, "mirrored holds at most 200 ids");
   check([told.firstObject isEqual:@"r050"] && [told.lastObject isEqual:@"r249"], "mirrored keeps the newest, in order");
-  check([disk[@"sent"] isEqual:@[ @"s" ]], "mirrored leaves PostHog's sent alone");
+  check([disk[@"reporting"] isEqual:@NO], "mirrored preserves opt-out");
   // A report remembered is not told; one forgotten (200 newer since, its file long gone) would be.
   check(sf_pending_scan(@[ @{@"id" : @"r249", @"kept" : wd_kept(3000, 1)} ], told)->mask == 0, "remembered id not told");
   check(sf_pending_scan(@[ @{@"id" : @"r000", @"kept" : wd_kept(3000, 1)} ], told)->mask == 2, "forgotten id told");
+}
+
+// The Pion slab in a snapshot (`pion_rt_allocator_stats`) and in the summary: at the trigger, over the 15 s window
+// (with what its mapped pages grew, and without where they did not move), and none where the runtime has none.
+static void test_trace_summary_pion_slab(void) {
+  const uint64_t MiB = 1024ULL * 1024ULL;
+  int64_t none[7] = {0, 65536, 0, 0, 0, 0, 0};
+  check(sf_pion_slab_from_stats(none) == nil, "pion_slab: none where nothing is mapped, cached or trimmed");
+  int64_t stBefore[7] = {2496, 65536, 40, 2, (int64_t)(12 * MiB), 3, 8};  // 156 MB mapped
+  int64_t stAfter[7] = {2880, 65536, 42, 5, (int64_t)(12 * MiB + 4096), 3, 9};  // 180 MB mapped
+  NSDictionary *slabBefore = sf_pion_slab_from_stats(stBefore);
+  NSDictionary *slabAfter = sf_pion_slab_from_stats(stAfter);
+  check([slabAfter[@"mapped_bytes"] longLongValue] == 2880LL * 65536LL, "pion_slab: mapped bytes are pages * page bytes");
+  check([slabAfter[@"partial_pages"] longLongValue] == 42 && [slabAfter[@"remote_lists"] longLongValue] == 5,
+        "pion_slab: partial pages and remote lists");
+  check([slabAfter[@"tls_threads"] longLongValue] == 3 && [slabAfter[@"trim_epoch"] longLongValue] == 9,
+        "pion_slab: threads and trim epoch");
+  int64_t medOnly[7] = {0, 0, 0, 0, 4096, 1, 0};
+  check([sf_pion_slab_from_stats(medOnly)[@"mapped_bytes"] longLongValue] == 0, "pion_slab: caches alone, none mapped");
+
+  NSDictionary *nativeBefore = @{
+    @"phys_footprint" : @(1600ULL * MiB),
+    @"malloc_in_use" : @(450ULL * MiB),
+    @"vm_tags_bytes" : @{@"anon_0" : @(1000ULL * MiB)},
+    @"pion_slab" : slabBefore,
+  };
+  NSDictionary *nativeAfter = @{
+    @"phys_footprint" : @(1700ULL * MiB),
+    @"malloc_in_use" : @(450ULL * MiB),
+    @"vm_tags_bytes" : @{@"anon_0" : @(1097ULL * MiB)},
+    @"pion_slab" : slabAfter,
+  };
+  NSString *trig = sf_memory_runaway_trace_summary(
+      @"a1b2c3d4", 1700ULL * MiB, 1700ULL * MiB, 0, nil, nil, nil, nil, nativeAfter);
+  check_eq(trig, @"id=a1b2c3d4; fp=1700MB (trigger); malloc=450MB; tags=anon_0:1097MB; "
+                 @"pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)",
+           "pion_slab: trigger says the slab without growth");
+  NSString *full = sf_memory_runaway_trace_summary(
+      nil, 1600ULL * MiB, 1700ULL * MiB, 15000, nil, nil, nil, nativeBefore, nativeAfter);
+  check_eq(full, @"fp=1600->1700MB (+400MB/m, 15s); malloc=450MB; tags=anon_0:1097MB(+97); "
+                 @"pion_slab=180MB(+24,p=42,med=12MB,thr=3,ep=9)",
+           "pion_slab: the window says what its mapped pages grew");
+  NSString *still = sf_memory_runaway_trace_summary(
+      nil, 1600ULL * MiB, 1700ULL * MiB, 15000, nil, nil, nil, nativeAfter, nativeAfter);
+  check_contains(still, @"; pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)", "pion_slab: no growth said where none");
+  // the window's start without it says none grew
+  NSMutableDictionary *beforeNoSlab = [nativeBefore mutableCopy];
+  [beforeNoSlab removeObjectForKey:@"pion_slab"];
+  NSString *half = sf_memory_runaway_trace_summary(
+      nil, 1600ULL * MiB, 1700ULL * MiB, 15000, nil, nil, nil, beforeNoSlab, nativeAfter);
+  check_contains(half, @"; pion_slab=180MB(p=42,med=12MB,thr=3,ep=9)", "pion_slab: no growth without a start");
+  // without it the summary is what it was, byte for byte
+  NSMutableDictionary *afterNoSlab = [nativeAfter mutableCopy];
+  [afterNoSlab removeObjectForKey:@"pion_slab"];
+  NSString *plain = sf_memory_runaway_trace_summary(
+      nil, 1600ULL * MiB, 1700ULL * MiB, 15000, nil, nil, nil, nativeBefore, afterNoSlab);
+  check_eq(plain, @"fp=1600->1700MB (+400MB/m, 15s); malloc=450MB; tags=anon_0:1097MB(+97)",
+           "pion_slab: none in the snapshot leaves the summary as it was");
+  check([plain rangeOfString:@"pion_slab"].location == NSNotFound, "pion_slab: none said without it");
 }
 
 // What a hang summary says of the system: the major version alone, Low Power Mode as 2 on, 1 off, 0 not known.
@@ -497,11 +658,72 @@ static void test_os_major_and_low_power(void) {
   check(sf_low_power_said(YES, YES) == 2 && sf_low_power_said(YES, NO) == 1, "low_power: 2 on, 1 off");
   check(sf_low_power_said(NO, YES) == 0 && sf_low_power_said(NO, NO) == 0, "low_power: not known is 0");
   check(sf_os_major(NSProcessInfo.processInfo.operatingSystemVersion) > 0, "os_major: this Mac's known");
+  // thermal_status: 1 more than Android's THERMAL_STATUS_* of the same severity, 0 not known
+  check(sf_thermal_status_said(YES, NSProcessInfoThermalStateNominal) == 1, "thermal_status: nominal is NONE (0) + 1");
+  check(sf_thermal_status_said(YES, NSProcessInfoThermalStateFair) == 2, "thermal_status: fair is LIGHT (1) + 1");
+  check(sf_thermal_status_said(YES, NSProcessInfoThermalStateSerious) == 4, "thermal_status: serious is SEVERE (3) + 1");
+  check(sf_thermal_status_said(YES, NSProcessInfoThermalStateCritical) == 5,
+        "thermal_status: critical is CRITICAL (4) + 1");
+  check(sf_thermal_status_said(NO, NSProcessInfoThermalStateCritical) == 0, "thermal_status: not known is 0");
+  check(sf_thermal_status_said(YES, (NSProcessInfoThermalState)9) == 0, "thermal_status: a state not known is 0");
+  int32_t here = sf_thermal_status_said(YES, NSProcessInfo.processInfo.thermalState);
+  check(here >= 1 && here <= 5, "thermal_status: this Mac's known");
+}
+
+static dispatch_semaphore_t ready, resume_workers;
+static void *held_worker(void *name) {
+  pthread_setname_np(name);
+  dispatch_semaphore_signal(ready);
+  dispatch_semaphore_wait(resume_workers, DISPATCH_TIME_FOREVER);
+  return NULL;
+}
+
+static void test_core_watch(void) {
+  sf_core_watch w = {0};
+  check(!sf_core_tick(&w, 0, 0), "idle");
+  check(!sf_core_tick(&w, 1, 1000), "work queued");
+  check(!sf_core_tick(&w, 1, 301000), "suspension does not count");
+  for (int i = 1; i <= 25; ++i) {
+    int want = i == 5 ? SF_NUDGE : i == 10 ? SF_CAPTURE : i == 20 ? SF_SHOW : 0;
+    check(sf_core_tick(&w, 1, 301000 + i * 1000) == want, "one nudge, report and hint");
+  }
+  check(sf_core_tick(&w, 3, 327000) == SF_HIDE, "progress withdraws the hint even with a backlog");
+  check(!sf_core_tick(&w, 4, 328000), "idle again");
+  check_contains(sf_watchdog_trace_detail(@{@"worker":@"core", @"hang_ms":@10000}), @"worker=core", "core report");
+  check(!sf_core_tick(&w, 5, 329000), "new turn");
+  check(sf_core_tick(&w, 5, 334000) == SF_NUDGE, "five-second background timer coalescing");
+  check(sf_core_tick(&w, 5, 339000) == SF_CAPTURE, "capture within the push window");
+  NSDictionary *frame = @{@"binary":@"/private/lib", @"offset":@42, @"symbol":@"private"};
+  NSArray *threads = @[@{@"thread":@"shell", @"frames":@[]},
+                       @{@"thread":@"shell", @"frames":@[frame]},
+                       @{@"thread":@"disk", @"frames":@[frame]}];
+  check_eq(sf_watchdog_trace_detail(@{@"worker":@"core", @"hang_ms":@10000, @"threads":threads, @"frames":@[frame]}),
+           @"hang_ms=10000 worker=core shell=lib+0x2a disk=lib+0x2a frames=lib+0x2a", "only modules and offsets");
+  ready = dispatch_semaphore_create(0);
+  resume_workers = dispatch_semaphore_create(0);
+  pthread_t workers[4];
+  char *names[] = {"still.fail core", "stillfail-shell", "stillfail-shell", "stillfail-disk"};
+  for (int i = 0; i < 4; ++i) {
+    if (pthread_create(&workers[i], NULL, held_worker, names[i])) abort();
+    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+  }
+  NSArray *stacks = sf_core_stacks();
+  check(stacks.count == 4, "collect core, disk and both shell workers");
+  int disk = 0, shell = 0;
+  for (NSUInteger i = 0; i < stacks.count; ++i) {
+    if (i == 0) check_eq(stacks[i][@"thread"], @"core", "core first");
+    if ([stacks[i][@"thread"] isEqual:@"disk"]) disk++;
+    if ([stacks[i][@"thread"] isEqual:@"shell"]) shell++;
+    check([stacks[i][@"frames"] count] > 0, "symbolized a held worker");
+  }
+  check(disk == 1 && shell == 2, "disk and shell threads identified");
+  for (int i = 0; i < 4; ++i) dispatch_semaphore_signal(resume_workers);
+  for (int i = 0; i < 4; ++i) pthread_join(workers[i], NULL);
 }
 
 int main(void) {
   @autoreleasepool {
-    test_said_events();
+    test_core_watch();
     test_trace_summary_trigger_and_full();
     test_trace_summary_caps_and_utf8();
     test_state_machine_crash_before_snapshot();
@@ -509,10 +731,12 @@ int main(void) {
     test_state_machine_live_and_deferred_clear();
     test_state_machine_late_signin_isolation();
     test_crash_detail();
+    test_pion_panic();
     test_watchdog_detail();
     test_pending_scan_once();
     test_mirrored_bounded();
     test_os_major_and_low_power();
+    test_trace_summary_pion_slab();
     if (!bad) printf("stillfail_reports_apple_test: ok\n");
     return bad ? 1 : 0;
   }

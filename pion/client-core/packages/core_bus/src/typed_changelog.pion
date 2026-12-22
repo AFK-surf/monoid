@@ -1,0 +1,100 @@
+import "base_codec"
+
+// The `changelog` and `connectCandidates` values as they cross typed, read field for field as sfbase's
+// `changelog_tabs_of`, `changelog_news_of` and `connect_candidates_of` read their JSON.
+
+/// A line of a change; `fresh` where its kind is `new`.
+#derive(Eq)
+pub struct TypedChangelogLine { pub label : String, pub text : String, pub fresh : Bool }
+
+/// A change: `version` only where it is a number, `has_false` only where `has` is JSON `false`.
+#derive(Eq)
+pub struct TypedChangelogChange { pub version : Option[Int], pub version_name : String, pub lines : ImmArray[TypedChangelogLine], pub has_false : Bool, pub note : String }
+
+/// A day: `day` only where it is a number.
+#derive(Eq)
+pub struct TypedChangelogDay { pub day : Option[Int], pub label : String, pub entries : ImmArray[TypedChangelogChange] }
+#derive(Eq)
+pub struct TypedChangelogTab { pub part : String, pub label : String, pub days : ImmArray[TypedChangelogDay] }
+
+/// What the last update brought (`news`, an object): its build where a string, each change's version (as `version` is
+/// read) and their text lines in order. Two news are one where these are.
+#derive(Eq)
+pub struct TypedChangelogNews { pub build : Option[String], pub versions : ImmArray[Option[Int]], pub lines : ImmArray[String] }
+#derive(Eq)
+pub struct TypedChangelogView { pub tabs : ImmArray[TypedChangelogTab], pub news : Option[TypedChangelogNews], pub head : BusJson }
+
+fn cl_int(j : Option[base_codec::Json]) -> Option[Int] { match bnum_of(j) { Some(n) => Some(n.to_int()); None => None } }
+
+fn cl_change(j : base_codec::Json) -> TypedChangelogChange {
+  let mut version = None; let mut version_name = ""; let mut has_false = false; let mut note = ""
+  let lines : Array[TypedChangelogLine] = []
+  // Later fields replace earlier ones even on a type mismatch.
+  for f in bfields(j) {
+    let (k, v) = (f.0, Some(f.1))
+    match k.length() {
+      3 => if k == "has" { has_false = v is Some(base_codec::Json::Bool(false)) }
+      4 => if k == "note" { note = jtext(v) }
+      5 => if k == "lines" {
+        lines.clear()
+        for l in jitems(v) {
+          let mut label = ""; let mut text = ""; let mut fresh = false
+          for g in bfields(l) { if g.0 == "label" { label = jtext(Some(g.1)) } else if g.0 == "text" { text = jtext(Some(g.1)) } else if g.0 == "kind" { fresh = jtext(Some(g.1)) == "new" } }
+          lines.push(TypedChangelogLine::{ label, text, fresh })
+        }
+      }
+      7 => if k == "version" { version = cl_int(v) }
+      11 => if k == "versionName" { version_name = jtext(v) }
+      _ => ()
+    }
+  }
+  TypedChangelogChange::{ version, version_name, lines: lines.take_imm(), has_false, note }
+}
+
+pub fn typed_changelog_from_base(j : base_codec::Json) -> TypedChangelogView {
+  let tabs : Array[TypedChangelogTab] = []
+  for t in bitems(Some(j), "tabs") {
+    let days : Array[TypedChangelogDay] = []
+    for d in bitems(Some(t), "days") {
+      let entries : Array[TypedChangelogChange] = []
+      for e in bitems(Some(d), "entries") { entries.push(cl_change(e)) }
+      days.push(TypedChangelogDay::{ day: cl_int(bfield(Some(d), "day")), label: btext(Some(d), "label"), entries: entries.take_imm() })
+    }
+    tabs.push(TypedChangelogTab::{ part: btext(Some(t), "part"), label: btext(Some(t), "label"), days: days.take_imm() })
+  }
+  let nv = bfield(Some(j), "news")
+  let news = if bis_obj(nv) {
+    let versions : Array[Option[Int]] = []; let lines : Array[String] = []
+    for e in bitems(nv, "entries") {
+      versions.push(cl_int(bfield(Some(e), "version")))
+      for l in bitems(Some(e), "text") { if l is base_codec::Json::Str(s) { lines.push(s) } }
+    }
+    Some(TypedChangelogNews::{ build: bopt_text(nv, "build"), versions: versions.take_imm(), lines: lines.take_imm() })
+  } else { None }
+  TypedChangelogView::{ tabs: tabs.take_imm(), news, head: head_of_value(j, ["tabs", "news"]) }
+}
+
+/// What a page does not read (a line's kind other than `new`, `has` other than `false`, a news change's other fields)
+/// sends no frame when it changes.
+pub fn typed_changelog_same(a : TypedChangelogView, b : TypedChangelogView) -> Bool { a == b }
+
+#derive(Eq)
+pub struct TypedConnectCandidate { pub key : String, pub title_text : String, pub description : String, pub current : Bool }
+/// `head` is the value without `candidates` where it is an object, else the value as it is (`null`: no such connect).
+#derive(Eq)
+pub struct TypedConnectCandidatesView { pub candidates : ImmArray[TypedConnectCandidate], pub head : BusJson }
+
+pub fn typed_connect_candidates_from_base(j : base_codec::Json) -> TypedConnectCandidatesView {
+  let out : Array[TypedConnectCandidate] = []
+  for c in bitems(Some(j), "candidates") {
+    let mut key = ""; let mut title_text = ""; let mut description = ""; let mut current = false
+    for f in bfields(c) {
+      let (k, v) = (f.0, Some(f.1))
+      if k == "key" { key = jtext(v) } else if k == "titleText" { title_text = jtext(v) } else if k == "description" { description = jtext(v) } else if k == "current" { current = jflag(v) }
+    }
+    out.push(TypedConnectCandidate::{ key, title_text, description, current })
+  }
+  TypedConnectCandidatesView::{ candidates: out.take_imm(), head: head_of_value(j, ["candidates"]) }
+}
+
+pub fn typed_connect_candidates_same(a : TypedConnectCandidatesView, b : TypedConnectCandidatesView) -> Bool { a == b }

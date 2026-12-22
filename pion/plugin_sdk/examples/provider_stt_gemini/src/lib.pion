@@ -1,0 +1,373 @@
+// Google's Gemini Live API as a speech-to-text provider (`provider.stt`, `mode: stream`): its input transcription,
+// run as the app's built-in provider and as an example of a real service.
+//
+// The protocol (`BidiGenerateContent` over `wss://generativelanguage.googleapis.com`, the key in `x-goog-api-key`):
+//   client → server: text `{"setup":…}` naming the model and asking for the input's transcription (its config empty:
+//                    the service hears the language itself); once the server
+//                    said `setupComplete`, text `{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=…","data":…}}}`
+//                    for each piece of audio; `{"realtimeInput":{"audioStreamEnd":true}}` to flush.
+//   server → client: `setupComplete`; `serverContent` (or the message itself) carrying `interimInputTranscription`
+//                    (a partial guess) and `inputTranscription` (a settled piece), `turnComplete` /
+//                    `generationComplete`; `error`. The server often sends its JSON as binary messages of UTF-8.
+//
+// The configuration (`ctx.config`): `model` (a slug, `models/` added where missing; `gemini-transcribe-live-1` by
+// default). The session's state (`phase;segment;closing;rate`) is what the host keeps between ops (at most 4096
+// bytes); the audio heard before `setupComplete` waits in this module's memory (`HELD`, by session, bounded), which an
+// app's host keeps for the session's life. A host beginning an instance for every op (a station's) loses that early
+// audio, nothing else.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+pub let SOCKET : String = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
+pub let DEFAULT_MODEL : String = "gemini-transcribe-live-1"
+
+/// How long a commit waits for the turn to complete before the socket is closed regardless.
+pub let FLUSH_MS : Int64 = 5000L
+
+/// Early audio kept for a session at most: pieces and base64 bytes (the oldest dropped first).
+pub let HELD_PIECES : Int = 16
+
+pub let HELD_BYTES : Int = 40960
+
+/// Sessions whose early audio is held at most (the oldest let go of first: one whose end never came).
+pub let HELD_SESSIONS : Int = 8
+
+// ---- the session's state ----
+
+struct St {
+  // `wait` (`setup` sent), `live`, `closing` (the audio's end said), `closed`
+  phase : String
+  seg : Int64
+  // (a commit came before `setupComplete`: end the audio as soon as it is)
+  closing : Bool
+  rate : Int64
+}
+
+fn st_text(s : St) -> String {
+  s.phase + ";" + s.seg.to_string() + ";" + (if s.closing { "1" } else { "0" }) + ";" + s.rate.to_string()
+}
+
+fn digits_of(t : String) -> Int64 {
+  let mut n = 0L
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i)
+    if c < 48 || c > 57 || i >= 9 {
+      return n
+    }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  n
+}
+
+fn fields_of(t : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut from = 0
+  for i in 0..<t.length() {
+    if t.code_unit_at(i) == 59 {
+      out.push(t.slice(from, i))
+      from = i + 1
+    }
+  }
+  out.push(t.slice(from, t.length()))
+  out
+}
+
+fn st_of(t : String) -> St {
+  let f = fields_of(t)
+  let at = fn(k : Int) { if k < f.length() { f[k] } else { "" } }
+  let rate = digits_of(at(3))
+  St::{ phase: if at(0) == "" { "wait" } else { at(0) }, seg: digits_of(at(1)), closing: at(2) == "1", rate: if rate > 0L { rate } else { 16000L } }
+}
+
+// ---- early audio, held in memory by session ----
+
+struct Held {
+  id : String
+  pieces : Array[String]
+  mut bytes : Int
+}
+
+let HELD : Array[Held] = []
+
+fn hold(id : String, b64 : String) -> Unit {
+  let mut h : Option[Held] = None
+  for x in HELD {
+    if x.id == id {
+      h = Some(x)
+    }
+  }
+  let held = match h {
+    Some(x) => x
+    None => {
+      if HELD.length() >= HELD_SESSIONS {
+        let rest = HELD.copy()
+        HELD.clear()
+        for k in rest.length() - HELD_SESSIONS + 1..<rest.length() {
+          HELD.push(rest[k])
+        }
+      }
+      let x = Held::{ id, pieces: [], bytes: 0 }
+      HELD.push(x)
+      x
+    }
+  }
+  held.pieces.push(b64)
+  held.bytes = held.bytes + b64.length()
+  while held.pieces.length() > HELD_PIECES || (held.bytes > HELD_BYTES && held.pieces.length() > 1) {
+    let rest = held.pieces.copy()
+    held.pieces.clear()
+    held.bytes = held.bytes - rest[0].length()
+    for k in 1..<rest.length() {
+      held.pieces.push(rest[k])
+    }
+  }
+}
+
+/// The audio held for session `id`, in order, let go of here.
+fn take_held(id : String) -> Array[String] {
+  let mut out : Array[String] = []
+  let keep : Array[Held] = []
+  for x in HELD {
+    if x.id == id {
+      out = x.pieces
+    } else {
+      keep.push(x)
+    }
+  }
+  HELD.clear()
+  for x in keep {
+    HELD.push(x)
+  }
+  out
+}
+
+// ---- configuration and the requests ----
+
+fn is_slug(t : String) -> Bool {
+  if t.length() == 0 || t.length() > 64 {
+    return false
+  }
+  for i in 0..<t.length() {
+    let c = t.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// The model as the service names it (`models/<slug>`).
+fn model_of(ctx : sdk::Ctx) -> String {
+  let m = proto::jstr_or(ctx.config, "model", "")
+  let bare = if m.starts_with("models/") { m.slice(7, m.length()) } else { m }
+  "models/" + (if is_slug(bare) { bare } else { DEFAULT_MODEL })
+}
+
+fn setup(ctx : sdk::Ctx) -> String {
+  // (`inputAudioTranscription` is an empty message in the API (`AudioTranscriptionConfig {}`): a field in it is refused)
+  proto::json_text(
+    proto::obj([
+      (
+        "setup",
+        proto::obj([
+          ("model", proto::js(model_of(ctx))),
+          ("generationConfig", proto::obj([("responseModalities", proto::Json::Arr([proto::js("TEXT")]))])),
+          ("inputAudioTranscription", proto::obj([])),
+        ]),
+      ),
+    ]),
+  )
+}
+
+fn audio_message(rate : Int64, b64 : String) -> String {
+  "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=" + rate.to_string() + "\",\"data\":" + proto::json_quote(b64) + "}}}"
+}
+
+pub let AUDIO_END : String = "{\"realtimeInput\":{\"audioStreamEnd\":true}}"
+
+/// Effects made, then the session's state `next` kept once the host made them (`keep:` comes back to `resume`).
+fn then_keep(fx : sdk::Effects, next : St) -> proto::InvokeResult {
+  if fx.len() == 0 {
+    return sdk::stt_done(st_text(next))
+  }
+  fx.then("keep:" + st_text(next))
+}
+
+/// What a piece of transcription said (`{"text":…}`), "" for none.
+fn said(j : proto::Json, key : String) -> String {
+  match proto::jget(j, key) {
+    Some(t) => proto::jstr_or(t, "text", "")
+    None => ""
+  }
+}
+
+// ---- the handlers ----
+
+fn start(ctx : sdk::Ctx, s : sdk::SttSession) -> proto::InvokeResult {
+  if s.encoding != "pcm_s16le" {
+    return sdk::fail("unsupported_format", "this provider takes 16-bit PCM (pcm_s16le) alone")
+  }
+  let rate = if s.sample_rate > 0L { s.sample_rate } else { 16000L }
+  let fx = sdk::effects()
+  let _ = fx.ws_connect(SOCKET, "api_key")
+  // (the state to begin with, then the setup to send once open)
+  fx.then("open:" + rate.to_string() + ";" + setup(ctx))
+}
+
+fn audio(ctx : sdk::Ctx, s : sdk::SttSession, a : sdk::SttAudio) -> proto::InvokeResult {
+  let st = st_of(s.state)
+  if st.phase == "wait" {
+    hold(s.id, a.audio_b64)
+    return sdk::done(proto::Json::Null)
+  }
+  if st.phase != "live" {
+    return sdk::done(proto::Json::Null)
+  }
+  let conns = ctx.ws_conns()
+  if conns.length() == 0 {
+    return sdk::fail("not_connected", "the speech-to-text service is not connected")
+  }
+  let fx = sdk::effects()
+  let _ = fx.ws_send(conns[0], audio_message(st.rate, a.audio_b64))
+  fx.finish()
+}
+
+fn ws_frame(ctx : sdk::Ctx, s : sdk::SttSession, conn : Int64, frame : String, binary : Bool) -> proto::InvokeResult {
+  ignore(ctx)
+  // (Google sends its JSON as binary messages of UTF-8 as often as text ones)
+  let text = if binary {
+    match proto::b64_decode(frame) {
+      Some(t) => t
+      None => return sdk::done(proto::Json::Null)
+    }
+  } else {
+    frame
+  }
+  let j = match proto::parse_json(text) {
+    Ok(j) => j
+    Err(_) => return sdk::done(proto::Json::Null)
+  }
+  let st = st_of(s.state)
+  let fx = sdk::effects()
+  match proto::jget(j, "error") {
+    Some(e) => {
+      let _ = take_held(s.id)
+      return sdk::fail("stt_service", proto::jstr_or(e, "message", "the speech-to-text service failed"))
+    }
+    None => ()
+  }
+  if proto::jget(j, "setupComplete") is Some(_) {
+    for b in take_held(s.id) {
+      let _ = fx.ws_send(conn, audio_message(st.rate, b))
+    }
+    if st.closing {
+      let _ = fx.ws_send(conn, AUDIO_END)
+      let _ = fx.timer(FLUSH_MS)
+      return then_keep(fx, St::{ ..st, phase: "closing", closing: false })
+    }
+    return then_keep(fx, St::{ ..st, phase: "live" })
+  }
+  let sc = proto::jget(j, "serverContent").unwrap_or(proto::Json::Null)
+  let mut next = st
+  for src in [sc, j] {
+    let interim = said(src, "interimInputTranscription")
+    if interim != "" {
+      let _ = fx.emit_transcript(next.seg, interim, false)
+    }
+    let settled = said(src, "inputTranscription")
+    if settled != "" {
+      let _ = fx.emit_transcript(next.seg, settled, true)
+      next = St::{ ..next, seg: next.seg + 1L }
+    }
+  }
+  let complete = proto::jbool(sc, "turnComplete").unwrap_or(false) || proto::jbool(sc, "generationComplete").unwrap_or(false)
+  if st.phase == "closing" && complete {
+    let _ = fx.ws_close(conn)
+    next = St::{ ..next, phase: "closed" }
+  }
+  if next.seg == st.seg && next.phase == st.phase {
+    return fx.finish()
+  }
+  then_keep(fx, next)
+}
+
+fn end(ctx : sdk::Ctx, s : sdk::SttSession, e : sdk::SttEnd) -> proto::InvokeResult {
+  let st = st_of(s.state)
+  let conns = ctx.ws_conns()
+  let fx = sdk::effects()
+  if e.reason == "commit" && conns.length() > 0 {
+    if st.phase == "live" {
+      let _ = fx.ws_send(conns[0], AUDIO_END)
+      let _ = fx.timer(FLUSH_MS)
+      return then_keep(fx, St::{ ..st, phase: "closing" })
+    }
+    if st.phase == "wait" {
+      let _ = fx.timer(FLUSH_MS)
+      return then_keep(fx, St::{ ..st, closing: true })
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  let _ = take_held(s.id)
+  for c in conns {
+    let _ = fx.ws_close(c)
+  }
+  then_keep(fx, St::{ ..st, phase: "closed" })
+}
+
+fn timer(ctx : sdk::Ctx, s : sdk::SttSession, id : Int64) -> proto::InvokeResult {
+  ignore(id)
+  let st = st_of(s.state)
+  if st.phase == "closed" {
+    return sdk::done(proto::Json::Null)
+  }
+  let _ = take_held(s.id)
+  let fx = sdk::effects()
+  for c in ctx.ws_conns() {
+    let _ = fx.ws_close(c)
+  }
+  then_keep(fx, St::{ ..st, phase: "closed" })
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  if state.starts_with("open:") {
+    let conn = match sdk::ws_opened(results, 1L) {
+      Some(c) => c
+      None =>
+      return match sdk::failure(results, 1L) {
+        // (no key kept on this device: said as such, for the person to add one)
+        Some(("secret_unset", _)) => sdk::fail("secret_unset", "")
+        Some((code, _)) => sdk::fail("stt_unavailable", "the speech-to-text service could not be reached (" + code + ")")
+        None => sdk::fail("stt_unavailable", "the speech-to-text service could not be reached")
+      }
+    }
+    let rest = state.slice(5, state.length())
+    let k = rest.index_of(";")
+    let fx = sdk::effects()
+    let _ = fx.ws_send(conn, rest.slice(k + 1, rest.length()))
+    return fx.then("keep:" + st_text(St::{ phase: "wait", seg: 0L, closing: false, rate: digits_of(rest.slice(0, k)) }))
+  }
+  if state.starts_with("keep:") {
+    return sdk::stt_done(state.slice(5, state.length()))
+  }
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_stt(sdk::SttPlugin::{ start, audio, ws_frame, end, timer, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

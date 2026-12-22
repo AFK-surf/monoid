@@ -1,3 +1,4 @@
+import { afkAuthorizeUrl, afkConfigured, afkIdentity, afkProvider } from "./afk";
 import { devicePage, escape } from "./page";
 import { cloudProduct, legalPrefix, requestLang, setCloud, tr, type Lang } from "./i18n.ts";
 import { asOrigin } from "./guests.ts";
@@ -39,8 +40,10 @@ type Attempt = {
    * Google or Apple; posted: Apple's form_post stored, waiting for the same-site GET with the login cookie. */
   phase: "waiting" | "choosing" | "code" | "started" | "posted" | "callback" | "complete" | "used" | "cancelled";
   device?: boolean;
-  /** Signing in with Apple (apple.ts) rather than Google. */
-  provider?: "apple";
+  /** The caller can ask AFK to show the account chooser. */
+  afkPrompt?: "select_account";
+  /** The selected identity provider. Google is the default. */
+  provider?: "apple" | "afk";
   /** What Apple posted back, kept for the callback's GET: its code (none when cancelled) and the one-time name. */
   posted?: { code?: string; name: string };
   /** A verified Apple sign-in whose email matches an existing account: waits for email OTP before linking. */
@@ -195,6 +198,14 @@ export class LoginAttempt extends DurableObject<Env> {
       url.searchParams.set(key, value);
     return redirect(url.toString(), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
   }
+  private async afk(id: string, attempt: Attempt, browser: string): Promise<Response> {
+    const origin = this.#env.PUBLIC_ORIGIN;
+    const url = await afkAuthorizeUrl(this.#env, id, attempt.googleVerifier, attempt.nonce, origin, attempt.afkPrompt);
+    return redirect(url, cookie(origin, id, browser, LOGIN_TTL_SEC));
+  }
+  private afkUnavailable(lang: Lang): string {
+    return tr(lang, "cloud.login.afk.unavailable", { name: this.#env.AFK_OIDC_NAME || "AFK" });
+  }
   private apple(id: string, attempt: Attempt, browser: string): Response {
     return redirect(appleAuthorizeUrl(this.#env, id, attempt.nonce, this.#env.PUBLIC_ORIGIN), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
   }
@@ -235,7 +246,7 @@ export class LoginAttempt extends DurableObject<Env> {
         attempt.browserHash = await digest(browser);
         attempt.lang = lang;
         this.ctx.storage.kv.put("attempt", attempt);
-        if (mailConfigured(this.env) || appleConfigured(this.#env)) return this.choosePage(lang, id, attempt, browser);
+        if (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env)) return this.choosePage(lang, id, attempt, browser);
         return devicePage(
           lang,
           tr(lang, "cloud.login.device.title"),
@@ -298,12 +309,12 @@ export class LoginAttempt extends DurableObject<Env> {
       return result;
     }));
   }
-  async start(id: string, params: { redirect: string; state: string; challenge: string; name: string }, request: Request, provider?: "apple"): Promise<Response> {
+  async start(id: string, params: { redirect: string; state: string; challenge: string; name: string }, request: Request, provider?: "apple" | "afk"): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       if (this.ctx.storage.kv.get("attempt")) return reply({ error: "login_exists" }, 409);
       if (!validSecret(id) || !validRedirect(this.#env, params.redirect) || !validSecret(params.state) || !validSecret(params.challenge) || params.name.length > 80) return reply({ error: "invalid_login" }, 400);
       const browser = randomSecret();
-      const choosing = !provider && (mailConfigured(this.env) || appleConfigured(this.#env));
+      const choosing = !provider && (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env));
       const attempt: Attempt = {
         ...params,
         browserHash: await digest(browser),
@@ -315,8 +326,28 @@ export class LoginAttempt extends DurableObject<Env> {
         lang: requestLang(request),
         ...(provider ? { provider } : {}),
       };
+      if (provider !== "apple" && new URL(request.url).searchParams.get("prompt") === "select_account") {
+        attempt.afkPrompt = "select_account";
+      }
+      // Save a direct AFK attempt only once the browser has a redirect or a form it can use.
+      let response: Response | undefined;
+      if (provider === "afk") {
+        try {
+          response = await this.afk(id, attempt, browser);
+        } catch {
+          const message = this.afkUnavailable(attempt.lang!);
+          attempt.phase = "choosing";
+          delete attempt.provider;
+          try {
+            response = await this.choosePage(attempt.lang!, id, attempt, browser, "", message);
+          } catch {
+            return reply({ error: "afk_login_unavailable", message }, 503);
+          }
+        }
+      }
       this.ctx.storage.kv.put("attempt", attempt);
       await this.ctx.storage.setAlarm(attempt.expires * 1000);
+      if (response) return response;
       if (provider === "apple") return this.apple(id, attempt, browser);
       // Without email codes or Apple, straight to Google, as before there was another way.
       return choosing ? this.choosePage(attempt.lang!, id, attempt, browser) : this.google(id, attempt, browser);
@@ -448,11 +479,11 @@ export class LoginAttempt extends DurableObject<Env> {
     }));
   }
 
-  async callback(id: string, request: Request): Promise<Response> {
+  async callback(id: string, request: Request, provider?: "afk"): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const value = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
-      if (!attempt || attempt.provider === "apple" || attempt.expires <= nowSeconds() || attempt.phase !== "started" || !validSecret(value) || (await digest(value)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
+      if (!attempt || attempt.provider !== provider || (attempt.origin && attempt.origin !== new URL(request.url).origin) || attempt.expires <= nowSeconds() || attempt.phase !== "started" || !validSecret(value) || (await digest(value)) !== attempt.browserHash) return reply({ error: "invalid_login_state" }, 400);
       // Consume before any external I/O; a repeated callback cannot replay Google.
       attempt.phase = "callback";
       this.ctx.storage.kv.put("attempt", attempt);
@@ -464,16 +495,25 @@ export class LoginAttempt extends DurableObject<Env> {
         finish.searchParams.set("error", "login_cancelled");
       } else {
         try {
-          const { role, ...identity } = await googleIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
-          // Whom the operator's own OpenID provider lets in joins the workspaces open to it (selfhost/setup.ts), with
-          // the role it gives them there (OIDC_ROLE_CLAIM).
-          if (identity.sub.startsWith("oi-")) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
-          // An account that signed up with this email (a code sent to it) is this one too.
-          const account = await this.env.DIRECTORY.getByName("primary").accountFor(identity.sub, identity.email);
-          finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub });
+          if (provider === "afk") {
+            const identity = await afkIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
+            const fallback = `afk-${(await digest(`${identity.issuer}\0${identity.externalSub}`)).slice(0, 32)}`;
+            const account = await this.env.DIRECTORY.getByName("primary").federatedAccount(identity.issuer, identity.externalSub, identity.email, fallback);
+            finish = await this.complete(id, attempt, { sub: account.sub, email: identity.email,
+              name: account.status === "linked" && account.name || identity.name,
+              picture: account.status === "linked" && account.picture || identity.picture });
+          } else {
+            const { role, ...identity } = await googleIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
+            // Whom the operator's own OpenID provider lets in joins the workspaces open to it (selfhost/setup.ts), with
+            // the role it gives them there (OIDC_ROLE_CLAIM).
+            if (identity.sub.startsWith("oi-")) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
+            // An account that signed up with this email (a code sent to it) is this one too.
+            const account = await this.env.DIRECTORY.getByName("primary").accountFor(identity.sub, identity.email);
+            finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub });
+          }
           done = true;
         } catch {
-          finish.searchParams.set("error", "google_login_failed");
+          finish.searchParams.set("error", provider === "afk" ? "afk_login_failed" : "google_login_failed");
         }
       }
       if (attempt.device) {
@@ -521,6 +561,13 @@ export class LoginAttempt extends DurableObject<Env> {
   /** Where a page's form may send the browser on to besides Google (page.ts): another OIDC provider and/or Apple. */
   private async providerSources(): Promise<string | undefined> {
     const sources: string[] = [];
+    if (afkConfigured(this.#env)) {
+      try {
+        sources.push((await afkProvider(this.#env)).authorization.origin);
+      } catch {
+        // Keep the other sign-in methods available during an AFK discovery outage.
+      }
+    }
     if (this.#env.OIDC_ISSUER && providerConfigured(this.#env)) sources.push(new URL((await provider(this.#env)).authorization).origin);
     if (appleConfigured(this.#env)) sources.push("https://appleid.apple.com");
     return sources.length ? sources.join(" ") : undefined;
@@ -537,6 +584,7 @@ export class LoginAttempt extends DurableObject<Env> {
     // Only where the operator set up an account for one (REVIEW_ACCOUNTS): anyone else's password is refused.
     const hasPassword = passwordAccounts(this.#env).length > 0;
     const buttons = [
+      ...(afkConfigured(this.#env) ? [`<button name="via" value="afk"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="currentColor" d="M9 1 1 16h4l4-8 4 8h4z"/></svg>${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
       ...(hasProvider ? [`<button class="secondary" name="via" value="google">${this.continueWith(lang)}</button>`] : []),
       ...(hasApple ? [`<button class="secondary" name="via" value="apple">${APPLE_MARK}${tr(lang, "cloud.login.apple.continue")}</button>`] : []),
     ];
@@ -616,7 +664,7 @@ export class LoginAttempt extends DurableObject<Env> {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const lang = attempt?.lang ?? requestLang(request);
       const ended = (title = "cloud.login.ended.title") => endedPage(lang, title, attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0));
-      if (!attempt || attempt.expires <= nowSeconds() || !(attempt.phase === "choosing" || attempt.phase === "code" || (attempt.phase === "waiting" && attempt.device)) || !(mailConfigured(this.env) || appleConfigured(this.#env))) return ended();
+      if (!attempt || attempt.expires <= nowSeconds() || !(attempt.phase === "choosing" || attempt.phase === "code" || (attempt.phase === "waiting" && attempt.device)) || !(afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env))) return ended();
       const browser = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
       let form: URLSearchParams;
       try {
@@ -662,6 +710,20 @@ export class LoginAttempt extends DurableObject<Env> {
         attempt.phase = "started";
         this.ctx.storage.kv.put("attempt", attempt);
         return this.google(id, attempt, browser);
+      }
+      if (via === "afk" && afkConfigured(this.#env)) {
+        let response: Response;
+        try {
+          response = await this.afk(id, attempt, browser);
+        } catch {
+          return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang));
+        }
+        delete attempt.posted;
+        delete attempt.pendingApple;
+        attempt.provider = "afk";
+        attempt.phase = "started";
+        this.ctx.storage.kv.put("attempt", attempt);
+        return response;
       }
       if (via === "apple" && appleConfigured(this.#env)) {
         delete attempt.posted;
@@ -852,12 +914,12 @@ export class LoginLimiter extends DurableObject<Env> {
   }
 }
 
-async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk") {
+async function apiKeyLimiter(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc") {
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   return env.LOGIN_LIMITS.getByName(await digest(`${env.AUTH_SIGNING_KEY}:apikey:${kind}:${ip}`));
 }
 
-export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk"): Promise<{ ok: boolean; retryAfter: number }> {
+export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<{ ok: boolean; retryAfter: number }> {
   return (await apiKeyLimiter(env, request, kind)).checkAndConsumeApi(
     API_KEY_RATE.windowSec,
     API_KEY_RATE.maxReq,
@@ -866,11 +928,11 @@ export async function checkApiKeyRate(env: Env, request: Request, kind: "sfa" | 
   );
 }
 
-export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk"): Promise<void> {
+export async function recordApiKeyFailure(env: Env, request: Request, kind: "sfa" | "sfpk" | "sfsc"): Promise<void> {
   await (await apiKeyLimiter(env, request, kind)).recordApiFailure(API_KEY_RATE.failWindowSec);
 }
 
-export async function googleStart(env: Env, request: Request, provider?: "apple"): Promise<Response> {
+export async function googleStart(env: Env, request: Request, provider?: "apple" | "afk"): Promise<Response> {
   const url = new URL(request.url);
   const state = url.searchParams.get("state") ?? "";
   const challenge = url.searchParams.get("code_challenge") ?? "";

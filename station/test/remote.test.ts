@@ -13,7 +13,7 @@ import { TestClock } from "effect/testing";
 import { killGroups } from "./kill-groups.ts";
 import { Jobs, type Machine } from "../src/jobs/jobs.ts";
 import { GIVE_UP_MS, IDLE_MS, type PeerCall, REMOTE_DISK_LOW_REFUSAL, Refused, Remote, answerPeer, filePath, hash, readJson, written } from "../src/jobs/remote.ts";
-import type { DiskTier } from "../src/ops/disk.ts";
+import type { DiskSpace } from "../src/ops/disk.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { writeJson } from "./remote-records.ts";
 import { type Load, OLDER } from "../src/jobs/load.ts";
@@ -77,13 +77,13 @@ async function rounds(_what: string, clock: ReturnType<typeof testClock>, by: Du
 
 type Station = { dir: string; store: Store; jobs: Jobs; remote: Remote; told: [string, string][] };
 
-function station(options: { clock?: Clock.Clock; jobsClock?: Clock.Clock; machine?: Machine; meshWaitMs?: number; dir?: string; store?: Store; jobs?: Jobs; notify?: (s: string, t: string) => void; removeMirror?: (path: string) => Promise<void>; removeTask?: (path: string) => Promise<void>; version?: string; diskTier?: () => Promise<DiskTier> } = {}): Station {
+function station(options: { clock?: Clock.Clock; jobsClock?: Clock.Clock; machine?: Machine; meshWaitMs?: number; dir?: string; store?: Store; jobs?: Jobs; notify?: (s: string, t: string) => void; removeMirror?: (path: string) => Promise<void>; removeTask?: (path: string) => Promise<void>; version?: string; diskSpace?: () => Promise<DiskSpace> } = {}): Station {
   const dir = options.dir ?? tempdir();
   const store = options.store ?? Store.open(":memory:");
   const told: [string, string][] = [];
   const jobs = options.jobs ?? new Jobs({ store, data: dir, notify: () => {}, link: () => null, clock: options.jobsClock, machine: options.machine });
   const remote = new Remote({
-    data: dir, store, jobs, clock: options.clock, meshWaitMs: options.meshWaitMs, removeMirror: options.removeMirror, removeTask: options.removeTask, version: options.version ?? "0.1.1", diskTier: options.diskTier,
+    data: dir, store, jobs, clock: options.clock, meshWaitMs: options.meshWaitMs, removeMirror: options.removeMirror, removeTask: options.removeTask, version: options.version ?? "0.1.1", diskSpace: options.diskSpace,
     notify: options.notify ?? ((session, text) => void told.push([session, text])),
   });
   cleanup.push(async () => {
@@ -252,6 +252,7 @@ describe("remote", { concurrency: true }, () => {
     const record = join(room, "session.json");
     const now = Date.now();
     await written(record);
+    assert.equal(IDLE_MS, 3 * 24 * 3600 * 1000);
     await writeJson(record, { ...readJson(record), seen: now - IDLE_MS - 1000 });
     writeFileSync(join(work, "keep"), "the session's work");
 
@@ -1450,17 +1451,35 @@ describe("remote", { concurrency: true }, () => {
     assert.equal(readJson(running).delivered, false, "a running one is followed on");
   });
 
+  test("low disk checks prepared small tasks before starting", async () => {
+    const target = station({ clock: testClock(), diskSpace: async () => ({ free: 40 * 2 ** 30, total: 590 * 2 ** 30 }) });
+    const task = (key: string, method: string, spec?: Json) => target.remote.handle("ws", "peer-a", { method, session: "s1", key, spec });
+    const denied = (e: unknown) => e instanceof Refused && e.message === REMOTE_DISK_LOW_REFUSAL;
+    const small = { small: true, command: "true" };
+    await task("ordinary", "task.prepare", { command: "true" });
+    target.remote.setDiskSpace({ free: 15 * 2 ** 30, total: 590 * 2 ** 30 });
+    await assert.rejects(task("ordinary", "task.start", small), denied);
+    for (const spec of [{ ...small, dir: "src" }, { ...small, screen: true }, { ...small, small: false }]) {
+      await assert.rejects(task("bad", "task.prepare", spec), denied);
+    }
+    await task("probe", "task.prepare", small);
+    await task("probe", "task.start");
+    target.remote.setDiskSpace({ free: 2 ** 30, total: 590 * 2 ** 30 });
+    await assert.rejects(task("urgent", "task.prepare", small), denied);
+    await assert.rejects(task("probe", "task.start"), denied);
+  });
+
   test("low disk refuses task.prepare/start, mirror sync, and file.put with zero landed bytes while keeping describe and cleanup open", async () => {
     const clock = testClock();
-    let tier: DiskTier = "ok";
-    const target = station({ clock, diskTier: async () => tier });
+    let tier: DiskSpace = { free: 40 * 2 ** 30, total: 100 * 2 ** 30 };
+    const target = station({ clock, diskSpace: async () => tier });
     // Healthy describe omits diskLow
     const okDesc = await target.remote.handle("ws", "peer-a", { method: "describe" });
     assert.equal(okDesc.diskLow, undefined);
 
-    // Transition to low disk via setDiskTier
-    tier = "low";
-    target.remote.setDiskTier("low");
+    // Transition to low disk via setDiskSpace
+    tier = { free: 1 * 2 ** 30, total: 100 * 2 ** 30 };
+    target.remote.setDiskSpace(tier);
     assert.equal(target.remote.diskLowPaused(), true);
 
     const lowDesc = await target.remote.handle("ws", "peer-a", { method: "describe" });
@@ -1492,8 +1511,8 @@ describe("remote", { concurrency: true }, () => {
     assert.deepEqual(listed.tasks, []);
 
     // Hysteresis: soft stays refused
-    tier = "soft";
-    target.remote.setDiskTier("soft");
+    tier = { free: 12 * 2 ** 30, total: 100 * 2 ** 30 };
+    target.remote.setDiskSpace(tier);
     assert.equal(target.remote.diskLowPaused(), true);
     await assert.rejects(
       target.remote.handle("ws", "peer-a", { method: "task.prepare", session: "s1", key: "k1", spec: { command: "echo hi" } }),
@@ -1501,8 +1520,8 @@ describe("remote", { concurrency: true }, () => {
     );
 
     // Recovery to ok clears refusal
-    tier = "ok";
-    target.remote.setDiskTier("ok");
+    tier = { free: 40 * 2 ** 30, total: 100 * 2 ** 30 };
+    target.remote.setDiskSpace(tier);
     assert.equal(target.remote.diskLowPaused(), false);
     const recDesc = await target.remote.handle("ws", "peer-a", { method: "describe" });
     assert.equal(recDesc.diskLow, undefined);

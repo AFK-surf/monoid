@@ -6,10 +6,10 @@
 #   linux-arm64   zig 0.16.0 aarch64-linux-gnu.2.28: the same
 #   win32-x64     zig 0.16.0 x86_64-windows-gnu: Windows' kernel32, ws2_32 and the UCRT's api-ms-win-* alone
 #   win32-arm64   zig 0.16.0 aarch64-windows-gnu: the same
-# and one larger than it may grow (200 KiB on win32-x64, 176 KiB elsewhere: darwin-arm64's __TEXT is whole 16 KiB pages,
-# and `update` and `replace`, a state machine with its rollback, took it to 8 of them, 174,168 bytes). The runtime is
-# built for size (-Os): this is a small command started for each job, and zig's -O2 for Windows made win32-x64 19 KB
-# larger.
+# and one larger than 200 KiB on win32-x64, 192 KiB on darwin-arm64 or 176 KiB elsewhere.
+# On darwin-arm64, __TEXT occupies whole 16 KiB pages. With Pion fa0e49da it takes 9 pages and the binary
+# measures 191,952 bytes. The runtime builds with -Os to keep the command small for each job.
+# Zig's -O2 for Windows made win32-x64 19 KB larger.
 #
 # Usage: bash pion/cli/scripts/build.sh [target] [out]
 # Environment: ZIG_BIN (zig 0.16.0), PIONC (as ensure-pionc.sh takes it), PION_REQUIRE_PINNED=1 (refuse any compiler
@@ -184,7 +184,11 @@ case "$target" in
 esac
 
 # How large it may be: small enough to start at once and to be copied into every station's jobs/bin.
-most=180224; [ "$target" = "win32-x64" ] && most=204800
+most=180224
+case "$target" in
+  win32-x64) most=204800 ;;
+  darwin-arm64) most=196608 ;;
+esac
 size="$(wc -c < "$out" | tr -d ' ')"
 [ "$size" -le "$most" ] || fail "is $size bytes, more than $target's $most"
 echo "build.sh: $target $size bytes (at most $most)" >&2

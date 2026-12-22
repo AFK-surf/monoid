@@ -10,7 +10,7 @@
 // what it missed, the connection of its earlier epoch let go (`kicked`).
 import { decodeHubStream, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, HUB_RESET, STREAMS_V1, type HubStreamFrame } from "../../shared/hub-stream-frame.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { HUB_PROTOCOL, decodeToHub, encode, hubHelloSignMessage, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
+import { HUB_PROTOCOL, HUB_RECORDS, decodeToHub, encode, hubHelloSignMessage, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
 import { verifyHubPqSignature, type HubDial, type HubSocket, type HubSocketEvents } from "../src/mesh/hub-client.ts";
 
 type Json = any;
@@ -79,6 +79,8 @@ export class MockHub {
   drop: ((frame: ToHub, station: string | null) => boolean) | null = null;
   /// Whether a message told again by its msgId is kept once (false: a hub past its dedupe window, given it again).
   dedupe = true;
+  /// Whether it keeps records (`HUB_RECORDS` in its welcome), as a hub from before does not.
+  records = false;
   clientWake: ((station: string, workspace: string) => Promise<boolean | "error">) | null = null;
 
   clientLife(workspace: string, station: string, status: "online" | "offline" | "sleeping" | "wake_failed", mode: "resident" | "serverless" = "serverless"): void {
@@ -306,7 +308,7 @@ export class MockHub {
     st.state = "online";
     // (what it says it took of its mailbox is taken: never given again)
     if ((f.lastInboxSeq ?? 0) > st.acked) st.acked = f.lastInboxSeq!;
-    this.#send(conn, { type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: f.epoch, caps: [STREAMS_V1] });
+    this.#send(conn, { type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: f.epoch, caps: this.records ? [STREAMS_V1, HUB_RECORDS] : [STREAMS_V1] });
     for (const ws of conn.workspaces) this.#broadcastLife(ws, f.station, st.state, st.mode, st.epoch);
     for (const m of st.inbox) if (m.seq > st.acked) this.#deliver(conn, m);
   }

@@ -2,7 +2,8 @@
 // `handlers.projects` `renameTag` / `deleteTag` and `client/core-ts/src/core/calls.ts`'s parsing of `tag.rename {scope,
 // from, to}` and `tag.delete {scope, from}`: fans out `POST /tags/rename` or `POST /tags/delete` in parallel to every
 // online full station of the workspace (with a per-station 404 fallback to `PUT /threads/:thread/classification` over
-// locally listed chats for older stations), aggregating `{changed, failed}`.
+// locally listed chats for older stations), aggregating `{changed, failed}`. Shown at once on the stations asked
+// (`cc_tag_writes.pion`), each write of a workspace's tags sent after those asked before it were answered.
 
 import "base_codec"
 import "i18n"
@@ -29,6 +30,8 @@ pub fn retagged(tags : Array[String], from : String, to : Option[String]) -> Arr
 /// Cross-station parallel fanout state for one `tag.rename` or `tag.delete` call.
 struct TagFanout {
   id : Int64
+  /// `tag.rename` (else `tag.delete`).
+  rename : Bool
   ws : String
   epoch : Int64
   gen : Int
@@ -38,6 +41,9 @@ struct TagFanout {
   mut changed : Int
   mut failed : Int
   mut aborted : Bool
+  body : base_codec::Json
+  /// Why a station refused it, said on `doing` as the call is answered (`OptimisticFailOnly`).
+  mut refused : Option[String]
 }
 
 /// Legacy per-chat fallback state for one older station that returned 404 for `POST /tags/{rename,delete}`.
@@ -91,7 +97,6 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
     self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("changed", base_codec::json_int(0)), ("failed", base_codec::json_int(offline_failed))]), None))
     return None
   }
-  let path = if name == "tag.rename" { "/tags/rename" } else { "/tags/delete" }
   let body_fields : Array[(String, base_codec::Json)] = [
     ("workspace", base_codec::json_str(ws)),
     ("from", base_codec::json_str(from)),
@@ -103,6 +108,7 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
   let body = base_codec::json_obj(body_fields)
   let run = TagFanout::{
     id,
+    rename: name == "tag.rename",
     ws,
     epoch: self.account_epoch,
     gen: self.auth.workspace_auth_gen(ws),
@@ -112,9 +118,21 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
     changed: 0,
     failed: offline_failed,
     aborted: false,
+    body,
+    refused: None,
   }
+  self.tag_write_begin(run, online)
+  None
+}
+
+/// `run` asked of each of `online` at once (`cc_tag_writes.pion` `tag_send_next`, once those before it were answered).
+fn ClientCore::tag_fanout_send(self : ClientCore, run : TagFanout, online : Array[String]) -> Unit {
+  let path = if run.rename { "/tags/rename" } else { "/tags/delete" }
   for st in online {
-    self.projects_ask_k(st, "POST", path, body, fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
+    if self.tag_fanout_fenced(run, None) {
+      return
+    }
+    self.projects_ask_k(st, "POST", path, run.body, fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
       match r {
         Ok(res) => {
           if self.tag_fanout_fenced(run, None) {
@@ -122,6 +140,7 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
           }
           let c = tg_json_int(base_codec::json_get(res, "changed"))
           let f = tg_json_int(base_codec::json_get(res, "failed"))
+          self.tag_station_answered(run, st, f > 0, changed=c)
           self.tag_fanout_one(run, c, f)
         }
         Err((e, status, said)) => {
@@ -131,13 +150,13 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
           if projects_before_route(status, said) {
             self.tag_legacy_station(run, st)
           } else {
+            self.tag_station_answered(run, st, true, refused=Some(e.message))
             self.tag_fanout_one(run, 0, 1)
           }
         }
       }
     })
   }
-  None
 }
 
 /// Checks account_epoch / workspace auth_gen / auth_stale fence for a fanout callback.
@@ -149,10 +168,12 @@ fn ClientCore::tag_fanout_fenced(self : ClientCore, run : TagFanout, err_code : 
   }
   if self.account_epoch != run.epoch {
     run.aborted = true
+    self.tag_write_dropped(run)
     return true
   }
   if self.auth.workspace_auth_gen(run.ws) != run.gen || err_code == Some("auth_stale") {
     run.aborted = true
+    self.tag_write_dropped(run)
     self.reply_later(protocol::CoreEvent::Err(run.id, self.gate_err()))
     return true
   }
@@ -175,6 +196,8 @@ fn ClientCore::tag_fanout_one(self : ClientCore, run : TagFanout, changed : Int,
   run.failed += failed
   run.remaining -= 1
   if run.remaining <= 0 {
+    // (a station's refusal said where it was asked for a moment, its tags shown as it keeps them again)
+    match run.refused { Some(why) => self.doing_fail_brief(if run.rename { "tag.rename" } else { "tag.delete" }, tag_doing_params(run), why); None => () }
     self.reply_later(protocol::CoreEvent::Ok(run.id, base_codec::json_obj([("changed", base_codec::json_int(run.changed)), ("failed", base_codec::json_int(run.failed))]), None))
   }
 }
@@ -318,5 +341,6 @@ fn ClientCore::retag_step(self : ClientCore, run : RetagRun) -> Unit {
     })
     return
   }
+  self.tag_station_answered(run.fanout, run.station, run.failed > 0, changed=run.changed)
   self.tag_fanout_one(run.fanout, run.changed, run.failed)
 }

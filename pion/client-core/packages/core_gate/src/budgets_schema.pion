@@ -1,0 +1,215 @@
+// Legacy account files. Observe the cold open independently of maintenance,
+// and reopen the same file with SQLite writes disabled for a future version.
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "sync"
+
+let BA_LEGACY_PERSON : String = "DROP INDEX entry_person; CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
+
+fn ba_person_ddl(gs : GateSql) -> Result[String,String] {
+  let rows = gs.all("SELECT sql FROM sqlite_master WHERE type='index' AND name='entry_person'",[])?
+  Ok(ba_text(ba_at(rows[0],0)))
+}
+
+fn ba_deferred(gs : GateSql) -> Result[(Int,Int),String] {
+  let sh = gate_shell(effect::Runtime::new(),gs)
+  let db = match sql::Sql::open(sh,"real") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => return Err(e.message)
+  }
+  let _ = store::ensure_chat_indexes_later(db,fn(_name : String) -> Bool { true })
+  let mut chat = 0
+  while true {
+    match store::ensure_chat_later_step(db,chat) { Some((pos,_)) => chat = pos; None => break }
+  }
+  let mut indexes = 0
+  let mut pos = 0
+  while true {
+    match store::ensure_log_number_step(db,pos) {
+      Some(next) => { indexes += 1; pos = next }
+      None => break
+    }
+  }
+  let mut sessions = 0
+  while store::slack_said_backfill_step(db,sync::slack_read_item).is_some() { sessions += 1 }
+  db.close()
+  Ok((indexes,sessions))
+}
+
+fn ba_steady(gs : GateSql) -> Result[Unit,String] {
+  let (_,count) = ba_init(gs)?
+  ensure(count.writes == 0 && count.transactions == 0,"steady open wrote or began a transaction")
+}
+
+fn ba_covering(gs : GateSql,last : Int) -> Result[Unit,String] {
+  let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
+  let args = [js(BA_ST),ji(77),ji(last)]
+  let plan = joined(gs.plan(q,args)?," ")
+  ensure(!ba_lower(plan).contains("temp b-tree") && !ba_word(ba_lower(plan),"scan"),plan)?
+  let versions = gs.all("SELECT sqlite_version()",[])?
+  let version = ba_text(ba_at(versions[0],0))
+  let parts = version.split(".")
+  if parts.length() < 2 { return Err("invalid SQLite version: "+version) }
+  let major = match base_codec::parse_int64_str(parts[0]) { Some(v) => v; None => return Err(version) }
+  let minor = match base_codec::parse_int64_str(parts[1]) { Some(v) => v; None => return Err(version) }
+  // Before 3.49 SQLite reads the table for JSON subtypes even with all
+  // expressions indexed. Rule 17 checks both queries on Node's newer SQLite.
+  if major < 3L || (major == 3L && minor < 49L) {
+    ensure(plan.contains("SEARCH entry USING INDEX entry_person"),plan)?
+    let ddl = ba_person_ddl(gs)?
+    let expected = "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
+    return ensure(ddl == expected,ddl)
+  }
+  ensure(plan.contains("USING COVERING INDEX entry_person"),plan)?
+  for op in gs.all("EXPLAIN "+q,args)? {
+    ensure(as_text(ba_at(op,1)) != "Column" || ba_int(ba_at(op,2)) != 0,"table read: "+encoded(op))?
+  }
+  Ok(())
+}
+
+fn budget_covering_outline(g : Budgets,world : World) -> Result[Unit,String] {
+  let seed = g.list(0,10)?
+  let path = g.dir+"/account-"+g.serial.to_string()
+  let pad = repeat_str("长文本填充内容",300) // non-ui: long message fixture
+  let put = "INSERT OR REPLACE INTO entry(station, thread, n, json) VALUES (?, ?, ?, ?)"
+  let edited = 118*2-1
+  let last = 241
+  seed.exec("BEGIN")?
+  for i in 1..<121 {
+    let viewer = i%3 != 0
+    let text = if viewer && (i%10 == 2 || i%10 == 3) { "dup-run-"+(i/10).to_string() } else { "msg-"+i.to_string()+" "+pad }
+    for n in (2*i-1)..<(2*i+1) {
+      let agent = n%2 == 0
+      let doc = jobj([("thread",ji(77)),("n",ji(n)),("kind",js("message")),("ts",js(n.to_string()+".0")),
+        ("authorKind",js(if agent { "agent" } else { "person" })),("author",js(if agent { "k1" } else if viewer { BA_EMAIL } else { "colleague@example.com" })),
+        ("text",js(if agent { "agent-"+i.to_string()+" "+pad } else { text })),("at",ji64(BA_NOW-(300-n).to_int64()*60000L))])
+      seed.put(put,[js(BA_ST),ji(77),ji(n),js(encoded(doc))])?
+    }
+  }
+  let edit = jobj([("thread",ji(77)),("n",ji(last)),("kind",js("edit")),("target",ji(edited)),("ts",js("241.0")),("authorKind",js("person")),("author",js(BA_EMAIL)),("text",js("edited-outline-msg")),("at",ji64(BA_NOW))])
+  seed.put(put,[js(BA_ST),ji(77),ji(last),js(encoded(edit))])?
+  seed.put("INSERT OR REPLACE INTO thread(station,id,listed,last,json) VALUES (?,77,1,?,?)",[js(BA_ST),ji(last),js(encoded(jobj([("id",ji(77)),("title",js("Long")),("last",ji(last)),("sessions",jarr([]))])))])?
+  seed.exec(BA_LEGACY_PERSON+"; COMMIT")?
+  seed.close()
+  let gs = GateSql::open(path)?
+  let (_,cold) = ba_init(gs)?
+  ensure(cold.writes == 0 && !ba_person_ddl(gs)?.contains("$.at"),"premature index rebuild")?
+  let (steps,_) = ba_deferred(gs)?
+  let ddl = ba_person_ddl(gs)?
+  ensure(steps >= 1 && ddl.contains("$.at") && ddl.contains("$.author") && ddl.contains("$.authorKind"),ddl)?
+  ba_covering(gs,last)?
+  ba_steady(gs)?
+  gs.close()
+  let d = ba_open(path,["maple"])?
+  g.dbs.push(d)
+  let topic = patch(ba_target(77),[("topic",js("chatOutline"))])
+  let outline = d.value(700,topic)?
+  ba_eq(ba_get(outline,"count"),ji(120),"people")?
+  ba_eq(ba_get(outline,"others"),jb(true),"others")?
+  ensure(d.count.bytes < 20000,"outline bytes: "+d.count.bytes.to_string())?
+  let params = patch(ba_target(77),[("seqs",jarr([ji(1),ji(edited),ji(last-2)]))])
+  let rows = ba_get(ba_get(d.call(701,"chat.outline.rows",params)?,"ok"),"rows")
+  ensure(ba_len(rows) == 3 && d.count.bytes < 40000,"outline rows or bytes: "+d.count.bytes.to_string())?
+  let changed = fn(r : base_codec::Json) -> Bool { j_i(r,"seq") == edited }
+  ba_eq(ba_get(ba_find(rows,changed),"words"),js("edited-outline-msg"),"edited words")?
+  let said = ba_get(d.call(702,"chat.said.mine",ba_target(77))?,"ok")
+  ensure_eq_int(ba_arr(said,"items").length(),20,"mine")?
+  ba_eq(ba_get(said,"first"),jb(false),"not first")?
+  ba_eq(ba_get(ba_find(ba_get(said,"items"),changed),"text"),js("edited-outline-msg"),"edited text")?
+  d.close()
+  let rw = GateSql::open(path)?
+  rw.exec(BA_LEGACY_PERSON+"; PRAGMA user_version=1000")?
+  rw.close()
+  let ro = ba_open(path,["maple"],query_only=true)?
+  g.dbs.push(ro)
+  ensure(ro.db.is_read_only() && ro.count.writes == 0,"read-only legacy open")?
+  let legacy = ro.value(710,topic)?
+  ensure(ro.count.writes == 0,"read-only outline")?
+  ba_eq(ba_get(legacy,"count"),ji(120),"legacy people")
+}
+
+fn budget_deferred_backfill(g : Budgets,world : World) -> Result[Unit,String] {
+  let path = g.dir+"/pre-bot"
+  let st = js("ws/st-up")
+  let seed = GateSql::open(path)?
+  let _ = ba_init(seed)?
+  seed.exec("BEGIN")?
+  for i in 1..<26 {
+    let doc = jobj([("thread",ji(7)),("n",ji(i)),("kind",js("message")),("ts",js(i.to_string()+".0")),
+      ("authorKind",js(if i%2 == 0 { "person" } else { "agent" })),("author",js(if i%2 == 0 { "alice@example.com" } else { "k1" })),
+      ("text",js("entry "+i.to_string())),("at",ji(1000+i))])
+    let _ = seed.run("INSERT INTO entry(station,thread,n,json) VALUES (?,7,?,?)",[st,ji(i),js(encoded(doc))])?
+  }
+  let tool = encoded(jobj([("kind",js("tool_result")),("output",js(repeat_str("x",32768)))]))
+  let user = fn(s : String) -> String { encoded(jobj([("kind",js("user")),("text",js(s))])) }
+  let records = [
+    ("s1",0,user("<message via=\"slack\" thread=\"C1/1.0\" from=\"U_HUMAN\" ts=\"100.0\">hi</message>")),
+    ("s1",1,tool),
+    ("s1",2,user("<message via=\"slack\" thread=\"C1/1.0\" from=\"B_BOT\" bot ts=\"101.0\">bot</message>")),
+    ("s2",0,tool),
+    ("s2",1,user("<message via=\"group\" thread=\"G1/2.0\" from=\"U_GRP\" ts=\"200.0\">grp</message>")),
+    ("s2",2,user("<message via=\"comma\" thread=\"M1/3.0\" from=\"U_COM\" ts=\"201.0\">com</message>")),
+    ("s2",99,"{malformed-json"),
+  ]
+  for item in records {
+    let _ = seed.run("INSERT INTO transcript(station,session,i,json) VALUES (?,?,?,?)",[st,js(item.0),ji(item.1),js(item.2)])?
+  }
+  seed.exec("DROP INDEX IF EXISTS entry_person; CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'; DROP INDEX IF EXISTS said_station_at; DROP INDEX IF EXISTS said_at; DROP INDEX IF EXISTS slack_said_at; DROP TABLE IF EXISTS slack_said; CREATE TABLE slack_said ( station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k) ); INSERT INTO slack_said VALUES ('ws/st-up', 's1', 0, 0, 0, NULL, 'U_HUMAN', NULL, 100000, 'C1/1.0', 'hi', 0, 0, NULL); DELETE FROM meta WHERE key = 'slack_said_bot_backfill'; "+"COMMIT")?
+  seed.close()
+  let d = ba_open(path,["st-up"],station="ws/st-up")?
+  g.dbs.push(d)
+  let gs = d.gs
+  let reads : Array[base_codec::Json] = []
+  for item in d.log { if ba_table(item.sql,"transcript") { reads.push(js(item.sql)) } }
+  if g.print { io_println(world,encoded(jobj([("label",js("pre-bot cold open")),("bytes",ji(d.count.bytes)),("transcriptReads",jarr(reads))]))) }
+  ba_eq(jarr(reads),jarr([]),"no cold transcript scan")?
+  ensure(d.count.bytes < 80000,"cold bytes: "+d.count.bytes.to_string())?
+  let indexes = "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('said_station_at','said_at','slack_said_at') ORDER BY name"
+  let marker = "SELECT value FROM meta WHERE key='slack_said_bot_backfill'"
+  ensure(gs.all(indexes,[])?.length() == 0 && !ba_person_ddl(gs)?.contains("$.at"),"large indexes not deferred")?
+  let mut bot = false
+  for r in gs.all("PRAGMA table_info(slack_said)",[])? { if ba_text(ba_at(r,1)) == "bot" { bot = true } }
+  ensure(bot && gs.all(marker,[])?.length() == 0,"bot column without sentinel")?
+  let (steps,filled) = ba_deferred(gs)?
+  ensure(steps >= 4 && filled == 2,"deferred indexes and two sessions")?
+  ba_eq(ba_first_column(gs.all(indexes,[])?),ba_ids(["said_at","said_station_at","slack_said_at"]),"background indexes")?
+  let ddl = ba_person_ddl(gs)?
+  ensure(ddl.contains("$.at") && ddl.contains("$.fromBot"),ddl)?
+  let done = jarr([ba_ids(["done"])])
+  ba_eq(jarr(gs.all(marker,[])?),done,"done")?
+  let q = "SELECT session,i,dest,user,bot FROM slack_said ORDER BY session,i"
+  let rows = jarr(gs.all(q,[])?)
+  ba_eq(rows,ba_json("[[\"s1\",0,\"C1/1.0\",\"U_HUMAN\",0],[\"s1\",2,\"C1/1.0\",\"B_BOT\",1],[\"s2\",1,\"G1/2.0\",\"U_GRP\",0],[\"s2\",2,\"M1/3.0\",\"U_COM\",0]]"),"backfill")?
+  ba_steady(gs)?
+  gs.exec("DELETE FROM slack_said WHERE dest NOT LIKE 'C%'; UPDATE slack_said SET bot=0; DELETE FROM meta WHERE key='slack_said_bot_backfill'")?
+  let (_,heal) = ba_init(gs)?
+  ensure_eq_int(heal.writes,0,"cold heal writes")?
+  let (_,resumed) = ba_deferred(gs)?
+  ensure_eq_int(resumed,2,"resumed sessions")?
+  ba_eq(jarr(gs.all(marker,[])?),done,"healed marker")?
+  ba_eq(jarr(gs.all(q,[])?),rows,"healed rows")
+}
+
+fn budget_external_caches(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.fresh()?
+  for i in 0..<2 {
+    let suffix = if i == 0 { "-V1" } else { "-V2" }
+    let st = jobj([("id",js("maple")),("name",js("Maple"+suffix)),("online",jb(true))])
+    let doc = js(encoded(jobj([("id",js("ws")),("name",js("W"+suffix)),("role",js("owner")),("stations",jarr([st]))])))
+    // Write behind Sql, without BudgetDb.put's automatic dirty flag.
+    if i == 0 { let _ = d.gs.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)",[js("ws"),doc])? }
+    else { let _ = d.gs.run("UPDATE workspace SET json=? WHERE id=?",[doc,js("ws")])? }
+    d.db.invalidate_caches()
+    ensure(!d.db.row_caches.get("workspace_all").is_some() && !d.db.list_caches.get("workspace_list").is_some(),"workspace caches cleared")?
+    let stations = d.value(910+i,jobj([("topic",js("stations")),("scope",js("ws"))]))?
+    let maple = ba_find(stations,fn(r : base_codec::Json) -> Bool { j_s(r,"id") == "maple" })
+    ba_eq(ba_get(maple,"name"),js("Maple"+suffix),"station row")?
+    let workspaces = ba_get(ba_get(d.call(912+i,"workspaces.list",jobj([]))?,"ok"),"workspaces")
+    let ws = ba_find(workspaces,fn(r : base_codec::Json) -> Bool { j_s(r,"id") == "ws" })
+    ba_eq(ba_get(ba_get(ws,"doc"),"name"),js("W"+suffix),"workspace list")?
+    ensure(d.db.row_caches.get("workspace_all").is_some() && d.db.list_caches.get("workspace_list").is_some(),"workspace caches warm")?
+  }
+  Ok(())
+}

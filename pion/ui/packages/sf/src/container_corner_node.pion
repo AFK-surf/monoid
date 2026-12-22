@@ -3,7 +3,7 @@ import "signals"
 import "ui"
 import "view"
 
-// The container's corner lent down what it holds (mbui's view/container_corner.mbt) on the ladder's terms: a card says
+// The container's corner lent down what it holds (Invar's view/container_corner.pion) on the ladder's terms: a card says
 // how round it is and how far in what it holds starts (corner_card_node), and what lies in it is round by it less how
 // far in it stands (concentric_radius_node) where the theme's ranges let it be so (CornerFit: @paint.CornerOf's
 // Follow), else as round as it is alone; a capsule stands as far in as makes it concentric with it
@@ -89,4 +89,43 @@ pub fn concentric_capsule_pad(v : view::View, capsule_h : Double, base : Double)
     })
     Option::None => base
   }
+}
+
+///|
+/// `v` a key or a row standing in a card's or a panel's corner (what is lent it: corner_card_node), in Comma's look round
+/// as concentric_radius_node makes it (the card's corner less how far in it stands, never less than the ranges' least),
+/// so what stands in a corner is concentric with it; in still.fail's look as its style says.
+pub fn comma_concentric_node(v : view::View, alone? : () -> Double, loc~ : String = "") -> Unit {
+  if comma_look_set.untracked() {
+    concentric_radius_node(v, alone.unwrap_or(fn() { comma_control_corner }), loc~)
+  }
+}
+
+///|
+/// The least a corner of the window's tree is drawn (the ranges' fit's least: Comma's small corner, 6), as the corner
+/// rule holds what stands in a corner to it where concentric would be less; 0 where the ranges say none.
+pub fn tree_corner_least() -> Double {
+  match ui::tree_corner_roots_now().fit {
+    Some(f) => f.least
+    Option::None => 0.0
+  }
+}
+
+///|
+/// `v`, `own` round, standing in the top left corner of the card lent to it (corner_card_node), in Comma's look moved
+/// out or in from where the card's padding puts it to where its corner is concentric with the card's (the card's corner
+/// less `own`): where its own corner is a control's that must keep its shape (a segmented control, its thumb concentric
+/// with it in turn), its place follows rather than its corner. Nothing in still.fail's look or where none is lent.
+pub fn comma_concentric_at_node(v : view::View, own : Double, loc~ : String = "") -> Unit {
+  if !comma_look_set.untracked() { return }
+  let at = v.container_corner()
+  v.margin(loc=loc, .By(fn() {
+    match at {
+      Some(c) => {
+        let m = dmax(0.0, (c.radius)() - own) - (c.inset)()
+        (m, m, 0.0, 0.0)
+      }
+      Option::None => (0.0, 0.0, 0.0, 0.0)
+    }
+  })) |> ignore
 }

@@ -1,0 +1,198 @@
+// Regression tests for FB-243:
+// 1. `scan` reports 0600 (own_mode) skill child files in `held` without holding the whole skill,
+//    while genuinely deleted sibling files remain absent from both `files` and `held`.
+// 2. Replacing a synced skill child file atomically with a 0600 temp file must never emit a
+//    deletion tombstone in Memory::look or delete the live file on peers; restoring 0644 syncs it.
+// 3. Rolling back to a prior version already in entry.prev (v1 -> v2 -> v1, 0644) advances the
+//    clock and prev list cleanly and is adopted by peers via Memory::take / rec_descends.
+
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "memory"
+import "station_sys"
+
+test "fb243 scan: 0600 skill child file is held without holding whole skill; deleted sibling stays unheld" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let (parent, root) = mw_tmp_dir("fb243-scan")
+  debug_assert(host_native::acquire_shell(root), "acquire_shell for fb243 scan")
+  let host = memory::MemoryHost::new()
+  let home = root + "/home"
+  let blobs_dir = root + "/blobs"
+  debug_assert(station_sys::mkdir_p(home + "/skills/demo/sub"), "mkdir skills/demo/sub")
+  debug_assert(station_sys::mkdir_p(blobs_dir), "mkdir blobs")
+
+  mw_put(home, "skills/demo/SKILL.md", "---\nname: demo\n---\n- ok\n", mode=420)
+  mw_put(home, "skills/demo/reference.md", "private draft\n", mode=384)
+  mw_put(home, "skills/demo/sub/private.md", "nested private\n", mode=384)
+  mw_put(home, "skills/demo/deleted.md", "gone soon\n", mode=420)
+  debug_assert(station_sys::unlink(home + "/skills/demo/deleted.md"), "unlink deleted.md")
+
+  let scan_res = match memory::answer(
+    host,
+    base_codec::json_obj([
+      ("op", base_codec::json_str("scan")),
+      ("dir", base_codec::json_str(home)),
+      ("blobs", base_codec::json_str(blobs_dir)),
+      ("kept", base_codec::json_obj([("skills/demo/deleted.md", base_codec::json_str(mw_repeat("0", 64)))])),
+      ("builtin", base_codec::json_arr([])),
+      ("skipped", base_codec::json_arr([])),
+      ("fileMost", base_codec::json_int(MEMORY_FILE_MOST)),
+      ("skillMost", base_codec::json_int(MEMORY_SKILL_MOST)),
+      ("skillFiles", base_codec::json_int(MEMORY_SKILL_FILES)),
+    ]),
+    "/",
+  ) {
+    Ok(j) => j
+    Err(e) => panic("scan failed: " + e)
+  }
+
+  let file_paths : Array[String] = []
+  match base_codec::json_get(scan_res, "files") {
+    Some(Arr(xs)) => {
+      for f in xs {
+        match base_codec::json_get(f, "path") {
+          Some(Str(p)) => file_paths.push(p)
+          _ => ()
+        }
+      }
+    }
+    _ => panic("missing files array")
+  }
+  let held_paths : Array[String] = []
+  match base_codec::json_get(scan_res, "held") {
+    Some(Arr(xs)) => {
+      for h in xs {
+        match h {
+          Str(s) => held_paths.push(s)
+          _ => ()
+        }
+      }
+    }
+    _ => panic("missing held array")
+  }
+
+  debug_assert(file_paths.length() == 1 && file_paths[0] == "skills/demo/SKILL.md", "only shared SKILL.md scanned")
+  debug_assert(held_paths.contains("skills/demo/reference.md"), "0600 reference.md must be held")
+  debug_assert(held_paths.contains("skills/demo/sub/private.md"), "0600 nested file must be held")
+  debug_assert(!held_paths.contains("skills/demo/"), "whole skill must not be held as over")
+  debug_assert(!file_paths.contains("skills/demo/deleted.md"), "deleted sibling absent from files")
+  debug_assert(!held_paths.contains("skills/demo/deleted.md"), "deleted sibling absent from held")
+
+  host_native::release_shell()
+  let _ = remove_tree_under_root(parent, root)
+}
+
+test "fb243 memory-sync: 0600 atomic replace never tombstones peer file, chmod 0644 resumes sync, and v1->v2->v1 rollback converges" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let world = MemWorld::open("fb243-own-mode")
+  let ws = "ws_fb243"
+  let id_a = mw_repeat("a", 64)
+  let id_b = mw_repeat("b", 64)
+  let peers = [(id_a, "Alpha"), (id_b, "Beta")]
+  let a = world.add(id_a, "alpha", ws, peers)
+  let b = world.add(id_b, "beta", ws, peers)
+
+  let skill_rel = "skills/demo/SKILL.md"
+  let ref_rel = "skills/demo/reference.md"
+  let v1 = "# Reference\n- version 1\n"
+  let v2 = "# Reference\n- version 2\n"
+  let h_v1 = sha_hex(v1.to_bytes())
+  let h_v2 = sha_hex(v2.to_bytes())
+
+  // 1. Initial sync of 0644 skill + reference.md across Alpha and Beta.
+  mw_put(a.home, skill_rel, "---\nname: demo\n---\n- demo\n", mode=420)
+  mw_put(a.home, ref_rel, v1, mode=420)
+  world.level([id_a, id_b])
+  debug_assert(mw_read(b.home, ref_rel) == Some(v1), "peer received initial v1")
+  let rec_v1 = match a.mem.kept.get(ws) {
+    Some(k) => match k.files.get(ref_rel) {
+      Some(r) => r
+      None => panic("missing initial kept record on alpha")
+    }
+    None => panic("missing kept state on alpha")
+  }
+  debug_assert(rec_v1.hash == h_v1, "initial kept hash is v1")
+
+  // 2. Atomic replace with a 0600 temp file (as under umask 0077) -> rename over reference.md.
+  let dst = a.home + "/" + ref_rel
+  let tmp = a.home + "/skills/demo/.reference.md.tmp"
+  debug_assert(station_sys::write_file_mode(tmp, v2.to_bytes(), mode=384), "write 0600 tmp")
+  debug_assert(station_sys::chmod(tmp, 384), "chmod 0600 tmp")
+  debug_assert(station_sys::rename(tmp, dst), "atomic rename 0600 tmp over reference.md")
+
+  // Look on Alpha and level to Beta: must NOT emit a deletion tombstone or delete Beta's file.
+  let changed_0600 = match a.mem.look(ws) {
+    Ok(c) => c
+    Err(e) => panic("look after 0600 atomic replace failed: " + e)
+  }
+  debug_assert(!changed_0600, "0600 atomic replace must not mark record changed")
+  let rec_after_0600 = match a.mem.kept.get(ws) {
+    Some(k) => match k.files.get(ref_rel) {
+      Some(r) => r
+      None => panic("kept record vanished after 0600 replace")
+    }
+    None => panic("kept state vanished")
+  }
+  debug_assert(rec_after_0600.hash == h_v1, "kept record must stay v1, never hash==\"\" tombstone")
+  debug_assert(rec_after_0600.at == rec_v1.at, "kept clock unchanged while held")
+  world.level([id_a, id_b])
+  debug_assert(mw_read(b.home, ref_rel) == Some(v1), "peer file must stay intact when source is 0600")
+  debug_assert(mw_read(a.home, ref_rel) == Some(v2), "local 0600 file untouched on alpha")
+
+  // 3. chmod 0644 -> look + level syncs v2 cleanly to Beta.
+  debug_assert(station_sys::chmod(dst, 420), "chmod 0644 reference.md")
+  let changed_0644 = match a.mem.look(ws) {
+    Ok(c) => c
+    Err(e) => panic("look after chmod 0644 failed: " + e)
+  }
+  debug_assert(changed_0644, "chmod 0644 must index v2")
+  let rec_v2 = match a.mem.kept.get(ws) {
+    Some(k) => match k.files.get(ref_rel) {
+      Some(r) => r
+      None => panic("missing v2 record on alpha")
+    }
+    None => panic("missing kept state on alpha")
+  }
+  debug_assert(rec_v2.hash == h_v2 && rec_v2.prev.length() >= 1 && rec_v2.prev[0] == h_v1, "v2 record descends from v1")
+  world.level([id_a, id_b])
+  debug_assert(mw_read(b.home, ref_rel) == Some(v2), "peer synced v2 after chmod 0644")
+
+  // 4. Rollback v2 -> v1 (0644): clock advances, prev=[h_v2, h_v1], peer adopts rollback via rec_descends.
+  mw_put(a.home, ref_rel, v1, mode=420)
+  let changed_rollback = match a.mem.look(ws) {
+    Ok(c) => c
+    Err(e) => panic("look after rollback failed: " + e)
+  }
+  debug_assert(changed_rollback, "rollback to v1 must be detected")
+  let rec_rollback = match a.mem.kept.get(ws) {
+    Some(k) => match k.files.get(ref_rel) {
+      Some(r) => r
+      None => panic("missing rollback record on alpha")
+    }
+    None => panic("missing kept state on alpha")
+  }
+  debug_assert(rec_rollback.hash == h_v1, "rollback hash is v1")
+  debug_assert(rec_rollback.at > rec_v2.at, "rollback clock advances past v2")
+  debug_assert(rec_rollback.prev.length() >= 2 && rec_rollback.prev[0] == h_v2 && rec_rollback.prev[1] == h_v1, "rollback prev is [v2, v1]")
+
+  // Feed Alpha's rollback record to Beta via Memory::take (through world.level).
+  world.level([id_a, id_b])
+  debug_assert(mw_read(b.home, ref_rel) == Some(v1), "peer adopted v1 rollback via Memory::take")
+  let b_rec = match b.mem.kept.get(ws) {
+    Some(k) => match k.files.get(ref_rel) {
+      Some(r) => r
+      None => panic("missing rollback record on beta")
+    }
+    None => panic("missing kept state on beta")
+  }
+  debug_assert(b_rec.hash == h_v1 && b_rec.at == rec_rollback.at, "beta kept record matches rollback")
+
+  world.close()
+}

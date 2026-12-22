@@ -4,7 +4,12 @@
 // minute in which nothing that says times is shown is let go, the clock started again as the next is shown. That minute
 // (`present.ts` `clockAt`'s `clock.minute`) moves as any topic's value is put together (`output.ts` `shape`) or at the
 // tick a second past each minute (`#tick`), whichever comes first: a value made a moment past the minute makes those
-// that said the minute before again then, and the tick after makes nothing more.
+// that said the minute before again then, and the tick after makes nothing more. What a minute makes again is made a
+// topic a task (`MinuteRound`, `minute_step`), never in the timer that brings it: the app's messages go first between
+// any two, a wake gives way after its slice, and each is noted by the topic it made (`minute-<topic>`).
+
+import "effect"
+import "protocol"
 
 /// The topics that say no times in words (`present.ts` `NO_TICK`): never made again for the minute alone.
 let NO_TICK : Array[String] = [
@@ -35,10 +40,26 @@ fn minute_moves(name : String) -> Bool {
 }
 
 /// What a host answers itself beside the router (`core_runtime`'s own subscriptions: `chat`, `stations`): whether one
-/// of them that says times in words is held, and each of those made again, what changed going out.
+/// of them that says times in words is held, which those are (each name once), and one of them made again, what
+/// changed going out.
 pub struct MinuteOwn {
   shows : () -> Bool
-  remake : () -> Unit
+  names : () -> Array[String]
+  remake : (String) -> Unit
+}
+
+/// A minute's making again under way, a step a task (`minute_step`): the pages read of the minute, then each
+/// subscription of the router held as it began (its id and the key of its topic, so an id let go of and taken again by
+/// another topic is made nothing of), each of the host's own topics, then the search's words of time.
+/// Made for the run and account it began under (`run`, `account`), let go of as either moves, the clock stops or a
+/// later round replaces it (`id`).
+struct MinuteRound {
+  id : Int
+  run : Int64
+  account : Int64
+  subs : Array[(Int64, String)]
+  own : Array[String]
+  mut at : Int
 }
 
 /// The clock's state: kept (`on`), a tick waiting (`armed`) and which (`timer`: each armed is the next, so one armed
@@ -53,16 +74,25 @@ pub struct MinuteClock {
   /// then, only what went out is said again of the minute (`output.ts`), so what a view makes of `host.nowMs()` stays.
   mut remaking : Bool
   mut own : Option[MinuteOwn]
+  /// The making again under way, if one is (its steps tasks of their own), and whether another minute asked for it
+  /// meanwhile (`again`: begun anew once it ends, so what it made first is made of the later minute too).
+  mut round : Option[MinuteRound]
+  mut rounds : Int
+  mut again : Bool
 }
 
 pub fn MinuteClock::new() -> MinuteClock {
-  MinuteClock::{ on: false, armed: false, timer: 0L, minute: -1L, remaking: false, own: None }
+  MinuteClock::{ on: false, armed: false, timer: 0L, minute: -1L, remaking: false, own: None, round: None, rounds: 0, again: false }
 }
 
-/// The clock let go of (`stop`, an account gone): no tick waits, no minute is the views' yet.
+/// The clock let go of (`stop`, an account gone): no tick waits, no minute is the views' yet, nothing made again of
+/// the one before (the round's next step finds it let go of).
 fn MinuteClock::let_go(self : MinuteClock) -> Unit {
   self.armed = false
   self.minute = -1L
+  self.round = None
+  self.again = false
+  self.remaking = false
 }
 
 /// `keepTime`: times in words go out fresh each minute while anything is shown.
@@ -72,8 +102,13 @@ pub fn ClientCore::keep_time(self : ClientCore) -> Unit {
 }
 
 /// What the host answers itself is made again with the router's each minute (`core_runtime`'s `chat` and `stations`).
-pub fn ClientCore::set_minute_own(self : ClientCore, shows : () -> Bool, remake : () -> Unit) -> Unit {
-  self.minute_clock.own = Some(MinuteOwn::{ shows, remake })
+pub fn ClientCore::set_minute_own(
+  self : ClientCore,
+  shows : () -> Bool,
+  names : () -> Array[String],
+  remake : (String) -> Unit,
+) -> Unit {
+  self.minute_clock.own = Some(MinuteOwn::{ shows, names, remake })
 }
 
 /// Whether a subscription whose words of time move with the minute is held (`store.ts` `#tick`'s `ticks`): the app's,
@@ -130,6 +165,8 @@ pub fn ClientCore::minute_clock_made(self : ClientCore, name : String) -> Unit {
   // (made after the value being made now, as `#again` schedules its emit; only while the clock, the run and the
   // account it was made under stand)
   let (run, account) = (self.run_epoch, self.account_epoch)
+  // (a timer, never a task forked here: a value made as the app's message is answered would have the message's turn
+  // run the round whole, `run_ready_from`; the timer only begins it, its steps taken a task at a time after)
   self.rt.after_with(0, fn() -> Unit {
     if self.minute_clock.on && self.run_epoch == run && self.account_epoch == account && self.minute_clock_shows() {
       self.minute_clock_remake()
@@ -160,28 +197,142 @@ fn ClientCore::minute_clock_tick(self : ClientCore, timer : Int64) -> Unit {
 }
 
 /// Every topic shown that says times in words made again, what changed of each going out: the router's, the host's
-/// own, and the search's words of time said again of what was found (`OWN_MINUTE`).
+/// own, and the search's words of time said again of what was found (`OWN_MINUTE`), a step a task (`minute_step`).
+/// One under way takes this minute on as it ends (`again`), so a minute asked twice is made once more, never twice at
+/// once.
 fn ClientCore::minute_clock_remake(self : ClientCore) -> Unit {
-  self.minute_clock.remaking = true
-  self.chat_page_reads.deps.changed("minute")
-  self.push_dirty_pages(false, source=Some("minute"))
-  for pair in self.router.active_subs_snapshot() {
-    let (id, topic) = pair
-    if id < 0L || !topic_ticks(topic.name) || self.chat_page_reads.deps.subscribers.contains(id) {
-      continue
+  let clock = self.minute_clock
+  // (one of a run or account before is replaced: its next step finds it let go of)
+  match clock.round {
+    Some(r) => if self.minute_round_holds(r) {
+      clock.again = true
+      return
     }
-    match self.router.refresh_sub(id) {
-      Some(ev) => {
-        let (json, bytes) = self.encode_sub_event(topic, ev)
-        self.emit_wire_out(json, bytes=bytes)
+    None => ()
+  }
+  clock.again = false
+  clock.rounds += 1
+  // (a page's subscription is said again by its page, the first step: none of its own)
+  let subs : Array[(Int64, String)] = []
+  for pair in self.router.active_subs_snapshot() {
+    if pair.0 >= 0L && topic_ticks(pair.1.name) && !self.chat_page_reads.deps.subscribers.contains(pair.0) {
+      match self.router.active_sub(pair.0) {
+        Some(key) => subs.push((pair.0, key))
+        None => ()
+      }
+    }
+  }
+  let own = match clock.own {
+    Some(o) => (o.names)()
+    None => []
+  }
+  let round = MinuteRound::{ id: clock.rounds, run: self.run_epoch, account: self.account_epoch, subs, own, at: 0 }
+  clock.round = Some(round)
+  self.minute_step_next(round, "minute-pages")
+}
+
+/// The round's next step a task of its own, named for what it makes (`core_runtime`'s steps note it by that name).
+fn ClientCore::minute_step_next(self : ClientCore, round : MinuteRound, name : String) -> Unit {
+  let _ = self.rt.fork_quiet_named(name, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.minute_step(round)
+    done(effect::Exit::Succeeded(()))
+  })
+}
+
+/// Whether `round` is the clock's under way, still of the run and account it began under.
+fn ClientCore::minute_round_holds(self : ClientCore, round : MinuteRound) -> Bool {
+  let clock = self.minute_clock
+  match clock.round {
+    Some(r) => r.id == round.id && clock.on && self.run_epoch == round.run && self.account_epoch == round.account
+    None => false
+  }
+}
+
+/// The topic subscription `id` holds now, where it is still the one of `key` the round began with.
+fn ClientCore::minute_sub_of(self : ClientCore, id : Int64, key : String) -> Option[protocol::Topic] {
+  match self.router.active_sub(id) {
+    Some(k) => if k == key { self.router.active_sub_topic(id) } else { None }
+    None => None
+  }
+}
+
+/// A task's name for a topic the minute makes again (`core_runtime`'s `task_step_name` keeps lower-case letters, `-`
+/// and `_` alone): `minute-` and the topic's name in lower case.
+fn minute_step_name(topic : String) -> String {
+  "minute-" + ascii_lower(topic)
+}
+
+/// One step of `round`: the pages read of the minute (`at` 0), a subscription of the router, one of the host's own
+/// topics, or the search's words of time, the last; the next a task after it, so the app's messages and the work
+/// before it go first. One let go of (`minute_round_holds`) makes nothing more; the last begins the next round where
+/// another minute asked for one meanwhile.
+fn ClientCore::minute_step(self : ClientCore, round : MinuteRound) -> Unit {
+  if !self.minute_round_holds(round) {
+    // (one of a run or account gone, the clock still holding it: let go of, nothing begun again of it)
+    match self.minute_clock.round {
+      Some(r) => if r.id == round.id {
+        self.minute_clock.round = None
+        self.minute_clock.again = false
       }
       None => ()
     }
+    return
   }
-  match self.minute_clock.own {
-    Some(own) => (own.remake)()
-    None => ()
+  let clock = self.minute_clock
+  let subs_end = 1 + round.subs.length()
+  let own_end = subs_end + round.own.length()
+  let at = round.at
+  round.at = at + 1
+  if at == 0 {
+    clock.remaking = true
+    self.chat_page_reads.deps.changed("minute")
+    self.push_dirty_pages(false, source=Some("minute"))
+    clock.remaking = false
+  } else if at < subs_end {
+    let (id, key) = round.subs[at - 1]
+    // (one let go of meanwhile, its id taken by another topic, or a page's, which its page says again: nothing)
+    match self.minute_sub_of(id, key) {
+      Some(topic) => if topic_ticks(topic.name) && !self.chat_page_reads.deps.subscribers.contains(id) {
+        clock.remaking = true
+        match self.router.refresh_sub(id) {
+          Some(ev) => self.emit_sub_out(topic, ev)
+          None => ()
+        }
+        clock.remaking = false
+      }
+      None => ()
+    }
+  } else if at < own_end {
+    match clock.own {
+      Some(own) => {
+        clock.remaking = true
+        (own.remake)(round.own[at - subs_end])
+        clock.remaking = false
+      }
+      None => ()
+    }
+  } else {
+    self.refresh_search_times()
+    clock.round = None
+    if clock.again {
+      clock.again = false
+      if clock.on && self.minute_clock_shows() {
+        self.minute_clock_remake()
+      }
+    }
+    return
   }
-  self.minute_clock.remaking = false
-  self.refresh_search_times()
+  let next = round.at
+  let name = if next < subs_end {
+    let (nid, nkey) = round.subs[next - 1]
+    match self.minute_sub_of(nid, nkey) {
+      Some(t) => minute_step_name(t.name)
+      None => "minute-gone"
+    }
+  } else if next < own_end {
+    minute_step_name(round.own[next - subs_end])
+  } else {
+    "minute-search"
+  }
+  self.minute_step_next(round, name)
 }

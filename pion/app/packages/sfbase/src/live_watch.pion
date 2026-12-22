@@ -27,6 +27,9 @@ fn live_watch_empty() -> LiveWatchState {
 
 ///|
 fn live_watch_reset() -> Unit {
+  activity_bridge.items.set(None)
+  activity_bridge.tap.set(None)
+  activity_bridge.src = None
   live_watch_state.set(live_watch_empty())
   live_watch_texts_lang.v = ""
 }

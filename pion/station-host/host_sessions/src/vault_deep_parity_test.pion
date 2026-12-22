@@ -67,9 +67,9 @@ test "parity(vault-elsewhere): from_before vs unreachable errors, incoming_refus
     station: "st-orchard", name: "orchard", request: "{}", timed: true,
     caller: host_vault::Caller::{ token: "t", workspace: "ws1" }, home: "ws1", grant: dummy_grant,
   }
-  let m = away.lock()
-  m.set(valid_id, Away::{ station: "st-orchard", ws: "ws1", session: "s1", done: ch, remote: Some(dummy_remote) })
-  away.unlock()
+  away.with_lock(fn(m) {
+    m.set(valid_id, Away::{ station: "st-orchard", ws: "ws1", session: "s1", done: ch, remote: Some(dummy_remote) })
+  })
   debug_assert(taken_from(away, valid_id, "st-other", "ws1", true).is_none(), "wrong peer cannot take command")
   debug_assert(taken_from(away, valid_id, "st-orchard", "ws2", true).is_none(), "wrong workspace cannot take command")
   debug_assert(taken_from(away, valid_id, "st-orchard", "ws1", false).is_some(), "vault.used peeks without removing")
@@ -241,7 +241,7 @@ test "parity(vault-outcome-outbox): CardOutcomeWorker replays vault denial after
   let stop = host_runtime::CancelToken::new()
   let worker = CardOutcomeWorker::new()
   worker.set_ready(true, 3000L)
-  let _ = worker.step_host(fn(f : () -> Unit) -> Unit { f() }, db, "", 3000L, stop, owner.box)
+  let _ = worker.step_host(None, db, "", 3000L, stop, owner.box)
   debug_assert(vdp_ok(station_store::card_outcome_heads(db, "0"), "heads2").length() == 0, "outbox drained after handover")
   let last = vdp_some(vdp_ok(db.first("SELECT text, card FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []), "last"), "last")
   debug_assert(text_column(last, "text") == "previous station text", "preserved previous station edit text")
@@ -273,24 +273,16 @@ test "parity(vault-elsewhere): vault.capture validates id/session/command/under 
   // P1 #2: atomic arbitration between vault.revoke and claim_capture_delivery under `sent` lock.
   let sent : Mutex[Map[String, Sent]] = Mutex::new(Map::new())
   let k1 = sent_key("ws1", "peer1", valid_id)
-  let m1 = sent.lock()
-  m1.set(k1, Sent::{ until: Mutex::new(9007199254740991L) })
-  sent.unlock()
+  sent.with_lock(fn(m1) { m1.set(k1, Sent::{ until: Mutex::new(9007199254740991L) }) })
   // Ordering A: revoke wins -> sets until=0 under sent.lock() -> claim_capture_delivery returns false (skips vault.done)
-  let p_rev = sent.lock()
-  match p_rev.get(k1) { Some(s) => revoke(s.until); None => panic("k1 missing") }
-  sent.unlock()
+  sent.with_lock(fn(p_rev) { match p_rev.get(k1) { Some(s) => revoke(s.until); None => panic("k1 missing") } })
   debug_assert(!claim_capture_delivery(sent, k1, 1000L), "revoked capture must skip delivery")
-  debug_assert(!sent.lock().contains(k1), "k1 removed after claim")
-  sent.unlock()
+  sent.with_lock(fn(items) { debug_assert(!items.contains(k1), "k1 removed after claim") })
 
   // Ordering B: claim_capture_delivery wins -> removes k2 atomically -> subsequent revoke sees missing entry
   let k2 = sent_key("ws1", "peer1", "x_01HAAAAAAAAAAAAAAAAAAAAAAA")
-  let m2 = sent.lock()
-  m2.set(k2, Sent::{ until: Mutex::new(9007199254740991L) })
-  sent.unlock()
+  sent.with_lock(fn(m2) { m2.set(k2, Sent::{ until: Mutex::new(9007199254740991L) }) })
   debug_assert(claim_capture_delivery(sent, k2, 1000L), "active capture claims delivery once")
   debug_assert(!claim_capture_delivery(sent, k2, 1000L), "second claim refused")
-  debug_assert(!sent.lock().contains(k2), "k2 removed atomically so late revoke cannot falsely confirm")
-  sent.unlock()
+  sent.with_lock(fn(items) { debug_assert(!items.contains(k2), "k2 removed atomically so late revoke cannot falsely confirm") })
 }

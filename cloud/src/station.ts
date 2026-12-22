@@ -1,3 +1,4 @@
+import { CAP_ORG_ONEWAY, CAP_ORG_RPC, hasCap, requiresOneway } from "./station-caps";
 // One station's own object, named by its key (hex): its presence socket (hibernatable, so an idle one costs nothing),
 // and whether it is enrolled, which every request it signs asks (tracing.ts stationSender). What it is told (where it
 // is, its peers, what is revoked: the `state` frame) stays the Directory's: this object reads it there as the socket
@@ -17,10 +18,32 @@ const STATION_SEEN_WINDOW_SEC = 300;
 /** `gen`: as the Directory counted this socket's opening (stationConnected), said back as it closes. `origin`: a
  * guest's it connected on (guests.ts), which its state frames name in this cloud's place, so it stays where it is. */
 /** `member`: the membership token it was last given (when, for which workspaces and origin: grants.ts `membershipFrame`). */
-type Attachment = { station: string; at: number; gen: number; dropped?: boolean; origin?: string; relayAt?: number; member?: MemberGiven; memberWant?: MemberWant };
+type Attachment = { station: string; caps?: string; at: number; gen: number; dropped?: boolean; origin?: string; relayAt?: number; member?: MemberGiven; memberWant?: MemberWant };
 
 /** A station's relay token is given again once half its life has gone, at the heartbeat's check (`sweep`). */
 const RELAY_TOKEN_RENEW_MS = (RELAY_TOKEN_TTL_SEC * 1000) / 2;
+const RPC_DEFAULT_TIMEOUT_MS = 28_000;
+const RPC_MIN_TIMEOUT_MS = 1_000;
+const RPC_MAX_TIMEOUT_MS = 30_000;
+const RPC_MAX_INFLIGHT = 16;
+const RPC_MAX_REQUEST_BYTES = 64 * 1024;
+const RPC_MAX_REPLY_BYTES = 1024 * 1024;
+
+export type StationRpcRequest = {
+  method: string;
+  params?: Record<string, unknown>;
+  actor?: { email?: string; sub?: string; readOnly?: boolean };
+};
+
+export type StationRpcResult =
+  | { ok: true; status: number; data: unknown }
+  | { ok: false; status: number; error: string; detail?: string };
+
+type PendingRpc = {
+  ws: WebSocket;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: StationRpcResult) => void;
+};
 
 
 /** `frame` for a socket of `origin`: a state frame naming that origin (the Directory names this cloud's own). */
@@ -48,8 +71,10 @@ export class Station extends DurableObject<Env> {
    * reconnect replacing a socket still open (the network blipped), of the same version within the window, only reads
    * its state (stationState), as each noting is a write on the Directory, which every request waits behind.
    */
+  #lastCaps = "";
   #lastVersion: string | null = null;
   #lastConnectedAt: number | null = null;
+  #pendingRpcs = new Map<string, PendingRpc>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -81,6 +106,7 @@ export class Station extends DurableObject<Env> {
    */
   async fetch(request: Request): Promise<Response> {
     const station = header(request, "station")!;
+    const caps = header(request, "caps") ?? "";
     const before = this.#letGo;
     this.#opening++;
     let said: { frame: string | null; gen: number };
@@ -89,7 +115,7 @@ export class Station extends DurableObject<Env> {
         this.#toldMeanwhile = false;
         this.#framesMeanwhile = [];
       }
-      said = await this.#opened(station, header(request, "version"));
+      said = await this.#opened(station, header(request, "version"), caps);
     } finally {
       this.#opening--;
     }
@@ -101,6 +127,10 @@ export class Station extends DurableObject<Env> {
       this.#gone();
       return Response.json({ error: "station_removed" }, { status: 404 });
     }
+    if (!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) {
+      this.#lastConnectedAt = null;
+      return Response.json({ error: "capabilities_changed" }, { status: 409 });
+    }
     if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
     const relayToken = await relayTokenFrame(this.env, station);
     for (const old of this.#open()) this.#drop(old, CLOSE.replaced, "replaced");
@@ -108,7 +138,7 @@ export class Station extends DurableObject<Env> {
     this.ctx.acceptWebSocket(pair[1]);
     const origin = header(request, "origin") ?? undefined;
     const at = Date.now();
-    pair[1].serializeAttachment({ station, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
+    pair[1].serializeAttachment({ station, caps, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
     pair[1].send(framed(said.frame, origin));
     pair[1].send(relayToken);
     await this.#member(pair[1], framed(said.frame, origin));
@@ -125,17 +155,18 @@ export class Station extends DurableObject<Env> {
    * What to tell a socket opening first, and its gen: read only, while the socket it replaces is still open, of the
    * same version and noted within STATION_SEEN_WINDOW_SEC (that socket's gen is the Directory's still); noted otherwise.
    */
-  async #opened(station: string, version: string | null): Promise<{ frame: string | null; gen: number }> {
+  async #opened(station: string, version: string | null, caps = ""): Promise<{ frame: string | null; gen: number }> {
     const now = nowSeconds();
-    if (this.#open().length > 0 && (version === null || version === this.#lastVersion) && this.#lastConnectedAt !== null && now >= this.#lastConnectedAt && now - this.#lastConnectedAt < STATION_SEEN_WINDOW_SEC) {
+    if (this.#open().length > 0 && caps === this.#lastCaps && (version === null || version === this.#lastVersion) && this.#lastConnectedAt !== null && now >= this.#lastConnectedAt && now - this.#lastConnectedAt < STATION_SEEN_WINDOW_SEC) {
       const frame = await this.state(station);
-      if (frame === null) return { frame: null, gen: 0 };
+      const refresh = frame === null || (!hasCap(caps, CAP_ORG_ONEWAY) && (JSON.parse(frame).org?.managed || requiresOneway(frame)));
       // The socket it replaces may have gone while that was read (its close took it out of the Directory's `live`).
       const still = this.#open()[0];
-      if (still) return { frame, gen: (still.deserializeAttachment() as Attachment).gen };
+      if (still && !refresh && this.#lastConnectedAt !== null && caps === this.#lastCaps) return { frame, gen: (still.deserializeAttachment() as Attachment).gen };
     }
-    const said = await this.connected(station, version);
+    const said = await this.connected(station, version, caps);
     if (said.frame !== null) {
+      this.#lastCaps = caps;
       this.#lastVersion = version ?? this.#lastVersion;
       this.#lastConnectedAt = nowSeconds();
     }
@@ -148,12 +179,13 @@ export class Station extends DurableObject<Env> {
   }
 
   /** The Directory notes its socket opening, and says what to tell it first (a test makes its answer late). */
-  protected async connected(station: string, version: string | null): Promise<{ frame: string | null; gen: number }> {
-    return this.#directory().stationConnected(station, version);
+  protected async connected(station: string, version: string | null, caps = ""): Promise<{ frame: string | null; gen: number }> {
+    return this.#directory().stationConnected(station, version, caps);
   }
 
   /** What the Directory tells it (directory.ts #deliver): sent on its socket; whether it holds one. */
   async deliver(station: string, body: Delivery): Promise<{ live: boolean }> {
+    if (body.capsChanged) this.#lastConnectedAt = null;
     // One opening is told as it opens, and is a socket already to the Directory, which would else stop telling it.
     if (this.#opening > 0) {
       if (body.state) this.#toldMeanwhile = true;
@@ -170,6 +202,11 @@ export class Station extends DurableObject<Env> {
     if (frame === null) {
       this.#gone();
       return false;
+    }
+    if (requiresOneway(frame)) {
+      for (const ws of this.#open()) {
+        if (!hasCap((ws.deserializeAttachment() as Attachment).caps, CAP_ORG_ONEWAY)) this.#drop(ws, CLOSE.replaced, "station capabilities changed");
+      }
     }
     this.#send(frame);
     for (const ws of this.#open()) await this.#member(ws, framed(frame, (ws.deserializeAttachment() as Attachment).origin));
@@ -196,10 +233,91 @@ export class Station extends DurableObject<Env> {
     }
   }
 
+  /** Sends one bounded request-reply RPC over the station's live presence socket. Never buffers across reconnects. */
+  async rpc(station: string, request: StationRpcRequest, timeoutMs = RPC_DEFAULT_TIMEOUT_MS): Promise<StationRpcResult> {
+    if (typeof request?.method !== "string" || request.method.length === 0 || request.method.length > 64) {
+      return { ok: false, status: 400, error: "invalid_rpc_method" };
+    }
+    const ws = this.#open()[0];
+    if (!ws) return { ok: false, status: 503, error: "station_offline" };
+    const attachment = ws.deserializeAttachment() as Attachment;
+    if (attachment.station !== station) return { ok: false, status: 503, error: "station_offline" };
+    if (!hasCap(attachment.caps, CAP_ORG_RPC)) return { ok: false, status: 501, error: "station_upgrade_required" };
+    if (this.#pendingRpcs.size >= RPC_MAX_INFLIGHT) return { ok: false, status: 429, error: "station_busy" };
+    const id = crypto.randomUUID();
+    const frame = JSON.stringify({
+      type: "org_rpc",
+      id,
+      method: request.method,
+      params: request.params ?? {},
+      ...(request.actor ? {
+        actor: {
+          ...(typeof request.actor.email === "string" ? { email: request.actor.email } : {}),
+          ...(typeof request.actor.sub === "string" ? { sub: request.actor.sub } : {}),
+          ...(request.actor.readOnly === true ? { readOnly: true } : {}),
+        },
+      } : {}),
+    });
+    if (new TextEncoder().encode(frame).length > RPC_MAX_REQUEST_BYTES) {
+      return { ok: false, status: 413, error: "payload_too_large" };
+    }
+    const waitMs = Math.min(RPC_MAX_TIMEOUT_MS, Math.max(RPC_MIN_TIMEOUT_MS, Math.floor(Number.isFinite(timeoutMs) ? timeoutMs : RPC_DEFAULT_TIMEOUT_MS)));
+    return await new Promise<StationRpcResult>((resolve) => {
+      const timer = setTimeout(() => { // timer: bound single-shot org_rpc request timeout
+        const entry = this.#pendingRpcs.get(id);
+        if (!entry) return;
+        this.#pendingRpcs.delete(id);
+        entry.resolve({ ok: false, status: 504, error: "outcome_unknown" });
+      }, waitMs);
+      this.#pendingRpcs.set(id, { ws, timer, resolve });
+      try {
+        ws.send(frame);
+      } catch {
+        clearTimeout(timer);
+        this.#pendingRpcs.delete(id);
+        resolve({ ok: false, status: 503, error: "station_disconnected" });
+      }
+    });
+  }
+
+  #failPendingRpcs(ws: WebSocket | null, error: string): void {
+    for (const [id, entry] of this.#pendingRpcs) {
+      if (ws !== null && entry.ws !== ws) continue;
+      clearTimeout(entry.timer);
+      this.#pendingRpcs.delete(id);
+      entry.resolve({ ok: false, status: 503, error });
+    }
+  }
+
+  #handleRpcReply(ws: WebSocket, raw: string, parsed: { id?: unknown; status?: unknown; body?: unknown }): void {
+    if (typeof parsed.id !== "string") return;
+    const entry = this.#pendingRpcs.get(parsed.id);
+    if (!entry || entry.ws !== ws) return;
+    clearTimeout(entry.timer);
+    this.#pendingRpcs.delete(parsed.id);
+    if (raw.length > RPC_MAX_REPLY_BYTES || new TextEncoder().encode(raw).length > RPC_MAX_REPLY_BYTES) {
+      entry.resolve({ ok: false, status: 502, error: "reply_too_large" });
+      return;
+    }
+    const status = typeof parsed.status === "number" && Number.isInteger(parsed.status) && parsed.status >= 100 && parsed.status <= 599
+      ? parsed.status
+      : 502;
+    const body = parsed.body ?? null;
+    if (status < 400) {
+      entry.resolve({ ok: true, status, data: body });
+      return;
+    }
+    const record = body !== null && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+    const error = typeof record?.error === "string" && record.error.length > 0 ? record.error : "station_rpc_failed";
+    const detail = typeof record?.detail === "string" && record.detail.length > 0 ? record.detail : undefined;
+    entry.resolve({ ok: false, status, error, ...(detail ? { detail } : {}) });
+  }
+
   /** In no workspace: no longer a station, its socket closed for good (4004: it stops reconnecting). */
   #gone(): void {
     this.#letGo++;
     this.#lastConnectedAt = null;
+    this.#failPendingRpcs(null, "station_removed");
     this.ctx.storage.kv.delete("enrolled");
     for (const ws of this.#open()) this.#drop(ws, CLOSE.removed, "station_removed");
   }
@@ -221,6 +339,7 @@ export class Station extends DurableObject<Env> {
 
   /** Closes a socket from this side; its close event then changes nothing. */
   #drop(ws: WebSocket, code: number, reason: string): void {
+    this.#failPendingRpcs(ws, "station_disconnected");
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), dropped: true });
     try {
       ws.close(code, reason);
@@ -236,13 +355,17 @@ export class Station extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") return;
     const { station, origin } = ws.deserializeAttachment() as Attachment;
-    let isPersonLockGet = false;
+    let parsed: { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null = null;
     try {
-      const parsed = JSON.parse(message) as { type?: unknown } | null;
-      isPersonLockGet = parsed !== null && typeof parsed === "object" && parsed.type === "person_lock.get";
+      parsed = JSON.parse(message) as { type?: unknown; id?: unknown; status?: unknown; body?: unknown } | null;
     } catch {
       return;
     }
+    if (parsed !== null && typeof parsed === "object" && parsed.type === "org_rpc_reply") {
+      this.#handleRpcReply(ws, message, parsed);
+      return;
+    }
+    const isPersonLockGet = parsed !== null && typeof parsed === "object" && parsed.type === "person_lock.get";
     if (isPersonLockGet) {
       const asks = await this.#directory().stationPersonLockAsks(station, message);
       if (asks.length === 0) return;
@@ -291,6 +414,7 @@ export class Station extends DurableObject<Env> {
 
   /** A socket gone that this side did not close: when the station was last here, and it holds none now. */
   async #left(ws: WebSocket): Promise<void> {
+    this.#failPendingRpcs(ws, "station_disconnected");
     const { station, gen, dropped } = ws.deserializeAttachment() as Attachment;
     if (dropped) return;
     this.#lastConnectedAt = null;

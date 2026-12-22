@@ -16,16 +16,17 @@ import "utf16"
 ///|
 /// The chat open at its end (on `platform`'s screen: Android's, a finger), then a row up at a time until the image
 /// `name` is drawn (walk_to_image); where it is.
-fn image_in_chat(name : String, platform? : Int, w? : Double) -> (ui::Tester, Double, Double) {
+fn image_in_chat(name : String, platform? : Int, w? : Double, h? : Double) -> (ui::Tester, Double, Double) {
   let platform = match platform { Some(v) => v, None => 2 }
   let w = match w { Some(v) => v, None => 390.0 }
+  let h = match h { Some(v) => v, None => 844.0 }
 
   new_run()
   let src = sffixture::fixture("chat")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, loc="src/sfapp/quote_image_wbtest.mbt:16:11-16:94@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/quote_image_wbtest.mbt:16:11-16:94@stillfail")
   nav_rested(t)
-  files_page_over(t, w, 844.0)
+  files_page_over(t, w, h)
   walk_to_image(t, name)
   let at = t.locate("img:" + name)
   match (fn() -> Result[Unit, MbtFailure] { { if !(at.length() > 0) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:21")) } }; Ok(()) })() { Ok(v2) => v2, Err(_) => () }
@@ -674,8 +675,9 @@ test "an agent's image held: quoted, not a passage of its words picked; whose it
 
 ///|
 test "an image right clicked: its one menu, again on that menu still the one; in the preview over the chat, the picture's own, never the chat's 引用" {
-  // (macOS: a mouse; Large, menus beside what opened them, the chat its own column, rule 3)
-  let (t, x, y) = image_in_chat("compare.png", platform=0, w=1280.0)
+  // (macOS: a mouse; Large, menus beside what opened them, the chat its own column, rule 3; tall enough that the menu opens
+  // below the pointer, where the click on the menu lands, rather than flipping above it)
+  let (t, x, y) = image_in_chat("compare.png", platform=0, w=1280.0, h=1000.0)
   // (引用 a press reaches: a menu's, not what lies under what is over it)
   let quotes = fn() { t.reachable("引用").length() }
   let before = quotes()

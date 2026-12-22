@@ -314,7 +314,7 @@ const FEEDS: Record<string, string> = {
   "android-beta": "android/beta/latest.json",
   win: "win/latest.json",
   "win-beta": "win/beta/latest.json",
-  // still.fail mbui (apps/mbui), the test app in mbui
+  // still.fail preview (`pion/app`), the test app (its channels keep the name mbui)
   "android-mbui": "android/mbui/latest.json",
   "mac-mbui": "mac/mbui/latest.json",
   "win-mbui": "win/mbui/latest.json",

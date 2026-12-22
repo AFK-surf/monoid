@@ -1,0 +1,490 @@
+// The opened chats view kept for the process (readops_chats opened_view_cache.pion): what it gives is what the
+// statements before it gave (`ovl_golden`), a second ask of the same keys reads nothing, one of more reads only the
+// keys not asked yet, a write that can change it lets go of it at once, one that cannot keeps it, another process's
+// commit is told by data_version past the window, and nothing is read or kept within a transaction of writes, while
+// a read snapshot is overtaken by a commit, of a store with no file of its own, or of one with no `opened_chats`.
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "sqlite_ffi"
+
+let OVC_NOW : Int64 = 5000000L
+
+/// What `body` ran on `db`: statements reading `opened_chats`, and every statement.
+fn ovc_ran(db : sql_db::Db, body : () -> Unit) -> (Int, Int) {
+  let mut views = 0
+  let mut all = 0
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    all += 1
+    if s.contains("opened_chats") { views += 1 }
+  }))
+  body()
+  db.set_query_observer(None)
+  (views, all)
+}
+
+/// The JSON `openers_opened_ordered_at` and `openers_of_ordered_at` gave of `ids` at `now`.
+fn ovc_ask(db : sql_db::Db, ids : Option[Array[String]], now : Int64) -> (String, String, String) {
+  let (openers, opened) = match readops_chats::openers_opened_ordered_at(db, ids, now) {
+    Ok(v) => v
+    Err(_) => panic("openers_opened_ordered_at")
+  }
+  (ovl_pairs(openers), ovl_groups(opened), ovl_pairs(readops_chats::openers_of_ordered_at(db, ids, now)))
+}
+
+/// The view of `ids` at `now` is the golden's, and how many statements of `opened_chats` it ran.
+fn ovc_agrees(db : sql_db::Db, ids : Option[Array[String]], now : Int64, what : String) -> Int {
+  let (want_op, want_od) = ovl_golden(db, ids)
+  let mut got = ("", "", "")
+  let (views, _) = ovc_ran(db, fn() -> Unit { got = ovc_ask(db, ids, now) })
+  debug_assert(got.0 == want_op, what + ": openers\n" + got.0 + "\nvs\n" + want_op)
+  debug_assert(got.1 == want_od, what + ": opened\n" + got.1 + "\nvs\n" + want_od)
+  debug_assert(got.2 == want_op, what + ": openers_of_ordered")
+  views
+}
+
+fn ovc_run(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, params) {
+    Ok(_) => ()
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+/// A store of every kind of link (`ovl_fill`) and links under `p-mix` whose times are of every kind SQLite keeps
+/// (text, a fraction, an integer past 2^53) with a rowid past 2^53, and the keys asked of: parents and children.
+fn ovc_store(w : World, tag : String) -> (sql_db::Db, Array[String]) {
+  readops_chats::clear_opened_view_cache()
+  let db = ovl_full_db(w, tag)
+  let children = ovl_fill(db, false)
+  ovl_session(db, false, "p-mix", base_codec::json_str("Parent mixed"), false)
+  let times = [
+    base_codec::json_str("2026-12-18T00:00:00Z"), base_codec::json_num(4999.5), base_codec::Json::Num(9007199254740993.0, "9007199254740993"),
+    base_codec::json_int(10), base_codec::json_str("a"),
+  ]
+  for i in 0..<times.length() {
+    ovc_run(
+      db,
+      "INSERT INTO opened_chats(rowid,child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES(?1,'st-m',?2,'','p-mix',?2,NULL,'running',?3,NULL,1)",
+      [base_codec::Json::Num(0.0, (9007199254740995L + i.to_int64()).to_string()), base_codec::json_str("m-" + i.to_string()), times[i]],
+    )
+  }
+  let keys = ["p-far", "p-live", "p-arch", "p-gone", "p-live", "p-missing", "p-mix", "p-mix"]
+  for c in children { keys.push(c) }
+  (db, keys)
+}
+
+test "opened_view_cache: a second ask reads nothing and gives what the statements before gave" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-hit")
+  let ids = Some(keys)
+  debug_assert(ovc_agrees(db, ids, OVC_NOW, "cold") == 2, "a cold ask reads openers and links once each")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 1L, "warm") == 0, "a warm ask reads nothing")
+  // Within a read snapshot, as GET /chats and its marks read.
+  let (want_op, want_od) = ovl_golden(db, ids)
+  let (views, all) = ovc_ran(db, fn() -> Unit {
+    let got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[(String, String, String), readops_core::ReadError] {
+      Ok(ovc_ask(db, ids, OVC_NOW + 2L))
+    })
+    match got {
+      Ok(g) => debug_assert(g.0 == want_op && g.1 == want_od && g.2 == want_op, "snapshot: " + g.1)
+      Err(_) => panic("snapshot")
+    }
+  })
+  debug_assert(views == 0 && all == 2, "a snapshot's ask reads nothing but its BEGIN and COMMIT: " + views.to_string() + "/" + all.to_string())
+  // Keys asked of that have nothing are kept as having nothing.
+  let none = Some(["p-missing", "c-missing", "p-missing"])
+  debug_assert(ovc_agrees(db, none, OVC_NOW + 3L, "none") == 2, "nothing, read once")
+  debug_assert(ovc_agrees(db, none, OVC_NOW + 4L, "none again") == 0, "nothing, kept")
+  // Single keys, subsets and every one: one ask each, then none.
+  for set in [["p-live"], ["p-mix", "p-arch"], [keys[20], keys[20]]] {
+    debug_assert(ovc_agrees(db, Some(set), OVC_NOW + 5L, "subset " + set.join(",")) == 0, "subset of what was asked")
+  }
+  // Every session's view is never kept.
+  debug_assert(ovc_agrees(db, None, OVC_NOW + 6L, "all") == 3, "all reads, each ask")
+  debug_assert(ovc_agrees(db, None, OVC_NOW + 7L, "all again") == 3, "all reads again")
+  let (op0, od0) = match readops_chats::openers_opened_ordered_at(db, Some([]), OVC_NOW) { Ok(v) => v; Err(_) => panic("empty") }
+  debug_assert(op0.length() == 0 && od0.length() == 0, "no keys, nothing")
+  db.close()
+}
+
+test "opened_view_cache: an ask of more keys reads only those not asked yet" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-fill")
+  let a : Array[String] = []
+  let b : Array[String] = []
+  for i in 0..<keys.length() {
+    if i < 60 { a.push(keys[i]) } else if i < 80 { b.push(keys[i]) }
+  }
+  let both : Array[String] = []
+  for k in a { both.push(k) }
+  for k in b { both.push(k) }
+  debug_assert(ovc_agrees(db, Some(a), OVC_NOW, "viewer A") == 2, "A read")
+  let asked : Array[String] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("opened_chats") && p.length() > 0 { asked.push(base_codec::json_stringify(p[0])) }
+  }))
+  let _ = ovc_ask(db, Some(both), OVC_NOW + 1L)
+  db.set_query_observer(None)
+  debug_assert(asked.length() == 2, "B's openers and links read once each: " + asked.length().to_string())
+  for line in asked {
+    for k in a {
+      if !b.contains(k) {
+        debug_assert(!line.contains("\\\"" + k + "\\\""), "A's key " + k + " not read again: " + line)
+      }
+    }
+  }
+  for i in 0..<5 {
+    debug_assert(ovc_agrees(db, Some(both), OVC_NOW + 2L + i.to_int64(), "A and B") == 0, "A and B kept")
+    debug_assert(ovc_agrees(db, Some(a), OVC_NOW + 2L + i.to_int64(), "A") == 0, "A kept")
+  }
+  db.close()
+}
+
+test "opened_view_cache: a write that can change the view lets go of it at once, one that cannot keeps it" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-writes")
+  let ids = Some(keys)
+  let _ = ovc_agrees(db, ids, OVC_NOW, "first")
+  let child = keys[8]
+  let moves : Array[(String, Array[base_codec::Json])] = [
+    ("UPDATE opened_chats SET state='need_human' WHERE parent='p-live'", []),
+    ("UPDATE opened_chats SET title='renamed' WHERE child=?1", [base_codec::json_str(child)]),
+    ("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('st-n','n-1','','p-live','n-1','new','running',1,NULL,1)", []),
+    ("DELETE FROM opened_chats WHERE child='n-1'", []),
+    ("UPDATE sessions SET model='m', profile='x' WHERE key='p-live'", []),
+    ("UPDATE sessions SET title='Retitled' WHERE key='p-live'", []),
+    ("UPDATE sessions SET archived_at=9 WHERE key=?1", [base_codec::json_str(child)]),
+    ("DELETE FROM sessions WHERE key=?1", [base_codec::json_str(keys[9])]),
+  ]
+  for m in moves {
+    let gen = sql_db::opened_view_write_gen()
+    ovc_run(db, m.0, m.1)
+    debug_assert(sql_db::opened_view_write_gen() >= gen + 2, "moves: " + m.0)
+    debug_assert(ovc_agrees(db, ids, OVC_NOW + 1L, m.0) == 2, "read again after " + m.0)
+    debug_assert(ovc_agrees(db, ids, OVC_NOW + 2L, m.0) == 0, "kept again after " + m.0)
+  }
+  ovl_session(db, false, "c-new", base_codec::json_str("New"), false)
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 3L, "a session made") == 2, "a session made: read again")
+  // Writes the view does not read (sessions_original_runtime fires on runtime).
+  let stays : Array[String] = [
+    "UPDATE sessions SET last_active_at=9 WHERE key='p-live'", "UPDATE sessions SET running=1 WHERE key='p-live'",
+    "UPDATE sessions SET runtime='codex' WHERE key='p-live'", "UPDATE sessions SET profile='x' WHERE key='p-live'",
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.0','person','u@x','hi',1)",
+    "INSERT INTO turns (id,session_key,kind,started_at,thread,ended_at,outcome) VALUES ('t0','p-live','message',1000,1,1100,'completed')",
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('j1','p-live','j','true','/','tk','running',1,'/dev/null',0)",
+  ]
+  for sql in stays {
+    let gen = sql_db::opened_view_write_gen()
+    ovc_run(db, sql, [])
+    debug_assert(sql_db::opened_view_write_gen() == gen, "stays: " + sql)
+    debug_assert(ovc_agrees(db, ids, OVC_NOW + 4L, sql) == 0, "kept over " + sql)
+  }
+  db.close()
+}
+
+test "opened_view_cache: past the window data_version is looked at once, and another process's commit is seen" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-dv")
+  let ids = Some(keys)
+  let _ = ovc_agrees(db, ids, OVC_NOW, "first")
+  let (dv0, _, _) = readops_chats::opened_view_cache_counts()
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 14999L, "in the window") == 0, "in the window")
+  debug_assert(readops_chats::opened_view_cache_counts().0 == dv0, "no data_version in the window")
+  // Others' writes the view does not read move data_version only: the same version is what counts.
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 15000L, "past") == 0, "past the window, the same version: nothing read")
+  debug_assert(readops_chats::opened_view_cache_counts().0 == dv0 + 1, "data_version looked at once")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 15001L, "looked at") == 0, "kept from then")
+  debug_assert(readops_chats::opened_view_cache_counts().0 == dv0 + 1, "not again")
+  // The clock gone back: looked at again.
+  debug_assert(ovc_agrees(db, ids, OVC_NOW, "back") == 0, "the clock back: the same version")
+  debug_assert(readops_chats::opened_view_cache_counts().0 == dv0 + 2, "the clock back: looked at")
+  // A raw handle of its own (no sql_db): its commit is not told in the window, then is.
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw open") }
+  let gen = sql_db::opened_view_write_gen()
+  debug_assert(raw.exec("UPDATE opened_chats SET state='failed' WHERE parent='p-live'").is_ok(), "raw write")
+  let _ = raw.close()
+  debug_assert(sql_db::opened_view_write_gen() == gen, "another process's commit moves no generation")
+  let (want_op, want_od) = ovl_golden(db, ids)
+  let stale = ovc_ask(db, ids, OVC_NOW + 1L)
+  debug_assert(stale.1 != want_od, "in the window the kept view stands (15 s, as the rule allows)")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 15000L, "raw seen") == 2, "past the window it is read again")
+  let now_view = ovc_ask(db, ids, OVC_NOW + 15001L)
+  debug_assert(now_view.0 == want_op && now_view.1 == want_od, "and kept as it is now")
+  // Another in-process sql_db connection past the 15s window inherits the hot cache via stq_file_stamp (0 rebuilds).
+  let other = match sql_db::Db::attach(db.path()) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(ovc_agrees(other, ids, OVC_NOW + 40000L, "other") == 0, "another connection past the window inherits cache")
+  // 10 unrelated sql_db writes on another connection still keep the cache alive past 15s (0 rebuilds).
+  for i in 0..<10 {
+    let jid = "ovc-unrel-" + i.to_string()
+    ovc_run(
+      other,
+      "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1, 'p-live', 'j', 'true', '/', ?1, 'running', 1, '/dev/null', 0)",
+      [base_codec::json_str(jid)],
+    )
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 60000L, "after 10 unrelated writes") == 0, "10 unrelated writes past 15s keep cache")
+  // Attack 2: raw external write followed by an in-process sql_db write must still be caught past 15s.
+  let raw2 = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=1000) { Ok(d) => d; Err(_) => panic("raw2 open") }
+  debug_assert(raw2.exec("UPDATE opened_chats SET state='running' WHERE parent='p-live'").is_ok(), "raw2 write")
+  let _ = raw2.close()
+  ovc_run(
+    other,
+    "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES('ovc-after-raw', 'p-live', 'j', 'true', '/', 'ovc-after-raw', 'running', 1, '/dev/null', 0)",
+    [],
+  )
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 80000L, "attack2 caught") == 2, "external write + in-process write caught past 15s")
+  other.close()
+  db.close()
+}
+
+test "opened_view_cache: nothing is read or kept within writes, an overtaken snapshot or a store of no file" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-tx")
+  let ids = Some(keys)
+  let _ = ovc_agrees(db, ids, OVC_NOW, "first")
+  // A transaction of writes sees its own write, and keeps nothing of it.
+  let res = db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    ovc_run(d, "UPDATE opened_chats SET title='in tx' WHERE parent='p-live'", [])
+    debug_assert(d.opened_view_cache_gen() == None, "no generation in a write")
+    debug_assert(ovc_agrees(d, ids, OVC_NOW + 1L, "in tx") == 3, "in a write: read, each ask")
+    Err(sql_db::sql_error(1, "roll back"))
+  })
+  debug_assert(res.is_err(), "rolled back")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 2L, "after rollback") == 2, "after a rollback: read again")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 3L, "kept") == 0, "kept")
+  // A transaction begun by hand with no write in it: read, never kept.
+  let _ = db.deferred_tx_err(readops_core::map_sql_err, fn() -> Result[Unit, readops_core::ReadError] {
+    debug_assert(db.opened_view_cache_gen() == None, "no generation in a transaction begun by hand")
+    debug_assert(ovc_agrees(db, Some(["p-arch", "p-new-key"]), OVC_NOW + 4L, "by hand") == 3, "by hand: read, each ask")
+    Ok(())
+  })
+  debug_assert(ovc_agrees(db, Some(["p-arch", "p-new-key"]), OVC_NOW + 5L, "after by hand") == 2, "nothing kept by hand")
+  // A snapshot another connection commits under: its own rows read, nothing kept of them.
+  let other = match sql_db::Db::attach(db.path()) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fresh = Some(["p-live", "p-zz"])
+  let (old_op, old_od) = ovl_golden(db, fresh)
+  let got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[(String, String, String), readops_core::ReadError] {
+    let _ = ovl_golden(db, Some(["p-arch"]))
+    ovc_run(other, "UPDATE opened_chats SET title='overtaken' WHERE parent='p-live'", [])
+    debug_assert(db.opened_view_cache_gen() == None, "an overtaken snapshot has no generation")
+    Ok(ovc_ask(db, fresh, OVC_NOW + 6L))
+  })
+  match got {
+    Ok(g) => debug_assert(g.0 == old_op && g.1 == old_od, "the snapshot's own rows")
+    Err(_) => panic("snapshot")
+  }
+  debug_assert(ovc_agrees(db, fresh, OVC_NOW + 7L, "after the snapshot") == 2, "nothing kept of the snapshot")
+  debug_assert(ovc_ask(db, fresh, OVC_NOW + 8L).1.contains("overtaken"), "the commit seen")
+  other.close()
+  db.close()
+  // A store of its own in memory.
+  let mem = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mem.opened_view_cache_gen() == None, "no generation in memory")
+  let files = readops_chats::opened_view_kept_files()
+  let _ = readops_chats::openers_opened_ordered_at(mem, Some(["x"]), OVC_NOW)
+  debug_assert(readops_chats::opened_view_kept_files() == files, "nothing kept of a store in memory")
+  mem.close()
+}
+
+test "opened_view_cache: past its bounds nothing is cut, and a store with no opened_chats keeps no error" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-bounds")
+  let many : Array[String] = []
+  for k in keys { many.push(k) }
+  for i in 0..<20000 { many.push("x-" + i.to_string()) }
+  debug_assert(ovc_agrees(db, Some(many), OVC_NOW, "many") == 3, "many: read, each ask")
+  debug_assert(ovc_agrees(db, Some(many), OVC_NOW + 1L, "many again") == 3, "past the bounds nothing is kept: read again")
+  debug_assert(ovc_agrees(db, Some(keys), OVC_NOW + 2L, "within") == 2, "within the bounds: read")
+  debug_assert(ovc_agrees(db, Some(keys), OVC_NOW + 3L, "within, kept") == 0, "within the bounds: kept")
+  db.close()
+  readops_chats::clear_opened_view_cache()
+  let dir = lw_temp_dir(w, "ovc-old")
+  let old = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match old.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, title TEXT, archived_at INTEGER)") { Ok(_) => (); Err(e) => panic(e.message) }
+  for i in 0..<2 {
+    let (op, od) = match readops_chats::openers_opened_ordered_at(old, Some(["a", "b"]), OVC_NOW + i.to_int64()) { Ok(v) => v; Err(_) => panic("old") }
+    debug_assert(op.length() == 0 && od.length() == 0, "a store from before: none")
+  }
+  debug_assert(readops_chats::opened_view_kept_files() == 0, "no error kept")
+  old.close()
+}
+
+test "opened_view_cache: 5000 keys stay cached with 0 SQL warm hits" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-5000")
+  let many : Array[String] = []
+  for k in keys { many.push(k) }
+  for i in 0..<5000 { many.push("k5k-" + i.to_string()) }
+  debug_assert(ovc_agrees(db, Some(many), OVC_NOW, "5k cold") == 2, "5k cold reads once each")
+  debug_assert(ovc_agrees(db, Some(many), OVC_NOW + 1L, "5k warm") == 0, "5k warm hits with 0 SQL")
+  db.close()
+}
+
+test "opened_view_cache: incremental ring invalidation for child state, session insert, dangling row, title, archive, and overflow" (w : World) {
+  let (db, keys) = ovc_store(w, "ovc-ring")
+  let ids = Some(keys)
+  debug_assert(ovc_agrees(db, ids, OVC_NOW, "cold") == 2, "cold fill")
+  let wl0 = match readops_chats::waiting_led_all_at(db, OVC_NOW) { Ok(v) => v; Err(_) => panic("wl0") }
+  debug_assert(wl0.length() > 0, "waiting_led_all non-empty")
+
+  // 1. Child state update via run_opened_view_child: only 1 parent recomputed, other parents 0 SQL
+  let child_live = keys[8]
+  match db.run_opened_view_child(
+    "UPDATE opened_chats SET state='need_human' WHERE child_station='' AND child=?1",
+    [base_codec::json_str(child_live)],
+    child_live,
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let asked_after_child : Array[String] = []
+  db.set_query_observer(Some(fn(s : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if s.contains("opened_chats") && p.length() > 0 { asked_after_child.push(base_codec::json_stringify(p[0])) }
+  }))
+  let _ = ovc_ask(db, ids, OVC_NOW + 1L)
+  db.set_query_observer(None)
+  debug_assert(asked_after_child.length() == 2, "only affected child and its parent refetched: " + asked_after_child.length().to_string())
+  for line in asked_after_child {
+    debug_assert(!line.contains("p-mix"), "unrelated parent p-mix not refetched: " + line)
+    debug_assert(!line.contains("p-arch"), "unrelated parent p-arch not refetched: " + line)
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 2L, "after child state warm") == 0, "warm again")
+
+  // Warm waiting_led_all again
+  let _ = match readops_chats::waiting_led_all_at(db, OVC_NOW + 2L) { Ok(v) => v; Err(_) => panic("wl1") }
+
+  // 2. Normal new session via run_usage_session: preserves all by_parent and waiting_led_all, next read 0 probes
+  match db.run_usage_session(
+    "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, workspace, cwd, token, created_at, last_active_at) VALUES(?1,'','','Normal New','u','claude','p','/tmp','/tmp','tk-normal',1,1)",
+    [base_codec::json_str("sess-normal-new")],
+    "sess-normal-new",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let (views_ins1, _) = ovc_ran(db, fn() -> Unit {
+    let _ = ovc_ask(db, ids, OVC_NOW + 3L)
+  })
+  // Exactly 1 O(1) probe on opened_chats, 0 refetches of by_parent or by_child
+  debug_assert(views_ins1 == 1, "normal session insert runs only 1 O(1) probe: " + views_ins1.to_string())
+  // Next read of both ids and waiting_led_all does 0 SQL
+  let (views_ins2, _) = ovc_ran(db, fn() -> Unit {
+    let _ = ovc_ask(db, ids, OVC_NOW + 4L)
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 4L)
+  })
+  debug_assert(views_ins2 == 0, "next read after normal insert does 0 SQL and preserves waiting_led_all: " + views_ins2.to_string())
+
+  // 3. Dangling opened_chats row + run_usage_session: immediately visible (0ms zero staleness)
+  let ids_with_dangle : Array[String] = ["p-dangle"]
+  for k in keys { ids_with_dangle.push(k) }
+  let ids_d = Some(ids_with_dangle)
+  match db.run_opened_view_link(
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','c-dangle','','p-dangle','c-dangle',NULL,'running',999,NULL,1)",
+    [],
+    "p-dangle",
+    "c-dangle",
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 5L, "before dangle session")
+  let wl_before_dangle = match readops_chats::waiting_led_all_at(db, OVC_NOW + 5L) { Ok(v) => v; Err(_) => panic("wl-dangle-0") }
+  debug_assert(!wl_before_dangle.contains("p-dangle"), "p-dangle not yet in waiting_led_all before child session exists")
+  match db.run_usage_session(
+    "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, workspace, cwd, token, created_at, last_active_at) VALUES('c-dangle','','','Dangle Live','u','claude','p','/tmp','/tmp','tk-dangle',1,1)",
+    [],
+    "c-dangle",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 6L, "dangle session immediately visible")
+  let wl_dangle = match readops_chats::waiting_led_all_at(db, OVC_NOW + 6L) { Ok(v) => v; Err(_) => panic("wl-dangle-1") }
+  debug_assert(wl_dangle.contains("p-dangle"), "p-dangle immediately appears in waiting_led_all")
+
+  // 3b. Dangling parent session inserted via run_usage_session: refreshes child's parent_title immediately
+  let ids_with_dp : Array[String] = ["p-dangle", "c-dangle"]
+  for k in keys { ids_with_dp.push(k) }
+  let ids_dp = Some(ids_with_dp)
+  let _ = ovc_agrees(db, ids_dp, OVC_NOW + 6L, "before dangling parent session inserted")
+  match db.run_usage_session(
+    "INSERT INTO sessions(key, connect, scope, title, created_by, runtime, profile, workspace, cwd, token, created_at, last_active_at) VALUES('p-dangle','','','Dangle Parent Title','u','claude','p','/tmp','/tmp','tk-p-dangle',1,1)",
+    [],
+    "p-dangle",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_dp, OVC_NOW + 7L, "dangling parent title immediately visible on child")
+  debug_assert(ovc_ask(db, ids_dp, OVC_NOW + 7L).0.contains("Dangle Parent Title"), "child sees newly inserted parent's title immediately")
+
+  // 4. UPDATE sessions SET title=? via run_opened_view_session(..., false):
+  // refreshes child's parent_title AND parent's child_title, while waiting_led_all keeps 0 SQL hit!
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 7L, "warm before title")
+  match db.run_opened_view_session(
+    "UPDATE sessions SET title=?1 WHERE key=?2",
+    [base_codec::json_str("Parent Live Renamed"), base_codec::json_str("p-live")],
+    "p-live",
+    false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  // waiting_led_all must stay cached (0 SQL) even right after title change
+  let (wl_views_title, _) = ovc_ran(db, fn() -> Unit {
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 8L)
+  })
+  debug_assert(wl_views_title == 0, "waiting_led_all stays 0 SQL after session title change: " + wl_views_title.to_string())
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 9L, "parent title propagated to children")
+  let after_title = ovc_ask(db, ids_d, OVC_NOW + 10L)
+  debug_assert(after_title.0.contains("Parent Live Renamed"), "child sees updated parent_title immediately")
+
+  // Child title update also propagates to parent's child_title while waiting_led_all stays 0 SQL
+  match db.run_opened_view_session(
+    "UPDATE sessions SET title=?1 WHERE key=?2",
+    [base_codec::json_str("Dangle Retitled"), base_codec::json_str("c-dangle")],
+    "c-dangle",
+    false,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let (wl_views_ctitle, _) = ovc_ran(db, fn() -> Unit {
+    let _ = readops_chats::waiting_led_all_at(db, OVC_NOW + 11L)
+  })
+  debug_assert(wl_views_ctitle == 0, "waiting_led_all stays 0 SQL after child title change: " + wl_views_ctitle.to_string())
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 12L, "child title propagated to parent")
+  debug_assert(ovc_ask(db, ids_d, OVC_NOW + 13L).1.contains("Dangle Retitled"), "parent sees updated child_title")
+
+  // 5. UPDATE sessions SET archived_at=? via run_opened_view_session(..., true): invalidates by_parent & waiting_led_all
+  match db.run_opened_view_session(
+    "UPDATE sessions SET archived_at=999 WHERE key=?1",
+    [base_codec::json_str("c-dangle")],
+    "c-dangle",
+    true,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  let _ = ovc_agrees(db, ids_d, OVC_NOW + 14L, "archived child invalidated")
+  let wl_arch = match readops_chats::waiting_led_all_at(db, OVC_NOW + 14L) { Ok(v) => v; Err(_) => panic("wl-arch") }
+  debug_assert(!wl_arch.contains("p-dangle"), "p-dangle removed from waiting_led_all after child archived")
+
+  // Repeated writes to a session outside the view need no SQL.
+  let _ = ovc_agrees(db, ids, OVC_NOW + 15L, "warm before overflow")
+  for i in 0..<301 {
+    match db.run_opened_view_session(
+      "UPDATE sessions SET title=?1 WHERE key=?2",
+      [base_codec::json_str("Overflow " + i.to_string()), base_codec::json_str("unrelated")],
+      "unrelated",
+      false,
+    ) {
+      Ok(_) => ()
+      Err(e) => panic(e.message)
+    }
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 16L, "repeated session") == 0, "one unrelated key")
+  for i in 0..<2050 {
+    let k = "unique-" + i.to_string()
+    debug_assert(db.run_opened_view_session("UPDATE sessions SET title='new' WHERE key=?1", [base_codec::json_str(k)], k, false).is_ok(), "named session")
+  }
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 16L, "unique overflow") == 2, "overflow rebuilds")
+  debug_assert(ovc_agrees(db, ids, OVC_NOW + 17L, "warm after overflow") == 0, "warm again after overflow")
+  db.close()
+}

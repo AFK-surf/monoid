@@ -30,7 +30,7 @@ fn hps_git(w : World, dir : String, args : Array[String], epoch~ : Int64 = 0L) -
   argv.push("-c")
   argv.push("user.email=lin@example.com")
   for a in args { argv.push(a) }
-  let child = match proc::child_spawn(w, argv, proc::spawn_options()) { Ok(c) => c; Err(e) => panic("git spawn: " + e) }
+  let child = match proc::child_spawn(w, argv, proc::spawn_options()) { Ok(c) => c; Err(e) => panic("git spawn: " + e.to_string()) }
   proc::child_close_stdin(w, child)
   let st = proc::child_wait(w, child)
   proc::child_close(w, child)
@@ -40,7 +40,7 @@ fn hps_git(w : World, dir : String, args : Array[String], epoch~ : Int64 = 0L) -
 fn hps_git_raw(w : World, args : Array[String]) -> Unit {
   let argv : Array[String] = ["git"]
   for a in args { argv.push(a) }
-  let child = match proc::child_spawn(w, argv, proc::spawn_options()) { Ok(c) => c; Err(e) => panic("git raw spawn: " + e) }
+  let child = match proc::child_spawn(w, argv, proc::spawn_options()) { Ok(c) => c; Err(e) => panic("git raw spawn: " + e.to_string()) }
   proc::child_close_stdin(w, child)
   let st = proc::child_wait(w, child)
   proc::child_close(w, child)

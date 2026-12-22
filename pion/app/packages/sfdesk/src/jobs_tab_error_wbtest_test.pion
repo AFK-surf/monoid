@@ -1,3 +1,6 @@
+import "signals"
+import "settings"
+import "sfpages"
 import "codec"
 import "collections"
 import "sf"
@@ -29,4 +32,67 @@ test "P2-7: job_output_node displays topic error message instead of waiting spin
   if !(t.find("station unreachable for log") is Some(_)) {
     panic("expected job_output_node to display jobLog error text instead of spinner")
   }
+}
+
+///|
+test "a moving chat protects its jobs even on another station, leaving unrelated jobs alone" {
+  sf::presenters_reset()
+  sfbase::reset()
+  let calls : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "chatRow" && collections::ordered_map_get_mapkey(params, "station") is Some(codec::Json::String("ws/source")) {
+      Some(codec::Json::Object(collections::ordered_map_from_array([("moving", codec::Json::Object(collections::ordered_map_new()))])))
+    } else {
+      Option::None
+    }
+  }, call=fn(name, args, done) {
+    if settings::text(Some(args), "station") != "ws/runner" { panic("stopped on the owning station") }
+    calls.push(name)
+    done(Ok(codec::Json::Null))
+  })
+  let owner = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/source")), ("id", codec::Json::String("c"))]))
+  let job = Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/runner")), ("id", codec::Json::String("j")), ("chat", owner)])))
+  let chat = sfbase::job_chat(job)
+  if !sfpages::job_chat_moving(src, chat) { panic("ignored the job's chat") }
+  job_stop(src, "ws/source", job, chat)
+  if !calls.is_empty() { panic("stopped a moving chat's job") }
+  let other = Some(sfbase::ChatRef::{ station: "ws/runner", session: "c", title: "", station_name: "" })
+  job_stop(src, "ws/source", job, other)
+  job_stop(src, "ws/source", job, None)
+  if calls != ["job.stop", "job.stop"] { panic("locked jobs outside the chat") }
+  sfbase::reset()
+}
+
+test "a job arriving after its panel opens reads and stops at its executor" {
+  sf::presenters_reset()
+  sfbase::reset()
+  let job : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let logs : Array[String] = []
+  let stops : Array[String] = []
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "jobLog" { logs.push(settings::text(Some(codec::Json::Object(params)), "station")) }
+    Option::None
+  }, call=fn(name, args, done) {
+    if name == "job.stop" { stops.push(settings::text(Some(args), "station")) }
+    done(Ok(codec::Json::Null))
+  })
+  let chat = sfbase::ChatRef::{ station: "ws/maple", session: "c", title: "", station_name: "" }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    job_detail_node(root, src, chat, "j", fn() { job.get() }, sf::TipLayer::new(fn() { Option::None }), fn() { ui::style() }, jobs_own_here())
+  }, w=420.0, h=480.0, loc="src/sfdesk/jobs_tab_error_wbtest_test.pion@stillfail")
+  t.frame()
+  if !logs.is_empty() { panic("read before knowing the executor") }
+  job.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/cedar")), ("id", codec::Json::String("j")), ("state", codec::Json::String("running")), ("name", codec::Json::String("Build"))]))))
+  t.frame()
+  if logs.is_empty() { panic("no job log") }
+  for st in logs { if st != "ws/cedar" { panic("wrong log station") } }
+  for s in t.semantics() {
+    if s.label == sf::t("web-main.jobs.stop") && s.role == .Button {
+      t.tap(s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
+      break
+    }
+  }
+  t.frame()
+  if stops != ["ws/cedar"] { panic("wrong stop station: " + t.semantics_dump()) }
+  sfbase::reset()
 }

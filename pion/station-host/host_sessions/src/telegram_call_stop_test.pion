@@ -1,0 +1,26 @@
+import "host_connects"
+import "host_runtime"
+import "station_sys"
+
+// What `telegram_call_stop` gives a call (`telegram_call_stop_e2e.pion` runs the entries over a loopback Bot API).
+
+test "telegram_call_stop: a call has the connect's run stop beside the station's, none recorded leaves the station's" {
+  let dir = station_sys::tmpdir() + "/stillfail-test-telegram-call-stop-unit-" + clock_monotonic_us().to_string()
+  let st = host_runtime::CancelToken::new()
+  debug_assert(!host_runtime::cancelled(telegram_call_stop(dir, "tg1", st)), "none recorded: the station's stop alone")
+  let alone = telegram_call_stop(dir, "tg1", st)
+  host_runtime::cancel(st)
+  debug_assert(host_runtime::cancelled(alone), "none recorded: the station's stop still ends the call")
+  let st = host_runtime::CancelToken::new()
+  let run_stop = host_runtime::CancelToken::new()
+  host_connects::connect_run_began(dir, "tg1", run_stop)
+  let call = telegram_call_stop(dir, "tg1", st)
+  debug_assert(!host_runtime::cancelled(call), "a run going on: not stopped")
+  host_runtime::cancel(run_stop)
+  debug_assert(host_runtime::cancelled(call), "the run's stop ends the call")
+  debug_assert(!host_runtime::cancelled(st), "the station's stop is not given")
+  debug_assert(host_runtime::cancelled(telegram_call_stop(dir, "tg1", st)), "a call made after: stopped at once")
+  debug_assert(!host_runtime::cancelled(telegram_call_stop(dir, "tg2", st)), "another connect's run is not this one's")
+  host_connects::connect_run_gone(dir, "tg1")
+  debug_assert(!host_runtime::cancelled(telegram_call_stop(dir, "tg1", st)), "a run gone leaves nothing recorded")
+}

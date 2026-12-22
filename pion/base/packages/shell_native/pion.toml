@@ -6,3 +6,7 @@ version = "0.1.0"
 effect = { workspace = true }
 base_codec = { path = "../base_codec" }
 shell = { path = "../shell" }
+
+[targets]
+"src/sql_native.pion" = ["native"]
+"src/sql_wasm.pion" = ["wasm"]

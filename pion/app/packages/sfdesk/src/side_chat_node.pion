@@ -17,7 +17,14 @@ import "view"
 /// Tab `tab` of chat `r`'s side chats made as nodes in `q`, as large as what holds it: the side chat's, else the new
 /// chat not sent yet, which gives the chat made to `became` as it is sent, and to `failed` where it was not made after
 /// all or its words not taken.
-pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit, failed : (sfbase::ChatRef) -> Unit) -> Unit {
+pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit, failed : (sfbase::ChatRef) -> Unit, over_it? : (view::View, sfbase::Source, sfbase::ChatRef) -> Unit, over_tall? : () -> Double) -> Unit {
+  // (over its composer, as a chat's page has it: its station and agents, the wide bar's for a side chat by default,
+  // a phone's sheet giving its own)
+  let over_it : (view::View, sfbase::Source, sfbase::ChatRef) -> Unit = match over_it {
+    Some(f) => f
+    Option::None => fn(o, own, c) { wide_composer_bar_node(o, own, c, tips, fn() { 0 }, side_pane=true) }
+  }
+  let over_tall = over_tall.unwrap_or(fn() { 36.0 })
   q.box(fn(p) {
     p
     .grow(.Is(1.0), loc="src/sfdesk/side_chat_node.pion@stillfail")
@@ -28,7 +35,7 @@ pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     |> ignore
     sfpages::side_pane(p)
     match sfpages::side_tab_chat(tab) {
-      Some(c) => side_chat_nodes(p, src, c, tips)
+      Some(c) => side_chat_nodes(p, src, c, tips, over_it=over_it, over_tall=over_tall)
       Option::None => sfpages::side_new_node(p, src, r, tips, became, failed)
     }
   }, loc="src/sfdesk/side_chat_node.pion@stillfail")
@@ -36,24 +43,77 @@ pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 }
 
 ///|
+/// Notification chat `c` made as nodes in a phone's bottom sheet drawer `q`, reusing `side_chat_nodes` with active
+/// focus reporting (`quiet=false`); `over_it` over its composer (`over_tall` high), as the phone's chat page has it.
+pub fn notice_chat_node(q : view::View, src : sfbase::Source, c : sfbase::ChatRef, tips : sf::TipLayer, over_it? : (view::View, sfbase::Source, sfbase::ChatRef) -> Unit, over_tall? : () -> Double) -> Unit {
+  q.box(fn(p) {
+    p
+    .grow(.Is(1.0), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .basis(.Is(Some(0.0)), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .clips(.Is(true), loc="src/sfdesk/side_chat_node.pion@stillfail")
+    |> ignore
+    sfpages::side_pane(p)
+    side_chat_nodes(p, src, c, tips, quiet=false, over_it?=over_it, over_tall?=over_tall)
+  }, loc="src/sfdesk/side_chat_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How far before the top of a side chat's list (under its panel's or drawer's head, no bar over it) what goes on past
+/// it fades out: as far as a panel's list fades (sf's panel_list_fade).
+let side_chat_top_fade : Double = 24.0
+
+///|
+/// The same in a phone's sheet (sfpages::side_in_sheet), under its compact head drawn up close over it: half, enough
+/// that nothing is cut hard there, not so far that its first line reads washed out.
+let side_chat_sheet_top_fade : Double = 12.0
+
+///|
 /// Side chat `c` made as nodes in `p`: its own source (its reads let go with `p`) holding the chat's subscription, its
 /// words picked with the mouse and its menu, felt as it comes to need its viewer; its messages, the composer in their
 /// list's foot.
-fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, tips : sf::TipLayer) -> Unit {
+fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, tips : sf::TipLayer, quiet? : Bool, over_it? : (view::View, sfbase::Source, sfbase::ChatRef) -> Unit, over_tall? : () -> Double) -> Unit {
+  let quiet = quiet.unwrap_or(true)
   let own = src.owned_by(p)
   own.lease_topic("chat", sfbase::chat_params(c)).bind_to(p)
-  // (let go: where it was left told, not that it shows no more: it was never told as shown)
-  p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=false, quiet=true) |> ignore }) |> ignore
-  sfpages::side_quiet(p)
+  // (let go: where it was left told; a quiet side chat was never told as shown, while a notice drawer chat was)
+  p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=!quiet, quiet=quiet) |> ignore }) |> ignore
+  if quiet {
+    sfpages::side_quiet(p)
+  }
   let shows = fn() { true }
-  // (on a phone's sheet, the sheet's own ground, one with its head: sfpages' side_ground)
-  let in_sheet = sfpages::side_in_sheet(p)
-  p.ground(.By(fn() { sfpages::side_ground(in_sheet) }), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
+  // (on a phone's sheet, the sheet's own opaque solid ground when solid_panel, else transparent over glass: side_ground_of)
+  let ground_of = sfpages::side_ground_of(p)
+  p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
+  // Stop this side chat before Escape bubbles to the host window's panel-close / main-chat stop path.
+  p.on_action("frame.escape", fn(_) {
+    if side_escape_blocked() || sfpages::chat_composing(c) {
+      return false
+    }
+    if sfbase::pk.ts != "" {
+      sfbase::pick_clear()
+      true
+    } else {
+      sfpages::chat_esc_stop(own, c)
+    }
+  })
+  |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
-  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, composer=fn(n) {
+  // (under a sheet's head drawn over it on a blur (sf::sheet_head_cover_of): its list going on under the head, as a
+  // page's under its bar, nothing faded; else from under its panel's or drawer's head, faded before it)
+  let head_cover = sf::sheet_head_cover_of(p)
+  let cover = head_cover.unwrap_or(fn() { 0.0 })
+  let top_fade = if head_cover is Some(_) { 0.0 } else if sfpages::side_in_sheet(p) { side_chat_sheet_top_fade } else { side_chat_top_fade }
+  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=cover, top_fade=top_fade, foot_clear_extra?=if over_it is Some(_) { over_tall } else { Option::None }, composer=fn(n) {
     n
-    .box(fn(at) { sfpages::chat_composer_node(at, own, c, shows=shows, tips=tips, apart=fn() { false }) }, loc="src/sfdesk/side_chat_node.pion@stillfail")
+    .box(fn(at) {
+      // (what stands over it read by the side chat's own source, let go with it)
+      let over = collections::opt_map(over_it, fn(f) { fn(o : view::View) { f(o, own, c) } })
+      sfpages::chat_composer_node(at, own, c, shows=shows, tips=tips, apart=fn() { false }, over_it?=over, over_tall?=over_tall)
+    }, loc="src/sfdesk/side_chat_node.pion@stillfail")
     |> ignore
   })
 }

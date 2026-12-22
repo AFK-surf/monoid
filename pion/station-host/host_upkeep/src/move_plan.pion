@@ -28,7 +28,128 @@ fn connects_in_cfg(cfg : base_codec::Json, home : String, ws : String) -> Array[
       ("name", base_codec::json_str(if jstr(c, "name") != "" { jstr(c, "name") } else { id })),
       ("kind", base_codec::json_str(kind)),
       ("routed", base_codec::json_bool(routed)),
+      ("bound", base_codec::json_bool(connect_has_binding(c))),
     ]))
+  }
+  out
+}
+
+/// Return the set of `"accounts <id>"` needs already covered by a `console_only` target station's pool
+/// profiles (`peer_accounts.consoleOnly == true` and `here[id]` or `machines[id]` is a string).
+fn console_covered_account_needs(
+  to : String,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+) -> Map[String, Bool] {
+  let covered : Map[String, Bool] = Map::new()
+  if to == "" || peer_accounts_err != "" { return covered }
+  let ans = match peer_accounts { Some(v) => v; None => return covered }
+  if !(jget(ans, "consoleOnly") is Bool(true)) { return covered }
+  for kv in obj_fields(jget(ans, "here")) {
+    let (id, v) = kv
+    if v is Str(_) { covered.set("accounts " + id, true) }
+  }
+  for kv in obj_fields(jget(ans, "machines")) {
+    let (id, v) = kv
+    if v is Str(_) { covered.set("accounts " + id, true) }
+  }
+  covered
+}
+
+/// Apply `console_only` target rules to chat plan items:
+/// - strip all `"accounts ..."` needs (accounts are never moved to a `console_only` target);
+/// - for live chats (`state != "there"`) without an existing `cannot`, verify each active session runtime
+///   against `peer_accounts.consolePoolRuntimes` (falling back to `covered` when absent or runtime empty)
+///   and set `cannot = station.move.why.consolePoolMissing` directly on the chat item so move plans never
+///   present a dead-end `consoleManaged` + `orArrive` hint.
+fn apply_console_pool_chat_plan(
+  lang : Words,
+  to : String,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  chats : Array[base_codec::Json],
+  chat_runtimes : Map[String, Array[String]],
+) -> Array[base_codec::Json] {
+  if to == "" || peer_accounts_err != "" { return chats }
+  let ans = match peer_accounts { Some(v) => v; None => return chats }
+  if !(jget(ans, "consoleOnly") is Bool(true)) { return chats }
+  let pool_rts_json = jget(ans, "consolePoolRuntimes")
+  let pool_runtimes : Option[Array[String]] = match pool_rts_json {
+    Arr(_) => Some(parse_runtimes_json(pool_rts_json))
+    _ => None
+  }
+  let covered = console_covered_account_needs(to, peer_accounts, peer_accounts_err)
+  let out : Array[base_codec::Json] = []
+  for c in chats {
+    match c {
+      Obj(fs) => {
+        let cid = jstr(c, "id")
+        let st = jstr(c, "state")
+        let existing_cannot = jstr(c, "cannot")
+        let acct_needs : Array[String] = []
+        let kept_needs : Array[base_codec::Json] = []
+        match jget(c, "needs") {
+          Arr(ns) => {
+            for n in ns {
+              match n {
+                Str(s) if s.starts_with("accounts ") => acct_needs.push(s)
+                _ => kept_needs.push(n)
+              }
+            }
+          }
+          _ => ()
+        }
+        let mut added_cannot = ""
+        if st != "there" && existing_cannot == "" {
+          let rts = chat_runtimes.get(cid).unwrap_or([])
+          match pool_runtimes {
+            Some(avail) if rts.length() > 0 => {
+              let missing : Array[String] = []
+              for rt in rts {
+                if rt == "acp" || !avail.contains(rt) {
+                  let label = format_runtime_label(rt)
+                  if !missing.contains(label) { missing.push(label) }
+                }
+              }
+              if missing.length() > 0 {
+                added_cannot = lang.tr("station.move.why.consolePoolMissing", [("runtimes", missing.join(", "))])
+              }
+            }
+            _ => {
+              let uncovered : Array[String] = []
+              for need in acct_needs {
+                if !covered.contains(need) {
+                  let aid = need.slice(9, need.length())
+                  if !uncovered.contains(aid) { uncovered.push(aid) }
+                }
+              }
+              if uncovered.length() > 0 {
+                let labels = if rts.length() > 0 {
+                  format_runtimes_list(rts)
+                } else {
+                  uncovered.join(", ")
+                }
+                added_cannot = lang.tr("station.move.why.consolePoolMissing", [("runtimes", labels)])
+              }
+            }
+          }
+        }
+        let next_fs : Array[(String, base_codec::Json)] = []
+        for kv in fs {
+          let (k, v) = kv
+          if k == "needs" {
+            next_fs.push((k, base_codec::json_arr(kept_needs)))
+          } else {
+            next_fs.push((k, v))
+          }
+        }
+        if added_cannot != "" {
+          next_fs.push(("cannot", base_codec::json_str(added_cannot)))
+        }
+        out.push(base_codec::json_obj(next_fs))
+      }
+      _ => out.push(c)
+    }
   }
   out
 }
@@ -75,6 +196,7 @@ fn build_snapshot_core(
   let chats_by_connect : Map[String, Array[String]] = Map::new()
   let primary_by_session : Map[String, String] = Map::new()
   let discovered_repos : Array[(String, String, String)] = []
+  let chat_runtimes : Map[String, Array[String]] = Map::new()
   let (_, failed_why_here) = failed_here
   let failed_outs = LazyFailedOuts::new(data, to)
   let chats = chat_items(
@@ -98,6 +220,7 @@ fn build_snapshot_core(
     fn(k : String) -> String { failed_outs.get(k).unwrap_or(failed_why_here) },
     name=name,
     sizes=sizes,
+    chat_runtimes=Some(chat_runtimes),
   )?
   // Include connect-bound, service, and pending-host-move profiles via shared `whole_account_entries`.
   for entry in whole_account_entries(cfg, here, home, ws, used, pending_accounts) {
@@ -121,8 +244,21 @@ fn build_snapshot_core(
   )
   let omitted_accounts = omitted_third_station_account_needs(here, to, profiles, peer_accounts, peer_accounts_err)
   let chats = prune_dangling_account_needs(chats, omitted_accounts)
+  let chats = apply_console_pool_chat_plan(lang, to, peer_accounts, peer_accounts_err, chats, chat_runtimes)
   let jobs = job_items(data, db, home, ws, to, primary_by_session=primary_by_session)?
-  let connects = connect_items_of(db, here, home, ws, to, last, raw_connects, chats_by_connect=chats_by_connect)?
+  let connects = connect_items_of(
+    db,
+    here,
+    home,
+    ws,
+    to,
+    last,
+    raw_connects,
+    chats_by_connect=chats_by_connect,
+    lang=Some(lang),
+    peer_accounts=peer_accounts,
+    peer_accounts_err=peer_accounts_err,
+  )?
   let repos = repo_items_from(data, ws, to, discovered_repos)
   let vaults = vault_items(data, db, ws)?
   let settings = setting_items(data, lang, cfg, peer_settings, peer_settings_err)

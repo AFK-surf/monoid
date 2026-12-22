@@ -7,7 +7,7 @@
 // Strictly aligned with:
 // - `client/core-ts/src/topic-policy.ts` (`DEVICE_GLOBAL_TOPICS`)
 // - `client/core-ts/src/auth-gen.ts` (`AuthGenTracker`, `AuthCapability`, `WorkspaceCapability`, `VaultCapability`, `CompositeCapability`)
-// - `apps/mbui/src/core/client.mbt` (`take_auth`, `msg_stale_for`, `current_auth_gen`, `current_vault_gen`)
+// - `core/client.mbt` (`take_auth`, `msg_stale_for`, `current_auth_gen`, `current_vault_gen`)
 
 import "base_codec"
 import "effect"
@@ -26,7 +26,7 @@ fn alloc_tracker_owner_id() -> Int64 {
 }
 
 /// Device-global and transport-only topics exempt from `(account, workspace)` `authGen`
-/// (1:1 with `client/core-ts/src/topic-policy.ts:244-256` and `apps/mbui/src/core/client.mbt:117-122`).
+/// (1:1 with `client/core-ts/src/topic-policy.ts:244-256` and `core/client.mbt:117-122`).
 pub fn is_device_global_topic(topic_name : String) -> Bool {
   protocol::is_device_global_topic(topic_name)
 }
@@ -41,12 +41,12 @@ pub fn is_aggregate_topic(topic_name : String) -> Bool {
   protocol::is_aggregate_topic(topic_name)
 }
 
-/// Extract the workspace id a topic belongs to (1:1 with `apps/mbui/src/core/client.mbt:81-102`).
+/// Extract the workspace id a topic belongs to (1:1 with `core/client.mbt:81-102`).
 pub fn topic_workspace(topic : protocol::Topic) -> Option[String] {
   protocol::topic_workspace(topic)
 }
 
-/// Extract the vault id a vault topic belongs to (1:1 with `apps/mbui/src/core/client.mbt:105-114`).
+/// Extract the vault id a vault topic belongs to (1:1 with `core/client.mbt:105-114`).
 pub fn topic_vault_id(topic : protocol::Topic) -> Option[String] {
   protocol::topic_vault_id(topic)
 }
@@ -71,6 +71,12 @@ struct BoundaryListener {
 pub struct AuthGenTracker {
   pub owner_id : Int64
   conn_seq : Int64
+  mut auth_epoch : Int64
+  mut account_key : String
+  mut epoch_advance_missed : Bool
+  mut auth_epoch_bumper : Option[() -> Int64]
+  mut auth_epoch_allocator : Option[() -> Int64]
+  mut auth_epoch_tx_committed : Option[(Int64) -> Unit]
   // (the connection's protected writes held to what they say they were asked under: `store.ts` `setAuthEnforced`,
   // one for the connection whichever account's core a call reaches)
   mut call_auth_enforced : Bool
@@ -96,6 +102,12 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
   AuthGenTracker::{
     owner_id: alloc_tracker_owner_id(),
     conn_seq: eff_conn,
+    auth_epoch: 0L,
+    account_key: "",
+    epoch_advance_missed: false,
+    auth_epoch_bumper: None,
+    auth_epoch_allocator: None,
+    auth_epoch_tx_committed: None,
     call_auth_enforced: false,
     auth_handshake_sent: false,
     global_gen: 1,
@@ -133,13 +145,14 @@ pub fn AuthGenTracker::set_default_workspace_resolver(
 }
 
 pub fn is_default_workspace_scoped_topic(name : String) -> Bool {
-  name == "chats" || name == "chat" || name == "chatRow" || name == "chatWatch" || name == "chatJobs" ||
+  name == "chats" || name == "chat" || name == "chatRow" || name == "chatWatch" || name == "chatJobs" || name == "chatGpus" ||
   name == "stations" || name == "profiles" || name == "profilesOverview" || name == "modelCache" ||
   name == "settings" || name == "stationUpdates" ||
-  name == "archive" || name == "fleet" || name == "usage" || name == "usageWorkload" || name == "agentRates" ||
+  name == "archive" || name == "fleet" || name == "usage" || name == "usageRecap" || name == "usageWorkload" || name == "agentRates" ||
   name == "longJobs" || name == "search" || name == "chatSearch" ||
   name == "workspace" || name == "lock" || name == "vaults" || name == "vaultItems" ||
   name == "vaultUses" ||
+  name == "vaultGrants" ||
   name == "draft"
 }
 
@@ -277,6 +290,11 @@ pub fn AuthGenTracker::ensure_workspace(self : AuthGenTracker, ws : String) -> U
   }
 }
 
+/// Whether `ensure_workspace(ws)` registered `ws` already (it would change nothing).
+pub fn AuthGenTracker::knows_workspace(self : AuthGenTracker, ws : String) -> Bool {
+  ws.length() > 0 && self.ws_gens.get(ws).is_some() && self.vault_ws_gens.get(ws).is_some()
+}
+
 pub fn AuthGenTracker::workspace_auth_gen(self : AuthGenTracker, ws : String) -> Int {
   let g = match self.ws_gens.get(ws) {
     Some(v) => v
@@ -340,6 +358,58 @@ pub fn AuthGenTracker::is_vault_locked(
   false
 }
 
+pub fn AuthGenTracker::set_auth_epoch(self : AuthGenTracker, epoch : Int64) -> Unit { self.auth_epoch = epoch }
+
+pub fn AuthGenTracker::auth_epoch(self : AuthGenTracker) -> Int64 { self.auth_epoch }
+
+pub fn AuthGenTracker::set_account_key(self : AuthGenTracker, key : String) -> Unit { self.account_key = key }
+
+pub fn AuthGenTracker::account_key(self : AuthGenTracker) -> String { self.account_key }
+
+pub fn AuthGenTracker::set_auth_epoch_bumper(self : AuthGenTracker, f : Option[() -> Int64]) -> Unit { self.auth_epoch_bumper = f }
+
+pub fn AuthGenTracker::has_auth_epoch_bumper(self : AuthGenTracker) -> Bool { self.auth_epoch_bumper.is_some() }
+
+pub fn AuthGenTracker::set_auth_epoch_tx(
+  self : AuthGenTracker,
+  allocator : Option[() -> Int64],
+  on_committed : Option[(Int64) -> Unit],
+) -> Unit {
+  self.auth_epoch_allocator = allocator
+  self.auth_epoch_tx_committed = on_committed
+}
+
+pub fn AuthGenTracker::allocate_tx_auth_epoch(self : AuthGenTracker) -> Int64 {
+  match self.auth_epoch_allocator {
+    Some(f) => f()
+    None => 0L
+  }
+}
+
+pub fn AuthGenTracker::note_tx_auth_epoch_committed(self : AuthGenTracker, epoch : Int64) -> Unit {
+  if epoch <= 0L { return }
+  match self.auth_epoch_tx_committed {
+    Some(f) => f(epoch)
+    None => ()
+  }
+}
+
+pub fn AuthGenTracker::advance_auth_epoch(self : AuthGenTracker) -> Unit {
+  match self.auth_epoch_bumper {
+    Some(f) => {
+      self.epoch_advance_missed = false
+      self.auth_epoch = f()
+    }
+    None => self.epoch_advance_missed = true
+  }
+}
+
+pub fn AuthGenTracker::take_epoch_advance_missed(self : AuthGenTracker) -> Bool {
+  let missed = self.epoch_advance_missed
+  self.epoch_advance_missed = false
+  missed
+}
+
 /// Subscribe to generation boundary notifications (`bump_*` / `lock_vault` / `unlock_vault`).
 pub fn AuthGenTracker::on_boundary(
   self : AuthGenTracker,
@@ -397,6 +467,7 @@ pub fn AuthGenTracker::bump_workspace(self : AuthGenTracker, ws : String, depend
   let next_agg = self.aggregate_auth_gen() + 1
   self.aggregate_auth_gen = if next > next_agg { next } else { next_agg }
   self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
+  self.advance_auth_epoch()
   self.notify_with_vault_dependents(AuthBoundaryEvent::Workspace(ws, next), dependent_workspaces)
   next
 }
@@ -513,6 +584,7 @@ pub fn AuthGenTracker::bump_workspace_and_vault(
     }
   }
   self.bump_dependent_vault_workspaces(ws, dependent_workspaces)
+  self.advance_auth_epoch()
   if emit {
     self.notify_with_vault_dependents(AuthBoundaryEvent::WorkspaceAndVault(ws, next_ag, next_vg), dependent_workspaces)
   }
@@ -569,6 +641,7 @@ pub fn AuthGenTracker::bump_all(self : AuthGenTracker) -> (Int, Int) {
   for i in 0..<viks.length() {
     self.vault_item_gens.set(viks[i], next_vg)
   }
+  self.advance_auth_epoch()
   self.notify(AuthBoundaryEvent::Global(next_ag, next_vg))
   (next_ag, next_vg)
 }
@@ -643,7 +716,7 @@ pub fn AuthGenTracker::unlock_vault(
 }
 
 /// Effective `authGen` for `topic` (`0` for device-global topics),
-/// 1:1 with `apps/mbui/src/core/client.mbt` `current_auth_gen`.
+/// 1:1 with `core/client.mbt` `current_auth_gen`.
 pub fn AuthGenTracker::auth_gen_of(self : AuthGenTracker, topic : protocol::Topic) -> Int {
   if is_device_global_topic(topic.name) {
     return 0
@@ -675,7 +748,7 @@ pub fn AuthGenTracker::vault_gen_of(self : AuthGenTracker, topic : protocol::Top
 }
 
 /// Build the unified `WireOutGen` envelope for any subscription topic
-/// (1:1 with `apps/mbui/src/core/client.mbt` `msg_stale_for`).
+/// (1:1 with `core/client.mbt` `msg_stale_for`).
 pub fn AuthGenTracker::wire_out_gen(
   self : AuthGenTracker,
   topic : protocol::Topic,
@@ -704,7 +777,7 @@ pub fn AuthGenTracker::wire_out_gen(
 }
 
 /// Whether `topic` is affected by `event` (1:1 with `client/core-ts/src/auth-gen.ts:430` and
-/// `apps/mbui/src/core/client.mbt:199`).
+/// `core/client.mbt:199`).
 pub fn AuthGenTracker::matches_topic(
   self : AuthGenTracker,
   topic : protocol::Topic,
@@ -779,7 +852,7 @@ fn sort_strings_ac(xs : Array[String]) -> Unit {
 
 /// Build the full authoritative handshake/boundary snapshot frame:
 /// `{"id": 0, "auth": {"conn": N, "global": G, "aggregate": A, "vaultGlobal": VG, "scopes": {...}, "workspaces": {...}, "vaults": {...}}}`
-/// Compatible with both `apps/mbui/src/core/client.mbt` (`scopes` + `vaults`) and `workspaces` consumers.
+/// Compatible with both `core/client.mbt` (`scopes` + `vaults`) and `workspaces` consumers.
 pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json {
   let ws_keys = self.ws_gens.keys()
   sort_strings_ac(ws_keys)
@@ -836,7 +909,7 @@ pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json
     }
     vault_all_fields.push((ws, base_codec::json_int(ag)))
   }
-  let auth_obj = base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("conn", base_codec::json_int64(self.conn_seq)),
     ("global", base_codec::json_int(self.global_gen)),
     ("aggregate", base_codec::json_int(self.aggregate_auth_gen())),
@@ -845,10 +918,14 @@ pub fn AuthGenTracker::handshake_json(self : AuthGenTracker) -> base_codec::Json
     ("workspaces", base_codec::json_obj(ws_fields)),
     ("vaults", base_codec::json_obj(vault_fields)),
     ("vaultsAll", base_codec::json_obj(vault_all_fields)),
-  ])
+  ]
+  if self.auth_epoch > 0L {
+    fields.push(("authEpoch", base_codec::json_int64(self.auth_epoch)))
+    fields.push(("accountKey", base_codec::json_str(self.account_key)))
+  }
   base_codec::json_obj([
     ("id", base_codec::json_int(0)),
-    ("auth", auth_obj),
+    ("auth", base_codec::json_obj(fields)),
   ])
 }
 

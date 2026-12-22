@@ -8,6 +8,7 @@ import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { bare, golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 // `stillfail-pion --builder live-locator`'s protocol, its wire output held to MoonBit's (fixtures/golden/builders-locate.json).
 const GOLDEN = golden("builders-locate");
@@ -19,7 +20,7 @@ function resolvePion(t: { skip: (msg: string) => void }): string | null {
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   return realPion;

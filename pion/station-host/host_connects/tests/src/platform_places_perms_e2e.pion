@@ -418,7 +418,7 @@ fn ppp_test_runner_copies_launch_path(w : World, base : String) -> Result[Unit, 
     let _ = station_sys::mkdir_p(data + "/mesh")
     let _ = station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"origin\":\"https://app.still.fail\",\"station\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"workspace\":\"ws1\",\"workspace_name\":\"Home\",\"name\":\"r8\",\"peers\":[],\"relay_urls\":[],\"revocations\":[]}".to_bytes())
     let _ = station_sys::mkdir_p(data + "/homes/p-r10")
-    let _ = station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"p-r10\",\"runtime\":\"claude\",\"home\":\"homes/p-r10\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}".to_bytes())
+    let _ = station_sys::write_file_atomic(data + "/config.json", "{\"autoArchiveDays\":0,\"slackArchiveDays\":0,\"profiles\":[{\"id\":\"p-r10\",\"runtime\":\"claude\",\"home\":\"homes/p-r10\",\"access\":{\"kind\":\"subscription\"}}],\"connects\":[]}".to_bytes())
     match station_store::Store::open(data + "/stillfail.db") {
       Ok(st) => {
         let _ = st.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:r8-live','ember','chat:r8-live','claude','p-r10',?1,'tok-r8',1,1,'ws1')", [base_codec::json_str(ws_r8)])

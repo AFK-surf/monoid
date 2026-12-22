@@ -120,6 +120,14 @@ fn clear_held_post(owner : TurnOwner, session : String, held_id : Option[String]
   }
 }
 
+fn clear_held_post_for_turn(owner : TurnOwner, session : String, turn_id : String, held_id : String) -> Unit {
+  if held_id == "" { return }
+  match owner.active.get(session) {
+    Some(run) if turn_id == "" || run.turn == turn_id => { let _ = run.held.remove(held_id) }
+    _ => ()
+  }
+}
+
 fn guarded_post_at(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
   match hold_or_resolve_post(db, owner, session, args, pre_staged=pre_staged) {
     PostGuard::Immediate(res) => res
@@ -153,10 +161,7 @@ fn dispatch_chat_post_with(
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
           Some(res)
         }
-        Some(None) => {
-          clear_held_post(owner, session, held_id)
-          None
-        }
+        Some(None) => None
         None => {
           let posted = local_post(resolved)
           if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
@@ -191,6 +196,10 @@ fn dispatch_chat_post(
         Err(e) => return Some(text_result(e, true))
         Ok(_) => ()
       }
+      let active_turn_id = match owner.active.get(session) {
+        Some(run) => run.turn
+        None => ""
+      }
       match try_post_connect_async(
         w,
         stop,
@@ -207,30 +216,27 @@ fn dispatch_chat_post(
         logins=Some(remoting.logins),
         own_station=field(remoting.cloud_state(), "station"),
         drive_state=remoting.connects_drive,
+        on_rows=owner_rows_sink(owner),
+        held_id=held_id.unwrap_or(""),
+        active_turn_id=active_turn_id,
       ) {
         Some(Some(res)) => {
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
           Some(res)
         }
-        Some(None) => {
-          clear_held_post(owner, session, held_id)
-          None
-        }
+        Some(None) => None
         None => {
           match try_stage_post_files(db, waits, owner, session, resolved, base_codec::json_stringify(id), done, remoting.connects_drive, send_id=held_id.unwrap_or("")) {
             Some(Some(res)) => return Some(res)
             Some(None) => return None
             None => ()
           }
-          match post_state_async(w, stop, waits, db, owner, session, id, resolved, done, post=true) {
+          match post_state_async(w, stop, waits, db, owner, session, id, resolved, done, post=true, held_id=held_id.unwrap_or("")) {
             Some(posted) => {
               if !(prop(posted, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }
               Some(posted)
             }
-            None => {
-              clear_held_post(owner, session, held_id)
-              None
-            }
+            None => None
           }
         }
       }
@@ -325,6 +331,7 @@ fn closed_card_in_db(
 // otherwise `label` decides and returns the card's own label.
 pub fn match_close_card_option(card : base_codec::Json, option : String, option_id : Option[String]) -> Option[(String, Option[String])] {
   if field(card, "type") != "options" { return None }
+  if base_codec::json_get(card, "multiple") is Some(Bool(true)) { return None }
   let opts = match base_codec::json_get(card, "options") { Some(Arr(xs)) => xs; _ => return None }
   let closers : Array[(String, Option[String])] = []
   let mut any_id = false
@@ -354,6 +361,52 @@ pub fn match_close_card_option(card : base_codec::Json, option : String, option_
     if c.0 == want_label { return Some((c.0, if any_id { c.1 } else { None })) }
   }
   None
+}
+
+fn mcp_card_still_pending(db : sql_db::Db, tid_i64 : Int64, ts : String, ask_id : String) -> station_tools::McpCardCheck {
+  if tid_i64 <= 0L || ts == "" || ask_id == "" { return station_tools::McpCardCheck::Ended }
+  let tj = sql_db::int64_to_json(tid_i64)
+  let row = match db.first(
+    "SELECT n, card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' AND author_kind='agent' LIMIT 1",
+    [tj, base_codec::json_str(ts)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return station_tools::McpCardCheck::Ended
+    Err(_) => return station_tools::McpCardCheck::Unknown
+  }
+  let card = match base_codec::json_parse(text_column(row, "card")) {
+    Ok(c) => c
+    Err(_) => return station_tools::McpCardCheck::Ended
+  }
+  let card_ask = match base_codec::json_get(card, "mcpServer") {
+    Some(ms) => match base_codec::json_get(ms, "ask") {
+      Some(Str(s)) => s
+      _ => return station_tools::McpCardCheck::Ended
+    }
+    None => return station_tools::McpCardCheck::Ended
+  }
+  if card_ask != ask_id { return station_tools::McpCardCheck::Ended }
+  let nj = sql_db::row_val(row, "n")
+  match db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tj, nj]) {
+    Ok(Some(_)) => return station_tools::McpCardCheck::Ended
+    Ok(None) => ()
+    Err(_) => return station_tools::McpCardCheck::Unknown
+  }
+  match card_ended_after_in_tx(db, tj, nj) {
+    Ok(false) => station_tools::McpCardCheck::Pending
+    Ok(true) => station_tools::McpCardCheck::Ended
+    Err(_) => station_tools::McpCardCheck::Unknown
+  }
+}
+
+fn withdraw_mcp_card(db : sql_db::Db, session : String, tid_i64 : Int64, ts : String, now_ms : Int64) -> Unit {
+  if tid_i64 <= 0L || ts == "" || session == "" { return }
+  let tj = sql_db::int64_to_json(tid_i64)
+  let _ = db.run_thread_entry_json(
+    "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND kind='message' AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",
+    [base_codec::json_str(session), sql_db::int64_to_json(now_ms), tj, base_codec::json_str(ts)],
+    tj,
+  )
 }
 
 fn close_card_in_tx_db(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, option : String, viewer : String, now_ms : Int64) -> Result[String, sql_db::SqlError] {
@@ -388,14 +441,15 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
     let author = sql_db::row_val(row, "author")
     let card_ts = text_column(row, "ts")
     let who = base_codec::json_str(viewer)
-    let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)", [id, n, now, who])?
+    let _ = t.run_thread_entry("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)", [id, n, now, who], tid_i64)?
     // (its agent hears nothing now: told the choice with what it is next handed, `untoldCardChoices`)
     let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?7,?5,?6)", [id, n, author, sql_db::row_val(row, "ts"), base_codec::json_str(matched_label), now, who])?
     // (store.ts `closeCard`: the turn that ended asking on it, or before it with no question named in its thread, is
     // final, the choice its need; the turn still asking on it has the choice as its need, final as it ends)
+    let author_s = text_column(row, "author")
     let chosen = base_codec::json_str(chosen_words(matched_label))
-    let finals = t.run("UPDATE turns SET declared='final', need=?5, wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block','need_help','need_human','need_decision') AND ended_at IS NOT NULL AND ((about_thread=?2 AND about_n=?3) OR (about_n IS NULL AND thread=?2 AND started_at<=?4))", [author, id, n, sql_db::row_val(row, "at"), chosen])?
-    let _ = t.run("UPDATE turns SET need=?4 WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread=?2 AND about_n=?3", [author, id, n, chosen])?
+    let finals = t.run_outflow_session("UPDATE turns SET declared='final', need=?5, wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND declared IN ('block','need_help','need_human','need_decision') AND ended_at IS NOT NULL AND ((about_thread=?2 AND about_n=?3) OR (about_n IS NULL AND thread=?2 AND started_at<=?4))", [author, id, n, sql_db::row_val(row, "at"), chosen], author_s)?
+    let _ = t.run_outflow_session("UPDATE turns SET need=?4 WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1) AND ended_at IS NULL AND about_thread=?2 AND about_n=?3", [author, id, n, chosen], author_s)?
     changes.clear()
     if finals > 0 { changes.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", author)])) }
     changes.push(base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", id), ("entries", base_codec::json_arr([])), ("closed", n)]))
@@ -413,20 +467,30 @@ fn close_card_in_tx_db_matched(db : sql_db::Db, tid_i64 : Int64, n_i64 : Int64, 
   r
 }
 
+// What a closed card's request asks (marks.ts `closeCard`): the thread, the entry number and the option chosen (its label, its id,
+// or both), or the refusal in `words`: `station.admin.badN`, `station.admin.badOption`; a thread or a body that is none is the
+// generic one (Node's `input()`).
+fn closed_card_asked(words : host_upkeep::Words, thread : String, body : String) -> Result[(Int64, Int64, String, Option[String]), host_http::Reply] {
+  let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return Err(said(400,"invalid thread")) }
+  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return Err(generic(400,"invalid JSON")) }
+  let n_i64 = match base_codec::json_get(parsed,"n") {
+    Some(Num(v,_)) if v >= 1.0 && v <= 9007199254740991.0 && v.to_int64().to_double() == v => v.to_int64()
+    _ => return Err(said_coded(words, 400, "station.admin.badN"))
+  }
+  let label = match base_codec::json_get(parsed,"option") { Some(Str(s)) => s.trim(); _ => "" }
+  let option_id = match base_codec::json_get(parsed,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }
+  if label == "" && option_id is None { return Err(said_coded(words, 400, "station.admin.badOption")) }
+  Ok((tid_i64, n_i64, label, option_id))
+}
+
 // `lang`: who chose's (`stillfail-lang`), "" the station's; `read`: their streams, told the card closed and read as it closes
 // (marks.ts: `setRead` after `closeCard`).
 fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None, role : String = "owner", ws : Option[String] = None, hooks : Option[HookFeed] = None, lang~ : String = "", read~ : Option[MemberEvents] = None) -> host_http::Reply {
-  let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
+  // (the words said to who chose: marks.ts `closeCard`'s `station.admin.badN` / `badOption`, in their language)
+  let words = match owner { Some(o) => host_upkeep::config_lang(w, o.data); None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }.in_lang(lang)
+  let (tid_i64, n_i64, label, option_id) = match closed_card_asked(words, thread, body) { Ok(a) => a; Err(rep) => return rep }
   let id = sql_db::int64_to_json(tid_i64)
-  let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return reply(400,"invalid JSON") }
-  let n_i64 = match base_codec::json_get(parsed,"n") {
-    Some(Num(v,_)) if v >= 1.0 && v.to_int64().to_double() == v => v.to_int64()
-    _ => return reply(400,"invalid n")
-  }
   let n = sql_db::int64_to_json(n_i64)
-  let label = match base_codec::json_get(parsed,"option") { Some(Str(s)) => s.trim(); _ => "" }
-  let option_id = match base_codec::json_get(parsed,"optionId") { Some(Str(x)) if x.trim() != "" => Some(x.trim()); _ => None }
-  if label == "" && option_id is None { return reply(400,"missing option") }
   // (a part's own card, the managed MCP servers' (`mcpServer`): who may choose on it is the part's to say, marks.ts)
   let mcp_card : Option[(McpServers, base_codec::Json, String)] = match owner {
     Some(o) => match o.mcp {
@@ -442,7 +506,13 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     None => None
   }
   match mcp_card {
-    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) { Some(why) => return reply(403,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))]))); None => () }
+    Some((m,c,ts)) => match m.may(c,role,ws,tid_i64,ts) {
+      Some((why, key)) => return match key {
+        "station.refused.mcp.askGone" => coded(403, why, "station.refused.mcp.askGone")
+        _ => coded(403, why, "station.refused.mcp.approveManagersOnly")
+      }
+      None => ()
+    }
     None => ()
   }
   let move_card : Option[(base_codec::Json, String)] = match owner {
@@ -459,14 +529,16 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     (Some((c, ts)), Some(o)) => match move_card_may(o.data, c, role, ws, tid_i64, ts) { Some(why) => return reply(403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))]))); None => () }
     _ => ()
   }
-  let words = match owner { Some(o) => host_upkeep::config_lang(w, o.data); None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }.in_lang(lang)
   let r = close_card_in_tx_db_matched(db, tid_i64, n_i64, label, viewer, clock_now_ms(w), option_id, hooks=hooks, chosen_words=fn(label : String) -> String { words.tr("station.card.chosen", [("option", label)]) }, told=read)
   match r {
     Ok((card_ts, kept_label, matched_id)) => {
       match (mcp_card, owner) {
         (Some((m,c,ts)),Some(o)) if card_ts != "" => {
-          m.chosen(w,db,o.data,c,viewer,kept_label,tid_i64,ts,matched_id)
+          m.chosen(w,db,o,c,viewer,kept_label,tid_i64,ts,matched_id)
           o.inbox_changed = true
+        }
+        (Some((m,_,_)),Some(o)) if card_ts == "" => {
+          m.prune_ended_in_thread(w, db, o.data, Some(tid_i64.to_int()))
         }
         _ => ()
       }
@@ -475,7 +547,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
           let lang = host_upkeep::config_lang(w, o.data)
           if move_card_chosen(
             o.data, lang, c, viewer, kept_label, tid_i64, ts, matched_id,
-            fn(sess : String, text : String) -> Unit { notify_session(w, db, sess, text) },
+            fn(sess : String, text : String) -> Unit { let _ = tell_agent(db, o, sess, text) },
             fn(ws_id : String, to_id : String, to_name : String, sess : String, by : String, wait_busy : Bool) -> Result[Unit, String] {
               match o.moves {
                 Some(m) => m.confirm_whole_later(ws_id, to_id, to_name, sess, by, wait_busy=wait_busy)
@@ -503,7 +575,17 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
       }
       reply(200,base_codec::json_stringify(base_codec::json_obj([("closedCard",base_codec::json_obj([("thread",id),("n",n)]))])))
     }
-    Err(err) => reply(409,err.message)
+    Err(err) => if err.message == "card does not offer that choice" || err.message == "the card has changed" {
+      if err.message == "the card has changed" {
+        match (mcp_card, owner) {
+          (Some((m, _, _)), Some(o)) => m.prune_ended_in_thread(w, db, o.data, Some(tid_i64.to_int()))
+          _ => ()
+        }
+      }
+      said_coded(words, 409, "station.admin.waitChanged")
+    } else {
+      said(409, err.message)
+    }
   }
 }
 
@@ -576,9 +658,10 @@ fn prepare_and_format_choices(
   row_connect : String,
   row_ws : String,
   now_ms : Int64,
+  extra_users~ : Array[(String, String)] = [],
 ) -> Result[Option[(String, Array[Map[String, base_codec::Json]])], String] {
-  if owner.data != "" && row_connect != "" {
-    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box) {
+  if owner.data != "" && (row_connect != "" || extra_users.length() > 0) {
+    if remote_meta_prepare_choices(db, keyarg, owner.stop, owner.data, row_ws, row_connect, owner.box, extra_users=extra_users) {
       return Ok(None)
     }
   }

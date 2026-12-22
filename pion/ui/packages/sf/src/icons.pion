@@ -8,7 +8,7 @@ import "view"
 
 // Icons, as still.fail draws them (web/ui icons.tsx from design/icons): 24
 // grid line art, 1.75 strokes, in one colour. Drawn by the GPU as shapes
-// (mbui's Ctx::shapes), at whatever size and colour, nothing made first.
+// (Invar's Ctx::shapes), at whatever size and colour, nothing made first.
 
 ///|
 // moved to 00_init_order.pion: made
@@ -51,7 +51,7 @@ impl collections::MapKey for IconPartsKey {
 }
 
 ///|
-/// Every Tester starts as the app does (mbui's on_reset): the images made here gone with its own, nothing waited on or
+/// Every Tester starts as the app does (Invar's on_reset): the images made here gone with its own, nothing waited on or
 /// copied, the theme the first frame's.
 // moved to 00_init_order.pion: init_icons
 
@@ -65,14 +65,15 @@ pub fn icon_path(name : String) -> String {
 ///|
 /// Icon `name`'s data (icon_data's, the 24 grid) moved so its weight sits in its box's middle, for where it stands alone
 /// in a round key (play_mark's triangle is so in its disc): a chevron's open side reads as a triangle's base, its weight
-/// a sixth of its width (1 of the 24 grid's 6) off toward that side, so it is moved as far toward its point. Others as
-/// they are.
+/// a sixth of its width (1 of the 24 grid's 6) off toward that side, so it is moved as far toward its point. The open and closed
+/// folders span y=4..19, so their middle needs half a grid unit to reach 12.
 fn icon_weighed(name : String, data : Array[Double]) -> Array[Double] {
   let (dx, dy) = match name {
     "chevron-left" => (-1.0, 0.0)
     "chevron-right" => (1.0, 0.0)
     "chevron-up" => (0.0, -1.0)
     "chevron-down" => (0.0, 1.0)
+    "folder" | "folder-open" => (0.0, 0.5)
     _ => return data
   }
   let out = data.copy()
@@ -111,6 +112,19 @@ pub fn play_mark_node(parent : view::View, side : Double, shade : ui::Color, loc
 }
 
 ///|
+fn video_capsule_leading_mark(v : view::View, waiting : Bool) -> Unit {
+  if waiting {
+    spinner_node(v, size=video_capsule_mark, stroke=media_badge_stroke, ring=fn() { 0L }, arc=fn() { white }, loc="src/controls/icons.pion@ui")
+    .radius(.Is(video_capsule_mark / 2.0))
+    .edge(.Is((media_badge_stroke, media_badge_track)))
+    .says(.By(fn() { Some(view::said(.ProgressBar, label=t("web-main.projects.loading"))) }))
+    |> ignore
+  } else {
+    icon_node(v, "play-mark", video_capsule_mark, .Is(white), loc="src/controls/icons.pion@ui") |> ignore
+  }
+}
+
+///|
 /// A video's capsule (as a node) laid over `parent`, in its foot's start corner concentric with a
 /// message's file's (or `corner`, a quote's picture's): a filled play mark and how long it is (`duration`, none
 /// where that is not known) on `video_shade`; while `coming` says how far the core has brought it here, a
@@ -119,7 +133,7 @@ pub fn play_mark_node(parent : view::View, side : Double, shade : ui::Color, loc
 /// (a tile's), nothing made for that. Not yet: the one going out faded before the other comes in, as
 /// video_capsule's (View::pick's `leave` reads the time in its fader's binding, View::going: a clock read here).
 
-pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Double, coming? : () -> Option[Double], loc~ : String = "") -> Unit {
+pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Double, coming? : () -> Option[Double], waiting? : () -> Bool, loc~ : String = "") -> Unit {
   let corner = match corner { Some(x) => x, None => message_file_corner }
 
   let length = if duration > 0.0 { clock(duration) } else { "" }
@@ -164,10 +178,11 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
       b.box(fn(row) {
         style_node(row, fn() { video_capsule_row() }, loc="src/controls/icons.pion@ui")
         match coming {
-          // (told nothing of its coming, a tile's: its mark and its length, nothing made to choose)
-          // (told nothing of its coming, a tile's: its mark and its length, nothing made to choose)
           Option::None => {
-            icon_node(row, "play-mark", video_capsule_mark, .Is(white), loc="src/controls/icons.pion@ui") |> ignore
+            match waiting {
+              Some(waits) => row.pick(along_row=true, waits, fn(m, on) { video_capsule_leading_mark(m, on) }, loc="src/controls/icons.pion@ui")
+              Option::None => video_capsule_leading_mark(row, false)
+            }
             if length != "" {
               row.box(fn(w) {
                 style_node(w, fn() { video_capsule_words_slot() }, loc="src/controls/icons.pion@ui")
@@ -190,11 +205,14 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
             }
             let shown = fn() { coming() is Some(_) }
             // its mark and its words each a pick of its own, so each has the other beside it to make its way along
-            row.pick(along_row=true, shown, fn(m, on) {
-              if on {
+            let mark_kind = fn() {
+              if shown() { 1 } else if waiting is Some(waits) && waits() { 2 } else { 0 }
+            }
+            row.pick(along_row=true, mark_kind, fn(m, kind) {
+              if kind == 1 {
                 media_ring_node(m, part, loc="src/controls/icons.pion@ui") |> ignore
               } else {
-                icon_node(m, "play-mark", video_capsule_mark, .Is(white), loc="src/controls/icons.pion@ui") |> ignore
+                video_capsule_leading_mark(m, kind == 2)
               }
             }, loc="src/controls/icons.pion@ui")
             row.pick(along_row=true, shown, fn(m, on) {
@@ -229,6 +247,7 @@ pub fn video_capsule_node(parent : view::View, duration : Double, corner? : Doub
 /// Where a video's capsule `h` high stands over its video in its foot's start corner, `corner` round (a message's
 /// file's, or a quote's picture's): concentric with it (video_capsule_foot where it is as high as said).
 fn video_capsule_foot_at(corner : Double, h : Double) -> ui::Style {
+  let corner = look_corner(corner)
   if corner == message_file_corner && h == video_capsule_h {
     video_capsule_foot()
   } else if corner == message_file_corner {

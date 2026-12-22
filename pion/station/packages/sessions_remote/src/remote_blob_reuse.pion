@@ -21,6 +21,100 @@ fn reuse_slice(s : String, end : Int) -> String {
   out.to_string()
 }
 
+// Match the UTF-8 key order of the shell's directory listing and serde_json objects.
+fn donor_order(a : String, b : String) -> Int {
+  let n = if a.length() < b.length() { a.length() } else { b.length() }
+  for i in 0..<n {
+    let d = (a.code_unit_at(i) & 255) - (b.code_unit_at(i) & 255)
+    if d != 0 { return d }
+  }
+  a.length() - b.length()
+}
+
+fn scan_donor_manifest(
+  other : String,
+  raw : String,
+  wanted : Map[String, Double],
+  donors : Map[String, Array[(String, String, Double)]],
+  expired : () -> Bool,
+) -> Bool {
+  let manifest = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return false
+  }
+  let files = match sessions_core::field_of(manifest, "files") {
+    base_codec::Json::Obj(entries) => entries
+    _ => return false
+  }
+  merge_sort_by(files, fn(a, b) { donor_order(a.0, b.0) })
+  for i in 0..<files.length() {
+    if (i & 63) == 0 && expired() { return true }
+    let (rel, v) = files[i]
+    let row = match v { base_codec::Json::Arr(a) => a; _ => continue }
+    if row.length() < 3 { continue }
+    match (row[0], row[1], row[2]) {
+      (base_codec::Json::Str(hash), base_codec::Json::Str(mode), base_codec::Json::Num(size, repr)) => {
+        // The parser keeps the spelling for floats and integers outside the safe range.
+        if repr != "" || (mode != "100644" && mode != "100755") { continue }
+        if wanted.get(hash) != Some(size) { continue }
+        let hits = donors.get(hash).unwrap_or([])
+        if hits.length() < 2 {
+          hits.push((other, rel, size))
+          donors.set(hash, hits)
+        }
+      }
+      _ => ()
+    }
+  }
+  false
+}
+
+fn RemoteCtx::find_room_donors_k(
+  self : RemoteCtx,
+  room : String,
+  current : String,
+  wanted : Map[String, Double],
+  expired : () -> Bool,
+  k : (effect::Exit[Map[String, Array[(String, String, Double)]]]) -> Unit,
+) -> Unit {
+  let donors : Map[String, Array[(String, String, Double)]] = Map::new()
+  if expired() { k(effect::Exit::Succeeded(donors)); return }
+  let dir = self.rjoin([room, "mirrors"])
+  self.readdir_names_k(dir, fn(ex) {
+    let entries = match ex {
+      effect::Exit::Succeeded(a) => a
+      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+      _ => { k(effect::Exit::Succeeded(donors)); return }
+    }
+    let names : Array[String] = []
+    let own = current + ".json"
+    for name in entries {
+      if name.length() > 5 && name.ends_with(".json") && name != own { names.push(name) }
+    }
+    merge_sort_by(names, donor_order)
+    let mut index = 0
+    let mut timed_out = false
+    sessions_core::iter_sync_k(fn(next) {
+      if timed_out || index >= names.length() || expired() {
+        next(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
+        return
+      }
+      let name = names[index]
+      index = index + 1
+      self.read_text_k(self.rjoin([dir, name]), fn(read) {
+        match read {
+          effect::Exit::Interrupted => { next(effect::Exit::Interrupted); return }
+          effect::Exit::Succeeded(Some(raw)) => {
+            timed_out = scan_donor_manifest(name.slice(0, name.length() - 5), raw, wanted, donors, expired)
+          }
+          _ => ()
+        }
+        next(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
+      })
+    }, fn(done) { bind_k(done, k, fn(_) { k(effect::Exit::Succeeded(donors)) }) })
+  })
+}
+
 fn RemoteCtx::sync_have_k(
   self : RemoteCtx,
   room : String,
@@ -40,9 +134,8 @@ fn RemoteCtx::sync_have_k(
     k(effect::Exit::Failed(refusal("too many blobs in sync.have")))
     return
   }
-  let seen_req : Map[String, Bool] = Map::new()
+  let want_map : Map[String, Double] = Map::new()
   let wanted : Array[(String, Double)] = []
-  let wanted_json : Array[base_codec::Json] = []
   for i in 0..<req_items.length() {
     match req_items[i] {
       base_codec::Json::Arr(pair) => {
@@ -53,10 +146,9 @@ fn RemoteCtx::sync_have_k(
           k(effect::Exit::Failed(refusal("bad sync.have entry")))
           return
         }
-        if !seen_req.contains(hash) {
-          seen_req.set(hash, true)
+        if !want_map.contains(hash) {
+          want_map.set(hash, sz)
           wanted.push((hash, sz))
-          wanted_json.push(base_codec::json_arr([sessions_core::jstr(hash), sessions_core::jnum(sz)]))
         }
       }
       _ => { k(effect::Exit::Failed(refusal("bad sync.have entry"))); return }
@@ -79,8 +171,16 @@ fn RemoteCtx::sync_have_k(
               k(effect::Exit::Succeeded(base_codec::json_obj([("have", base_codec::json_arr([])), ("cow", sessions_core::jnum(0.0)), ("copy", sessions_core::jnum(0.0)), ("budgetExhausted", sessions_core::jbool(true))])))
               return
             }
-            self.fs_k("fs.reuse_donors", [("room", sessions_core::jstr(room)), ("selfMirror", sessions_core::jstr(current_mirror)), ("wanted", base_codec::json_arr(wanted_json)), ("maxWallMs", sessions_core::jnum(rem_wall))], None, fn(dex) {
-              let donors_json = match dex { effect::Exit::Succeeded(v) => v; _ => base_codec::json_obj([]) }
+            let now_ms = self.host.transport.now_ms
+            let start = now_ms()
+            self.find_room_donors_k(room, current_mirror, want_map, fn() {
+              (now_ms() - start).to_double() >= rem_wall
+            }, fn(dex) {
+              let donors = match dex {
+                effect::Exit::Succeeded(v) => v
+                effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+                effect::Exit::Failed(e) => { k(effect::Exit::Failed(e)); return }
+              }
               let donor_roots : Map[String, Option[String]] = Map::new()
               let have : Array[base_codec::Json] = []
               let mut cow_hits = 0
@@ -97,27 +197,19 @@ fn RemoteCtx::sync_have_k(
                     }
                     used_files = used_files + 1
                     let final_blob = self.rjoin([blobs_dir, hash])
-                    self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("link", sessions_core::jbool(true))], None, fn(sex) {
+                    self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("lstat", sessions_core::jbool(true))], None, fn(sex) {
                       match sex {
                         effect::Exit::Succeeded(base_codec::Json::Null) => ()
                         effect::Exit::Succeeded(_) => { have.push(sessions_core::jstr(hash)); wk(effect::Exit::Succeeded(())); return }
                         effect::Exit::Interrupted => { wk(effect::Exit::Interrupted); return }
                         _ => ()
                       }
-                      let cands = match sessions_core::field_of(donors_json, hash) {
-                        base_codec::Json::Arr(a) => a
-                        _ => []
-                      }
+                      let cands = donors.get(hash).unwrap_or([])
                       if cands.length() == 0 { wk(effect::Exit::Succeeded(())); return }
                       let mut done_hash = false
                       for_each_k(cands, fn(ci, cand, ck) {
                         if done_hash || exhausted { ck(effect::Exit::Succeeded(())); return }
-                        let pair = match cand { base_codec::Json::Arr(a) => a; _ => [] }
-                        if pair.length() < 3 { ck(effect::Exit::Succeeded(())); return }
-                        let donor_name = match pair[0] { base_codec::Json::Str(s) => s; _ => "" }
-                        let donor_rel = match pair[1] { base_codec::Json::Str(s) => s; _ => "" }
-                        let donor_sz = match pair[2] { base_codec::Json::Num(n, _) => n; _ => -1.0 }
-                        if donor_name.length() == 0 || donor_sz != sz { ck(effect::Exit::Succeeded(())); return }
+                        let (donor_name, donor_rel, _) = cand
                         self.remote_now_k(fn(nc_ex) {
                           bind_k(nc_ex, ck, fn(nc_now) {
                             if used_bytes + sz > MAX_REUSE_VERIFY_BYTES_PER_SYNC || (nc_now - started_at) >= MAX_REUSE_WALL_MS_PER_SYNC {
@@ -167,10 +259,13 @@ fn RemoteCtx::sync_have_k(
                                                 done_hash = true
                                                 ck(effect::Exit::Succeeded(()))
                                               }
-                                              effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+                                              effect::Exit::Interrupted => {
+                                                self.host.remove_path_silent(tmp_path)
+                                                ck(effect::Exit::Interrupted)
+                                              }
                                               effect::Exit::Failed(_) => {
-                                                self.fs_k("fs.rm", [("path", sessions_core::jstr(tmp_path)), ("recursive", sessions_core::jbool(false)), ("force", sessions_core::jbool(true))], None, fn(_) {
-                                                  self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("link", sessions_core::jbool(true))], None, fn(s2ex) {
+                                                self.remove_k(tmp_path, false, fn(_) {
+                                                  self.fs_k("fs.stat", [("path", sessions_core::jstr(final_blob)), ("lstat", sessions_core::jbool(true))], None, fn(s2ex) {
                                                     match s2ex {
                                                       effect::Exit::Succeeded(base_codec::Json::Null) => ()
                                                       effect::Exit::Succeeded(_) => { have.push(sessions_core::jstr(hash)); done_hash = true }
@@ -183,8 +278,11 @@ fn RemoteCtx::sync_have_k(
                                             }
                                           })
                                         }
-                                        effect::Exit::Failed(e) => self.fs_k("fs.rm", [("path", sessions_core::jstr(tmp_path)), ("recursive", sessions_core::jbool(false)), ("force", sessions_core::jbool(true))], None, fn(_) { ck(effect::Exit::Failed(e)) })
-                                        effect::Exit::Interrupted => self.fs_k("fs.rm", [("path", sessions_core::jstr(tmp_path)), ("recursive", sessions_core::jbool(false)), ("force", sessions_core::jbool(true))], None, fn(_) { ck(effect::Exit::Interrupted) })
+                                        effect::Exit::Failed(e) => self.remove_k(tmp_path, false, fn(_) { ck(effect::Exit::Failed(e)) })
+                                        effect::Exit::Interrupted => {
+                                          self.host.remove_path_silent(tmp_path)
+                                          ck(effect::Exit::Interrupted)
+                                        }
                                       }
                                     })
                                   })

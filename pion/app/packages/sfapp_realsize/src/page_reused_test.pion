@@ -1,7 +1,10 @@
 import "collections"
-import "halt"
+import "dmath"
+import "sfapp"
 import "sfapptest"
+import "sfbase"
 import "sfrealsize"
+import "signals"
 import "ui"
 
 // The pages made by the library's page_node whose blocks are taken again as they leave what shows (its `reused`):
@@ -29,7 +32,7 @@ fn page_reused_scrolled(mode : String, turns : Int) -> (Int, Array[String]) {
 ///|
 test "小屏: 已归档 on a workspace of real size scrolled down, its days' and chats' blocks taken by those that come" {
   let (made, seen) = page_reused_scrolled("archived", 40)
-  halt::println(("archived: 40 turns of the wheel: \{made} nodes made; shows \{seen.length()} words").to_string())
+  ui::log(("archived: 40 turns of the wheel: \{made} nodes made; shows \{seen.length()} words").to_string())
   if !(seen.length() > 5) { panic("assertion failed at page_reused_test.mbt:27: " + seen.join("|")) }
   if !(made < 400) { panic("assertion failed at page_reused_test.mbt:28: made \{made} scrolling 已归档") }
 }
@@ -37,7 +40,147 @@ test "小屏: 已归档 on a workspace of real size scrolled down, its days' and
 ///|
 test "小屏: 账号 on a workspace of real size scrolled down, its accounts' blocks taken by those that come" {
   let (made, seen) = page_reused_scrolled("place-profiles", 20)
-  halt::println(("place-profiles: 20 turns of the wheel: \{made} nodes made; shows \{seen.length()} words").to_string())
+  ui::log(("place-profiles: 20 turns of the wheel: \{made} nodes made; shows \{seen.length()} words").to_string())
   if !(seen.length() > 5) { panic("assertion failed at page_reused_test.mbt:35: " + seen.join("|")) }
   if !(made < 700) { panic("assertion failed at page_reused_test.mbt:36: made \{made} scrolling 账号") }
+}
+
+///|
+/// Place usage (place-usage) in Comma's look in a window `w`×`h` at 3×, the host's rows set on its pixels, scrolled by
+/// the wheel to its foot (its workload and rates made, its body out of sight) and back to its top: the nodes made and
+/// the most laid out in a frame on the way back, how far it went, and the words drawn in the window at its top again.
+fn usage_scrolled_back(w : Double, h : Double) -> (Int, Int, Double, Array[String]) {
+  sfapp::new_run()
+  let kept : Array[sfbase::Source] = []
+  let made = fn() -> sfbase::Source {
+    if kept.is_empty() {
+      kept.push(sfapp::fixture_app("place-usage"))
+    }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=2, scale=3.0, corners_held=false, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/page_reused_test.pion:usage@stillfail")
+  t.frames_unjudged(true)
+  t.set_rows_on_pixels(true)
+  t.draw()
+  t.run_for(ui::move_most_ms + 1000.0)
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != .Place("usage") { panic("\{w}x\{h}: usage not opened") }
+  let words_at_top = fn() {
+    let out = collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.5 > 0.01 && x.2 >= 0.0 && x.2 < h }), fn(x) { "\{x.0}@\{dmath::format_double_shortest(dmath::round_half_up(x.1))},\{dmath::format_double_shortest(dmath::round_half_up(x.2))}" })
+    collections::arr_sort_string(out)
+    out
+  }
+  let top_was = words_at_top()
+  let top_texts = collections::arr_map(collections::arr_filter(t.words(), fn(x) { x.5 > 0.01 && x.2 >= 0.0 && x.2 < h }), fn(x) { x.0 })
+  // (down to its foot: as far as the wheel takes it, its tail opened on the way)
+  let mut went = 0.0
+  let mut at_foot = false
+  for _ in 0..<60 {
+    let before = t.words()
+    t.wheel(w / 2.0, h / 2.0, 240.0)
+    t.run_for(ui::move_most_ms)
+    went = went + 240.0
+    if t.words() == before {
+      at_foot = true
+      break
+    }
+  }
+  t.run_for(ui::move_most_ms + 1000.0)
+  // (at its foot indeed: the wheel moves it no more, its body's cost out of the window, and what its tail holds (its
+  // workload, its rates) in it, words its top never drew)
+  let in_window = collections::arr_filter(t.words(), fn(x) { x.5 > 0.01 && x.2 >= 0.0 && x.2 < h })
+  if !top_texts.contains("$118") { panic("\{w}x\{h}: usage's body's cost not at its top: " + top_texts.join("|")) }
+  if !at_foot { panic("\{w}x\{h}: usage still moving after \{went}") }
+  if collections::arr_iter(in_window).any(fn(x) { x.0 == "$118" }) { panic("\{w}x\{h}: usage's body still in the window at its foot") }
+  if !collections::arr_iter(in_window).any(fn(x) { x.0 != "" && !top_texts.contains(x.0) }) { panic("\{w}x\{h}: usage's foot shows nothing its top did not") }
+  t.tree_frames_from_now()
+  for _ in 0..<60 {
+    let before = t.words()
+    t.wheel(w / 2.0, h / 2.0, -240.0)
+    t.run_for(ui::move_most_ms)
+    if t.words() == before {
+      break
+    }
+  }
+  t.run_for(ui::move_most_ms + 1000.0)
+  let frames = t.tree_frames()
+  let made_back = collections::arr_fold(frames, 0, fn(n, f) { n + f.made })
+  let laid_most = collections::arr_fold(frames, 0, fn(n, f) { if f.laid > n { f.laid } else { n } })
+  let top = words_at_top()
+  if top != top_was {
+    panic("\{w}x\{h}: usage at its top again draws otherwise: was \{top_was.join("|")}; now \{top.join("|")}")
+  }
+  (made_back, laid_most, went, top)
+}
+
+///|
+test "用量 (Place usage) in Comma's look scrolled to its foot and back, 小屏 and 中屏: its blocks kept, nothing made again on the way back" {
+  // (each window's most made and laid out in a frame on the way back: the page's blocks none (316-328 nodes a frame
+  // before they were kept); on 中屏 the place's top bar's head over the page, its title, actions and days, is made as
+  // the page comes back to its top (28 nodes, 26 laid out, the same before), which is the shell's, not the page's)
+  for win in [(351.0, 805.0, 4, 16), (692.0, 763.0, 32, 32)] {
+    let (w, h, made_most, laid_most) = win
+    let (made, laid, went, top) = usage_scrolled_back(w, h)
+    ui::log(("usage \{w}x\{h}: scrolled \{went} down and back: \{made} nodes made, \{laid} laid out at most in a frame; shows \{top.length()} words").to_string())
+    if !(went >= 720.0) { panic("\{w}x\{h}: usage scrolled only \{went}: not past its body") }
+    if !(top.length() > 5) { panic("\{w}x\{h}: usage at its top shows \{top.join("|")}") }
+    if !(made <= made_most) { panic("\{w}x\{h}: \{made} nodes made scrolling usage back to its top") }
+    if !(laid <= laid_most) { panic("\{w}x\{h}: \{laid} nodes laid out in a frame scrolling usage back to its top") }
+  }
+}
+
+///|
+/// 账号 (place-profiles-keys: API keys in priority) in a short phone window, scrolled down to its sortable keys, up to
+/// its top past them and down to them again: their rows (`pk/`, taken again as they leave what shows) each its own
+/// key's in their order again, and the order its 排序 then moves.
+test "小屏: 账号's sortable keys' rows taken again scrolling away and back, each its own key's, sorting them as before" {
+  sfapp::new_run()
+  let src = sfapp::fixture_app("place-profiles-keys")
+  let h = 480.0
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=fn(root) { sfapp::app_tree(src)(root) }, w=360.0, h=h, platform=2, corners_held=false, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_realsize/page_reused_test.pion:keys@stillfail")
+  t.frames_unjudged(true)
+  t.set_rows_on_pixels(true)
+  t.draw()
+  t.run_for(ui::move_most_ms + 1000.0)
+  let keys = ["DeepSeek", "Google Vertex AI", "OpenRouter"]
+  let order = fn() {
+    let at = collections::arr_filter(t.words(), fn(x) { x.5 > 0.01 && keys.contains(x.0) })
+    collections::arr_sort_by(at, fn(a, b) { if a.2 < b.2 { -1 } else if a.2 > b.2 { 1 } else { 0 } })
+    collections::arr_map(at, fn(x) { x.0 })
+  }
+  let bring = fn(dy : Double) {
+    for _ in 0..<40 {
+      if order().length() == 3 {
+        break
+      }
+      t.wheel(180.0, h / 2.0, dy)
+      t.run_for(ui::move_most_ms)
+    }
+  }
+  // (its keys brought into view, then scrolled wholly out of sight and back to them)
+  bring(120.0)
+  if order() != keys { panic("keys in view as " + order().join("|")) }
+  // (up to its top, its keys at the list's foot out of sight under it, then down to them again)
+  for _ in 0..<40 {
+    t.wheel(180.0, h / 2.0, -200.0)
+    t.run_for(ui::move_most_ms)
+  }
+  if order().length() > 0 { panic("keys never scrolled out of sight: " + order().join("|")) }
+  // (down to them again: their rows taken from those put by, not made anew (129 nodes made where they are not))
+  t.tree_frames_from_now()
+  bring(120.0)
+  let made_back = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
+  if !(made_back < 80) { panic("\{made_back} nodes made scrolling back down to the keys") }
+  t.run_for(ui::move_most_ms + 1000.0)
+  if order() != keys { panic("keys back in view as " + order().join("|")) }
+  t.click(.Button, label="排序")
+  t.run_for(ui::move_most_ms)
+  let ups = t.all(.Button, label="上移")
+  if !(ups.length() >= 2) { panic("sort mode shows \{ups.length()} 上移") }
+  let (ux, uy, uw, uh) = ups[1].rect
+  t.tap(ux + uw / 2.0, uy + uh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if order() != ["Google Vertex AI", "DeepSeek", "OpenRouter"] { panic("after 上移 on the second key: \{order().join("|")}") }
+  if !(t.corner_faults() == []) { panic("sort mode corners: " + t.corner_faults().join("; ")) }
+  t.click(.Button, label="完成")
+  t.run_for(ui::move_most_ms)
 }

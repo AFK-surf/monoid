@@ -13,7 +13,7 @@ import "view"
 /// was seen not to be, with the app in front; not as it is first seen, nor while it stays.
 pub fn felt_change_node(v : view::View, now : () -> Bool, kind : ui::Haptic) -> Unit {
   // (as of its changes alone: turning true is coming to be after it was not, never what it is as it is first seen)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   v.reacts(now, fn(holds) { if holds && in_front_of(wid) { ui::haptic(kind) } }, at_start=false)
 }
 
@@ -24,7 +24,7 @@ pub fn felt_change_node(v : view::View, now : () -> Bool, kind : ui::Haptic) -> 
 pub fn feel_needed_node(n : view::View, src : Source, r : ChatRef) -> Unit {
   let seen : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
   // (the window it is drawn in's, taken as it is made: a chat's window of its own in front, felt there)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   n.reacts(fn() { collections::opt_map(chat_view_now(src, r), chat_needs) }, fn(now) {
     guard now is Some(needs) else { return }
     if needs && seen.v is Some(false) && in_front_of(wid) {

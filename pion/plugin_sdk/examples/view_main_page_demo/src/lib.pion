@@ -1,0 +1,102 @@
+// Full-width main_page view example (`contributes.views`, slot `main_page`, icon `chart`): a minimal status dashboard
+// rendered in the main content pane with no sidebar. Holds no module-local state: the host keeps `state` and hands it
+// back with every `OP_UI_EVENT`.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+/// State key holding the active filter tab (`all` or `alerts`).
+pub let FILTER : String = "filter"
+
+/// Normalized filter value from `state`.
+pub fn filter_of(state : proto::Json) -> String {
+  match proto::jstr(state, FILTER) {
+    Some("alerts") => "alerts"
+    _ => "all"
+  }
+}
+
+fn tab_button(label : String, id : String, variant : String) -> proto::Json {
+  proto::obj([("type", proto::js("button")), ("label", proto::js(label)), ("id", proto::js(id)), ("variant", proto::js(variant))])
+}
+
+/// The dashboard tree: summary stat cards and filter toggles.
+pub fn tree() -> proto::Json {
+  proto::obj([
+    ("type", proto::js("col")),
+    (
+      "children",
+      proto::Json::Arr([
+        proto::obj([
+          ("type", proto::js("row")),
+          (
+            "children",
+            proto::Json::Arr([
+              proto::obj([("type", proto::js("stat")), ("label", proto::js("状态")), ("value", proto::js("{status}"))]),
+              proto::obj([("type", proto::js("stat")), ("label", proto::js("视图")), ("value", proto::js("{filter}"))]),
+            ]),
+          ),
+        ]),
+        proto::obj([
+          ("type", proto::js("row")),
+          ("children", proto::Json::Arr([tab_button("全部", "filter_all", "primary"), tab_button("告警", "filter_alerts", "secondary")])),
+        ]),
+      ]),
+    ),
+  ])
+}
+
+fn state_json(filter : String) -> proto::Json {
+  let status = if filter == "alerts" { "0 条告警" } else { "运行正常" }
+  proto::obj([(FILTER, proto::js(filter)), ("status", proto::js(status))])
+}
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  let fx = sdk::effects()
+  fx.ui_tree(tree())
+  fx.ui_patch(state_json(filter_of(proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null))))
+  fx.finish()
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let id = proto::jstr_or(ev, "id", "")
+  let fx = sdk::effects()
+  if id == "filter_all" {
+    fx.ui_patch(state_json("all"))
+    return fx.finish()
+  }
+  if id == "filter_alerts" {
+    fx.ui_patch(state_json("alerts"))
+    return fx.finish()
+  }
+  sdk::fail("unknown_event", "no event `" + id + "`")
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this view asks its station nothing")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(results)
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

@@ -1,0 +1,85 @@
+// Set WAVE43_OPENED_BENCH and one scenario variable to measure that case in its own process.
+// opb_read times only chat_opened. Setup, writes, serialization and SHA-256 stay outside it.
+import "base_codec"
+import "crypto"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn projection_sub(i : Int, title : String) -> base_codec::Json {
+  let archived = i % 10 == 9 || i == 4
+  let row = opb_sub(i, title, archived)
+  if archived { return row }
+  let seq = base_codec::json_int(i + 1)
+  let agent = com_agent("worker-" + i.to_string(), i % 4 == 0)
+  let turn = base_codec::json_obj([
+    ("startedAt", base_codec::json_int64(1790000000000L)),
+    ("ending", base_codec::json_str(if i % 4 == 1 { "need_help" } else { "all_done" })),
+  ])
+  let failure = base_codec::json_obj([("outcome", base_codec::json_str("failed")), ("detail", base_codec::json_str("failed"))])
+  let a = present::cj_with(agent, "lastTurn", if i % 4 == 2 { failure } else { turn })
+  let active = present::cj_with(row, "agents", base_codec::json_arr([a]))
+  let msg = base_codec::json_obj([("seq", seq), ("text", base_codec::json_str("Review " + title + " and the changes to the latest draft."))])
+  let item = present::cj_with(active, "last", msg)
+  if i % 10 == 0 {
+    return present::cj_with(item, "card", base_codec::json_obj([("seq", seq), ("message", msg), ("card", base_codec::json_obj([]))]))
+  }
+  if i % 10 == 3 {
+    return present::cj_with(item, "decision", base_codec::json_obj([("seq", seq), ("message", msg)]))
+  }
+  item
+}
+
+test "chat_opened projection benchmark on SQLite" {
+  if ptr_is_null(opb_getenv(str_data_ptr("WAVE43_OPENED_BENCH\u{0}"))) { return }
+  let rt = effect::Runtime::new()
+  for mode in ["META", "SQLITE", "HIT", "PATCH", "SMALL", "EMPTY"] {
+    let flag = "OPENED_" + mode + "\u{0}"
+    if ptr_is_null(opb_getenv(str_data_ptr(flag))) { continue }
+    let n = if mode == "EMPTY" { 0 } else if mode == "SMALL" { 5 } else { OPB_N }
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let name = "acct-opened-" + mode
+    let core = opb_core(rt, s, name)
+    let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+    let rows : Array[base_codec::Json] = []
+    let items : Array[base_codec::Json] = []
+    for i in 0..<n {
+      let title = "Sub-chat " + i.to_string()
+      rows.push(projection_sub(i, title))
+      items.push(opb_item(i, title))
+    }
+    match core.events.apply_snapshot(base_codec::json_arr(rows)) {
+      sql::SqlResult::Err(e) => panic(e.to_string())
+      _ => ()
+    }
+    for i in 0..<20 {
+      let _ = store::put_moved(core.db, "ws/c", "elsewhere-" + i.to_string(), Some(store::MovedTo::{ station: "ws/d", thread: None, there: None, at: Some(1L), came: false }))
+    }
+    let _ = core.db.flush_soon()
+    let mut parent = opb_parent(items)
+    let warm = core.chat_opened(CO_ST, parent, "zh")
+    com_must(warm.length() == n, "fixture size")
+    if n > 0 { com_must(present::hw_arr(warm[0], "agents").length() > 0, "missing agents") }
+    core.flush_all_md_stores()
+    let _ = core.db.flush_soon()
+    for round in 0..<40 {
+      if mode == "META" || mode == "SMALL" { core.opened_kept.clear() }
+      if mode == "PATCH" {
+        items[50] = opb_item(50, "Title " + round.to_string())
+        parent = opb_parent(items)
+        match core.events.apply_snapshot(base_codec::json_arr([projection_sub(9, "Archived " + round.to_string())])) {
+          sql::SqlResult::Err(e) => panic(e.to_string())
+          _ => ()
+        }
+        com_must(oi_entry(core).dirty_targets.length() == 1, "one dirty target")
+      }
+      let reader = if mode == "SQLITE" { opb_core(rt, s, name) } else { core }
+      let r = opb_read(s, reader, parent)
+      if mode == "SQLITE" { reader.stop() }
+      opb_say("PROJECTION " + mode + " " + round.to_string() + " " + r.0.to_string() + " " + r.1.to_string() + " " + crypto::sha256_hex(r.3.to_bytes()))
+    }
+    s.dispose()
+  }
+}

@@ -69,6 +69,21 @@ export const MILD_CUT = 0.85;
 export const LIGHT_CUT = 0.88;
 export const LOST_CUT = 0.88;
 export const HOLD_MS = 550;
+export const OVERUSE_HOLD_MS = 85;
+export const TRENDLINE_WINDOW = 12;
+export const TRENDLINE_SMOOTHING = 0.9;
+export const TRENDLINE_GAIN = 6.0;
+export const TRENDLINE_MIN_DELTAS = 4;
+export const TRENDLINE_MAX_DELTAS = 60;
+export const TRENDLINE_INIT_THRESHOLD = 12.5;
+export const TRENDLINE_MIN_THRESHOLD = 10.0;
+export const TRENDLINE_MAX_THRESHOLD = 60.0;
+export const TRENDLINE_K_UP = 0.0087;
+export const TRENDLINE_K_DOWN = 0.039;
+export const TRENDLINE_MAX_ADAPT_DT_MS = 100;
+export const TRENDLINE_IDLE_RESET_MS = 500;
+export const TRENDLINE_ACTIVE_MIN_FRAMES = 4;
+export const TRENDLINE_ACTIVE_SHARE = 0.2;
 export const CUT_COOLDOWN_MS = 850;
 export const LOST_COOLDOWN_MS = 1000;
 export const SATURATED_SEND_SHARE = 0.65;
@@ -208,7 +223,7 @@ export const loopStall = new LoopStall();
 export class Pacer {
   /// The frames sent and not acknowledged, oldest first: their timestamps, sizes, when they went and how long the
   /// loop had stood still by then.
-  readonly #out: { ts: number; bytes: number; at: number; stall: number; key: boolean }[] = [];
+  readonly #out: { ts: number; bytes: number; at: number; stall: number; key: boolean; behindKey: boolean }[] = [];
   /// Round trips measured (net of viewer wait), oldest first.
   #trips: { at: number; ms: number }[] = [];
   /// Client-reported viewer wait times (ms) over RTT_WINDOW_MS, oldest first.
@@ -222,10 +237,24 @@ export class Pacer {
   /// EWMA network jitter (ms) and last measured net RTT.
   #jitter = 0;
   #lastNetTrip: number | null = null;
+  /// Last non-keyframe net RTT used as Trendline OWD delta baseline (isolates keyframe serialization spikes).
+  #lastTrendTrip: number | null = null;
   /// EWMA smoothed queuing delay (ms) above baseline RTT, last update time, and consecutive over-budget ack streak.
   #smoothQueue = 0;
   #lastAckAt = -Infinity;
   #overQueueStreak = 0;
+  /// Trendline OWD (one-way delay gradient) congestion detector state.
+  readonly #trendSamples: { x: number; y: number }[] = [];
+  #trendFirstAt: number | null = null;
+  #trendAccDelay = 0;
+  #trendSmoothDelay = 0;
+  #trendNumDeltas = 0;
+  #trendSlope = 0;
+  #trendPrev = 0;
+  #trendThreshold = TRENDLINE_INIT_THRESHOLD;
+  #trendLastUpdateAt = -Infinity;
+  #trendOveruseMs = -1;
+  #trendOveruseCount = 0;
   /// Consecutive cuts during the current congestion episode.
   #cutStreak = 0;
   /// Last time `lost()` was received and last time `lost()` applied a rate cut.
@@ -316,6 +345,16 @@ export class Pacer {
     return this.#smoothQueue;
   }
 
+  /// Latest Trendline OWD linear regression slope (ms/ms).
+  trendlineSlope(): number {
+    return this.#trendSlope;
+  }
+
+  /// Current adaptive Trendline overuse threshold.
+  trendlineThreshold(): number {
+    return this.#trendThreshold;
+  }
+
   /// Current jitter-aware queuing budget (ms).
   queueBudget(): number {
     const rtt = this.rtt();
@@ -332,7 +371,8 @@ export class Pacer {
   /// A frame went (`key`: a key frame, a whole picture).
   sent(ts: number, bytes: number, key = false) {
     const now = this.#now();
-    this.#out.push({ ts, bytes, at: now, stall: this.#stalled(), key });
+    const behindKey = key || this.#out.some((f) => f.key);
+    this.#out.push({ ts, bytes, at: now, stall: this.#stalled(), key, behindKey });
     this.#sentWindow.push({ at: now, bytes });
     while (this.#sentWindow.length > 0 && this.#sentWindow[0]!.at < now - DELIVERY_WINDOW_MS) this.#sentWindow.shift();
     if (this.#gap !== null) this.#due = Math.max(this.#due + this.#gap, now + this.#gap / 2);
@@ -355,7 +395,7 @@ export class Pacer {
       this.#down = now;
       this.#held = now;
       const floor = this.#floorRate(now, false);
-      this.#rate = Math.max(floor, Math.min(this.#rate, this.#rate * LOST_CUT));
+      this.#rate = Math.min(this.#rate, Math.max(floor, this.#rate * LOST_CUT));
     }
   }
 
@@ -365,7 +405,7 @@ export class Pacer {
   acked(ts: number, viewerWaitMs = 0) {
     if (ts <= this.#lastAckedTs) return;
     const now = this.#now();
-    let newest: { at: number; stall: number } | null = null;
+    let newest: { at: number; stall: number; behindKey: boolean } | null = null;
     let key = false;
     while (this.#out.length > 0 && this.#out[0]!.ts <= ts) {
       const f = this.#out.shift()!;
@@ -374,6 +414,7 @@ export class Pacer {
       key ||= f.key;
     }
     if (newest === null) return;
+    const behindKey = key || newest.behindKey;
     this.#lastAckedTs = ts;
     this.#first = Math.min(this.#first, now);
     while (this.#through.length > 0 && this.#through[0]!.at < now - DELIVERY_WINDOW_MS) this.#through.shift();
@@ -383,14 +424,20 @@ export class Pacer {
     while (this.#viewerWaits.length > 1 && this.#viewerWaits[0]!.at < now - RTT_WINDOW_MS) this.#viewerWaits.shift();
     const netTrip = Math.max(0, totalTrip - wait);
     const base = this.rtt();
-    if (this.#lastNetTrip !== null) {
-      const delta = Math.abs(netTrip - this.#lastNetTrip);
+    const prevNetTrip = this.#lastNetTrip;
+    if (prevNetTrip !== null) {
+      const delta = Math.abs(netTrip - prevNetTrip);
       this.#jitter += JITTER_ALPHA * (Math.min(delta, JITTER_SAMPLE_CAP_MS) - this.#jitter);
     }
     this.#lastNetTrip = netTrip;
     this.#trips.push({ at: now, ms: netTrip });
     // The latest is kept however old: a still screen sends nothing for long.
     while (this.#trips.length > 1 && this.#trips[0]!.at < now - RTT_WINDOW_MS) this.#trips.shift();
+    const clockBackward = this.#lastAckAt !== -Infinity && now < this.#lastAckAt;
+    if (clockBackward) {
+      this.#resetTrendline(this.#lastAckAt);
+      this.#lastTrendTrip = null;
+    }
     if (base !== null) {
       const budget = queueMs(base, this.#jitter);
       const effQueue = Math.max(0, netTrip - base - (key ? KEY_QUEUE_MS : 0));
@@ -402,21 +449,44 @@ export class Pacer {
       if (effQueue > budget) this.#overQueueStreak++;
       else this.#overQueueStreak = 0;
       const severe = effQueue > severeQueueMs(budget);
+      let trendOveruse = false;
+      if (!clockBackward) {
+        if (behindKey) {
+          this.#lastTrendTrip = null;
+          this.#trendOveruseMs = -1;
+          this.#trendOveruseCount = 0;
+          if (dt > TRENDLINE_IDLE_RESET_MS) this.#resetTrendline(now);
+        } else {
+          const overHalf = effQueue > budget * 0.5;
+          const prevTrendTrip = this.#lastTrendTrip;
+          this.#lastTrendTrip = netTrip;
+          trendOveruse =
+            prevTrendTrip !== null &&
+            this.#updateTrendline(now, dt, netTrip - prevTrendTrip, overHalf) &&
+            overHalf &&
+            this.#isTrendlineActive(now);
+        }
+      }
       // Only treat as active queuing when the current ack itself shows queuing (never penalize a clean 0-queue ack).
       const sustainedQueue =
         severe ||
         (effQueue > budget * 0.5 && (this.#smoothQueue > budget || (effQueue > budget && this.#overQueueStreak >= OVER_QUEUE_STREAK)));
-      if (sustainedQueue) {
+      if (trendOveruse) {
         this.#since ??= now;
         this.#held = now;
-        this.#queuing(now, severe);
-      } else if (this.#smoothQueue <= budget * 0.7 || effQueue <= budget * 0.5) {
+        this.#queuing(now, severe, true);
+      } else if (sustainedQueue) {
+        this.#since ??= now;
+        this.#held = now;
+        this.#queuing(now, severe, false);
+      } else if ((this.#smoothQueue <= budget * 0.7 || effQueue <= budget * 0.5) && this.#trendOveruseMs < 0) {
         this.#steady(now);
       }
     } else {
+      if (!clockBackward && !behindKey) this.#lastTrendTrip = netTrip;
       this.#steady(now);
     }
-    this.#lastAckAt = now;
+    this.#lastAckAt = this.#lastAckAt === -Infinity ? now : Math.max(this.#lastAckAt, now);
   }
 
   /// Recent viewer hold time (ms) credited to the in-flight window, capped at VIEWER_HOLD_LIMIT_MS.
@@ -534,6 +604,122 @@ export class Pacer {
     return this.#sentRate(now) >= this.#rate * SATURATED_SEND_SHARE;
   }
 
+  /// Whether the stream is actively driving the link (not a still or low-bitrate idle screen).
+  #isTrendlineActive(now: number): boolean {
+    if (this.#rate === null) return false;
+    const cutoff = now - DELIVERY_WINDOW_MS;
+    let count = 0;
+    let bytes = 0;
+    let firstAt = now;
+    for (let i = 0; i < this.#sentWindow.length; i++) {
+      const s = this.#sentWindow[i]!;
+      if (s.at < cutoff) continue;
+      if (count === 0) firstAt = s.at;
+      count++;
+      bytes += s.bytes;
+    }
+    if (count < TRENDLINE_ACTIVE_MIN_FRAMES) return false;
+    const span = Math.max(100, Math.min(DELIVERY_WINDOW_MS, now - firstAt));
+    const sentRate = (bytes * 8 * 1000) / span;
+    const minActive = Math.min(this.#rate * TRENDLINE_ACTIVE_SHARE, MIN_RATE);
+    return sentRate >= minActive;
+  }
+
+  #resetTrendline(now: number) {
+    this.#trendSamples.length = 0;
+    this.#trendFirstAt = null;
+    this.#trendAccDelay = 0;
+    this.#trendSmoothDelay = 0;
+    this.#trendNumDeltas = 0;
+    this.#trendSlope = 0;
+    this.#trendPrev = 0;
+    this.#trendOveruseMs = -1;
+    this.#trendOveruseCount = 0;
+    this.#trendLastUpdateAt = now;
+  }
+
+  /// Online Trendline OWD slope estimator with adaptive threshold (GCC-style).
+  /// Returns true when sustained positive delay gradient exceeds the adaptive threshold for OVERUSE_HOLD_MS.
+  #updateTrendline(now: number, dt: number, deltaMs: number, overHalf: boolean): boolean {
+    if (dt > TRENDLINE_IDLE_RESET_MS) {
+      this.#resetTrendline(now);
+      return false;
+    }
+    if (this.#trendFirstAt === null) this.#trendFirstAt = now;
+    this.#trendNumDeltas++;
+    this.#trendAccDelay += deltaMs;
+    this.#trendSmoothDelay =
+      TRENDLINE_SMOOTHING * this.#trendSmoothDelay + (1 - TRENDLINE_SMOOTHING) * this.#trendAccDelay;
+    const x = now - this.#trendFirstAt;
+    this.#trendSamples.push({ x, y: this.#trendSmoothDelay });
+    if (this.#trendSamples.length > TRENDLINE_WINDOW) this.#trendSamples.shift();
+
+    const n = this.#trendSamples.length;
+    if (n >= TRENDLINE_MIN_DELTAS) {
+      let sumX = 0;
+      let sumY = 0;
+      for (let i = 0; i < n; i++) {
+        sumX += this.#trendSamples[i]!.x;
+        sumY += this.#trendSamples[i]!.y;
+      }
+      const avgX = sumX / n;
+      const avgY = sumY / n;
+      let num = 0;
+      let den = 0;
+      for (let i = 0; i < n; i++) {
+        const dx = this.#trendSamples[i]!.x - avgX;
+        const dy = this.#trendSamples[i]!.y - avgY;
+        num += dx * dy;
+        den += dx * dx;
+      }
+      this.#trendSlope = den > 0 ? num / den : 0;
+    } else {
+      this.#trendSlope = 0;
+    }
+
+    const prevTrend = this.#trendPrev;
+    const modifiedTrend = Math.min(this.#trendNumDeltas, TRENDLINE_MAX_DELTAS) * this.#trendSlope * TRENDLINE_GAIN;
+    this.#trendPrev = modifiedTrend;
+
+    let overusing = false;
+    if (overHalf && modifiedTrend > this.#trendThreshold) {
+      if (this.#trendOveruseMs < 0) {
+        this.#trendOveruseMs = dt / 2;
+      } else {
+        this.#trendOveruseMs += dt;
+      }
+      this.#trendOveruseCount++;
+      if (
+        this.#trendOveruseMs >= OVERUSE_HOLD_MS &&
+        this.#trendOveruseCount >= 2 &&
+        modifiedTrend >= prevTrend
+      ) {
+        overusing = true;
+        this.#trendOveruseMs = 0;
+        this.#trendOveruseCount = 0;
+      }
+    } else {
+      this.#trendOveruseMs = -1;
+      this.#trendOveruseCount = 0;
+    }
+
+    const absTrend = Math.abs(modifiedTrend);
+    if (absTrend <= this.#trendThreshold + 15) {
+      const adaptDt =
+        this.#trendLastUpdateAt === -Infinity
+          ? 0
+          : Math.min(Math.max(0, now - this.#trendLastUpdateAt), TRENDLINE_MAX_ADAPT_DT_MS);
+      const k = absTrend < this.#trendThreshold ? TRENDLINE_K_DOWN : TRENDLINE_K_UP;
+      this.#trendThreshold += k * (absTrend - this.#trendThreshold) * adaptDt;
+      this.#trendThreshold = Math.max(
+        TRENDLINE_MIN_THRESHOLD,
+        Math.min(TRENDLINE_MAX_THRESHOLD, this.#trendThreshold),
+      );
+    }
+    this.#trendLastUpdateAt = now;
+    return overusing;
+  }
+
   /// Soft quality floor: protects 1080p/1440p from collapsing into mosaic on low-loss metro links while still allowing
   /// real constrained/lossy links to probe down to MIN_RATE.
   #floorRate(now: number, sustainedBottleneck: boolean): number {
@@ -543,40 +729,49 @@ export class Pacer {
     if (pixels >= 2560 * 1440 * 0.9) soft = FLOOR_1440P;
     else if (pixels >= 1920 * 1080 * 0.9) soft = FLOOR_1080P;
     if (soft <= MIN_RATE) return MIN_RATE;
+    const effectiveSoft = Math.min(soft, this.#ceiling ?? soft);
     const rtt = this.rtt() ?? 0;
     const budget = queueMs(rtt, this.#jitter);
     const realWeakLink =
       this.#lossPct >= HIGH_LOSS_PCT ||
       rtt > HIGH_RTT_MS ||
       this.#smoothQueue > Math.max(SEVERE_QUEUE_MS, budget * 1.5) ||
-      sustainedBottleneck;
-    return realWeakLink ? MIN_RATE : Math.min(soft, this.#ceiling ?? soft);
+      sustainedBottleneck ||
+      (this.#rate !== null && this.#rate < effectiveSoft);
+    return realWeakLink ? MIN_RATE : effectiveSoft;
   }
 
-  #queuing(now: number, severe = false) {
+  #queuing(now: number, severe = false, trendline = false) {
     if (this.#since === null || this.#calm(now)) return;
     const rtt = this.rtt() ?? 0;
-    if (this.#rate === null || now - this.#since < Math.max(HOLD_MS, 2 * rtt) || now - this.#down < Math.max(CUT_COOLDOWN_MS, rtt + HOLD_MS)) return;
+    const hold = trendline ? OVERUSE_HOLD_MS : HOLD_MS;
+    if (
+      this.#rate === null ||
+      (!trendline && now - this.#since < Math.max(hold, 2 * rtt)) ||
+      now - this.#down < Math.max(CUT_COOLDOWN_MS, rtt + hold)
+    ) return;
     // What went through is not known yet (the first frame, a whole picture, is most of it): nothing to go by.
     if (now - this.#first < MEASURED_MS) return;
     this.#down = now;
     this.#cutStreak++;
+    while (this.#through.length > 0 && this.#through[0]!.at < now - DELIVERY_WINDOW_MS) this.#through.shift();
+    while (this.#sentWindow.length > 0 && this.#sentWindow[0]!.at < now - DELIVERY_WINDOW_MS) this.#sentWindow.shift();
     const through = this.#delivered(now);
     const saturated = this.#isSaturated(now);
     const persistent = now - this.#since >= HOLD_MS * 2 && this.#cutStreak >= 2;
+    const sustainedBottleneck = persistent && (severe || this.#sentWindow.length >= SATURATED_MIN_FRAMES);
     const heavy = severe || this.#lossPct > SEVERE_LOSS_PCT || this.#cutStreak >= 3;
     const cutFactor = heavy ? CUT : this.#cutStreak === 1 ? LIGHT_CUT : MILD_CUT;
     let to: number;
     if (!saturated || through <= 0) {
       // Never anchor bitrate to low `through` measured during still/low-motion or freshly throttled periods.
-      // Only allow deeper step-down if genuine persistent queuing continues across multiple cooldowns with active traffic.
-      to = persistent && this.#sentWindow.length >= SATURATED_MIN_FRAMES ? this.#rate * cutFactor : this.#rate * LIGHT_CUT;
+      // Only allow deeper step-down if genuine persistent queuing continues across multiple cooldowns with active traffic or severe stall.
+      to = sustainedBottleneck ? this.#rate * cutFactor : this.#rate * LIGHT_CUT;
     } else {
       to = Math.min(this.#rate * LIGHT_CUT, Math.max(this.#rate * cutFactor, through * DOWN));
     }
-    const sustainedBottleneck = persistent && this.#sentWindow.length >= SATURATED_MIN_FRAMES;
     const floor = this.#floorRate(now, sustainedBottleneck);
-    this.#rate = Math.max(floor, Math.min(this.#rate, to));
+    this.#rate = Math.min(this.#rate, Math.max(floor, to));
   }
 
   /// Nothing held back for UP_AFTER_MS and two round trips: the queue gone.
@@ -586,6 +781,8 @@ export class Pacer {
     this.#cutStreak = 0;
     this.#smoothQueue = 0;
     this.#overQueueStreak = 0;
+    this.#trendOveruseMs = -1;
+    this.#trendOveruseCount = 0;
     return true;
   }
 

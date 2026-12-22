@@ -16,9 +16,34 @@ pub struct AskMeter {
   // The ask goes only direct on the local network (Node bus.ts `LAN_ONLY`): its stream's connection's chosen path is
   // asked before anything is written (`Step::Path`), and where that is not one, nothing goes (`NOT_LAN_WHY`).
   pub lan_only : Bool
+  pub path_limit : String
+  tier_code : AtomicInt
+  closing : Option[(Int64,AtomicInt,Int)]
 }
 
-pub fn AskMeter::new(lan_only~ : Bool = false) -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only } }
+pub fn AskMeter::new(lan_only~ : Bool = false, path_limit~ : String = "") -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only, path_limit: if lan_only { "lan" } else { path_limit }, tier_code: AtomicInt::new(0), closing: None } }
+
+// A shutdown ask may use an existing LAN connection while the caller is still draining.
+pub fn AskMeter::during_close(self : AskMeter, until_us : Int64, stop : AtomicInt, draining : Int) -> AskMeter {
+  AskMeter::{ ..self, lan_only: true, path_limit: "lan", closing: Some((until_us/1000L,stop,draining)) }
+}
+
+fn AskMeter::close_stopped(self : AskMeter, now : Int64) -> Bool {
+  match self.closing {
+    Some((until_ms,stop,draining)) => now >= until_ms || stop.load() != draining
+    None => false
+  }
+}
+
+fn Exchange::close_ask(self : Exchange) -> Bool {
+  match self.meter { Some(m) => m.closing.is_some(); None => false }
+}
+
+fn Exchange::close_stopped(self : Exchange, now : Int64) -> Bool {
+  match self.meter { Some(m) => m.close_stopped(now); None => false }
+}
+
+let CLOSE_ASK_STOPPED : String = "peer shutdown request stopped or expired"
 
 // What an ask kept off a path not of the local network is told (Node bus.ts `NotLan`), as one not reached.
 pub let NOT_LAN_WHY : String = "that station is not reached directly on this station's local network"
@@ -28,9 +53,25 @@ pub let NOT_LAN_WHY : String = "that station is not reached directly on this sta
 let LAN_WAIT_MS : Int64 = 3000L
 let LAN_ASK_MS : Int64 = 250L
 
-// Whether `q` goes only direct on the local network.
-fn Exchange::lan_only(self : Exchange) -> Bool {
-  match self.meter { Some(m) => m.lan_only; None => false }
+pub let NOT_DIRECT_WHY : String = "that station is not reached directly"
+
+pub fn AskMeter::tier(self : AskMeter) -> String {
+  match self.tier_code.load() { 1 => "lan"; 2 => "direct"; 3 => "relay"; _ => "unknown" }
+}
+
+fn AskMeter::allows(self : AskMeter, tier : String) -> Bool {
+  self.path_limit == "any" || tier == "lan" || (self.path_limit == "direct" && tier == "direct")
+}
+
+// A stream can migrate after opening. Only its opening path is checked.
+fn AskMeter::admit(self : AskMeter, tier : String) -> Bool {
+  self.tier_code.store(match tier { "lan" => 1; "direct" => 2; "relay" => 3; _ => 0 })
+  self.path.store(match tier { "lan" => 1; "direct" => 1; "relay" => 2; _ => 0 })
+  self.allows(tier)
+}
+
+fn Exchange::path_limit(self : Exchange) -> String {
+  match self.meter { Some(m) => m.path_limit; None => "" }
 }
 
 pub fn AskMeter::sent(self : AskMeter) -> Int64 { self.sent.load().to_int64() }
@@ -45,7 +86,16 @@ pub fn AskMeter::path(self : AskMeter) -> String {
 // `ask_to`, its bytes and path counted in `meter` as they go (never through the hub: `replica.*` goes by iroh alone).
 pub fn PlaneInbox::ask_metered(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, meter : AskMeter) -> Bool {
   let raw = match bytes { Some(b) => Some(b.to_string()); None => None }
-  if self.input.send(move PlaneMessage::AskMetered(ws, peer, base_codec::json_stringify(request), raw, to, meter)) { return true }
+  let head = base_codec::json_stringify(request)
+  if meter.closing.is_some() {
+    if meter.close_stopped(clock_monotonic_us()/1000L) { to.tell_unreached(CLOSE_ASK_STOPPED); return false }
+    let message = PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)
+    if self.input.try_send(move message) { return true }
+    to.tell_unreached(PEER_TRANSPORT_BUSY)
+    return false
+  }
+  let message = PlaneMessage::AskMetered(ws,peer,head,raw,to,meter)
+  if self.input.send(move message) { return true }
   to.tell(Err("station mesh stopped"))
   false
 }
@@ -72,9 +122,9 @@ fn Plane::meter_path(self : Plane, q : Exchange) -> Unit {
     return
   }
   let serial = self.issue(mesh_door::ShellEnvelope::{ op: "conn.paths", args: base_codec::json_obj([("id", base_codec::json_int64(q.connection))]), bytes: None })
-  let ms = self.inbox.peer_rtts.meters.lock()
-  ms.set(serial, m)
-  self.inbox.peer_rtts.meters.unlock()
+  self.inbox.peer_rtts.meters.with_lock(fn(ms) {
+    ms.set(serial, m)
+  })
 }
 
 // The selected path's kind of a `conn.paths` answer kept.
@@ -88,10 +138,11 @@ fn AskMeter::path_said(self : AskMeter, json : String) -> Unit {
 
 // An answer to `meter_path`; false if `d` is none.
 fn Plane::meter_path_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
-  let ms = self.inbox.peer_rtts.meters.lock()
-  let m = ms.get(d.id)
-  if m.is_some() { let _ = ms.remove(d.id) }
-  self.inbox.peer_rtts.meters.unlock()
+  let m = self.inbox.peer_rtts.meters.with_lock(fn(ms) {
+    let m = ms.get(d.id)
+    if m.is_some() { let _ = ms.remove(d.id) }
+    m
+  })
   match m {
     Some(m) => {
       if d.error == "" { m.path_said(d.json) }

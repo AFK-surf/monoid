@@ -101,8 +101,17 @@ fn slack_token_has_scope(token : String, want_scope : String) -> Bool {
   has
 }
 
-fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int) -> Bool {
-  match stop {
+fn merge_cancel(stop : Option[host_runtime::CancelToken], cancel : Option[host_runtime::CancelToken]) -> Option[host_runtime::CancelToken] {
+  match (stop, cancel) {
+    (Some(s), Some(c)) => Some(host_runtime::CancelToken::any(s, c))
+    (Some(s), None) => Some(s)
+    (None, Some(c)) => Some(c)
+    (None, None) => None
+  }
+}
+
+fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int, cancel~ : Option[host_runtime::CancelToken] = None) -> Bool {
+  match merge_cancel(stop, cancel) {
     Some(tok) => {
       if host_runtime::cancelled(tok) { return false }
       if ms <= 0 { return true }
@@ -115,6 +124,13 @@ fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], 
   }
 }
 
+/// Returns `true` if a 429 backoff of `wait_ms` fits within `deadline_us` (or no deadline is set).
+fn slack_429_deadline_ok(wait_ms : Int, now_us : Int64, deadline_us : Int64) -> Bool {
+  if deadline_us <= 0L { return true }
+  let rem = (deadline_us - now_us + 999L) / 1000L
+  wait_ms.to_int64() < rem
+}
+
 /// Evaluates one HTTP 429 retry decision with cancellable backoff (returns `Ok(true)` to retry,
 /// `Ok(false)` when retries exhausted, or `Err("HTTP request cancelled")` if cancelled).
 fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> Result[Bool, String] {
@@ -125,24 +141,47 @@ fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> R
 }
 
 // A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`).
-fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
+fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
   let parts : Array[String] = []
   for p in params { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
   let headers : Array[(String,String)] = [("Content-Type","application/x-www-form-urlencoded")]
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let url = host_connects::slack_base_url(w) + "/" + method
   let body = parts.join("&")
+  let eff_cancel = merge_cancel(stop, cancel)
   let mut tries = 0
   while true {
-    match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
-    let (status,text,head) = match stop {
-      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,30000)?
-      None => host_connects::http_request_head("POST",url,headers,body,30000)?
+    match eff_cancel { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
+    let req_timeout = if deadline_us > 0L {
+      let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+      if rem <= 0L { return Err("slack " + method + ": timed out") }
+      if rem > 30000L { 30000 } else { rem.to_int() }
+    } else {
+      30000
+    }
+    let (status,text,head) = match eff_cancel {
+      Some(tok) => match host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,req_timeout) {
+        Ok(r) => r
+        Err(e) => return Err(if host_runtime::cancelled(tok) { "HTTP request cancelled" } else { e })
+      }
+      None => host_connects::http_request_head("POST",url,headers,body,req_timeout)?
     }
     slack_record_scopes(token,head)
     if status == 429 {
-      let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, stop, ms) })?
-      if should_retry { tries = tries + 1; continue }
+      if deadline_us > 0L {
+        if tries < SLACK_TRIES {
+          let wait_ms = slack_retry_after_ms(head)
+          if !slack_429_deadline_ok(wait_ms, clock_monotonic_us(), deadline_us) {
+            return Err("slack " + method + ": rate limited past deadline")
+          }
+          if !slack_sleep_cancellable(w, eff_cancel, wait_ms) { return Err("HTTP request cancelled") }
+          tries = tries + 1
+          continue
+        }
+      } else {
+        let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, eff_cancel, ms) })?
+        if should_retry { tries = tries + 1; continue }
+      }
     }
     return match base_codec::json_parse(text) { Ok(j) => Ok((status,j)); Err(_) => Err("HTTP " + status.to_string()) }
   }
@@ -158,8 +197,9 @@ fn slack_app(w : World, method : String, token : String, params : Array[(String,
 }
 
 // A Web API call as a bot or app-level token (`api`): its answer, or `slack <method>: <code>`.
-fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
-  let (_,data) = slack_send(w,method,token,params,stop=stop)?
+fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
+  let (status,data) = slack_send(w,method,token,params,stop=stop,deadline_us~,cancel~)?
+  if status >= 500 { return Err("slack " + method + ": HTTP " + status.to_string()) }
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   Err("slack " + method + ": " + match prop(data,"error") { Str(e) => e; Null => "undefined"; other => base_codec::json_stringify(other) })
 }
@@ -216,11 +256,15 @@ fn slack_identity(w : World, token : String) -> Result[base_codec::Json,String] 
 }
 
 // A token pair checked without connecting (`verifySlackTokens`): who the bot is, and what is wrong, in the asker's words.
-fn verify_slack_tokens(w : World, words : host_upkeep::Words, app_token : String, bot_token : String) -> (Option[base_codec::Json],Array[String]) {
+// `bot_token` is None for an OAuth app whose install has not delivered a bot token yet (`station.slackApp.notInstalled`).
+fn verify_slack_tokens(w : World, words : host_upkeep::Words, app_token : String, bot_token : Option[String]) -> (Option[base_codec::Json],Array[String]) {
   let errors : Array[String] = []
   let mut identity : Option[base_codec::Json] = None
-  if !bot_token.starts_with("xoxb-") { errors.push(words.tr("station.slackTokens.botPrefix",[])) } else {
-    match slack_identity(w,bot_token) { Ok(i) => identity = Some(i); Err(e) => errors.push(words.tr("station.slackTokens.botInvalid",[("error",e)])) }
+  match bot_token {
+    None => errors.push(words.tr("station.slackApp.notInstalled",[]))
+    Some(bt) => if !bt.starts_with("xoxb-") { errors.push(words.tr("station.slackTokens.botPrefix",[])) } else {
+      match slack_identity(w,bt) { Ok(i) => identity = Some(i); Err(e) => errors.push(words.tr("station.slackTokens.botInvalid",[("error",e)])) }
+    }
   }
   if !app_token.starts_with("xapp-") { errors.push(words.tr("station.slackTokens.appPrefix",[])) } else {
     match slack_web(w,"apps.connections.open",app_token,[]) { Ok(_) => (); Err(e) => errors.push(words.tr("station.slackTokens.appNoSocket",[("error",e)])) }
@@ -531,9 +575,10 @@ fn for_app_core(
   for p in params { if p.0 == "app_id" { app_id = p.1 } }
   let cache_key = scope_key + "\u{0}" + by + "\u{0}" + app_id
   let cached_team = if app_id != "" {
-    let m = SLACK_APP_OWNER_CACHE.lock()
-    let found = m.get(cache_key)
-    SLACK_APP_OWNER_CACHE.unlock()
+    let found = SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+      let found = m.get(cache_key)
+      found
+    })
     found
   } else {
     None
@@ -548,9 +593,9 @@ fn for_app_core(
           Ok(access) => match call_api(method,access,params) {
             Ok(d) => return Ok(d)
             Err(Said(_,"app_not_found",_)) => {
-              let m = SLACK_APP_OWNER_CACHE.lock()
-              let _ = m.remove(cache_key)
-              SLACK_APP_OWNER_CACHE.unlock()
+              SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+                let _ = m.remove(cache_key)
+              })
             }
             Err(e) => return Err(e)
           }
@@ -568,9 +613,9 @@ fn for_app_core(
       Ok(access) => match call_api(method,access,params) {
         Ok(d) => {
           if app_id != "" {
-            let m = SLACK_APP_OWNER_CACHE.lock()
-            m.set(cache_key,tid)
-            SLACK_APP_OWNER_CACHE.unlock()
+            SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+              m.set(cache_key,tid)
+            })
           }
           return Ok(d)
         }
@@ -686,9 +731,9 @@ fn create_app(w : World, data : String, by : String, team : String, manifest : b
   // (apps.ts `createApp`: the app is of the workspace it was made in, asked there first by `for_app`)
   match made {
     Ok((app_id,_,_)) if app_id != "" => {
-      let m = SLACK_APP_OWNER_CACHE.lock()
-      m.set(data + "\u{0}" + by + "\u{0}" + app_id,team)
-      SLACK_APP_OWNER_CACHE.unlock()
+      SLACK_APP_OWNER_CACHE.with_lock(fn(m) {
+        m.set(data + "\u{0}" + by + "\u{0}" + app_id,team)
+      })
     }
     _ => ()
   }

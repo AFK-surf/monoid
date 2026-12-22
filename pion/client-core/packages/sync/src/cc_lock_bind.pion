@@ -23,9 +23,25 @@ fn lock_dev_live(d : lock::Device, now : Double) -> Bool {
   }
 }
 
-/// Live device base ids currently on the person's pinned personal lock chain (`personal.chain(sub).devices`).
+/// Live device base ids currently on the person's pinned personal lock chain (`personal.chain(sub).devices`): the
+/// pin's view where `sub` is the account's (folded once a pin, by the same rules), else folded here.
 fn ClientCore::personal_live_base_ids(self : ClientCore, sub : String) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
+  if sub == self.membership.effective_sub() {
+    match self.personal_pin_view().devices {
+      Some(devs) => {
+        let ks = devs.keys()
+        for i in 0..<ks.length() {
+          match devs.get(ks[i]) {
+            Some(d) => out.set(d.id, true)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    return out
+  }
   let log = self.personal_pinned()
   if log.length() == 0 {
     return out

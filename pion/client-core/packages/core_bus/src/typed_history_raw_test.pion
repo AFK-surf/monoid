@@ -1,0 +1,43 @@
+import "base_codec"
+
+fn thr_count(v : BusJson, raw : String) -> Int {
+  let mut n = 0
+  match v {
+    BusJson::RawJson(s, len) => {
+      if s != raw || len != raw_json_bus_len(raw) { panic("wrong kept JSON or size") }
+      return 1
+    }
+    BusJson::Obj(fs) => { for f in fs { n += thr_count(f.1, raw) } }
+    BusJson::Arr(xs) => { for x in xs { n += thr_count(x, raw) } }
+    _ => ()
+  }
+  n
+}
+
+test "history raw Markdown follows five source fields and reuses rebuilt items" {
+  let raw = "[[\"p\",[\"中文😀\"]]]"
+  let marker = base_codec::json_stringify(base_codec::json_str(raw))
+  let text = "{\"text\":\"a\",\"md\":" + marker + "}"
+  let task = "{\"text\":\"task\",\"result\":\"a\",\"md\":" + raw + "}"
+  let item = fn(k : String, c : String) {
+    "{\"key\":\"" + k + "\",\"body\":{\"kind\":\"" + k + "\",\"content\":" + c + "}}"
+  }
+  let value = th_value([
+    item("text", text), item("post", text),
+    item("received", "{\"messages\":[" + text + "],\"tasks\":[" + task + "]}"),
+    item("group", "{\"rows\":[{\"kind\":\"thought\",\"content\":" + text + "},{\"kind\":\"tool\",\"content\":" + text + "}]}"),
+  ], "\"more\":false")
+  let read = fn(src : String, md : base_codec::Json) -> Option[String] {
+    if src == "a" && (md is base_codec::Json::Arr(_) || (md is base_codec::Json::Str(s) && s == raw)) { Some(raw) } else { None }
+  }
+  let first = typed_history_from_base(tcr_parse(value), None, md_raw=Some(read))
+  let again = typed_history_from_base(tcr_parse(value), Some(first), md_raw=Some(read))
+  if !typed_history_same(first, again) { panic("same history") }
+  let counts = [1, 1, 2, 1]
+  for i in 0..<4 {
+    if thr_count(first.items[i].raw, raw) != counts[i] || !physical_equal(first.items[i], again.items[i]) { panic("history item " + i.to_string()) }
+  }
+  let plain = tcr_parse(th_value([item("text", "{\"text\":\"a\",\"md\":\"plain\"}")], "\"more\":false"))
+  let changed = typed_history_from_base(plain, Some(first), md_raw=Some(read))
+  if !typed_history_same(changed, typed_history_from_base(plain, None)) || physical_equal(changed.items[0], first.items[0]) { panic("ordinary string") }
+}

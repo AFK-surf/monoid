@@ -1,0 +1,71 @@
+// Going afresh after repeated compactions reads config.json strictly (session_context.pion
+// `maybe_clear_cold_context_with`, member_settings.pion `config_strict`): none at all takes the default of 0 (off), one
+// that cannot be parsed clears nothing that turn, and one set to 8 clears at the 8th.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn cac_check(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn cac_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => panic("no session " + key)
+  }
+}
+
+fn cac_at(db : sql_db::Db, key : String, compactions : Int) -> Unit {
+  cac_check(db.run("UPDATE sessions SET running=0, runtime_session_id='rs-1', compactions=?2 WHERE key=?1", [base_codec::json_str(key), base_codec::json_int(compactions)]).is_ok(), "set compactions")
+}
+
+fn cac_config(dir : String, text : String) -> Unit {
+  cac_check(station_sys::write_file_atomic(dir + "/config.json", text.to_bytes()), "config.json written")
+}
+
+test "compactions afresh: none takes the default of 0 (off), a config.json that cannot be parsed clears nothing, one set to 8 clears at 8" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("compactions-afresh-config")
+  let (engine, db) = clear_engine(dir)
+  let owner = wt_test_owner(dir)
+  let key = "chat:c1"
+  // (clear_engine's rows are written in debug_assert, which a --release build leaves out)
+  cac_check(db.run("INSERT OR IGNORE INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id) VALUES('chat:c1','ember','chat:c1','agy','p','/w','t',0,0,0,'rs-1')", []).is_ok(), "session")
+  cac_check(db.run("INSERT OR IGNORE INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'chat:c1')", []).is_ok(), "thread")
+  cac_check(db.run("INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'chat:c1','ember',0)", []).is_ok(), "joined")
+
+  // no config.json at all: the default of 0 keeps the context however many compactions
+  let _ = (station_jobs::sys_fs().remove_file)(dir + "/config.json")
+  cac_at(db, key, 10)
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1000.0) is Ok(false), "none: off, not cleared")
+  cac_check(af_row(db, key).0 == "rs-1", "none: its runtime session kept")
+
+  // an empty config.json: the default too
+  cac_config(dir, "{}")
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1001.0) is Ok(false), "{}: off, not cleared")
+  cac_check(af_row(db, key).0 == "rs-1", "{}: its runtime session kept")
+
+  // config.json that is not JSON: read as nothing, never as the defaults
+  cac_config(dir, "{\"afreshAfterCompactions\":8,")
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1002.0) is Ok(false), "corrupt: not cleared")
+  cac_check(af_row(db, key).0 == "rs-1", "corrupt: its runtime session kept")
+  cac_config(dir, "[]")
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1003.0) is Ok(false), "not an object: not cleared")
+  cac_check(af_row(db, key).0 == "rs-1", "not an object: its runtime session kept")
+
+  // set to 8: 7 compactions keep it
+  cac_config(dir, "{\"afreshAfterCompactions\":8}")
+  cac_at(db, key, 7)
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1004.0) is Ok(false), "7 under 8: not cleared")
+  cac_check(af_row(db, key).0 == "rs-1", "7: its runtime session kept")
+
+  // set to 8: the 8th clears it, read back
+  cac_at(db, key, 8)
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1005.0) is Ok(true), "8: cleared")
+  cac_check(af_row(db, key) == ("", 1L), "8: cleared to read back")
+  cac_check(af_said(db, key).contains("station.notice.afreshCompactions"), "said why: " + af_said(db, key))
+  engine.close()
+}

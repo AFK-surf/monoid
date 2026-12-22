@@ -331,7 +331,7 @@ test("blackbox HTTP: /profiles/{pace,:id/fusion,priorities,:id/check,:id/quota,:
 });
 
 // An Antigravity CLI sign-in's allowance read by its own `agy -p /usage` in the profile's files, and a Kiro
-// subscription's read from its own SQLite login at Kiro's API, renewed by its `kiro-cli` (accounts-quota.test.ts's agy
+// subscription's read from its own SQLite login at Kiro's API, renewed by its `kiro-cli`, and a Mistral Vibe's budget (accounts-quota.test.ts's agy
 // and Kiro cases): one zh station, stand-in CLIs told what to do by files beside them.
 
 const agyKiro = laneA(async () => {
@@ -405,6 +405,29 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
   await new Promise<void>((r) => dailyApi.listen(0, "127.0.0.1", r));
   await new Promise<void>((r) => prodApi.listen(0, "127.0.0.1", r));
   const dailyBase = `http://127.0.0.1:${(dailyApi.address() as AddressInfo).port}`;
+  // Mistral: its billing API and its sign-in's OIDC issuer, at one stand-in.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const jwt = (claims: object) => `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+  const vibeBudget = {
+    vibe_budget: { usage_percentage: 0.064, initial_budget: 300.0, currency: "USD", reset_at: "2027-01-18T00:00:00Z", payg_enabled: false, windows: [{ name: "month", amount: 300.0, used: 0.19, usage_percentage: 0.064, resets_at: "2027-01-18T00:00:00Z" }] },
+  };
+  const mistralAsked: { url: string; headers: Record<string, string> }[] = [];
+  let budgetAnswer: (auth: string) => { status: number; body: unknown } = () => ({ status: 200, body: vibeBudget });
+  const mistralApi = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      mistralAsked.push({ url: req.url ?? "", headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])) });
+      const r =
+        req.url === "/.well-known/openid-configuration" ? { status: 200, body: { token_endpoint: `${mistralBase}/token` } }
+        : req.url === "/token" ? { status: 200, body: { access_token: "acc-2", id_token: jwt({ iat: nowSec, exp: nowSec + 900 }), refresh_token: "rt-2", expires_in: 3600 } }
+        : req.url === "/v1/billing/budget" ? budgetAnswer(String(req.headers.authorization ?? ""))
+        : req.url === "/v1/billing/subscription" ? { status: 200, body: { plan_name: "INDIVIDUAL" } }
+        : { status: 404, body: {} };
+      res.writeHead(r.status, { "content-type": "application/json" }).end(JSON.stringify(r.body));
+    });
+  });
+  await new Promise<void>((r) => mistralApi.listen(0, "127.0.0.1", r));
+  const mistralBase = `http://127.0.0.1:${(mistralApi.address() as AddressInfo).port}`;
 
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -420,6 +443,8 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
       { id: "k-oidc", name: "Kiro oidc", runtime: "kiro", home: "homes/k-oidc", access: { kind: "subscription" } },
       { id: "k-broken", name: "Kiro broken", runtime: "kiro", home: "homes/k-broken", access: { kind: "subscription" } },
       { id: "k-slow", name: "Kiro slow", runtime: "kiro", home: "homes/k-slow", access: { kind: "subscription" } },
+      { id: "v-sub", name: "Vibe", runtime: "vibe", home: "homes/v-sub", access: { kind: "subscription" } },
+      { id: "v-key", name: "Vibe key", runtime: "vibe", home: "homes/v-key", access: { kind: "api-provider", provider: "mistral", key: "mk-1" } },
     ],
   });
   const homeOf = (id: string) => join(a.data, "homes", id);
@@ -476,6 +501,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
     GEMINI_API_KEY: "machine-key",
     STILLFAIL_KIRO_API: `http://127.0.0.1:${(kiroApi.address() as AddressInfo).port}`,
+    STILLFAIL_MISTRAL_API: mistralBase,
     STILLFAIL_AGY_QUOTA_URL: dailyBase,
     STILLFAIL_AGY_QUOTA_PRODUCTION_URL: `http://127.0.0.1:${(prodApi.address() as AddressInfo).port}`,
   };
@@ -513,7 +539,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual([ran.home, ran.geminiDir], [join(homeOf("ag"), "agy"), join(homeOf("ag"), "agy", ".gemini")]);
     assert.deepEqual([ran.fileTokens, ran.forceFileTokens], ["127.0.0.1 0 0", "1"]);
     assert.equal(ran.key, null, "scrubs inherited GEMINI_API_KEY");
-    assert.equal(ran.updates, "1");
+    assert.equal(ran.updates, "true");
     assert.equal(ran.cloudCodeUrl, dailyBase, "Google's endpoint the CLI's too");
     // Without the Gemini week (no Google API asked by default): the windows it said.
     agyKnobs("export FAKE_AGY_USAGE_NO_GEMINI_WEEKLY=1\n");
@@ -549,6 +575,8 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     const thirdPartyReset = "2030-01-15T08:15:00Z";
     agyKnobs("");
     let tier: object | null = { paidTier: { id: "g1-pro-tier" } };
+    let projectOnly = false;
+    let emptyDirectWindows = false;
     let summaryStatus = 200;
     let dailyWeekly = true;
     let dailyFiveHour = false;
@@ -556,8 +584,9 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     let googleDown = false;
     dailyRoute = (r) => {
       if (googleDown) return "drop";
-      if (r.url.endsWith(":loadCodeAssist")) return { status: 200, body: tier === null ? { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] } : { ...tier, cloudaicompanionProject: "aicode-consumers" } };
+      if (r.url.endsWith(":loadCodeAssist")) return { status: 200, body: tier !== null ? { ...tier, cloudaicompanionProject: "aicode-consumers" } : projectOnly ? { cloudaicompanionProject: "aicode-consumers", ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] } : { ineligibleTiers: [{ tierId: "free-tier", reasonCode: "UNSUPPORTED_LOCATION" }] } };
       if (r.url.endsWith(":retrieveUserQuotaSummary")) {
+        if (emptyDirectWindows) return { status: 200, body: { groups: [] } };
         if (summaryStatus !== 200) return { status: summaryStatus, body: { error: { message: "internal" } } };
         // (Google leaves Gemini's group out where the User-Agent is not the CLI's)
         const gemini = [
@@ -569,7 +598,7 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
           { displayName: "Claude and GPT models", buckets: [{ bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 }, { bucketId: "3p-5h", window: "5h", remainingFraction: 0.9, resetTime: thirdPartyReset }] },
         ] } };
       }
-      if (r.url.endsWith(":fetchAvailableModels")) return { status: 200, body: { models: {
+      if (r.url.endsWith(":fetchAvailableModels")) return emptyDirectWindows ? { status: 200, body: { models: {} } } : { status: 200, body: { models: {
         "gemini-4-hydrogen-sonar": { quotaInfo: { ...(geminiSpent ? {} : { remainingFraction: 0.92 }), resetTime: geminiReset } },
         "gemini-3.8-flash-tiered": { quotaInfo: { ...(geminiSpent ? {} : { remainingFraction: 0.98 }), resetTime: geminiReset } },
         "claude-opus-5-5-high": { quotaInfo: { remainingFraction: 0.9, resetTime: thirdPartyReset } },
@@ -611,12 +640,12 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual((await quota("ag-d")).windows, [prodWeek, ...q.windows.slice(1)]);
     assert.deepEqual(asked(prodAsked), [["/v1internal:retrieveUserQuotaSummary", { project: "aicode-consumers" }, "antigravity/cli/1.5.15"]]);
 
-    // An account the CLI refuses for its free tier's location: not turned on, said as what it means, nothing asked.
+    // An account the CLI refuses for its location: not turned on, reported concisely, nothing asked.
     const locationErr = "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.";
     agyKnobs(`export FAKE_AGY_USAGE_ERROR='${locationErr}'\n`);
     reset(dailyAsked, prodAsked);
     const refused = await quota("ag");
-    assert.deepEqual([refused.state, refused.detail], ["unavailable", zh["station.quota.agyLocation"]]);
+    assert.deepEqual([refused.state, refused.detail], ["unavailable", zh["station.quota.agyLocationUnavailable"]]);
     assert.deepEqual(dailyAsked, []);
     // Turned on, a paid tier: its plan and its pools from Google's summary and models (no week anywhere: production's
     // asked, then left out).
@@ -646,18 +675,29 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual((await quota("ag-d")).windows, [gemini5h, { ...thirdParty[1], usedPercent: 10 }]);
     assert.deepEqual(prodAsked, []);
     summaryStatus = 200;
-    // Neither a paid nor a current tier: no plan, held, never the location's words.
+    // No paid/current tier, but routed to a Cloud AI Companion project (FB-157): query with the project; ok when
+    // windows exist (without plan), unavailable (never blocked) when neither summary nor models return windows.
     tier = null;
+    projectOnly = true;
+    dailyWeekly = false;
+    const projectOnlyQ = await quota("ag-d");
+    assert.deepEqual([projectOnlyQ.state, projectOnlyQ.plan, projectOnlyQ.windows], ["ok", undefined, [gemini5h, ...thirdParty]]);
+    emptyDirectWindows = true;
+    const projectNoWindows = await quota("ag-d");
+    assert.deepEqual([projectNoWindows.state, projectNoWindows.detail], ["unavailable", zh["station.quota.agyLocationUnavailable"]]);
+    emptyDirectWindows = false;
+    projectOnly = false;
+    // Neither a paid/current tier nor a project: no plan, held, never the location's words.
     const noPlan = await quota("ag-d");
     assert.deepEqual([noPlan.state, noPlan.detail], ["blocked", zh["station.quota.agyNoPlan"]]);
     // Another eligibility refusal: Google's words as they are, never "no plan", turned on or not.
     agyKnobs("export FAKE_AGY_USAGE_ERROR='Eligibility check failed: Your current account is not eligible for Antigravity. Your administrator has turned it off.'\n");
     assert.ok((await quota("ag-d")).detail.includes("Your administrator has turned it off"));
     assert.ok((await quota("ag")).detail.includes("Your administrator has turned it off"));
-    // Google's API not answering: the CLI's refusal said as what it means.
+    // Google's API not answering: fall back to the concise location refusal.
     agyKnobs(`export FAKE_AGY_USAGE_ERROR='${locationErr}'\n`);
     googleDown = true;
-    assert.equal((await quota("ag-d")).detail, zh["station.quota.agyLocation"]);
+    assert.equal((await quota("ag-d")).detail, zh["station.quota.agyLocationUnavailable"]);
     googleDown = false;
     // A sign-in run out (the CLI asking for an interactive sign-in) is one to sign in again, read without waiting it out.
     agyKnobs("export FAKE_AGY_SIGNED_OUT=1\n");
@@ -751,16 +791,42 @@ process.stdout.write(JSON.stringify({ email: "user@example.com" }) + "\\n");
     assert.deepEqual([emptyKv.state, emptyKv.detail], ["unavailable", "登录已过期或失效"]);
     const gaveUp = await slow;
     assert.deepEqual([gaveUp.state, gaveUp.detail], ["unavailable", "无法连接服务商，请检查此 station 的网络或代理"]);
+
+    // Mistral Vibe: a sign-in asked with its id_token and tenant (renewed first when about to run out, under Vibe's
+    // lock), its month, what is left of its budget and its plan; an API key with itself, none where it may not look.
+    const vhome = join(homeOf("v-sub"), "vibe", "home");
+    mkdirSync(vhome, { recursive: true });
+    const vibeSignIn = (idToken: string, expSec: number) =>
+      writeFileSync(join(vhome, "oidc_tokens.json"), JSON.stringify({ version: 1, entries: { "cli-oidc:v1:tokens": JSON.stringify({ version: 1, issuer: mistralBase, client_id: "cid", access_token: "acc-1", refresh_token: "rt-1", id_token: idToken, expires_at: nowSec + 3600, id_token_expires_at: expSec, tenant: { selection: "auto", organization_id: "org-1", workspace_id: "ws-1" }, session_id: "s1" }) } }));
+    vibeSignIn("id-1", nowSec + 600);
+    const vibe = await quota("v-sub");
+    assert.equal(vibe.state, "ok", JSON.stringify(vibe));
+    assert.deepEqual(vibe.windows, [{ label: "每月", kind: "monthly", usedPercent: 0, resetsAt: Date.parse("2027-01-18T00:00:00Z"), minutes: 30 * 24 * 60 }]);
+    assert.deepEqual(vibe.credits, { hasCredits: true, unlimited: false, balance: "$299.81 / $300" });
+    assert.equal(vibe.plan, "Pro");
+    const vAsked = mistralAsked.find((r) => r.url === "/v1/billing/budget")!;
+    assert.deepEqual([vAsked.headers.authorization, vAsked.headers["x-external-organization-id"], vAsked.headers["x-external-workspace-id"]], ["Bearer id-1", "org-1", "ws-1"]);
+    vibeSignIn("id-old", nowSec + 20);
+    mistralAsked.length = 0;
+    assert.equal((await quota("v-sub")).state, "ok");
+    assert.deepEqual(mistralAsked.map((r) => r.url), ["/.well-known/openid-configuration", "/token", "/v1/billing/budget", "/v1/billing/subscription"]);
+    assert.match(mistralAsked[2]!.headers.authorization!, /^Bearer eyJ/);
+    budgetAnswer = () => ({ status: 401, body: { message: "Invalid API Key" } });
+    assert.deepEqual([(await quota("v-sub")).state, (await quota("v-sub")).detail], ["unavailable", "登录已过期或失效"]);
+    budgetAnswer = (auth) => (auth === "Bearer mk-1" ? { status: 200, body: vibeBudget } : { status: 401, body: {} });
+    assert.equal((await quota("v-key")).state, "ok");
+    budgetAnswer = () => ({ status: 403, body: { message: "missing see_org_inference_usage" } });
+    assert.equal((await quota("v-key")).state, "unsupported");
   } finally {
     await ep.close();
     await station.stop();
-    for (const srv of [kiroApi, dailyApi, prodApi]) {
+    for (const srv of [kiroApi, dailyApi, prodApi, mistralApi]) {
       srv.closeAllConnections();
       await new Promise<void>((r) => srv.close(() => r()));
     }
   }
 });
-test("blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`", { skip, timeout: 90000 }, () => agyKiro);
+test("blackbox HTTP: POST /profiles/:id/quota reads an Antigravity sign-in by `agy -p /usage` in its files and a Kiro login at Kiro's API, renewed by `kiro-cli`, and a Mistral Vibe sign-in's or key's budget at Mistral's API", { skip, timeout: 90000 }, () => agyKiro);
 
 // The rest of accounts-quota.test.ts's allowances as the station answers them: MiniMax, GLM, a Claude subscription's
 // usage and its login renewed under Claude Code's locks, Codex at ChatGPT's usage endpoint, Copilot, Kimi, Grok and an
@@ -908,6 +974,7 @@ const providers = laneB(async () => {
     let usage: (a: QAsked) => QReply = () => ({ status: 200, body: {} });
     let token: (a: QAsked) => QReply = () => ({ status: 200, body: { access_token: "new", refresh_token: "refresh-new", expires_in: 28800 } });
     route["/anth/api/oauth/usage"] = (q) => usage(q);
+    route["/anth/api/oauth/account/settings"] = () => ({ status: 200, body: { grove_enabled: false } });
     route["/token"] = (q) => token(q);
     const fresh_ = () => login("cl", credentials(lasting(), "t"));
     // An account its provider refuses is blocked; a sign-in no longer good is not.
@@ -1040,13 +1107,13 @@ const providers = laneB(async () => {
     usage = (q) => (q.headers.authorization === "Bearer new" ? { status: 200, body: { five_hour: { utilization: 42 } } } : { status: 401, body: {} });
     assert.equal((await quota("cl-ab")).state, "ok");
     assert.ok(!existsSync(stale), "the lock let go once renewed");
-    // The installed Claude Code's version is the User-Agent of the renewal and the reads; none made up without it.
+    // The installed Claude Code's version is the User-Agent of the renewal, usage read, and settings check; none made up without it.
     const ua = "claude-cli/2.1.100 (external, cli)";
     writeFileSync(join(homeOf("cl-ua"), "version"), "2.1.100 (Claude Code)\n");
     login("cl-ua", credentials(lasting()));
     n = asked.length;
     assert.equal((await quota("cl-ua")).state, "ok");
-    assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua]]);
+    assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua], ["GET", ua]]);
     rmSync(join(homeOf("cl-ua"), "version"));
     login("cl-ua", credentials(1));
     n = asked.length;
@@ -1431,8 +1498,17 @@ const handed = laneC(async () => {
       assert.ok(sent.status < 300, sent.text);
       const entries = async () => ((await ask("GET", `/threads/${thread}/entries`)).json?.entries ?? []) as any[];
       await given("the chat answered", async () => (await entries()).some((e) => String(e.text ?? "").startsWith("a-reply-")), async () => `${JSON.stringify((await entries()).map((e) => e.text))}; ${station.err()}`);
+      // Its reply is posted before its turn ends: what asks the session idle (a compaction) waits for the turn ended
+      // and the session no longer running, written after the turn was let go.
+      const key = made.json.key as string;
+      const shown = () => ask("GET", `/sessions/${encodeURIComponent(key)}`);
+      await given("the turn finished", async () => {
+        const r = await shown();
+        const d = r.json;
+        return r.status === 200 && d?.session?.running === false && Array.isArray(d?.turns) && d.turns.length > 0 && d.turns.every((t: any) => t.endedAt != null);
+      }, async () => `${(await shown()).text}; ${station.err()}`);
       assert.equal(given_().length, before + 1, `one process started: ${JSON.stringify(given_())}`);
-      return { key: made.json.key as string, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
+      return { key, token: given_().at(-1), said: (await entries()).map((e) => String(e.text ?? "")) };
     };
 
     // ① Run out: renewed once before the process starts, the new token handed to it and kept in its file.
@@ -1493,12 +1569,12 @@ const handed = laneC(async () => {
     // A turn's nudge (it ended saying nothing) started while the machine's login came due: waits for its renewal, then
     // runs on the renewed token, never failed for it nor signed out.
     {
-      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
-      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
-      asked.length = 0;
       const made = await ask("POST", "/sessions", { runtime: "claude", profile: "mc3" });
       assert.equal(made.status, 200, made.text);
       const thread = made.json.thread.id as number;
+      login("m-near", Date.now() + 3_600_000 + 3_000, join(machineHome, ".claude"));
+      answer = () => ({ status: 200, body: { access_token: "m-nudge", refresh_token: "refresh-m-nudge", expires_in: 28800, scope: "user:profile user:inference" } });
+      asked.length = 0;
       const before = given_().length;
       const sent = await ask("POST", `/threads/${thread}/messages`, { text: "go-silent" });
       assert.ok(sent.status < 300, sent.text);

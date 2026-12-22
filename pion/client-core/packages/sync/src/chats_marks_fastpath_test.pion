@@ -1,0 +1,234 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn cm_state(core : ClientCore) -> String {
+  let out : Array[String] = []
+  for table in ["chat", "thread", "shared_sidecar", "shared_mark", "shared_meta", "list", "chat_counts", "chat_tag", "chat_agent", "chat_find", "chat_opened_named", "chat_marks_row"] {
+    for row in pcb_ok(core.db.all("SELECT * FROM " + table)) {
+      out.push(table + base_codec::json_stringify(base_codec::json_arr(row)))
+    }
+  }
+  out.sort()
+  out.join("\n")
+}
+
+test "chats marks agent completion updates status with unread and keeps trigger results" {
+  let rt = effect::Runtime::new()
+  let a = sqlite_shell::SqliteShell::new(rt)
+  let b = sqlite_shell::SqliteShell::new(rt)
+  let fast = ts_core(rt, a, "complete")
+  let full = ts_core(rt, b, "reference")
+  for active in [false, true] {
+    let running = ctu_base_payload(agents=[cue_json("{\"key\":\"a\",\"process\":\"running\"}")])
+    let idle = ctu_base_payload(agents=[cue_json("{\"key\":\"a\",\"process\":\"idle\"}")], last_active=if active { 1200L } else { 1000L }, unread=Some(true))
+    for core in [fast, full] {
+      let _ = ctu_upsert(core, TS_ST, running)
+      cue_raw(core, "INSERT OR REPLACE INTO chat_opened_named (station,req_id,found,archived,id,archived_mark,mine) VALUES ('" + TS_ST + "','c-1',1,0,'c-1',0,1)")
+    }
+    let from = a.ran.length()
+    let _ = ctu_upsert(fast, TS_ST, idle)
+    let _ = ctu_force_full_upsert(full, TS_ST, idle)
+    let ran = ctu_ran_slice(a, from)
+    let stmt = if active { sql_chat_targeted_update(["last_active", "state", "running", "tone", "unread"]) } else { sql_chat_targeted_update(["state", "running", "tone", "unread"]) }
+    cue_must(ctu_has_stmt(ran, stmt) && !ctu_has_insert_chat(ran), "combined template")
+    cue_must(cm_state(fast) == cm_state(full), "completion parity")
+    pcb_plan(fast.db, stmt, if active { 10 } else { 9 }, "SEARCH chat")
+  }
+  a.dispose()
+  b.dispose()
+}
+
+fn cm_case(force : Bool) -> String {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "shared")
+  let ev = core.events
+  ev.viewer_email = "lin@example.com"
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<21 { rows.push(cm_row(i, false)) }
+  rows[0] = j_set_field(rows[0], "card", cue_json("{\"seq\":7}"))
+  rows[1] = j_set_field(j_without_keys(rows[1], ["thread"]), "origin", cue_json("{\"thread\":1}"))
+  rows[2] = j_set_field(rows[2], "named", cue_json("{}"))
+  rows[3] = j_set_field(rows[3], "last", cue_json("{\"quotedOnly\":true}"))
+  rows[4] = j_set_field(rows[4], "last", cue_json("{\"authorKind\":\"person\",\"author\":\"local\"}"))
+  rows[5] = j_set_field(rows[5], "clientKey", base_codec::json_str("pending"))
+  rows[6] = j_without_keys(rows[6], ["digest"])
+  cm_stage(ev, rows)
+  let _ = cm_answer(ev, cm_marks(0, 0, 0))
+  cue_raw(core, "UPDATE chat SET made=0 WHERE id='c-8'")
+  cue_raw(core, "INSERT INTO moved(station,session,there_station) VALUES ('" + TS_ST + "','s-c-9','station-b')")
+  let told : Array[RowTold] = []
+  ev.set_on_rows_changed(fn(_st, changed, _first) -> Unit { for row in changed { told.push(row) } })
+  let out : Array[String] = []
+  rows[9] = j_set_field(rows[9], "lastActiveAt", base_codec::json_int(7000))
+  rows[10] = cm_row(11, true)
+  rows.push(cm_row(14, true))
+  let marks = cue_json("{\"pins\":{\"c-15\":45},\"reads\":{\"1\":2},\"hidden\":[1],\"muted\":[16],\"dismissed\":[\"1:7\"],\"kept\":[17]}")
+  for pass in 0..<5 {
+    cm_stage(ev, rows)
+    if pass == 0 {
+      ev.woke.reads_confirmed.set(12, 5)
+      ev.woke.reads_asked.set(13, 2)
+      ev.shared_events.set("c-18", Some(cm_row(18, true)))
+    }
+    if pass == 1 { ev.shared_lang = "en" }
+    if pass == 2 { ev.viewer_email = "other@example.com" }
+    if pass == 3 { ev.shared_lang = "zh" }
+    ev.shared_refetch = force
+    let from = s.ran.length()
+    out.push(cm_answer(ev, marks))
+    let used = ctu_has_stmt(ctu_ran_slice(s, from), listing_meta_sql)
+    cue_must(used == (!force && (pass == 0 || pass == 4)), "identity and language " + pass.to_string())
+    out.push(cue_told(told))
+    out.push(cm_state(core))
+  }
+  s.dispose()
+  out.join("\n")
+}
+
+test "chats marks staged listing agrees with forced projection including notifications" {
+  cue_must(cm_case(false) == cm_case(true), "shared listing state")
+}
+
+test "chats marks digest guards and indexed metadata" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "guards")
+  let ev = core.events
+  let row = cm_row(1, false)
+  cm_stage(ev, [row])
+  let _ = cm_answer(ev, cm_marks(0, 0, 0))
+  let viewer = match ev.shared_viewer { Some(v) => v; None => panic("no viewer") }
+  let check = fn(rows : Array[base_codec::Json], sessions : Array[String], threads : Array[Int], n : Int) -> Unit {
+    let skip = ev.listing_skip(viewer, MarkTargets::{ sessions, threads })
+    let dirty = cue_in(core, fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] { ev.dirty_listing(b, rows, skip, []) })
+    cue_must(dirty.length() == n, "dirty rows " + base_codec::json_stringify(base_codec::json_arr(rows)))
+  }
+  check([row], [], [], 0)
+  check([row, row], [], [], 1)
+  check([row], ["c-1"], [], 1)
+  check([row], ["s-c-1"], [], 1)
+  check([row], [], [1], 1)
+  for item in [
+    j_without_keys(row, ["digest"]), j_set_field(row, "digest", base_codec::json_str("")),
+    j_set_field(row, "digest", base_codec::json_str("other")), j_set_field(row, "clientKey", base_codec::json_str("key")),
+    j_set_field(row, "thread", base_codec::json_int(2)), j_set_field(row, "session", base_codec::json_str("other")),
+    j_set_field(row, "lastActiveAt", base_codec::json_int(3)), j_set_field(row, "id", base_codec::json_str("")),
+    j_set_field(row, "archived", base_codec::json_bool(true)), j_set_field(row, "archived", cue_json("{}")),
+    j_set_field(row, "archived", base_codec::json_int(1)), cue_json("{\"id\":\"c-1\"}"),
+  ] { check([item], [], [], 1) }
+  ev.woke.reads_asked.set(1, 1)
+  check([row], [], [], 1)
+  ev.woke.reads_asked.clear()
+  ev.woke.reads_confirmed.set(1, 1)
+  check([row], [], [], 1)
+  ev.woke.reads_confirmed.clear()
+  ev.shared_events.set("c-1", Some(row))
+  check([row], [], [], 1)
+  ev.shared_events.clear()
+  let from = s.ran.length()
+  cue_must(pcb_ok(ev.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"))) == 1, "unchanged still counted")
+  let ran = ctu_ran_slice(s, from)
+  cue_must(ctu_has_stmt(ran, listing_meta_sql), "immediate snapshot")
+  for stmt in ran { cue_must(!stmt.starts_with("INSERT INTO shared_sidecar"), "unchanged row skipped") }
+  cue_raw(core, "UPDATE chat SET made=0")
+  check([row], [], [], 1)
+  cue_raw(core, "UPDATE chat SET made=-8")
+  check([row], [], [], 0)
+  cue_raw(core, "INSERT INTO moved(station,session,there_station) VALUES ('" + TS_ST + "','s-c-1','station-b')")
+  check([row], [], [], 1)
+  cue_raw(core, "DELETE FROM moved")
+  pcb_ok(store::put_meta(core.db, SHARED_ROWS_LANG_META_KEY, "other"))
+  pcb_ok(store::put_meta(core.db, store::SHARED_REWORD_V_KEY, "1"))
+  check([row], [], [], 1)
+  pcb_ok(store::delete_meta(core.db, SHARED_ROWS_LANG_META_KEY))
+  pcb_ok(store::delete_meta(core.db, store::SHARED_REWORD_V_KEY))
+  check([row], [], [], 0)
+  cue_raw(core, "DELETE FROM shared_meta")
+  check([row], [], [], 1)
+  pcb_plan(core.db, listing_meta_sql, 1, "SEARCH s")
+  pcb_plan(core.db, listing_meta_sql, 1, "SEARCH c")
+  pcb_plan(core.db, listing_moved_sql, 1, "SEARCH moved")
+  s.dispose()
+}
+
+test "chats marks whole batches agree with single writes and repeated thread reads" {
+  let rt = effect::Runtime::new()
+  let a = sqlite_shell::SqliteShell::new(rt)
+  let b = sqlite_shell::SqliteShell::new(rt)
+  let fast = ts_core(rt, a, "batch")
+  let full = ts_core(rt, b, "single")
+  for core in [fast, full] {
+    cm_seed(core, 100, 75)
+    let _ = ctu_upsert(core, TS_ST, ctu_base_payload(thread=1, unread=Some(true)))
+    cue_raw(core, "UPDATE thread SET last=NULL,read=NULL WHERE id=3")
+    cue_raw(core, "UPDATE thread SET read=10 WHERE id=4")
+  }
+  let raw = cm_marks(101, 50, 30)
+  let reads = j_set_field(j_set_field(shared_field(raw, "reads"), "01", base_codec::json_int(9)), "bad", base_codec::json_int(2))
+  let marks = j_set_field(raw, "reads", reads)
+  let wanted = whole_marks(marks)
+  cue_in(full, fn(burst : sql::Burst) -> sql::SqlResult[Unit] {
+    for key in wanted.keys() {
+      let change = match wanted.get(key) { Some(v) => v; None => panic("mark") }
+      pcb_ok(upsert_shared_mark_in_burst(burst, TS_ST, change.kind, change.key, change.value))
+      if base_codec::parse_int64_str(change.key) is Some(id) {
+        if change.kind == "read" {
+          let n = base_codec::parse_int64_str(change.value.unwrap_or("")).unwrap_or(0L)
+          let _ = pcb_ok(full.events.set_read_in_burst(burst, TS_ST, id.to_int(), n.to_int()))
+        } else if change.kind == "hidden" || change.kind == "muted" {
+          let _ = pcb_ok(full.events.patch_chats_for_thread_bool_in_burst(burst, id.to_int(), change.kind, true, only_unshared=true))
+        }
+      }
+    }
+    for i in 0..<75 { pcb_ok(upsert_shared_mark_in_burst(burst, TS_ST, "pin", "gone-" + i.to_string(), None)) }
+    sql::SqlResult::Ok(())
+  })
+  let from = a.ran.length()
+  let _ = cue_in(fast, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    fast.events.apply_whole_marks_in_burst(burst, marks, [], Map::new())
+  })
+  let mut puts = 0
+  let mut drops = 0
+  let mut loads = 0
+  for stmt in ctu_ran_slice(a, from) {
+    if stmt.starts_with("INSERT INTO shared_mark (station, kind, k, v) VALUES ") { puts += 1 }
+    if stmt.starts_with(whole_delete) {
+      drops += 1
+      pcb_plan(fast.db, stmt, stmt.split("?").length() - 1, "SEARCH shared_mark USING PRIMARY KEY")
+    }
+    if stmt == whole_read_positions {
+      loads += 1
+      pcb_plan(fast.db, stmt, 2, "SEARCH thread")
+    }
+  }
+  cue_must(puts == 3 && drops == 2 && loads == 1, "64 marks per chunk, one read")
+  cue_must(cm_state(fast) == cm_state(full), "batched marks and unread parity")
+  a.dispose()
+  b.dispose()
+}
+
+test "chats marks keep pending callbacks in order and forget rows they change" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "pending")
+  let ev = core.events
+  let rows = [cm_row(1, false), cm_row(2, false)]
+  cm_stage(ev, rows)
+  let _ = cm_answer(ev, cm_marks(0, 0, 0))
+  let seen : Array[String] = []
+  ev.on_chat_client_key = fn(b : sql::Burst, id : String, key : String) -> sql::SqlResult[Unit] {
+    seen.push(id + key)
+    if id == "c-1" {
+      let _ = pcb_ok(b.run_typed("DELETE FROM chat WHERE id = 'c-2'"))
+    }
+    sql::SqlResult::Ok(())
+  }
+  let _ = pcb_ok(ev.apply_snapshot(base_codec::json_arr(rows), shared_fence=Some("f")))
+  cue_must(seen.join(",") == "c-1,c-2", "pending by id")
+  cue_must(smf_one(core.db, "SELECT id FROM chat WHERE id='c-2'") == "c-2", "second row restored")
+  s.dispose()
+}

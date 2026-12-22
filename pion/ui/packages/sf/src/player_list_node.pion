@@ -284,7 +284,7 @@ fn play_list_docked_node(parent : view::View, pn : PlayerNode, picture : () -> B
           }, loc="src/controls/player_list_node.pion@ui")
           |> ignore
           // (its close a tool of the bar's, as the old view's viewer_tool: its ground only under the hand)
-          tool_node(head, fn() { ToolSaid::{ icon: "close", label: t("common.close"), on: false, disabled: false } }, ink, .Is(tool_side / 2.0), close, loc="src/controls/player_list_node.pion@ui")
+          tool_node(head, fn() { ToolSaid::{ icon: "close", label: t("common.close"), on: false, disabled: false } }, ink, .Is(icon_key_corner(tool_side / 2.0)), close, loc="src/controls/player_list_node.pion@ui")
           |> ignore
         }, loc="src/controls/player_list_node.pion@ui")
         |> ignore
@@ -321,6 +321,8 @@ fn play_list_sheet_node(parent : view::View, pn : PlayerNode, loc~ : String = ""
     dock_first: false,
     focus: false,
     ruled: false,
+    foot_visible: None,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -335,6 +337,7 @@ fn play_list_sheet_node(parent : view::View, pn : PlayerNode, loc~ : String = ""
     match_panel: 0,
     scrolls_under: false,
     solid_panel: false,
+    solid_sheet: false,
     on_back: Option::None,
     nodes: PanelNodes::{
       body: fn(col, _) {
@@ -361,6 +364,10 @@ fn play_list_sheet_node(parent : view::View, pn : PlayerNode, loc~ : String = ""
       most: Option::None,
       flush: false,
       head_end: Option::None,
+      title_one_line: false,
+      solid_ground: Option::None,
+      compact_head: false,
+      close_on_words: false,
     },
   }
   parent.box(made_for=loc, fn(layer) {

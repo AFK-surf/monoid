@@ -130,6 +130,8 @@ fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, her
         match a.models { Some(ms) => base_codec::json_obj_set(fields,"models",strs_json(ms)); None => fields_drop(fields,"models") }
         fields_drop(fields,"disabledModels")
         if a.disabled.length() > 0 { fields.push(("disabledModels",summary_models(a.disabled))) }
+        fields_drop(fields,"ultrafastModels")
+        if a.ultrafast.length() > 0 { fields.push(("ultrafastModels",summary_models(a.ultrafast))) }
         let health : Array[(String,base_codec::Json)] = [("globalActiveSessions",base_codec::json_int(a.active))]
         match a.cap { Some(cap) if cap > 0 => health.push(("maxConcurrentSessions",base_codec::json_int(cap))); _ => () }
         for kv in a.circuit.fields() { health.push(kv) }

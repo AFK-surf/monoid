@@ -54,13 +54,14 @@ test("an upgrading station opens the existing index while the old writer holds i
   const old = new DatabaseSync(path);
   let next: CommaStats | undefined;
   try {
-    old.exec("BEGIN IMMEDIATE");
+    old.exec("DROP INDEX stats_index_removed_rev; DROP INDEX task_index_removed_rev; BEGIN IMMEDIATE");
     const opened = CommaStats.at(dir, nothing, quiet, new Promise(() => {}), LOCKED_MS);
     next = opened;
     assert.throws(() => new IndexSync(opened.stats), /locked/);
     old.exec("ROLLBACK");
     new IndexSync(opened.stats).close();
     new IndexSync(opened.tasks).close();
+    assert.equal(old.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN ('stats_index_removed_rev', 'task_index_removed_rev')").get()?.n, 2);
     assert.equal((old.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name IN ('stats_index_pruned', 'task_index_pruned')").get() as { n: number }).n, 2);
   } finally {
     try { old.exec("ROLLBACK"); } catch {}

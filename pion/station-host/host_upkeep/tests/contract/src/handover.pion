@@ -18,7 +18,27 @@ let MACHINE : host_upkeep::MachineLogins = host_upkeep::MachineLogins::new()
 fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   if !fs_mkdir_p(w,data + "/mesh") { return Err("cannot make " + data) }
   fs_write(w,data + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test\"}}]}")?
-  let store = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => return Err(e.message) }
+  let db_path = data + "/stillfail.db"
+  if clone_template_db(db_path) {
+    if !notes { return Ok(()) }
+    let ws = data + "/sessions/chat/c-1/workspace"
+    if !fs_mkdir_p(w,ws) { return Err("cannot make " + ws) }
+    fs_write(w,ws + "/notes.md","# notes\n")?
+    let db = match sql_db::Db::attach(db_path, wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+    let _ = db.exec("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON")
+    let r = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      station_store::insert_session_in(t,station_store::NewSession::{key:KEY,connect:"stillfail",sess_scope:"thread",title:Some("one"),created_by:None,created_by_sub:None,runtime:"claude",profile:"cc",model:None,effort:None,workspace:ws,cwd:None,token:"t-1",created_at:1L,last_active_at:1L,ws:None,told_notes:0L,profile_pinned:None,profiles:None,runtime_session_id:None,fast:None,context:None,speed:None,tui:false})?
+      let thread = station_store::open_thread_of(t,"chat","c-1",Some("one"),None,1L,KEY)?
+      let _ = station_store::join_thread(t,thread,KEY,"stillfail",1L)?
+      for text in ["first","alpha-reply-1"] {
+        let _ = station_store::insert_message_in_tx(t,station_store::NewMessage::{thread:thread,ts:None,author_kind:"person",author:"ada",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:2L})?
+      }
+      Ok(())
+    })
+    db.close()
+    return match r { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  }
+  let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => return Err(e.message) }
   if !notes { store.close(); return Ok(()) }
   let ws = data + "/sessions/chat/c-1/workspace"
   if !fs_mkdir_p(w,ws) { return Err("cannot make " + ws) }
@@ -37,6 +57,24 @@ fn station_dir(w : World, data : String, notes : Bool) -> Result[Unit,String] {
   let r = made()
   store.close()
   match r { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+}
+
+// A station's store held open for a case, as its sessions actor holds it while the station runs: each of the case's
+// own short connections closing is then never the file's last, so SQLite does not checkpoint, delete and make its WAL
+// again (three syncs a close) where the station it plays would not.
+fn hold_stores(datas : Array[String]) -> Result[Array[sql_db::Db],String] {
+  let held : Array[sql_db::Db] = []
+  for data in datas {
+    match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(d) => held.push(d)
+      Err(e) => { let_go(held); return Err(e.message) }
+    }
+  }
+  Ok(held)
+}
+
+fn let_go(held : Array[sql_db::Db]) -> Unit {
+  for d in held { d.close() }
 }
 
 fn one(data : String, sql : String) -> base_codec::Json {
@@ -101,16 +139,33 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
 }
 
 pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,String] {
+  // (these make their own stations under root: none of alpha's and beta's)
+  if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
+  if case == "w7b-handover-history-1" { return w7b_handover_history_pair1(w,root) }
+  if case == "w7b-handover-history-2" { return w7b_handover_history_pair2(w,root) }
+  if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
+  if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
+  if case == "w7b-handover-flush-30" { return w7b_flush_packed_case(w,root,30) }
+  if case == "w7b-handover-flush-60" { return w7b_flush_packed_case(w,root,60) }
+  if case == "w7b-handover-flush-fail" { return w7b_flush_fail_case(w,root) }
+  if case == "w7b-handover-flush-reboot" { return w7b_flush_reboot_case(w,root) }
+  if case == "w18-handover-told-back-flush" { return w18_handover_case(w,root) }
+  if case == "w18-handover-p1" { return w18_part1_kept_sends(w,root) }
+  if case == "w18-handover-p2" { return w18_part2_handed_return(w,root) }
+  if case == "w18-handover-p3" { return w18_part3_mend_and_drop(w,root) }
   let a = root + "/alpha"
   let b = root + "/beta"
   station_dir(w,a,true)?
   station_dir(w,b,false)?
+  let held = hold_stores([a,b])?
+  let r = handover_case_held(w,root,a,b,case)
+  let_go(held)
+  r
+}
+
+fn handover_case_held(w : World, root : String, a : String, b : String, case : String) -> Result[Unit,String] {
   if case.starts_with("lend-") { return lend_case(w,a,case) }
   if case.starts_with("connect-") { return connect_case(w,a,b,case) }
-  if case == "w7b-handover-history" { return w7b_handover_history_case(w,root) }
-  if case == "w7b-handover-conversation" { return w7b_handover_conversation_case(w,root) }
-  if case == "w7b-handover-flush" { return w7b_handover_flush_case(w,root) }
-  if case == "w18-handover-told-back-flush" { return w18_handover_case(w,root) }
   if case == "w5-handover-parity" { return w5_handover_parity_case(w,a,b,root) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)

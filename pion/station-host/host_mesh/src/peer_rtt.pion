@@ -20,51 +20,52 @@ pub fn PeerRttBook::new() -> PeerRttBook {
 
 pub fn PeerRttBook::record(self : PeerRttBook, peer : String, rtt_ms : Double) -> Unit {
   if peer == "" || !(rtt_ms > 0.0) { return }
-  let m = self.rtts.lock()
-  m.set(peer, rtt_ms)
-  self.rtts.unlock()
+  self.rtts.with_lock(fn(m) {
+    m.set(peer, rtt_ms)
+  })
 }
 
 pub fn PeerRttBook::forget(self : PeerRttBook, peer : String) -> Unit {
   if peer == "" { return }
-  let m = self.rtts.lock()
-  let _ = m.remove(peer)
-  self.rtts.unlock()
+  self.rtts.with_lock(fn(m) {
+    let _ = m.remove(peer)
+  })
 }
 
 pub fn PeerRttBook::snapshot(self : PeerRttBook) -> Array[(String, Double)] {
   let out : Array[(String, Double)] = []
-  let m = self.rtts.lock()
-  for k in m.keys() {
-    out.push((k, m[k]))
-  }
-  self.rtts.unlock()
+  self.rtts.with_lock(fn(m) {
+    for k in m.keys() {
+      out.push((k, m[k]))
+    }
+  })
   out
 }
 
 pub fn PeerRttBook::on_conn_open(self : PeerRttBook, conn_id : Int64, peer : String) -> Unit {
   if conn_id < 0L || peer == "" { return }
-  let a = self.active.lock()
-  a.set(conn_id, peer)
-  self.active.unlock()
+  self.active.with_lock(fn(a) {
+    a.set(conn_id, peer)
+  })
 }
 
 pub fn PeerRttBook::track_probe(self : PeerRttBook, serial : Int64, conn_id : Int64, peer : String) -> Unit {
   if serial == 0L || conn_id < 0L || peer == "" { return }
-  let p = self.probes.lock()
-  p.set(serial, (conn_id, peer))
-  self.probes.unlock()
+  self.probes.with_lock(fn(p) {
+    p.set(serial, (conn_id, peer))
+  })
 }
 
 pub fn PeerRttBook::on_conn_close(self : PeerRttBook, conn_id : Int64, peer : String) -> Unit {
   if conn_id < 0L { return }
-  let a = self.active.lock()
-  let _ = a.remove(conn_id)
-  let mut still_open = false
-  for id in a.keys() {
-    if a[id] == peer { still_open = true; break }
-  }
-  self.active.unlock()
+  let still_open = self.active.with_lock(fn(a) {
+    let _ = a.remove(conn_id)
+    let mut still_open = false
+    for id in a.keys() {
+      if a[id] == peer { still_open = true; break }
+    }
+    still_open
+  })
   if !still_open && peer != "" {
     self.forget(peer)
   }
@@ -74,12 +75,13 @@ pub fn PeerRttBook::on_conn_close(self : PeerRttBook, conn_id : Int64, peer : St
 /// no other active connection to that peer remains open.
 pub fn PeerRttBook::on_dial_failed(self : PeerRttBook, peer : String) -> Unit {
   if peer == "" { return }
-  let a = self.active.lock()
-  let mut still_open = false
-  for id in a.keys() {
-    if a[id] == peer { still_open = true; break }
-  }
-  self.active.unlock()
+  let still_open = self.active.with_lock(fn(a) {
+    let mut still_open = false
+    for id in a.keys() {
+      if a[id] == peer { still_open = true; break }
+    }
+    still_open
+  })
   if !still_open {
     self.forget(peer)
   }
@@ -121,15 +123,17 @@ fn Plane::probe_peer_rtt(self : Plane, conn_id : Int64, peer : String) -> Unit {
 
 /// Handles completion of an asynchronous `conn.paths` (front `conn.seen`) RTT probe; returns false if unrelated.
 fn Plane::peer_rtt_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
-  let probes = self.inbox.peer_rtts.probes.lock()
-  let entry = probes.get(d.id)
-  if entry.is_some() { let _ = probes.remove(d.id) }
-  self.inbox.peer_rtts.probes.unlock()
+  let entry = self.inbox.peer_rtts.probes.with_lock(fn(probes) {
+    let entry = probes.get(d.id)
+    if entry.is_some() { let _ = probes.remove(d.id) }
+    entry
+  })
   let (conn_id, peer) = match entry { Some(v) => v; None => return false }
   if d.error != "" { return true }
-  let a = self.inbox.peer_rtts.active.lock()
-  let is_open = a.get(conn_id) == Some(peer)
-  self.inbox.peer_rtts.active.unlock()
+  let is_open = self.inbox.peer_rtts.active.with_lock(fn(a) {
+    let is_open = a.get(conn_id) == Some(peer)
+    is_open
+  })
   if !is_open { return true }
   match selected_path_rtt_ms(decoded(d.json)) {
     Some(ms) => self.inbox.record_peer_rtt(peer, ms)

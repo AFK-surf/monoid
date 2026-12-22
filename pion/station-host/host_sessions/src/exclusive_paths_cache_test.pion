@@ -1,0 +1,495 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn paths_fixture(tag : String) -> (String, sql_db::Db) {
+  let base = scratch(tag)
+  let dir = station_sys::realpath(base).unwrap_or(base)
+  let db = match sql_db::Db::create(dir + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  ds_must(db.set_journal_wal().is_ok() && db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT)").is_ok(), "WAL fixture")
+  (dir, db)
+}
+
+test "exclusive_paths cache seeks the table by rowid" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = paths_fixture("paths-plan")
+  for analyzed in [false, true] {
+    if analyzed { ds_must(db.exec("ANALYZE").is_ok(), "analyze") }
+    let plan = aaa_explain(db, SESSION_PATHS_PAGE, [base_codec::json_int64(0L)])
+    ds_must(plan.contains("USING INTEGER PRIMARY KEY (rowid>?)") && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), "paths plan: " + plan)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths cache reads four pages once and sees WAL and local writes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = paths_fixture("paths-version")
+  let ws = dir + "/w"
+  for i in 1..<11 { ds_must(station_sys::mkdir_p(ws + i.to_string()), "workspace") }
+  ds_must(db.run("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO sessions SELECT i,?1||i,CASE WHEN i>800 THEN ?2 ELSE '' END FROM n", [base_codec::json_str(ws), base_codec::json_str(dir + "/shared")]).is_ok(), "1000 sessions")
+  let other = match sql_db::Db::attach(dir + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let c = SessionPathsCache::new()
+  let mut pages = 0
+  let mut reads = 0
+  let mut versions = 0
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _r : Int, _err : Option[String]) -> Unit {
+    if sql == SESSION_PATHS_PAGE { pages += 1 }
+    if sql.contains("FROM sessions") { reads += 1 }
+    if sql == "PRAGMA data_version" { versions += 1 }
+  }))
+  for i in 1..<11 {
+    reads = 0
+    versions = 0
+    ds_must(exclusive_paths_cached(db, i.to_string(), cache=Some(c)), "exclusive")
+    if i == 1 {
+      ds_must(pages == 4 && reads == 5 && versions == 0, "four pages without version checks")
+    } else {
+      ds_must(reads == 0 && versions == 0, "hit without SQL")
+    }
+  }
+  ds_must(other.run("INSERT INTO sessions VALUES('new','',?1)", [base_codec::json_str(ws + "1")]).is_ok(), "external insert")
+  ds_must(!exclusive_paths_cached(db, "1", cache=Some(c)), "external conflict")
+  ds_must(pages == 8, "external write invalidated")
+  ds_must(exclusive_paths_cached(db, "2", cache=Some(c)), "refill")
+  ds_must(db.run("UPDATE sessions SET cwd=?1 WHERE key='new'", [base_codec::json_str(ws + "2")]).is_ok(), "local update")
+  ds_must(!exclusive_paths_cached(db, "2", cache=Some(c)) && pages == 12, "local conflict")
+  db.set_timing_hook(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths cache resolves links again and distinguishes missing cwd" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (dir, db) = paths_fixture("paths-links")
+  let room = dir + "/room"
+  let ws = room + "/workspace"
+  let alias = dir + "/alias"
+  ds_must(station_sys::mkdir_p(ws), "workspace")
+  ds_must(db.run("INSERT INTO sessions VALUES('self',?1,''),('other',?2,?2)", [base_codec::json_str(ws), base_codec::json_str(alias)]).is_ok(), "paths")
+  let c = SessionPathsCache::new()
+  let check = fn() -> Bool { exclusive_paths_cached(db, "self", cache=Some(c)) }
+  ds_must(check(), "missing")
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql.contains("FROM sessions") { panic("unexpected sessions read") }
+  }))
+  ds_must(!exclusive_paths_cached(db, "self", archive_room=Some(room), cache=Some(c)), "missing cwd conflicts")
+  ds_must(station_sys::symlink(ws, alias, is_dir=true) && !check() && !exclusive_paths(db, "self"), "new alias")
+  ds_must(station_sys::unlink(alias) && check() && exclusive_paths(db, "self"), "alias removed")
+  db.set_query_observer(None)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths cache excludes transactions, cancellation and a write between pages" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = paths_fixture("paths-race")
+  let ws = dir + "/ws"
+  ds_must(station_sys::mkdir_p(ws), "workspace")
+  ds_must(db.run("INSERT INTO sessions VALUES('self',?1,'')", [base_codec::json_str(ws)]).is_ok(), "self")
+  ds_must(db.exec("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO sessions SELECT i,'','' FROM n").is_ok(), "two pages")
+  let c = SessionPathsCache::new()
+  ds_must(db.exec("BEGIN").is_ok() && exclusive_paths_cached(db, "self", cache=Some(c)) && c.rows.is_empty(), "transaction")
+  ds_must(db.exec("ROLLBACK").is_ok(), "rollback")
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  ds_must(!exclusive_paths_cached(db, "self", stop=Some(stop), cache=Some(c)) && c.rows.is_empty(), "cancel")
+  let other = match sql_db::Db::attach(dir + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut wrote = false
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE && !wrote {
+      ds_must(other.run("UPDATE sessions SET cwd=?1 WHERE key='1'", [base_codec::json_str(ws)]).is_ok(), "change first page")
+      wrote = true
+    }
+  }))
+  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)), "refuse torn scan")
+  db.set_query_observer(None)
+  ds_must(wrote && c.rows.is_empty() && !exclusive_paths_cached(db, "self", cache=Some(c)), "discard torn scan")
+  ds_must(other.exec("DELETE FROM sessions WHERE key='1'").is_ok() && exclusive_paths_cached(db, "self", cache=Some(c)), "warm after delete")
+  ds_must(db.exec("BEGIN").is_ok() && db.run("UPDATE sessions SET workspace=?1 WHERE key='2'", [base_codec::json_str(ws)]).is_ok(), "uncommitted conflict")
+  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && !exclusive_paths(db, "self"), "transaction must bypass warm caches")
+  ds_must(db.exec("ROLLBACK").is_ok() && exclusive_paths_cached(db, "self", cache=Some(c)), "rollback")
+  let seen : Map[String, Bool] = Map::new()
+  let mut visits = 0
+  for _i in 0..<200 { if first_session_path(seen, ws) { visits += 1 } }
+  ds_must(visits == 1, "one resolution per distinct cwd")
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths cache checks signed rowid limits and stops on a full last page" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = paths_fixture("paths-limits")
+  let ws = dir + "/ws"
+  ds_must(station_sys::mkdir_p(ws), "workspace")
+  ds_must(db.run("INSERT INTO sessions(rowid,key,workspace,cwd) VALUES(1,'self',?1,''),(-9223372036854775808,'lo','',''),(0,'zero','',''),(9223372036854775807,'hi','','')", [base_codec::json_str(ws)]).is_ok(), "limits")
+  ds_must(db.exec("WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<253) INSERT INTO sessions(rowid,key,workspace,cwd) SELECT i,i,'','' FROM n").is_ok(), "full page")
+  let c = SessionPathsCache::new()
+  ds_must(exclusive_paths_cached(db, "self", cache=Some(c)) && c.rows.length() == 256, "all signed ids")
+  for key in ["lo", "zero", "hi"] {
+    ds_must(db.run("UPDATE sessions SET cwd=CASE WHEN key=?1 THEN ?2 ELSE '' END", [base_codec::json_str(key), base_codec::json_str(ws)]).is_ok(), "share")
+    ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)), "shared at " + key)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths cache belongs to one connection" (w : World) {
+  station_sys::set_world(w)
+  let (dir, writer) = paths_fixture("paths-connection")
+  let ws = dir + "/ws"
+  ds_must(station_sys::mkdir_p(ws), "workspace")
+  ds_must(writer.run("INSERT INTO sessions VALUES('self',?1,'')", [base_codec::json_str(ws)]).is_ok(), "self")
+  let open_reader = fn() -> sql_db::Db {
+    match sql_db::Db::attach(dir + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  }
+  let c = SessionPathsCache::new()
+  let first = open_reader()
+  ds_must(exclusive_paths_cached(first, "self", cache=Some(c)), "first reader")
+  first.close()
+  ds_must(writer.run("INSERT INTO sessions VALUES('other',?1,'')", [base_codec::json_str(ws)]).is_ok(), "share")
+  let second = open_reader()
+  ds_must(!exclusive_paths_cached(second, "self", cache=Some(c)), "new reader cannot trust another connection's version")
+  second.close()
+  writer.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn torn_fixture(tag : String) -> (String, String, sql_db::Db, sql_db::Db) {
+  let (dir, db) = paths_fixture(tag)
+  let ws = dir + "/ws"
+  ds_must(station_sys::mkdir_p(ws), "workspace")
+  ds_must(db.run("INSERT INTO sessions VALUES('self',?1,''),('1','','')", [base_codec::json_str(ws)]).is_ok(), "sessions")
+  ds_must(db.exec("CREATE TABLE _noise(x INT)").is_ok(), "unrelated table")
+  let other = match sql_db::Db::attach(dir + "/test.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  (dir, ws, db, other)
+}
+
+test "exclusive_paths ignores unrelated writes during and after a scan across readers" (w : World) {
+  station_sys::set_world(w)
+  let (dir, _ws, db, other) = torn_fixture("paths-torn-noise")
+  ds_must(db.exec("ALTER TABLE sessions ADD COLUMN title TEXT; ALTER TABLE sessions ADD COLUMN archived_at INTEGER").is_ok(), "columns")
+  let mut pages = 0
+  let mut versions = 0
+  db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _r : Int, _err : Option[String]) -> Unit {
+    if sql == "PRAGMA data_version" { versions += 1 }
+  }))
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      ds_must(other.exec("INSERT INTO _noise VALUES(1)").is_ok(), "unrelated write")
+      ds_must(other.exec("UPDATE sessions SET title='new'").is_ok(), "rename")
+    }
+  }))
+  ds_must(exclusive_paths(db, "self") && pages == 1 && versions == 0, "single scan")
+  pages = 0
+  let c = SessionPathsCache::new()
+  ds_must(exclusive_paths_cached(db, "self", cache=Some(c)) && c.rows.length() == 2, "shared fill")
+  for writer in [db, other] {
+    ds_must(writer.exec("INSERT INTO _noise VALUES(2)").is_ok(), "noise")
+    ds_must(writer.exec("UPDATE sessions SET title=title||'!', archived_at=1").is_ok(), "archive")
+    ds_must(exclusive_paths_cached(db, "self", cache=Some(c)) && exclusive_paths(db, "self"), "local and shared")
+    ds_must(exclusive_paths_cached(db, "self", cache=Some(SessionPathsCache::new())), "fresh reader")
+    ds_must(pages == 0 && versions == 0, "no SQL on hits")
+  }
+  db.set_timing_hook(None)
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths refuses a shared path a torn scan missed" (w : World) {
+  station_sys::set_world(w)
+  let (dir, ws, db, other) = torn_fixture("paths-torn-share")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      if pages == 1 {
+        ds_must(other.run("UPDATE sessions SET cwd=?1 WHERE key='1'", [base_codec::json_str(ws)]).is_ok(), "share after read")
+      }
+    }
+  }))
+  ds_must(!exclusive_paths(db, "self") && pages == 2, "the second scan sees the share: " + pages.to_string())
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths refuses after a bounded number of torn scans" (w : World) {
+  station_sys::set_world(w)
+  let (dir, _ws, db, other) = torn_fixture("paths-torn-always")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      ds_must(other.exec("UPDATE sessions SET cwd=cwd WHERE key='1'").is_ok(), "write during scan")
+    }
+  }))
+  ds_must(!exclusive_paths(db, "self") && pages == EXCLUSIVE_PATHS_TORN_RETRIES, "bounded: " + pages.to_string())
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths_cached refuses a shared path a torn scan missed" (w : World) {
+  station_sys::set_world(w)
+  let (dir, ws, db, other) = torn_fixture("paths-cached-torn-share")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      if pages == 1 {
+        ds_must(other.run("UPDATE sessions SET cwd=?1 WHERE key='1'", [base_codec::json_str(ws)]).is_ok(), "share after read")
+      }
+    }
+  }))
+  let c = SessionPathsCache::new()
+  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && pages == 2 && c.rows.is_empty(), "the second scan sees the share: " + pages.to_string())
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths_cached refuses after a bounded number of torn scans" (w : World) {
+  station_sys::set_world(w)
+  let (dir, _ws, db, other) = torn_fixture("paths-cached-torn-always")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      ds_must(other.exec("UPDATE sessions SET cwd=cwd WHERE key='1'").is_ok(), "write during scan")
+    }
+  }))
+  let c = SessionPathsCache::new()
+  ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && pages == EXCLUSIVE_PATHS_TORN_RETRIES && c.rows.is_empty(), "bounded: " + pages.to_string())
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths sees external writes between pages and after file stamp eviction" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (dir, _ws, db, other) = torn_fixture("paths-process")
+  let files : Array[sql_db::Db] = []
+  for i in 0..<16 {
+    let d = match sql_db::Db::create(dir + "/" + i.to_string() + ".db") { Ok(v) => v; Err(e) => panic(e.message) }
+    ds_must(d.exec("CREATE TABLE t(x)").is_ok(), "another file")
+    files.push(d)
+  }
+  let c = SessionPathsCache::new()
+  let check = fn() -> Bool { exclusive_paths_cached(db, "self", cache=Some(c)) }
+  let conflict = "UPDATE sessions SET cwd=(SELECT workspace FROM sessions WHERE key='self') WHERE key='1'"
+  let file = dir + "/test.db"
+  ds_must(check(), "prime")
+  let g = sql_db::session_paths_write_gen()
+  for d in files {
+    ds_must(d.external_write_token().is_some(), "fill file stamp book")
+    d.close()
+  }
+  ds_must(!db.external_unchanged(c.file_key, c.ext_gen), "evicted")
+  aip_external(file, conflict, 9971L)
+  ds_must(other.external_write_token().is_some() && sql_db::session_paths_write_gen() == g, "another reader registers file")
+  ds_must(!check() && !exclusive_paths(db, "self"), "old token must not match")
+  aip_external(file, "UPDATE sessions SET cwd=''", 9972L)
+  ds_must(exclusive_paths(db, "self") && check(), "shared conflict removed")
+  aip_external(file, conflict, 9973L)
+  ds_must(!check(), "live local hit invalidated")
+  ds_must(other.exec("UPDATE sessions SET cwd=''").is_ok(), "reset")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      if pages == 1 { aip_external(file, conflict, 9974L) }
+    }
+  }))
+  ds_must(!check() && pages == 2, "external write tore the scan")
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths cannot keep paths while a writer waits for the write lock" (w : World) {
+  station_sys::set_world(w)
+  let (dir, _ws, db, blocker) = torn_fixture("paths-commit")
+  let file = dir + "/test.db"
+  ds_must(exclusive_paths(db, "self"), "prime")
+  scope(w, fn(s : Scope) -> Unit {
+    let r = blocker.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("UPDATE sessions SET key='next' WHERE key='1'", [])?
+      spawn(s, fn() -> Unit {
+        let wr = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        ds_must(wr.run("UPDATE sessions SET workspace=(SELECT workspace FROM sessions WHERE key='self') WHERE key='1'", []).is_ok(), "writer")
+        wr.close()
+      })
+      let end = clock_monotonic_us() + 5000000L
+      while !sql_db::session_paths_committing() && clock_monotonic_us() < end { () }
+      ds_must(sql_db::session_paths_cache_gen().is_none(), "held generation")
+      let c = SessionPathsCache::new()
+      ds_must(!exclusive_paths_cached(db, "self", cache=Some(c)) && c.rows.is_empty(), "no hit or fill")
+      Err(sql_db::sql_error(1, "release"))
+    })
+    ds_must(r.is_err() && blocker.autocommit(), "rolled back")
+  })
+  ds_must(!sql_db::session_paths_committing() && !exclusive_paths(db, "self"), "committed conflict")
+  blocker.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths checks local changes in memory" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("paths-memory")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ds_must(db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT, cwd TEXT)").is_ok(), "schema")
+  ds_must(db.run("INSERT INTO sessions VALUES('self',?1,''),('other','','')", [base_codec::json_str(dir)]).is_ok(), "seed")
+  let c = SessionPathsCache::new()
+  let check = fn() -> Bool { exclusive_paths_cached(db, "self", cache=Some(c)) }
+  ds_must(check() && c.file_key == "" && c.rows.length() == 2 && check(), "memory hit")
+  ds_must(db.run("UPDATE sessions SET cwd=?1 WHERE key='other'", [base_codec::json_str(dir)]).is_ok() && !check(), "local conflict")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths retries when a conflict moves behind the rowid cursor" (w : World) {
+  station_sys::set_world(w)
+  let (dir, ws, db, other) = torn_fixture("paths-rowid")
+  ds_must(db.exec("WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<300) INSERT INTO sessions SELECT i,'','' FROM n").is_ok(), "two pages")
+  ds_must(db.run("UPDATE sessions SET cwd=?1 WHERE key='300'", [base_codec::json_str(ws)]).is_ok(), "share")
+  let mut pages = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if sql == SESSION_PATHS_PAGE {
+      pages += 1
+      if pages == 1 { ds_must(other.exec("UPDATE sessions SET rowid=-1 WHERE key='300'").is_ok(), "move row") }
+    }
+  }))
+  ds_must(!exclusive_paths(db, "self") && pages == 4, "retry both pages")
+  db.set_query_observer(None)
+  other.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths follows committed key changes, close and whole store backup" (w : World) {
+  station_sys::set_world(w)
+  let (dir, _ws, db, other) = torn_fixture("paths-replace")
+  let source = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  ds_must(source.backup_from(db).is_ok(), "save original")
+  let c = SessionPathsCache::new()
+  let check = fn() -> Bool { exclusive_paths_cached(db, "self", cache=Some(c)) }
+  ds_must(check(), "warm")
+  let before = sql_db::session_paths_write_gen()
+  ds_must(other.exec("BEGIN").is_ok() && other.exec("UPDATE sessions SET key='changed' WHERE key='self'").is_ok(), "rename in transaction")
+  ds_must(sql_db::session_paths_cache_gen() == Some(before) && check(), "unpublished")
+  ds_must(other.exec("COMMIT").is_ok() && !exclusive_paths(db, "self") && !check(), "key absent")
+  ds_must(other.exec("BEGIN").is_ok() && other.exec("DELETE FROM sessions").is_ok(), "pending")
+  let pending = sql_db::session_paths_write_gen()
+  other.close()
+  ds_must(sql_db::session_paths_write_gen() > pending && !sql_db::session_paths_committing(), "close released")
+  ds_must(exclusive_paths(db, "changed") && db.backup_from(source).is_ok(), "restore")
+  ds_must(!exclusive_paths(db, "changed") && check(), "only original key")
+  source.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+// Keep a real writer pending until a scan explicitly lets it commit. Count
+// requested delays instead of timing the scheduler on a loaded machine.
+fn with_paths_writer(
+  w : World, tag : String, conflict : Bool,
+  check : (sql_db::Db, String, () -> Unit) -> Unit,
+) -> Unit {
+  station_sys::set_world(w)
+  let (dir, ws, db, other) = torn_fixture(tag)
+  other.close()
+  let file = dir + "/test.db"
+  let cwd = if conflict { ws } else { dir + "/other" }
+  let ready : Channel[Bool] = Channel::new(1)
+  let release : Channel[Bool] = Channel::new(1)
+  let committed : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let blocker = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
+      let result = blocker.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = ready.send(true)
+        ds_must(release.recv_timeout(5000L) == Ok(Some(true)), "scan released writer")
+        Ok(())
+      })
+      ds_must(result.is_ok(), "release lock")
+      blocker.close()
+    })
+    ds_must(ready.recv_timeout(5000L) == Ok(Some(true)), "write lock")
+    spawn(s, fn() -> Unit {
+      let wr = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      ds_must(wr.run("UPDATE sessions SET cwd=?1 WHERE key='1'", [base_codec::json_str(cwd)]).is_ok(), "writer")
+      wr.close()
+      let _ = committed.send(true)
+    })
+    let end = clock_monotonic_us() + 5000000L
+    while !sql_db::session_paths_committing() && clock_monotonic_us() < end { () }
+    ds_must(sql_db::session_paths_committing(), "pending path change")
+    let commit = fn() -> Unit {
+      let _ = release.send(true)
+      ds_must(committed.recv_timeout(5000L) == Ok(Some(true)), "writer committed")
+    }
+    check(db, cwd, commit)
+  })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "exclusive_paths caches the new unrelated cwd after a pending write" (w : World) {
+  with_paths_writer(w, "paths-wait-safe", false, fn(db : sql_db::Db, cwd : String, commit : () -> Unit) -> Unit {
+    let c = SessionPathsCache::new()
+    let waits : Array[Int] = []
+    let wait = fn(ms : Int) -> Unit {
+      waits.push(ms)
+      if waits.length() == 8 { commit() }
+    }
+    ds_must(exclusive_paths_cached(db, "self", cache=Some(c), wait_for_commit=wait), "exclusive after commit")
+    ds_must(waits == [1, 2, 4, 8, 16, 32, 64, 128], "commit on the final wait")
+    ds_must(c.rows.length() == 2 && c.rows[1].0 == "1" && c.rows[1].2 == cwd, "committed cwd")
+  })
+}
+
+test "exclusive_paths sees a conflicting cwd after a pending write" (w : World) {
+  with_paths_writer(w, "paths-wait-conflict", true, fn(db : sql_db::Db, _cwd : String, commit : () -> Unit) -> Unit {
+    let wait = fn(_ms : Int) -> Unit { commit() }
+    ds_must(!exclusive_paths_cached(db, "self", wait_for_commit=wait) && !sql_db::session_paths_committing(), "committed conflict")
+  })
+}
+
+test "exclusive_paths stops before and during the wait for a pending write" (w : World) {
+  with_paths_writer(w, "paths-wait-stop", false, fn(db : sql_db::Db, _cwd : String, commit : () -> Unit) -> Unit {
+    let c = SessionPathsCache::new()
+    let stopped = host_runtime::CancelToken::new()
+    host_runtime::cancel(stopped)
+    let stop = host_runtime::CancelToken::new()
+    let mut waited = 0
+    let cancel = fn(ms : Int) -> Unit {
+      waited += ms
+      host_runtime::cancel(stop)
+    }
+    ds_must(!exclusive_paths_cached(db, "self", stop=Some(stopped), cache=Some(c), wait_for_commit=cancel), "already cancelled")
+    ds_must(waited == 0 && c.rows.is_empty(), "no wait or fill")
+    ds_must(!exclusive_paths_cached(db, "self", stop=Some(stop), cache=Some(c), wait_for_commit=cancel), "cancel during wait")
+    ds_must(waited == 1 && host_runtime::cancelled(stop) && c.rows.is_empty(), "stopped on first wait without fill")
+    let mut total = 0
+    let count = fn(ms : Int) -> Unit { total += ms }
+    ds_must(!exclusive_paths_cached(db, "self", cache=Some(c), wait_for_commit=count), "pending writer refused")
+    ds_must(total == 255 && sql_db::session_paths_committing() && c.rows.is_empty(), "bounded wait without fill")
+    commit()
+  })
+}

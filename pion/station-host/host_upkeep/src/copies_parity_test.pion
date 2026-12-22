@@ -14,6 +14,7 @@ let CP_BATCH2 : String = "0000000006-0000000010-9eb39636.ndjson.zst"
 
 fn cp_head_json(to : Int64, batches : Array[String], files : Map[String, Int64]) -> Bytes {
   let h = station_replica::Head::{
+    light_files: None,
     v: 1,
     origin: CP_ORIGIN,
     workspace: "ws1",
@@ -35,15 +36,15 @@ fn cp_head_json(to : Int64, batches : Array[String], files : Map[String, Int64])
   station_replica::head_to_bytes(h)
 }
 
-test "replica-low-disk parity: next_disk_low_paused hysteresis pauses on Low, holds on Soft, clears only on Ok" {
+test "replica-low-disk parity: next_disk_low_paused holds between the low and resume marks" {
   // Starting unpaused: Low pauses, Soft and Ok stay unpaused.
-  debug_assert(station_ops::next_disk_low_paused(false, station_ops::DiskTier::Low), "Low pauses from false")
-  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskTier::Soft), "Soft stays false when not paused")
-  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskTier::Ok), "Ok stays false")
-  // While paused: Low and Soft stay paused (hysteresis), only Ok clears pause.
-  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskTier::Low), "Low stays paused")
-  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskTier::Soft), "Soft holds pause (hysteresis)")
-  debug_assert(!station_ops::next_disk_low_paused(true, station_ops::DiskTier::Ok), "Ok clears pause")
+  debug_assert(station_ops::next_disk_low_paused(false, station_ops::DiskSpace::{ free: 1L * 1073741824L, total: 100L * 1073741824L }), "Low pauses from false")
+  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskSpace::{ free: 12L * 1073741824L, total: 100L * 1073741824L }), "Soft stays false when not paused")
+  debug_assert(!station_ops::next_disk_low_paused(false, station_ops::DiskSpace::{ free: 40L * 1073741824L, total: 100L * 1073741824L }), "Ok stays false")
+  // While paused, resume only when the margin is free.
+  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 1L * 1073741824L, total: 100L * 1073741824L }), "Low stays paused")
+  debug_assert(station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 12L * 1073741824L, total: 100L * 1073741824L }), "Soft holds pause (hysteresis)")
+  debug_assert(!station_ops::next_disk_low_paused(true, station_ops::DiskSpace::{ free: 40L * 1073741824L, total: 100L * 1073741824L }), "Ok clears pause")
   debug_assert(DISK_LOW_REFUSAL == "disk is low; not accepting copies", "DISK_LOW_REFUSAL message matches Node")
 
   // Disk-low keeper failover: when top-ranked keeper declines (acceptCopies=false), stand-in is selected;
@@ -73,8 +74,9 @@ test "replica-low-disk parity: next_disk_low_paused hysteresis pauses on Low, ho
   debug_assert(recovered_pick.contains(top) && recovered_pick.contains(second), "recovered keeper re-selected")
 }
 
-test "replica-stations & hardening parity: FolderPlace kept_held, kept_origins, kept_read, strict_head, corrupt fail-closed, and kept_drop" {
-  let root = "/tmp/sf-cp-place-" + station_sys::random_hex(6).unwrap_or("x")
+test "replica-stations & hardening parity: FolderPlace kept_held, kept_origins, kept_read, strict_head, corrupt fail-closed, and kept_drop" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-cp-place-" + station_sys::random_hex(6).unwrap_or("x")
   let gen_dir = root + "/ws1/" + CP_ORIGIN + "/" + CP_GEN
   let log_dir = gen_dir + "/log"
   let files_dir = root + "/ws1/" + CP_ORIGIN + "/files"
@@ -127,9 +129,10 @@ test "replica-stations & hardening parity: FolderPlace kept_held, kept_origins, 
   debug_assert(after_corrupt.gens[0].batches.length() == 1 && after_corrupt.files.length() == 1, "corrupt head keeps every batch and file")
 }
 
-test "replica-path-escape-security parity: traversal, symlink escape, and own_file_location guards" {
-  let root = "/tmp/sf-cp-sec-" + station_sys::random_hex(6).unwrap_or("x")
-  let secret = "/tmp/sf-cp-secret-" + station_sys::random_hex(6).unwrap_or("x")
+test "replica-path-escape-security parity: traversal, symlink escape, and own_file_location guards" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-cp-sec-" + station_sys::random_hex(6).unwrap_or("x")
+  let secret = station_sys::tmpdir() + "/sf-cp-secret-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(root + "/ws1/" + CP_ORIGIN + "/files"), "mkdir files")
   debug_assert(station_sys::write_file_atomic(secret, "top-secret".to_bytes()), "write secret")
 

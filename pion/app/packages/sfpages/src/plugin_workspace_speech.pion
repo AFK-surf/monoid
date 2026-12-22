@@ -1,0 +1,299 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// A workspace's speech-to-text plugin's own voice input (`设置 › 插件 › <name>` › 语音输入, plugin_workspace.pion): whether
+// the composer's microphone is heard by it (the prefs' `speechMode`, `speechPlugin`, `speechStation`: this plugin on
+// the station whose registry the page reads), where it runs (on this device, the Pion core's own host, or on that
+// station), the local ports a plugin on this device may reach (`speechPorts`) and its keys on this device: each key
+// its manifest has injected (`secret.inject`) kept in the device's secure store by the core (`plugin.stt.device.*Secret*`),
+// said only as kept or not, never shown back. On a station the workspace's own keys there are used instead.
+
+///|
+/// The words a key's input is cleared to once kept, and the most bytes one may be.
+let speech_key_most : Int = 8192
+
+///|
+/// 语音输入 of plugin `id` on station `station` of the workspace in view, whose `plugin` topic is `pv`.
+fn plugin_workspace_speech_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, pv : () -> Option[codec::Json]) -> Unit {
+  let ws = fn() { here().workspace }
+  let address = fn() { ws() + "/" + station }
+  let can = sfbase::speech_can()
+  let mode = fn() { settings::pref(core, "speechMode") }
+  let active = fn() {
+    let m = mode()
+    (m == "device" || m == "station") && settings::pref(core, "speechPlugin") == id && settings::pref(core, "speechStation") == address()
+  }
+  let ready = fn() { settings::flag(pv(), "enabled") && settings::text(pv(), "state") == "ready" }
+  // (where it runs: as the prefs say while it is the one heard, else as chosen here; a browser's core runs none)
+  let picked : signals::Signal[String] = signals::signal(if can.device { "device" } else { "station" })
+  let where_ = fn() {
+    if !can.device {
+      "station"
+    } else if active() {
+      mode()
+    } else {
+      picked.get()
+    }
+  }
+  let use_it = fn(where : String) {
+    settings::set_prefs(core, [("speechMode", where), ("speechPlugin", id), ("speechStation", signals::untracked(address))])
+  }
+  // (its injected keys: [key, label, hosts joined by commas])
+  let keys = fn() -> Array[(String, String, String)] {
+    let out : Array[(String, String, String)] = []
+    for g in settings::items(pv(), "permissions") {
+      let ps = settings::strings(Some(g), "params")
+      if settings::text(Some(g), "key") == "secret.inject" && ps.length() >= 3 && !collections::arr_any(out, fn(x) { x.0 == ps[0] }) {
+        out.push((ps[0], if ps[1] != "" { ps[1] } else { ps[0] }, ps[2]))
+      }
+    }
+    out
+  }
+  // (whether each is kept on this device, as the core last said)
+  let kept : signals::Signal[collections::OrderedMap[String, Bool]] = signals::signal(collections::ordered_map_new())
+  let read_kept = fn() {
+    let ks = signals::untracked(keys)
+    if ks.is_empty() || !can.device {
+      return
+    }
+    let params = settings::obj([("workspace", settings::str(signals::untracked(ws))), ("id", settings::str(id)), ("keys", codec::Json::Array(collections::arr_map(ks, fn(k) { settings::str(k.0) })))])
+    (core.call)("plugin.stt.device.secretStatus", params, fn(r) {
+      match r {
+        Ok(v) => {
+          let m : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+          for k in ks {
+            m.set(k.0, settings::flag(settings::field(Some(v), "configured"), k.0))
+          }
+          kept.set(m)
+        }
+        // (said, never taken as none kept)
+        Err(e) => (core.say)(sf::t("android-misc.act.failed", args=[("what", sf::t("web-pages.plugins.ws.speech.statusWhat")), ("error", settings::error_text(e))]))
+      }
+    })
+  }
+  // (read again for another workspace or other keys)
+  b.reacts(fn() { ws() + "\u{1}" + collections::arr_map(keys(), fn(k) { k.0 }).join(",") }, fn(_) { read_kept() })
+  let ports = ui::Field::new(text=signals::untracked(fn() { settings::pref(core, "speechPorts") }))
+  let ports_bad : signals::Signal[Bool] = signals::signal(false)
+  let keep_ports = fn(text : String) {
+    let t = speech_ports_tidy(text)
+    if t == "" || speech_ports_ok(t) {
+      ports_bad.set(false)
+      if t != signals::untracked(fn() { settings::pref(core, "speechPorts") }) {
+        settings::set_pref(core, "speechPorts", t)
+      }
+    } else {
+      ports_bad.set(true)
+    }
+  }
+  // (one card: whether it hears, where it runs, the local ports it may reach there)
+  sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.speech.title") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      // (turned on for the workspace and ready first: said, never a switch that does nothing)
+      g.show(fn() { ready() }, fn(r) {
+        sf::switch_row_node(r, fn() { sf::t("web-pages.plugins.ws.speech.use") }, active, fn(on) {
+          if on {
+            use_it(signals::untracked(where_))
+          } else {
+            settings::set_pref(core, "speechMode", "")
+          }
+        }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      g.show(fn() { !ready() }, fn(r) {
+        sf::link_row_node(r, fn() { sf::t("web-pages.plugins.ws.speech.use") }, fn() { () }, note=fn() { sf::t("web-pages.plugins.ws.speech.enableFirst") }, goes=false, chevron=false, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      // (where it runs: on this device or on the station; a browser's on the station alone)
+      g.show(fn() { ready() }, fn(r) {
+        if sf::look_node(r) is .Narrow {
+          sf::card_rule_node(r)
+        }
+        if can.device {
+          sf::card_choice_node(r, fn() { sf::t("web-pages.plugins.ws.speech.where") }, fn() {
+            [sf::t("web-pages.plugins.ws.speech.whereDevice"), sf::t("web-pages.plugins.ws.speech.whereStation")]
+          }, fn() { if where_() == "station" { 1 } else { 0 } }, fn(i) {
+            let w = if i == 1 { "station" } else { "device" }
+            picked.set(w)
+            if signals::untracked(active) {
+              use_it(w)
+            }
+          }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+        } else {
+          sf::link_row_node(r, fn() { sf::t("web-pages.plugins.ws.speech.where") }, fn() { () }, value=fn() { sf::t("web-pages.plugins.ws.speech.whereStation") }, note=fn() { sf::t("web-pages.plugins.ws.speech.whereWeb") }, goes=false, chevron=false, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+        }
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      // (on this device: the local ports it may reach, for a model the person runs here, a field on its row)
+      g.show(fn() { ready() && can.device && where_() == "device" }, fn(r) {
+        if sf::look_node(r) is .Narrow {
+          sf::card_rule_node(r)
+        }
+        sf::card_setting_node(r, fn() { sf::t("web-pages.plugins.ws.speech.ports") }, fn(c) {
+          // (a field as wide as a few ports, its title beside it)
+          c.box(fn(x) {
+            x.width(.Is(Some(speech_ports_w)), loc="src/sfpages/plugin_workspace_speech.pion@stillfail") |> ignore
+            sf::input_node(x, ports, placeholder="8080, 9000", small=true, edited=fn(t) { if ports_bad.untracked() { keep_ports(t) } }, submitted=keep_ports) |> ignore
+          }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+          |> ignore
+        }, note=fn() { if ports_bad.get() { sf::t("web-pages.plugins.ws.speech.portsBad") } else { "" } }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+        // (what is typed kept as the field is left too)
+        r.owns(fn() { keep_ports(ports.text()) }) |> ignore
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+    }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+  }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+  // (its keys on this device, a row each on one card, opened to keep one; on a station the workspace's own there)
+  b.show(fn() { can.device && !keys().is_empty() }, fn(sk) {
+    sf::section_node(sk, fn() { sf::t("web-pages.plugins.ws.speech.keys") }, fn(sec) {
+      sf::group_node(sec, fn(g) {
+        g.each(fn() { keys() }, fn(k) { k.0 }, fn(row, k) {
+          let it = fn() { k.get() }
+          speech_key_row_node(row, core, ws, id, it, fn() { collections::ordered_map_get_mapkey(kept.get(), it().0) == Some(true) }, read_kept)
+        }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      sf::page_note_node(sec, fn() {
+        if where_() == "station" {
+          sf::t("web-pages.plugins.ws.speech.keysStation")
+        } else {
+          sf::t("web-pages.plugins.ws.speech.keysNote")
+        }
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+    }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+  }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+}
+
+///|
+/// One key's row: its label, the hosts it goes to, whether it is kept; pressed, it opens under it a masked field to
+/// keep one and a way to let it go, shut again once kept; `again` reads whether it is kept once either is answered.
+/// `key_scope` `builtin`: a provider built in's, the person's on this device whatever the workspace.
+fn speech_key_row_node(b : view::View, core : settings::Core, ws : () -> String, id : String, key : () -> (String, String, String), is_kept : () -> Bool, again : () -> Unit, key_scope~ : String = "") -> Unit {
+  let field = ui::Field::new()
+  let busy : signals::Signal[Bool] = signals::signal(false)
+  let open : signals::Signal[Bool] = signals::signal(false)
+  // (something typed: the save offered)
+  let typed : signals::Signal[Bool] = signals::signal(false)
+  let act = fn(name : String, extra : Array[(String, codec::Json)], what : String) {
+    let fields : Array[(String, codec::Json)] = [("workspace", settings::str(signals::untracked(ws))), ("id", settings::str(id)), ("key", settings::str(signals::untracked(key).0))]
+    if key_scope != "" {
+      fields.push(("scope", settings::str(key_scope)))
+    }
+    for x in extra {
+      fields.push(x)
+    }
+    busy.set(true)
+    (core.call)(name, settings::obj(fields), fn(r) {
+      busy.set(false)
+      match r {
+        Ok(_) => {
+          field.set("")
+          typed.set(false)
+          open.set(false)
+          again()
+        }
+        Err(e) => (core.say)(sf::t("android-misc.act.failed", args=[("what", what), ("error", settings::error_text(e))]))
+      }
+    })
+  }
+  let save = fn() {
+    // (once at a time: Enter again while it is kept does nothing)
+    if busy.untracked() {
+      return
+    }
+    let v = speech_key_tidy(field.text())
+    if v == "" {
+      return
+    }
+    if !speech_key_ok(v) {
+      return (core.say)(sf::t("web-pages.plugins.ws.speech.keyBad"))
+    }
+    act("plugin.stt.device.setSecret", [("value", settings::str(v))], sf::t("web-pages.plugins.ws.speech.saveWhat"))
+  }
+  // (the row and what it opens under it, held together on the card)
+  sf::group_rows_node(b, fn(gr) {
+    sf::link_row_node(gr, fn() { key().1 }, fn() { open.set(!open.untracked()) }, value=fn() {
+      if is_kept() {
+        sf::t("web-pages.plugins.ws.speech.saved")
+      } else {
+        sf::t("web-pages.plugins.ws.speech.notSet")
+      }
+    }, note=fn() { sf::t("web-pages.plugins.ws.speech.hosts", args=[("hosts", key().2.split(",").join(sf::t("web-pages.plugins.ws.sep")))]) }, folds=fn() { open.get() }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+    sf::fold_part_node(gr, fn() { open.get() }, fn(u) {
+      u
+      .padding(.Is((sf::card_pad_now(), 0.0, sf::card_pad_now(), ui::Space::px(.S3))), loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      .gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      |> ignore
+      sf::input_node(u, field, placeholder=sf::t("web-pages.plugins.ws.speech.keyPlaceholder"), secret=true, small=true, edited=fn(t) { typed.set(speech_key_tidy(t) != "") }, submitted=fn(_) { save() }) |> ignore
+      u.box(fn(f) {
+        f
+        .row(.Is(true), loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+        .gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+        .wraps(.Is(Some(ui::Space::px(.S2))), reverse=true, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+        |> ignore
+        sf::button_node(f, fn() { sf::t("web-pages.plugins.ws.speech.save") }, save, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { !typed.get() }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail") |> ignore
+        f.show(is_kept, fn(c) {
+          sf::button_node(c, fn() { sf::t("web-pages.plugins.ws.speech.clear") }, fn() { act("plugin.stt.device.clearSecret", [], sf::t("web-pages.plugins.ws.speech.clearWhat")) }, busy=fn() { busy.get() }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail") |> ignore
+        }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+  }, loc="src/sfpages/plugin_workspace_speech.pion@stillfail")
+}
+
+///|
+/// How wide the ports' field is beside its title.
+let speech_ports_w : Double = 150.0
+
+///|
+/// Ports as typed, each trimmed (`8080, 9000` is `8080,9000`): what `speechPorts` is checked and kept as.
+fn speech_ports_tidy(text : String) -> String {
+  let t = utf16::trim(text, chars=" \t")
+  if t == "" {
+    return ""
+  }
+  collections::arr_map(t.split(","), fn(p) { utf16::trim(p, chars=" \t") }).join(",")
+}
+
+///|
+/// A key as pasted, its line ends and spaces round it let go of.
+fn speech_key_tidy(text : String) -> String {
+  utf16::trim(text, chars=" \t\r\n")
+}
+
+///|
+/// A key as the core keeps one (plugin_proto's `check_secret_value`): 4 bytes at least, `speech_key_most` at most, no
+/// CR, LF or NUL.
+fn speech_key_ok(v : String) -> Bool {
+  let n = v.to_bytes().length()
+  n >= 4 && n <= speech_key_most && !v.contains("\r") && !v.contains("\n") && !v.contains("\u{0}")
+}
+
+///|
+/// Ports as `speechPorts` keeps them (the cores' `speechPortsOk`): up to eight, comma-separated, each 1 to 65535 with
+/// no leading zero.
+fn speech_ports_ok(s : String) -> Bool {
+  let parts = s.split(",")
+  if parts.length() == 0 || parts.length() > 8 {
+    return false
+  }
+  for p in parts {
+    if p == "" || p.length() > 5 || p.code_unit_at(0) == 48 {
+      return false
+    }
+    let mut n = 0
+    for i in 0..<p.length() {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 {
+        return false
+      }
+      n = n * 10 + (c - 48)
+    }
+    if n > 65535 {
+      return false
+    }
+  }
+  true
+}

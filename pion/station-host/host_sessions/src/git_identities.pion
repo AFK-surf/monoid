@@ -101,7 +101,13 @@ fn git_said(e : String) -> host_http::Reply {
     }
   }
   if e.starts_with("invalid gitEmail: ") {
-    return coded(400, e, "station.refused.git.badEmail", args=[("email", base_codec::json_str(e.slice(18, e.length())))])
+    // One Pion sentence covers what Node splits in two: a value over 256 characters or holding a line break or NUL is Node's
+    // `emailLine` (its line check runs first), any other bad shape `badEmail`. The words stay Pion's own.
+    let value = e.slice(18, e.length()) // cap: fixed "invalid gitEmail: " prefix strip
+    if js_json::utf16_len(value) > 256 || value.contains("\n") || value.contains("\r") || value.contains("\u{0}") {
+      return coded(400, e, "station.refused.git.emailLine", args=[("limit", base_codec::json_int(256))])
+    }
+    return coded(400, e, "station.refused.git.badEmail", args=[("email", base_codec::json_str(value))])
   }
   if e == "provide at least gitName or gitEmail" {
     return coded(400, e, "station.refused.git.nothing")
@@ -165,8 +171,8 @@ fn job_git_env(data : String, db : sql_db::Db, home : Option[String], session : 
     _ => None
   }
   let ws = session_workspace_of(db,session,home)
-  if member.is_none() || ws.is_none() { return env }
-  let identity = station_drivers::resolve_session_git_identity_from_json(read_git_identities(data),ws,member)
+  if ws.is_none() { return env }
+  let identity = station_drivers::resolve_session_git_env_from_json(data,read_git_identities(data),ws,member)
   if identity.is_none() { return env }
   let pairs : Array[(String,String)] = []
   for e in env {

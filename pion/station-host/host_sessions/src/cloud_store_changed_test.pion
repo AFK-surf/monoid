@@ -1,0 +1,63 @@
+import "station_sys"
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+
+// What the cloud archive's thread tells of a conversation let go or brought back (main.pion `run_cloud_back`
+// `on_evicted`, `Request::StoreChanged`) is told as the store's changes are (`Remoting::store_told`, store.ts `cloudEvict`,
+// `cloudChatBack`): the station's own readers (`on_rows`) hear it, and no device is told `chat-changed`.
+
+test "a conversation let go to its cloud archive is told as the store's changes are, quietly" (w : World) {
+  station_sys::set_world(w)
+  while host_shim::wait(0L).is_some() {}
+  let root = ds_tmp("cloud-store-changed")
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let heard : Array[base_codec::Json] = []
+  st.remoting.events.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { heard.push(r) } })
+  let rows = match base_codec::json_parse(host_upkeep::cloud_evicted_changes_json([5L], ["s1"])) {
+    Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("cloud_evicted_changes_json: an array of changes")
+  }
+  let before = st.remoting.events.log.at()
+  st.remoting.store_told(rows, st.admin, None)
+  let chat_changed = told_since(st.remoting.events, before, "chat-changed")
+  let n = heard.length()
+  st.close()
+  ds_rm_rf(root)
+  debug_assert(chat_changed == 0, "no device told chat-changed: " + chat_changed.to_string())
+  debug_assert(n == 2, "its thread and its session heard by the station's own readers: " + n.to_string())
+}
+
+test "what the cloud archive tells while the actor's mailbox is full is kept, once a change, and told as it takes up any request" (w : World) {
+  station_sys::set_world(w)
+  while host_shim::wait(0L).is_some() {}
+  let root = ds_tmp("cloud-store-changed-full")
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let heard : Array[base_codec::Json] = []
+  st.remoting.events.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { heard.push(r) } })
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(box.try_send(Request::PublishOverview), "the mailbox's one place taken")
+  debug_assert(!box.try_send(Request::PublishOverview), "the mailbox full")
+  let pending = PendingStoreChanges::new()
+  let rows = host_upkeep::cloud_evicted_changes_json([5L], ["s1"])
+  notify_store_changed(box, pending, rows)
+  // (told twice before the actor took it: each change once)
+  notify_store_changed(box, pending, rows)
+  while host_shim::wait(0L).is_some() {}
+  let taken = pending.take()
+  let again = pending.take()
+  let before = st.remoting.events.log.at()
+  st.remoting.store_told(taken, st.admin, None)
+  let chat_changed = told_since(st.remoting.events, before, "chat-changed")
+  let n = heard.length()
+  st.close()
+  ds_rm_rf(root)
+  debug_assert(taken.length() == 2, "its thread and its session kept though the mailbox refused: " + taken.length().to_string())
+  debug_assert(again.length() == 0, "taken once")
+  debug_assert(chat_changed == 0, "no device told chat-changed")
+  debug_assert(n == 2, "the station's own readers hear both")
+}

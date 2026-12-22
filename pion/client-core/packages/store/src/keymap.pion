@@ -23,6 +23,10 @@ pub fn key_actions() -> Array[KeyAction] {
     ka("chat.new", "global", ["Mod+Alt+N"], ["Mod+N"], "yes"),
     ka("chat.prev", "global", ["Alt+Up"], [], "yes"),
     ka("chat.next", "global", ["Alt+Down"], [], "yes"),
+    ka("attention.open", "global", ["Mod+Shift+A"], [], "yes"),
+    // (of the inbox beside the chat, done by the window's frame: a chat's keys are matched inside its page alone)
+    ka("attention.read", "global", ["Mod+Shift+M"], [], "yes"),
+    ka("attention.snooze", "global", ["Mod+Shift+S"], [], "yes"),
     ka("sidebar.toggle", "global", ["Mod+\\"], [], "yes"),
     // (in a browser's tab and with a keyboard on a tablet or a phone too: the app's own keys, not the desktop's alone)
     ka("nav.back", "global", ["Mod+["], [], "yes"),

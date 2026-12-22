@@ -1,5 +1,5 @@
 import { profileNamed } from "./config.ts";
-import { modelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { modelSpeed } from "../../../shared/model-speed.ts";
 // Chats an agent opens for another (chat_create): a new session in a still.fail chat of its own, on this station or on
 // another of the workspace (`session.create` there, its files and first message after it as session_send sends them).
 // The chat begins with the opener's message, headed as its opening; its starter is the person who started the opener's
@@ -26,10 +26,9 @@ import { sendable, sendAlong } from "./peer-files.ts";
 import { RUNTIME_KINDS, type RuntimeKind } from "../agents/runtime.ts";
 import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts";
 import { sameModel } from "./config.ts";
-import { contextAsked } from "./context-cap.ts";
+import { contextInput, contextDefaultOf, lowContextWarning } from "./context-cap.ts";
 import { type Preset, type PresetCopy, type PresetModel, type Presets, presetCopyInput } from "./presets.ts";
-import { presetProjectsOf } from "../../../client/core-ts/src/preset-records.ts";
-import { STATION_AUTHOR } from "../store/rows.ts";
+import { type Opened, STATION_AUTHOR } from "../store/rows.ts";
 import { markNotice } from "./chat.ts";
 
 type Json = any;
@@ -56,7 +55,7 @@ type RuntimeName = RuntimeKind;
 /// How a turn of an opened chat ended, as its opener is told.
 export type Settled = "all_done" | "need_human" | "failed" | "stopped";
 
-type Made = { session: string; link: string | null; thread: string };
+type Made = { contextWarning?: string; session: string; link: string | null; thread: string };
 
 /// chat_create `for`: whether the opener leads the chat (`me`) or opens it for its person (`person`).
 function ledOf(args: Json): boolean {
@@ -128,19 +127,28 @@ function starterOf(hub: Hub, key: string): string {
 async function makeChat(
   hub: Hub,
   o: { runtime: RuntimeName; model: string | null; effort: string | null; inherited: boolean; title: string | null; createdBy: string; createdBySub?: string | null; ws: string | null; bound?: boolean },
-  more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles" | "project">> = {},
+  more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles">> = {},
 ) {
   const usual = o.effort === null && o.bound !== true ? usualEffort(hub, o.createdBy, o.runtime, o.model) : null;
-  const options: NewChat = { ...more, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: o.title, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
+  // Its title is its opener's, an agent's: kept as the name an agent gave it (`autoTitle`), never as one people gave it,
+  // which no agent may change after (titles.ts `mayName`).
+  const options: NewChat = { ...more, autoProject: false, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: null, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
+  const made = await madeChat(hub, options, usual !== null, o.inherited && (o.model !== null || o.effort !== null));
+  const title = o.title?.trim() ?? "";
+  if (title !== "") hub.store.nameOpenedChat(made[0], made[1].id, title);
+  return made;
+}
+
+async function madeChat(hub: Hub, options: NewChat, usual: boolean, inherited: boolean) {
   try {
     return await newSession(hub, options);
   } catch (error) {
-    if (usual !== null) {
+    if (usual) {
       try {
         return await newSession(hub, { ...options, effort: null });
       } catch {}
     }
-    if (!o.inherited || (o.model === null && o.effort === null)) throw error;
+    if (!inherited) throw error;
     return await newSession(hub, { ...options, model: null, effort: null });
   }
 }
@@ -168,7 +176,7 @@ function boundHere(hub: Hub, ws: string | null, pm: PresetModel, name: string) {
   if (runtime === undefined || !RUNTIMES.includes(runtime as RuntimeName)) throw new Error(`the preset ${name} runs ${pm.model}, which no account on the station it is opened on runs`);
   return {
     choice: { runtime: runtime as RuntimeName, model: pm.model, effort: pm.effort ?? null, bound: true },
-    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: pm.context ?? null, profile: pm.profile ?? null, profiles: pm.profiles ?? null },
+    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: contextDefaultOf(pm.context), profile: pm.profile ?? null, profiles: pm.profiles ?? null },
   };
 }
 
@@ -226,12 +234,18 @@ async function stationNamed(hub: Hub, key: string, named: string | null): Promis
   return found.id === here ? null : found.id;
 }
 
+function openedWarning(hub: Hub, child: string): string | undefined {
+  const row = hub.store.getSession(child);
+  return row?.context ? lowContextWarning(row.model ?? hub.accounts.profile(row.profile)?.model ?? null, row.context) : undefined;
+}
+
 /// What the agent is told of a chat it opened.
 function opened(made: Made, station: string | null, again: boolean, led: boolean): string {
   const where = station === null ? "this station" : `station ${station}`;
   const first = again ? `This key already opened ${made.link ?? made.session} (${made.thread} on ${where}); nothing new was opened or sent.` : `Opened ${made.link ?? made.session} (${made.thread} on ${where}); its agent is ${made.session}.`;
-  if (!led) return `${first} It is your person's chat now: they work with it there, what it asks goes to them and you are told nothing of it. Say where it is in your chat and do not take up or pass on its work.`;
-  return `${first} You lead it: put it in your goal ledger (the direction it is of, what counts as done, the evidence it is to bring: skill stillfail-leading). Each time a turn there ends all_done or need_human (or fails), you are told here: wait for it by ending your turn waiting. What it asks is yours to decide, or to take to your person yourself. Write to its agent with session_send to its link; read it with chat_read.`;
+  const warning = made.contextWarning ? "\n" + made.contextWarning : "";
+  if (!led) return `${first} It is your person's chat now: they work with it there, what it asks goes to them and you are told nothing of it. Say where it is in your chat and do not take up or pass on its work.${warning}`;
+  return `${first} You lead it: put it in your goal ledger (the direction it is of, what counts as done, the evidence it is to bring: skill stillfail-leading). Each time a turn there ends all_done or need_human (or fails), you are told here: wait for it by ending your turn waiting. What it asks is yours to decide, or to take to your person yourself. Write to its agent with session_send to its link; read it with chat_read.${warning}`;
 }
 
 /// Says in the opener's chat, for people, that it opened a chat (the station's words, like its notices).
@@ -315,7 +329,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const fast = typeof args.fast === "boolean" ? args.fast : null;
   const speed = modelSpeed(args.speed);
   if (args.speed != null && speed === null) throw new Error("speed must be standard, fast or ultrafast");
-  const context = contextAsked(args.context ?? undefined, stationLang()) ?? null;
+  const context = contextInput(args.context ?? undefined, stationLang()) ?? null;
   // A preset is taken as it is, as a person opening a chat with it in the app takes it (the user, 2026-11-14: 「有预设
   // 就只能直接用预设，或者设置用户也能手动指定的部分，没有特权」): where it names its model configuration nothing of it is
   // given beside it; where it names stations, the chat opens on one of them (the one, where it names one).
@@ -366,10 +380,12 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const before = hub.store.openedWith("", key, k, there ?? "");
   if (before !== null) {
     let thread = before.child;
+    let contextWarning: string | undefined;
     if (there === null && hub.store.getSession(before.child) !== null) {
       const chat = sessionThreadOf(hub, before.child);
       await sendHere(before.child, chat);
       thread = addressOf(chat);
+      contextWarning = openedWarning(hub, before.child);
     }
     let again = true;
     // Recorded before its first message went (a notice of its turn may come back before that message's answer does):
@@ -386,10 +402,11 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
         throw new Error(`opened ${before.link ?? before.child} on station ${there}, but whether its first message came was not learned: ${why}. Call chat_create again with the same key: it sends it once, if it has not arrived`);
       }
       if (typeof made?.thread === "string") thread = made.thread;
+      contextWarning = typeof made?.contextWarning === "string" ? made.contextWarning : undefined;
       again = made?.said === true;
       await sendThere(call, made, before.child, before.link);
     }
-    return opened({ session: before.child, link: before.link, thread }, there, again, before.led !== false);
+    return opened({ session: before.child, link: before.link, thread, contextWarning }, there, again, before.led !== false);
   }
   // Resolve the calling session's `sub`:
   // 1. Persisted `session_creators.sub` (new sessions)
@@ -415,19 +432,6 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       callerSub = preset.owner.trim();
     }
   }
-  const presetProjectPref = (): string | null | undefined => {
-    if (!hub.projectsOn() || preset === null || callerSub === null) return undefined;
-    const wsKey = row.ws ?? hub.homeWorkspace() ?? "";
-    let raw = hub.store.presetProjects(wsKey, callerSub);
-    if (raw === null && (row.ws ?? null) === null && wsKey !== "") raw = hub.store.presetProjects("", callerSub);
-    if (raw === null) return undefined;
-    try {
-      const pref = presetProjectsOf(JSON.parse(raw))[preset.id];
-      return pref !== undefined ? pref.project : undefined;
-    } catch {
-      return undefined;
-    }
-  };
   if (there === null) {
     const bound = preset?.model ? boundHere(hub, row.ws ?? null, preset.model, preset.name) : null;
     const selected = profile === null ? null : profileNamed(hub.profilesIn(row.ws ?? null), profile);
@@ -435,10 +439,8 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       : selected !== null ? { ...choice, runtime: (runtime ?? (selected.runtimes.length === 1 ? selected.runtimes[0]! : row.runtime)) as RuntimeName }
       : runtime === "acp" ? choice
       : model === null ? chosenHere(hub, createdBy, row.ws ?? null, runtime as RuntimeName | null) : choice;
-    const prefProj = presetProjectPref();
     const more = {
       ...(preset !== null ? { preset: preset.id } : {}),
-      ...(prefProj !== undefined ? { project: prefProj } : {}),
       fast,
       ...(speed ? { speed } : {}),
       context,
@@ -446,46 +448,18 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       ...bound?.more,
     };
     const [child, chat] = await makeChat(hub, { ...choice, ...chosen, title, createdBy, ...(callerSub !== null ? { createdBySub: callerSub } : {}), ws: row.ws ?? null }, more);
-    if (preset === null) {
-      let parentThread = hub.store.latestDeliveredThread(key);
-      if (parentThread === null) {
-        try {
-          parentThread = sessionThreadOf(hub, key).thread;
-        } catch {
-          parentThread = hub.store.latestThread(key)?.thread ?? null;
-        }
-      }
-      const parentProject = parentThread?.project;
-      if (parentProject !== undefined) {
-        hub.store.setThreadClassification(chat.id, { project: parentProject, force: true });
-      }
-    }
     const link = hub.link(child) ?? null;
     hub.store.insertOpened({ childStation: "", child, parentStation: "", parent: key, key: k, title, link, openerTitle: from, led });
     const thread: SessionThread = { thread: chat, connect: INTERNAL_CONNECT };
     await sendHere(child, thread);
     await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
-    return opened({ session: child, link, thread: addressOf(thread) }, null, false, led);
+    return opened({ session: child, link, thread: addressOf(thread), contextWarning: openedWarning(hub, child) }, null, false, led);
   }
 
   const call = peersOf(hub, key)!;
   // `choose`: the station it is opened on picks the model (`runtimeGiven`: of that runtime); one from before it runs the
   // runtime's default there.
   // With a preset, its copy (`presetCopy`), whose model configuration, where it names one, the station there runs.
-  let parentProject: string | null | undefined;
-  if (preset === null) {
-    let parentThread = hub.store.latestDeliveredThread(key);
-    if (parentThread === null) {
-      try {
-        parentThread = sessionThreadOf(hub, key).thread;
-      } catch {
-        parentThread = hub.store.latestThread(key)?.thread ?? null;
-      }
-    }
-    parentProject = parentThread?.project;
-  } else {
-    parentProject = presetProjectPref();
-  }
   const request: Json = {
     method: preset?.model?.tui ? CREATE_PRESET_TUI : preset !== null ? (speed !== null || preset.model?.speed ? CREATE_PRESET_SPEED : CREATE_PRESET) : speed !== null ? CREATE_SPEED : CREATE,
     session: key, key: k, title, ...choice, choose: model === null && runtime !== "acp" && profile === null, runtimeGiven: runtime !== null, createdBy,
@@ -495,7 +469,6 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     ...(fast !== null ? { fast } : {}),
     ...(speed !== null ? { speed } : {}),
     ...(context !== null ? { context } : {}),
-    ...(parentProject !== undefined ? { project: parentProject } : {}),
     ...(preset !== null ? { presetCopy: copyFor(hub.presets, preset, hub.station() ?? "", there) } : {}),
   };
   let made: Json;
@@ -509,7 +482,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const child = typeof made?.session === "string" ? made.session : "";
   if (child === "") throw new Error(`station ${there} answered without the chat it opened`);
   const link = typeof made?.link === "string" ? made.link : null;
-  const result: Made = { session: child, link, thread: typeof made?.thread === "string" ? made.thread : child };
+  const result: Made = { contextWarning: typeof made?.contextWarning === "string" ? made.contextWarning : undefined, session: child, link, thread: typeof made?.thread === "string" ? made.thread : child };
   // Recorded before its first message goes: its agent may end its turn there, and that station tell this one
   // (`noticeForPeer`, which finds it by this record), before the message's own answer comes back here.
   hub.store.insertOpened({ childStation: there, child, parentStation: "", parent: key, key: k, title, link, led });
@@ -535,7 +508,8 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
   const answer = async (child: string): Promise<Json> => {
     const thread = sessionThreadOf(hub, child);
     const said = await openerSaid(hub, thread.thread.id, `${peer}/${parent}`, false);
-    return { session: child, link: hub.link(child) ?? null, thread: addressOf(thread), said };
+    const contextWarning = openedWarning(hub, child);
+    return { ...(contextWarning ? { contextWarning } : {}), session: child, link: hub.link(child) ?? null, thread: addressOf(thread), said };
   };
   if (before !== null && hub.store.getSession(before.child) !== null && (ws === null || hub.inWorkspace(before.child, ws))) return answer(before.child);
   if (before !== null) throw new Error(`the chat key ${k} opened here is gone (deleted, or of another workspace): use another key`);
@@ -554,27 +528,19 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
     : selected !== null ? { runtime: (request.runtimeGiven !== true && selected.runtimes.length === 1 ? selected.runtimes[0]! : runtime) as RuntimeName, model }
     : request?.choose === true && runtime !== "acp" && model === null ? chosenHere(hub, createdBy, ws, request?.runtimeGiven === true ? (runtime as RuntimeName) : null)
     : { runtime: runtime as RuntimeName, model };
-  const reqProject: string | null | undefined =
-    request?.project === null ? null : typeof request?.project === "string" ? request.project : undefined;
   const more = {
     fast: typeof request?.fast === "boolean" ? (request.fast as boolean) : null,
     speed: modelSpeed(request?.speed),
-    context: contextAsked(request?.context ?? undefined, stationLang()) ?? null,
+    context: contextInput(request?.context ?? undefined, stationLang()) ?? null,
     ...(selected !== null ? { profile: selected.id } : {}),
     ...(copy !== null ? { presetCopy: copy } : {}),
-    ...(reqProject !== undefined ? { project: reqProject } : {}),
     ...bound?.more,
   };
-  const [child, childChat] = await makeChat(
+  const [child] = await makeChat(
     hub,
     { effort: given(request, "effort"), ...chosen, inherited: request?.inherited === true, title, createdBy, createdBySub: given(request, "createdBySub"), ws },
     more,
   );
-  if (copy === null && typeof reqProject === "string" && childChat.project === undefined) {
-    try {
-      hub.store.setThreadClassification(childChat.id, { project: reqProject, force: true });
-    } catch {}
-  }
   // What its opener was called (its chat's way back to it says so while that chat is not in the viewer's list).
   const openerTitle = typeof request?.from?.title === "string" && request.from.title !== "" ? (request.from.title as string) : null;
   // (a station from before `for` sends none: told and asked as before it, led)
@@ -584,8 +550,12 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
   return answer(child);
 }
 
+/// What a Pion station tells the leader of a chat whose context could not be compacted (Pion: opener_notice.pion
+/// `OPENER_COMPACT_FAILED`): no end of a turn, so the chat's state stays.
+const COMPACT_FAILED = "compact_failed";
+
 /// What an opener is told of a turn of a chat it opened.
-function notice(title: string, link: string | null, state: Settled, words: string | null, led: boolean | null): string {
+function notice(title: string, link: string | null, state: Settled | typeof COMPACT_FAILED, words: string | null, led: boolean | null): string {
   const chat = link !== null ? `"${title}" (${link})` : `"${title}"`;
   const said = words !== null && words !== "" ? `: ${words}` : "";
   if (led === true) {
@@ -593,6 +563,7 @@ function notice(title: string, link: string | null, state: Settled, words: strin
       state === "need_human" ? `asks you${said}. It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked`
       : state === "failed" ? `stopped with an error${said}`
       : state === "stopped" ? "was stopped by a person"
+      : state === COMPACT_FAILED ? `goes on as it was, but its context could not be compacted${said}`
       : `ended its turn all_done${said}`;
     return `The chat you lead, ${chat}, ${ended}. Its words are its claims: check against your goal ledger before you tell anyone, yourself in the code or data any it gives up, finds no gain in or says needs your person, and anything against your person's rules (skill stillfail-leading). Read it with chat_read; write to its agent with session_send to its link.`;
   }
@@ -631,11 +602,14 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
     station = handed.station;
     hub.store.setOpenerStation(key, station);
   }
+  const cameFrom = hub.store.cameFrom(key, hub.station());
   const call = peersOf(hub, key);
   const tell = async () => {
     if (!call) throw new Error("other stations cannot be reached from this one yet");
     for (let hop = 0; hop < MOVED_HOPS; hop++) {
-      const answer = await call(station, { method: NOTICE, session: key, to: opener.parent, state, words, title });
+      // (with its link here and the station it came from, for an opener's station that heard of no hand-over of it
+      // since it opened it: `noticeForPeer`, the Pion station's `opener_came_from`)
+      const answer = await call(station, { method: NOTICE, session: key, to: opener.parent, state, words, title, link, cameFrom });
       const moved = typeof answer?.movedTo === "string" && answer.movedTo !== "" ? (answer.movedTo as string) : null;
       if (moved === null) return;
       const self = moved === hub.station();
@@ -660,6 +634,32 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
   });
 }
 
+/// The row session `parent` here kept of chat `child`, as it is after a notice of it from station `peer`: one naming
+/// `peer` (or one opened here and handed to `peer` since, still this station's own, ''), else one naming a station the
+/// notice says the chat came from (`cameFrom`: handed on since, from station to station, none of them telling this one,
+/// FB-109), made to name `peer`. Its link becomes the chat's on `peer` where the notice gives it (`linkOn`).
+/// Pion: peer_chat_writes.pion `opened_notice_record`.
+function openedFor(hub: Hub, peer: string, parent: string, child: string, request: Json, ws: string | null): Opened | null {
+  const rows = hub.store.openedBy(parent).filter((o) => o.child === child);
+  const at = (o: Opened) => (o.childStation !== "" ? o.childStation : (hub.store.handedTo(child)?.station ?? ""));
+  const cameFrom: string[] = Array.isArray(request?.cameFrom) ? request.cameFrom.filter((s: unknown) => typeof s === "string" && s !== "") : [];
+  const record = rows.find((o) => at(o) === peer) ?? rows.find((o) => at(o) !== "" && cameFrom.includes(at(o)));
+  if (!record || peer === "") return null;
+  // (one opened here and handed to `peer` keeps naming it '': this station's `handed_over` says where it went)
+  const station = at(record) === peer ? record.childStation : peer;
+  const link = linkOn(request?.link, ws ?? hub.workspaces()[0] ?? "", peer, child) ?? record.link;
+  if (station === record.childStation && link === record.link) return record;
+  hub.store.rehomeOpened(record.childStation, child, station, link);
+  return { ...record, childStation: station, link };
+}
+
+/// `given` where it is chat `child`'s link on station `peer` in workspace `ws` (`…/o/<ws>/<peer>/<child>`), else null.
+function linkOn(given: unknown, ws: string, peer: string, child: string): string | null {
+  if (typeof given !== "string" || !/^https?:\/\//.test(given)) return null;
+  const tail = `/o/${encodeURIComponent(ws)}/${encodeURIComponent(peer)}/${encodeURIComponent(child)}`;
+  return given.endsWith(tail) && !given.slice(0, -tail.length).includes("/o/") ? given : null;
+}
+
 /// How a turn of a chat this station's session opened on station `peer` ended (`settled` there), told in workspace `ws`
 /// (the opener's; null: any).
 export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string | null = null): Json {
@@ -672,13 +672,12 @@ export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string 
   }
   if (ws !== null && !hub.inWorkspace(parent, ws)) throw new Error(`${parent} opened no chat ${child} on that station`);
   const state = request?.state;
-  if (!["all_done", "need_human", "failed", "stopped"].includes(state)) throw new Error("state must be all_done, need_human, failed or stopped");
-  // (or one opened here and handed to that station since: its row here still names it this station's own, '')
-  const record = hub.store.openedBy(parent).find((o) => o.child === child && (o.childStation === peer || (o.childStation === "" && hub.store.handedTo(child)?.station === peer)));
+  if (!["all_done", "need_human", "failed", "stopped", COMPACT_FAILED].includes(state)) throw new Error("state must be all_done, need_human, failed, stopped or compact_failed");
+  const record = openedFor(hub, peer, parent, child, request, ws);
   if (!record) throw new Error(`${parent} opened no chat ${child} on that station`);
   // (handed to a person since: its opener hears no more of it, as the Pion station does (peer_chat_writes.pion))
-  if (record.led === false) return { told: false };
-  hub.store.setOpenedState(record.childStation, child, state);
+  if (record.led === false || (state === COMPACT_FAILED && record.led !== true)) return { told: false };
+  if (state !== COMPACT_FAILED) hub.store.setOpenedState(record.childStation, child, state);
   const title = given(request, "title") ?? record.title ?? child;
   hub.notify(parent, notice(title, record.link, state, given(request, "words"), record.led));
   return { told: true };

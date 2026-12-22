@@ -14,13 +14,13 @@ fn vmp_ask_next(door : VaultDoor, w : VmWorld, session : String) -> String {
 }
 
 fn vmp_pooled(actor : VaultActor) -> Int {
-  let _ = actor.held.lock()
-  let pool = actor.handover.pool.lock()
-  let mut n = 0
-  for _ in pool.keys() { n = n + 1 }
-  actor.handover.pool.unlock()
-  actor.held.unlock()
-  n
+  actor.held.with_lock(fn(_) {
+    actor.handover.pool.with_lock(fn(pool) {
+      let mut n = 0
+      for _ in pool.keys() { n = n + 1 }
+      n
+    })
+  })
 }
 
 test "parity(vault-mine): carried before its chat was archived, taken after: unarchived, its grants stay gone; the shared one stays" {
@@ -38,7 +38,7 @@ test "parity(vault-mine): carried before its chat was archived, taken after: una
   for pair in [("s1", source), ("s2", second)] {
     let (session, id) = pair
     match next.claim_locked(vm_caller(session), VM_WS, id, "proxy", w.now) {
-      Err(Refused(_, said)) => debug_assert(said.contains("no such grant"), session + ": " + said)
+      Err(Refused(_, said)) => debug_assert(said.contains("ended with its chat"), session + ": " + said)
       _ => panic(session + "'s grant came back")
     }
     debug_assert(!next.holds_session(session), session + ": nothing held")
@@ -101,9 +101,7 @@ test "parity(vault-mine): a grant run out leaves the chat's index and the order 
   debug_assert(vm_asked(w, "s2", "GitHub").reply.starts_with("Asked for"), "run out: a card")
   debug_assert(vm_lease(w, source) is None, "gone")
   debug_assert(!w.actor.holds_session("s1"), "out of the chat's index")
-  let order = w.actor.handover.held_order.lock()
-  let ordered = order.get(held_key(VM_WS, source)) is Some(_)
-  w.actor.handover.held_order.unlock()
+  let ordered = w.actor.handover.held_order.with_lock(fn(order) { order.get(held_key(VM_WS, source)) is Some(_) })
   debug_assert(!ordered, "out of the order")
   vm_close(w)
 }
@@ -125,20 +123,20 @@ test "parity(vault-mine): handover import fails closed on sessions read error or
 
   // 2. Recheck whose Db::attach cannot open the store fails closed, dropping all ordinary held grants while keeping pool.
   let (unopenable, _) = vm_actor(w.path + ".missing_dir/vault.db")
-  let src_entries = unopenable.held.lock()
   let keeper = base_codec::json_get(carried, "keeper").unwrap_or(base_codec::json_null())
-  match base_codec::json_get(keeper, "held") {
-    Some(Arr(hs)) => {
-      for h in hs {
-        match lease_from_carried(h, w.now) {
-          Some((ws, id, lease, until, uses)) => unopenable.store_held_grant(src_entries, held_key(ws, id), lease, until, uses)
-          None => ()
+  unopenable.held.with_lock(fn(src_entries) {
+    match base_codec::json_get(keeper, "held") {
+      Some(Arr(hs)) => {
+        for h in hs {
+          match lease_from_carried(h, w.now) {
+            Some((ws, id, lease, until, uses)) => unopenable.store_held_grant(src_entries, held_key(ws, id), lease, until, uses)
+            None => ()
+          }
         }
       }
+      _ => ()
     }
-    _ => ()
-  }
-  unopenable.held.unlock()
+  })
   match base_codec::json_get(keeper, "pool") {
     Some(Arr(ps)) => unopenable.pool_carry(ps, w.now)
     _ => ()

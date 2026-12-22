@@ -103,22 +103,43 @@ fn max_of(xs : Array[Double]) -> Double { let mut m = NEG_INF; for x in xs { if 
 
 fn after(d : Double) -> Double { if finite(d) { d + 1.0 } else { NEG_INF } }
 
-// One project's note and refs set, cleared or the project deleted (`updateProjectInfo`). `note` and `refs`: none leaves
-// it, null clears it, a value sets it. Whether the file changed.
-fn update_project_info(home : String, raw_name : String, note : Option[base_codec::Json], refs : Option[base_codec::Json], delete : Bool, now : Double, keep : Option[Array[String]]) -> Result[(PDoc,Bool),String] {
+// One project's note, refs and icon set, cleared or the project deleted (`updateProjectInfo`). `note`, `refs` and `icon`:
+// none leaves it, null clears it (an icon "" too), a value sets it. Whether the file changed.
+// What `update_project_info` answers a folder asked made (`create_only`) that is kept already: nothing written over.
+let PROJECT_EXISTS : String = "\u{0}project exists"
+
+// What it answers a folder let go of only as it was (`if_updated_at`) that was edited since: nothing written.
+let PROJECT_MODIFIED : String = "\u{0}project modified"
+
+// What it answers a folder let go of only while empty (`check_before_delete`) that a chat is in by its last look.
+let PROJECT_NOT_EMPTY : String = "\u{0}project not empty"
+
+fn update_project_info(home : String, raw_name : String, note : Option[base_codec::Json], refs : Option[base_codec::Json], delete : Bool, now : Double, keep : Option[Array[String]], create_only~ : Bool = false, if_updated_at~ : Option[Double] = None, check_before_delete~ : Option[() -> Result[Bool,String]] = None, icon~ : Option[base_codec::Json] = None) -> Result[(PDoc,Bool),String] {
   let name = project_name(raw_name)?
   let path = projects_info_path(home)
   for _ in 0..<PROJECTS_STAT_TRIES {
     let (file,snap) = projects_for_write(path)?
     let doc = file.doc
     let existing = doc.get(name)
+    if create_only && !delete && existing.is_some() { return Err(PROJECT_EXISTS) }
     if delete {
+      // (`if_updated_at`: let go of only as it was then, judged on the snapshot it would write over: one edited since, as
+      // by another device, is kept)
+      match (if_updated_at, existing) {
+        (Some(at), Some(e)) if e.num("updatedAt") != Some(at) => return Err(PROJECT_MODIFIED)
+        _ => ()
+      }
       let del = max_of([now,max_entry_at(existing),file.tombstones.get(name).unwrap_or(NEG_INF)])
       match (existing,file.tombstones.get(name)) { (None,Some(t)) if t >= del => return Ok((doc,false)); _ => () }
       match merge_ops([file.tomb_ops.get(name),match existing { Some(e) => e.ops(); None => None }],keep) { Some(m) => file.tomb_ops.set(name,m); None => () }
       doc.remove(name)
       file.tombstones.set(name,del)
       if !snap_matches(path,snap) { continue }
+      // (a delete's last word, asked just before its file is written: a chat put in it meanwhile keeps it)
+      match check_before_delete {
+        Some(may) => if !may()? { return Err(PROJECT_NOT_EMPTY) }
+        None => ()
+      }
       projects_write(path,file,snap,keep)?
       return Ok((doc,true))
     }
@@ -141,6 +162,16 @@ fn update_project_info(home : String, raw_name : String, note : Option[base_code
       }
       None => ()
     }
+    // (`icon`: none leaves it, "" or null clears it, a value sets it)
+    let mut icon_cleared = false
+    let mut icon_set = false
+    match icon {
+      Some(v) => match (match v { Null => None; _ => normalize_icon(v,true)? }) {
+        Some(ic) => { next.set("icon",base_codec::json_str(ic)); icon_set = true }
+        None => { next.del("icon"); next.del("iconAt"); icon_cleared = true }
+      }
+      None => ()
+    }
     // (a clear of a field already empty is written still, unless as new a clear is kept)
     let stale_clear = fn(field : String, cleared_key : String) -> Bool {
       match existing {
@@ -150,7 +181,8 @@ fn update_project_info(home : String, raw_name : String, note : Option[base_code
     }
     let note_clear_write = note_cleared && stale_clear("note","noteClearedAt")
     let refs_clear_write = refs_cleared && stale_clear("refs","refsClearedAt")
-    match existing { Some(e) if same_entry(e,next) && !note_clear_write && !refs_clear_write => return Ok((doc,false)); _ => () }
+    let icon_clear_write = icon_cleared && stale_clear("icon","iconClearedAt")
+    match existing { Some(e) if same_entry(e,next) && !note_clear_write && !refs_clear_write && !icon_clear_write => return Ok((doc,false)); _ => () }
     let mut write_at = max_of([now,after(max_entry_at(existing)),match file.tombstones.get(name) { Some(d) => d + 1.0; None => NEG_INF }])
     if note_set { next.set("noteAt",pnum(write_at)) }
     if note_cleared { next.set("noteClearedAt",pnum(max_of([next.num("noteClearedAt").unwrap_or(NEG_INF),write_at]))) }
@@ -182,6 +214,8 @@ fn update_project_info(home : String, raw_name : String, note : Option[base_code
       next.set("refs",strs(sort_refs_by_at(ats)))
     }
     if refs_cleared { next.set("refsClearedAt",pnum(max_of([next.num("refsClearedAt").unwrap_or(NEG_INF),write_at]))) }
+    if icon_set { next.set("iconAt",pnum(write_at)) }
+    if icon_cleared { next.set("iconClearedAt",pnum(max_of([next.num("iconClearedAt").unwrap_or(NEG_INF),write_at]))) }
     next.set("updatedAt",pnum(write_at))
     match merge_ops([match existing { Some(e) => e.ops(); None => None },file.tomb_ops.get(name)],keep) { Some(m) => next.set("appliedOpIds",strs(m)); None => () }
     file.tomb_ops.remove(name)
@@ -316,6 +350,7 @@ fn rename_project_info(home : String, from_raw : String, to_raw : String, now : 
                 moved.set("refs",strs(sort_refs_by_at(ats)))
                 moved.set("refsAt",pnum(next_at))
               }
+              match moved.text("icon") { Some(ic) if ic != "" => moved.set("iconAt",pnum(next_at)); _ => () }
               match ops { Some(o) => moved.set("appliedOpIds",strs(o)); None => moved.del("appliedOpIds") }
               doc.put(to,moved)
             }
@@ -342,10 +377,15 @@ fn rename_project_info(home : String, from_raw : String, to_raw : String, now : 
                 }
                 None => ()
               }
+              // (the folder merged into keeps its own icon, else takes the other's)
+              let icon = match d.text("icon") { Some(ic) if ic != "" => Some(ic); _ => match src.text("icon") { Some(ic) if ic != "" => Some(ic); _ => None } }
+              match icon { Some(ic) => { merged.set("icon",base_codec::json_str(ic)); merged.set("iconAt",pnum(next_at)) }; None => () }
               let nc = max_of([d.num("noteClearedAt").unwrap_or(NEG_INF),src.num("noteClearedAt").unwrap_or(NEG_INF)])
               if finite(nc) { merged.set("noteClearedAt",pnum(nc)) }
               let rc = max_of([d.num("refsClearedAt").unwrap_or(NEG_INF),src.num("refsClearedAt").unwrap_or(NEG_INF)])
               if finite(rc) { merged.set("refsClearedAt",pnum(rc)) }
+              let icc = max_of([d.num("iconClearedAt").unwrap_or(NEG_INF),src.num("iconClearedAt").unwrap_or(NEG_INF)])
+              if finite(icc) { merged.set("iconClearedAt",pnum(icc)) }
               match ops { Some(o) => merged.set("appliedOpIds",strs(o)); None => () }
               doc.put(to,merged)
             }

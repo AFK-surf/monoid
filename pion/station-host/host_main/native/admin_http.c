@@ -34,6 +34,10 @@ static void *request(const char *method, const char *url, const char *headers, c
     rs.body = NULL;
     *len = (int32_t)rs.body_len;
     if (head) { *head = rs.head; *head_len = (int32_t)rs.head_len; rs.head = NULL; }
+  } else if (!ok && head && rs.error && rs.error[0]) {
+    *head = rs.error;
+    *head_len = (int32_t)strlen(rs.error);
+    rs.error = NULL;
   }
   hn_response_free(&rs);
   return out;
@@ -108,16 +112,34 @@ int64_t host_mem_used(void) {
     return (mt > mf) ? (mt - mf) : 0;
   }
 #elif defined(__APPLE__)
+  uint64_t hw_total = 0;
+  size_t sz = sizeof(hw_total);
   vm_statistics64_data_t vm;
   mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-  mach_port_t host = mach_host_self();
-  kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
-  mach_port_deallocate(mach_task_self(), host);
-  if (kr == KERN_SUCCESS) {
-    int64_t used_pages = (int64_t)vm.internal_page_count - (int64_t)vm.purgeable_count
-                       + (int64_t)vm.wire_count + (int64_t)vm.compressor_page_count;
-    if (used_pages < 0) used_pages = 0;
-    return used_pages * (int64_t)vm_page_size;
+  if (sysctlbyname("hw.memsize", &hw_total, &sz, NULL, 0) == 0 && hw_total > 0) {
+    mach_port_t host = mach_host_self();
+    kern_return_t kr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+    mach_port_deallocate(mach_task_self(), host);
+    if (kr == KERN_SUCCESS) {
+      uint64_t free_pages = vm.free_count > vm.speculative_count
+                          ? (uint64_t)vm.free_count - (uint64_t)vm.speculative_count
+                          : 0ULL;
+      uint64_t page_sz = (uint64_t)vm_page_size;
+      uint64_t max_pages = page_sz > 0 ? (hw_total / page_sz) : 0ULL;
+      uint64_t avail_b = hw_total;
+      if (page_sz > 0 && free_pages < max_pages) {
+        uint64_t ext = (uint64_t)vm.external_page_count;
+        uint64_t purg = (uint64_t)vm.purgeable_count;
+        if (ext < max_pages - free_pages) {
+          uint64_t sum = free_pages + ext;
+          if (purg < max_pages - sum) {
+            avail_b = (sum + purg) * page_sz;
+            if (avail_b > hw_total) avail_b = hw_total;
+          }
+        }
+      }
+      return (int64_t)(hw_total - avail_b);
+    }
   }
 #endif
   return 0;
@@ -812,3 +834,33 @@ int host_kill_pgid(int pgid, int sig) {
   return failed ? -EPERM : 0;
 }
 #endif
+
+#ifdef __APPLE__
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <time.h>
+#endif
+
+// A boot marker for diagnostics only. An unavailable marker cannot establish a reboot.
+int32_t host_boot_id(char *out, int32_t cap) {
+  if (cap < 2) return 0;
+  int n = 0;
+#if defined(__linux__)
+  FILE *f = fopen("/proc/sys/kernel/random/boot_id", "r");
+  if (!f) return 0;
+  if (fgets(out, cap, f)) n = (int)strcspn(out, " \t\r\n");
+  fclose(f);
+#elif defined(__APPLE__)
+  int mib[] = {CTL_KERN, KERN_BOOTTIME};
+  struct timeval boot;
+  size_t size = sizeof(boot);
+  if (sysctl(mib, 2, &boot, &size, NULL, 0) == 0)
+    n = snprintf(out, cap, "uptime:%lld", (long long)boot.tv_sec);
+#elif defined(_WIN32)
+  n = snprintf(out, cap, "uptime:%lld", (long long)time(NULL) - (long long)(GetTickCount64() / 1000));
+#endif
+  return n > 0 && n < cap ? n : 0;
+}
