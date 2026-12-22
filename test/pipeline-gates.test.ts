@@ -395,11 +395,25 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
   const outputs = { check_mac: "true", check_rust: "true", station_tests: "true", station: "true", android_beta: "true",
     windows_natives: "true", launcher_windows: "true", station_host_sessions: "true", station_host_macos: "true",
     station_host_macos_unit: "true", station_host_macos_sessions: "true", station_host_macos_build: "true" };
-  for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows", "station-host-sessions",
+  for (const job of [...checks, "windows-natives", "launcher-windows", "ui-windows",
     "station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
     assert.equal(evalJob(job, {}, { outputs }), false, job);
     assert.equal(evalJob(job, {}, { event: "workflow_dispatch", outputs }), true, job);
   }
+  // station-host-sessions runs on push: main when planned to publish its CAS and reach snapshot,
+  // and stays outside done.needs so it never delays beta releases.
+  assert.equal(evalJob("station-host-sessions", {}, { outputs }), true, "station-host-sessions on push main when planned");
+  assert.equal(
+    evalJob("station-host-sessions", {}, { outputs: { ...outputs, station_host_sessions: "false" } }),
+    false,
+    "station-host-sessions skipped on push main when unplanned",
+  );
+  assert.equal(
+    evalJob("station-host-sessions", {}, { event: "workflow_dispatch", outputs }),
+    true,
+    "station-host-sessions on workflow_dispatch when planned",
+  );
+  assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("station-host-sessions"), "done does not wait on station-host-sessions");
   assert.equal(evalJob("done", skipped, { outputs }), true);
   assert.equal(evalJob("done", { ...skipped, "put-android": "skipped" }, { outputs }), false);
   for (const job of checks) for (const result of ["failure", "cancelled"]) {

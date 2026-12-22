@@ -344,6 +344,13 @@ pub fn home_of(env : Map[String, String]) -> String {
 
 pub fn resolve_i18n(data : String, env : Map[String, String], ports : CliPorts) -> station_ops::I18nState {
   let i18n = station_ops::I18nState::new()
+  // (the installer's language, until the config names one)
+  match env.get("STILLFAIL_LANG") {
+    Some(l) if l != "" => {
+      let _ = i18n.set_station_lang(Some(l))
+    }
+    _ => ()
+  }
   let cfg_path = config_path_of(data, env, sep=ports.sep)
   match ports.fs.read_text(cfg_path) {
     Ok(text) => match base_codec::json_parse(text) {

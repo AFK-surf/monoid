@@ -43,6 +43,14 @@ export class DirectoryStations {
     return removedShared;
   }
 
+  /** Whether `sub` may add a station (or a rig) to `workspace` now, before a machine is asked to come (pairing.ts). */
+  mayEnroll(sub: string, workspace: string, rig: boolean): void {
+    if (rig) this.#db.role(sub, workspace);
+    else this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkByod(workspace);
+    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+  }
+
   async createEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);

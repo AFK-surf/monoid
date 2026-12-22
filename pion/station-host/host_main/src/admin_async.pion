@@ -17,6 +17,7 @@ struct AdminSearchReq {
   archived : Option[Bool]
   typist : String
   again : Bool
+  typing_seq : Int
 }
 
 // Bounded worker pool for slow admin/parts routes (Git cleanup, upkeep passes,
@@ -341,6 +342,26 @@ fn search_cache_key(typist : String, query : String, viewer : host_upkeep::Upkee
   typist + "\n" + viewer.workspace + "\n" + viewer.home.to_string() + "\n" + query + "\n" + viewer.scopes.to_array().join(",") + "\n" + limit.to_string()
 }
 
+fn search_http_query_json(req : AdminSearchReq) -> String {
+  let ks = req.kinds.to_array()
+  let qfields : Array[(String, base_codec::Json)] = [
+    ("query", base_codec::json_str(req.query)),
+    ("limit", base_codec::json_int(req.limit)),
+    // An interactive search answers within its budget, newest first (station/src/api/routes/search.ts).
+    ("budgetMs", base_codec::json_int(host_upkeep::INTERACTIVE_SEARCH_BUDGET_MS)),
+  ]
+  if req.has_kinds && ks.length() > 0 {
+    let arr : Array[base_codec::Json] = []
+    for k in ks { arr.push(base_codec::json_str(k)) }
+    qfields.push(("kinds", base_codec::json_arr(arr)))
+  }
+  match req.archived { Some(b) => qfields.push(("archived", base_codec::json_bool(b))); None => () }
+  if req.offset > 0 { qfields.push(("offset", base_codec::json_int(req.offset))) }
+  if req.typist != "" { qfields.push(("typist", base_codec::json_str(req.typist))) }
+  if req.again { qfields.push(("again", base_codec::json_bool(true))) }
+  base_codec::json_stringify(base_codec::json_obj(qfields))
+}
+
 fn execute_search_http(
   w : World,
   data : String,
@@ -362,23 +383,10 @@ fn execute_search_http(
       _ => ()
     }
   }
-  let qfields : Array[(String, base_codec::Json)] = [
-    ("query", base_codec::json_str(req.query)),
-    ("limit", base_codec::json_int(req.limit)),
-    // An interactive search answers within its budget, newest first (station/src/api/routes/search.ts).
-    ("budgetMs", base_codec::json_int(host_upkeep::INTERACTIVE_SEARCH_BUDGET_MS)),
-  ]
-  if req.has_kinds && ks.length() > 0 {
-    let arr : Array[base_codec::Json] = []
-    for k in ks { arr.push(base_codec::json_str(k)) }
-    qfields.push(("kinds", base_codec::json_arr(arr)))
-  }
-  match req.archived { Some(b) => qfields.push(("archived", base_codec::json_bool(b))); None => () }
-  if req.offset > 0 { qfields.push(("offset", base_codec::json_int(req.offset))) }
-  let raw = base_codec::json_stringify(base_codec::json_obj(qfields))
+  let raw = search_http_query_json(req)
   let res = match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(db) => {
-      let r = host_upkeep::run_local_search(w, db, data, stop, req.viewer, raw)
+      let r = host_upkeep::run_local_search(w, db, data, stop, req.viewer, raw, typing_seq=req.typing_seq)
       db.close()
       r
     }

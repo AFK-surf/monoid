@@ -239,6 +239,8 @@ pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : Strin
   self.chat_page_reads.deps.changed("workspace:" + ws)
   // (a rename shown at once let go of where the cloud's view says it)
   self.ws_renames_known(ws)
+  // (a machine added by a code, waiting to be listed before it is signed for)
+  self.station_pair_listed(ws)
   // (the stations no longer of a workspace's view: what notices heard of them forgotten, `attention.ts`)
   self.notices_keep()
   // (the view committed whole is the cloud's word now: a list the TypeScript core kept beside an older view of it, as

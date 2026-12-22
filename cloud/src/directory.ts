@@ -34,7 +34,7 @@ import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
-import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem } from "./directory/l4es";
+import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem, type Unstarted } from "./directory/l4es";
 import { DirectoryGarden } from "./directory/garden";
 import { seal, unseal } from "./sealed";
 
@@ -550,6 +550,9 @@ export class CoreDirectory extends DurableObject<Env> {
 
   // ── stations, revocations, and push ─────────────────────────────────────
 
+  mayEnroll(sub: string, workspace: string, rig: boolean): void {
+    this.#stations.mayEnroll(sub, workspace, rig);
+  }
   createEnrollment(sub: string, workspace: string, name: string): Promise<{ token: string; expires_at: number }> {
     return this.#stations.createEnrollment(sub, workspace, name);
   }
@@ -848,8 +851,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#pages.adminWorkspace(id);
   }
 
-  adminDevices(id: string): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
-    return this.#locks.adminDevices(id);
+  adminDevices(id: string, days = 31): { devices: DeviceView[]; members: { sub: string; email: string; role: Role }[] } {
+    return this.#locks.adminDevices(id, days);
   }
 
   adminLoad(): DirectoryLoad {
@@ -973,6 +976,14 @@ export class CoreDirectory extends DurableObject<Env> {
 
   managedFailed(workspace: string, id: string, leftAtProvider: boolean) {
     return this.#compute.managedFailed(workspace, id, leftAtProvider);
+  }
+
+  managedStarting(limit: number) {
+    return this.#compute.starting(limit);
+  }
+
+  managedUnstarted(workspace: string, id: string, code: Unstarted, why: string | null) {
+    return this.#compute.managedUnstarted(workspace, id, code, why);
   }
 
   managedDeleting(sub: string, workspace: string, id: string) {

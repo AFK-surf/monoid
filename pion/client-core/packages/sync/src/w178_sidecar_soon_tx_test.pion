@@ -115,12 +115,18 @@ fn w178_scene(count : Int, check_batch : Bool) -> String {
   let calls = [0, 0, 0, 0]
   let bytes = [0, 0, 0, 0]
   let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
-    if op == "sql.run" && j_str(args, "sql") == store::sql_pref_put() {
+    if op == "sql.run" && j_str(args, "sql").contains("INSERT INTO workspace_pref") {
       if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
-        for k in 0..<4 {
-          if sql::col_text(params, 1) != keys[k] { continue }
-          calls[k] += 1
-          for p in params { if let base_codec::Json::Str(s) = p { bytes[k] += s.to_bytes().length() } }
+        let mut i = 0
+        while i + 2 < params.length() {
+          for k in 0..<4 {
+            if sql::col_text(params, i + 1) != keys[k] { continue }
+            calls[k] += 1
+            for j in i..<(i + 3) {
+              if let base_codec::Json::Str(s) = params[j] { bytes[k] += s.to_bytes().length() }
+            }
+          }
+          i += 3
         }
       }
     }
@@ -149,7 +155,7 @@ fn w178_scene(count : Int, check_batch : Bool) -> String {
   wpk_must(busy == 0L && frames > 0L && frames == done, "physical WAL frames")
   if check_batch {
     wpk_must(commits == 1 && !db.has_soon_open(), "single commit")
-    wpk_must(calls == [1, 1, 1, 1] && writes == 4, "four preferences")
+    wpk_must(calls == [1, 1, 1, 1] && writes == 1, "four preferences batched in 1 SQL")
   }
   wpk_must(cmr_count(db) == count && cms_count(db) == 2, "marks and both station totals before reopen")
   let folders = base_codec::json_stringify(c.folder_doc(CO_WS))

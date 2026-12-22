@@ -54,7 +54,10 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
     for i in 0..<n { group.push(if mixed && i == 4 { ("ws/b", "s-4") } else { targets[i] }) }
     group.push(targets[0])
     let start = sh.ran.length()
+    let reader_file = match sh.db_of(reader.id) { Some(d) => d; None => panic("missing reader") }
+    let miss0 = reader_file.cache_misses()
     let rows = cor_ok(store::chat_opened_summary_active(reader, group))
+    if mixed { cor_must(reader_file.cache_misses() - miss0 <= 60L, "mixed cold page misses: " + (reader_file.cache_misses() - miss0).to_string()) }
     let mut counted = false
     let mut filtered = false
     for i in start..<sh.ran.length() {
@@ -65,10 +68,13 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
         if q.contains("INDEXED BY chat_named_id") && q.contains("INDEXED BY chat_session") && q.contains("json_each(s.value)") { filtered = true }
       } else {
         cor_must(!q.contains("INDEXED BY chat_session"), "large batches avoid archived sessions")
-        if q.contains("INDEXED BY chat_listed") && q.contains("c.session <> c.id") { filtered = true }
+        if q.contains("INDEXED BY chat_listed") && q.contains("c.session <> c.id") && q.contains("MATERIALIZED") { filtered = true }
       }
     }
     cor_must(counted == (n >= 32 && n < 128), "only medium batches consult counts")
+    let ran_n = sh.ran.length() - start
+    let want_n = if n >= 32 && n < 128 { 2 } else { 1 }
+    cor_must(ran_n == want_n, "fused single SQL n=" + n.to_string() + " ran=" + ran_n.to_string())
     cor_must(filtered, "SQLite filters the active names")
     let expected = cor_ok(store::chat_named_many(reader, group, false))
     cor_must(rows.length() == 5, "only requested station pairs")
@@ -106,6 +112,26 @@ test "opened summary: active names on a cold and warm WAL connection, aliases an
   cor_chat(reader, "ws/a", "s-1", "elsewhere", 0, 9.0, "direct", 6001)
   let direct_hit = cor_ok(store::chat_opened_summary_active(reader, few))
   cor_must(direct_hit.get("ws/a\u{1}s-1") is Some(b) && b.id == "s-1", "direct id wins over session")
+  cor_chat(reader, "ws/a", "tie-b", "s-tie", 0, 5.0, "tie-b", 6002)
+  cor_chat(reader, "ws/a", "tie-a", "s-tie", 0, 5.0, "tie-a", 6003)
+  cor_chat(reader, "ws/a", "z-first", "s-ord", 0, 1.0, "z-first", 6004)
+  cor_chat(reader, "ws/a", "a-second", "s-ord", 0, 2.0, "a-second", 6005)
+  let big : Array[(String, String)] = [("ws/a", "s-tie"), ("ws/a", "s-ord")]
+  for i in 0..<130 { big.push(("ws/a", "miss-" + i.to_string())) }
+  for batch in [[("ws/a", "s-tie"), ("ws/a", "s-ord")], big] {
+    let start = sh.ran.length()
+    let got = cor_ok(store::chat_opened_summary_active(reader, batch))
+    cor_must(sh.ran.length() - start == 1, "disambiguation uses 1 SQL")
+    cor_must(got.get("ws/a\u{1}s-tie") is Some(t) && t.id == "tie-a", "id tie-break")
+    cor_must(got.get("ws/a\u{1}s-ord") is Some(o) && o.id == "z-first", "ord tie-break")
+  }
+  cor_chat(reader, "ws/a", "s-ord", "other-ord", 0, 9.0, "direct-ord", 6006)
+  for batch in [[("ws/a", "s-ord")], big] {
+    let start = sh.ran.length()
+    let got = cor_ok(store::chat_opened_summary_active(reader, batch))
+    cor_must(sh.ran.length() - start == 1, "exact id disambiguation uses 1 SQL")
+    cor_must(got.get("ws/a\u{1}s-ord") is Some(o) && o.id == "s-ord", "exact id beats lower ord")
+  }
   reader.close()
   sh.dispose()
   let _ = po_unlink(path.as_cstr())
@@ -142,9 +168,11 @@ test "chat_opened_summary avoids cold archive pages after listing active chats" 
   let reader = cor_ok(store::open_account_db(sh.sh, "summary")).db
   cor_must(ur_count(reader, "SELECT count(*) FROM chat INDEXED BY chat_listed WHERE station='ws/a' AND archived=0") == 1500, "warm the listed index")
   let file = match sh.db_of(reader.id) { Some(d) => d; None => panic("missing reader") }
+  let start = sh.ran.length()
   let before = file.cache_misses()
   let rows = cor_ok(store::chat_opened_summary_active(reader, targets))
   let misses = file.cache_misses() - before
+  cor_must(sh.ran.length() - start == 1, "cold active summary uses 1 SQL: " + (sh.ran.length() - start).to_string())
   cor_must(misses <= 60L, "cold page misses: " + misses.to_string())
   cor_must(targets.length() == 600 && rows.length() == 10, "ten active chats")
   let expected = cor_ok(store::chat_named_many(reader, targets, false))

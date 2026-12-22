@@ -85,7 +85,7 @@ fn nullable_text(text : String) -> base_codec::Json {
   if text == "" { base_codec::json_null() } else { base_codec::json_str(text) }
 }
 
-fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, owner~ : Option[TurnOwner] = None) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"session")
   if parent == "" { return Err(reject("session is required")) }
   let given = field(ask,"key").trim()
@@ -96,6 +96,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   let home = field(cloud,"workspace")
   let args = [base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_str(key)]
   let now = clock_now_ms(w)
+  let cfg_res = failover_disk_json(Some(w),r.data+"/config.json")
+  match owner { Some(o) => o.borrow.drain_placed_statuses(w, r.db); None => () }
   let made : Array[String] = []
   let made_threads : Array[Int64] = []
   let out = r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
@@ -106,7 +108,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
           let thread = peer_thread(db,cloud,ws,child)?
           let row = db.first("SELECT model,profile,context FROM sessions WHERE key=?1",[base_codec::json_str(child)])?.unwrap_or(Map::new())
           let model = if text_column(row,"model") != "" { text_column(row,"model") } else {
-            context_model(disk_json(w,r.data+"/config.json").unwrap_or(base_codec::json_null()),text_column(row,"profile"),"")
+            context_model(cfg_res.unwrap_or(base_codec::json_null()),text_column(row,"profile"),"")
           }
           let cap = sql_db::row_val(row,"context")
           return peer_opened_answer(db,cloud,ws,child,thread,opener,low_context_warning(model,context_window(r.data,model,cap),cap))
@@ -131,15 +133,19 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let title = field(ask,"title")
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
     let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
+    let speed = optional(field(model_copy,"speed")).unwrap_or(field(ask,"speed"))
     let choose = requested != "acp" && named_profile == "" && prop(ask,"choose") is Bool(true) && model.is_none() && (model_copy is Null)
     if !choose && requested != "" && !base_codec::string_in(CONTEXT_RUNTIMES,requested) {
       let _ = created_context(ask,model_copy,Some(requested),data=r.data)?
     }
     let (runtime, profile, model, effort) = if choose {
-      let cfg = match disk_json(w,r.data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
+      let cfg = match cfg_res { Ok(c) => c; Err(e) => return Err(reject(e)) }
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
       let chosen = chosen_here(db,cfg,statuses_kept(db),creator,Some(ws),optional(home),rt_filter,now)?
-      let prof = peer_profile(w,db,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
+      let prof = match (owner, chosen.runtime != "acp") {
+        (Some(o), true) => pick_new_chat_profile(w,db,o,cfg,ws,home,chosen.runtime,chosen.model,speed,now)?
+        _ => peer_profile(w,db,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
+      }
       let eff = if effort != "" { effort } else {
         match usual_effort(db,creator,chosen.runtime,chosen.model,now)? {
           Some(e) => cmft_allowed_effort(db,chosen.runtime,chosen.model,e,prof.id).unwrap_or("")
@@ -148,7 +154,18 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       }
       (chosen.runtime,prof,chosen.model,eff)
     } else {
-      match peer_create_profile(w,db,r.data,ws,home,requested,model,named_profile,false) {
+      let unpinned_health = named_profile == "" && requested != "" && requested != "acp"
+      let first_pick = match (owner, unpinned_health) {
+        (Some(o), true) => match cfg_res {
+          Ok(c) => match pick_new_chat_profile(w,db,o,c,ws,home,requested,model,speed,now) {
+            Ok(p) => Ok((requested,p))
+            Err(e) => Err(e)
+          }
+          Err(e) => Err(reject(e))
+        }
+        _ => peer_create_profile(w,db,r.data,ws,home,requested,model,named_profile,false)
+      }
+      match first_pick {
         Ok((rt,p)) => {
           let eff = if effort != "" || !(model_copy is Null) { effort } else {
             match usual_effort(db,creator,rt,model,now)? {
@@ -158,7 +175,16 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
           }
           (rt,p,model,eff)
         }
-        Err(_) if inherited => (requested,peer_profile(w,db,r.data,ws,home,requested,None,named_profile)?,None,"")
+        Err(_) if inherited => {
+          let prof = match (owner, unpinned_health) {
+            (Some(o), true) => match cfg_res {
+              Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,requested,None,speed,now)?
+              Err(e) => return Err(reject(e))
+            }
+            _ => peer_profile(w,db,r.data,ws,home,requested,None,named_profile)?
+          }
+          (requested,prof,None,"")
+        }
         Err(e) => return Err(e)
       }
     }
@@ -286,25 +312,30 @@ fn opened_link_of(cloud : base_codec::Json, ws : String, peer : String, child : 
 }
 
 fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  peer_notice_at(r.db,cloud,ws,peer,ask,fn(parent : String) -> Unit { r.events.changed([comma_session_row(parent)]) },fn(parent : String, text : String) -> Unit { r.notify(parent,text) })
+}
+
+fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, on_changed : (String) -> Unit, on_notify : (String, String) -> Unit) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"to")
   let child = field(ask,"session")
-  match local_opener_move(r.db,parent,field(cloud,"workspace"),ws)? {
+  match local_opener_move(db,parent,field(cloud,"workspace"),ws)? {
     Some(station) => return Ok(base_codec::json_obj([("told",base_codec::json_bool(false)),("movedTo",base_codec::json_str(station))]))
     None => ()
   }
   let state = field(ask,"state")
-  if !["all_done","need_human","failed","stopped"].contains(state) { return Err(reject("state must be all_done, need_human, failed or stopped")) }
-  let record = match opened_notice_record(r.db,cloud,ws,peer,ask)? {
+  if !["all_done","need_human","failed","stopped",OPENER_COMPACT_FAILED].contains(state) { return Err(reject("state must be all_done, need_human, failed, stopped or compact_failed")) }
+  let record = match opened_notice_record(db,cloud,ws,peer,ask)? {
     Some(row) => row
     None => return Err(reject(parent+" opened no chat "+child+" on that station"))
   }
   let lead = sql_db::row_val(record,"led")
-  if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let set = r.db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)],child,true)?
+  let led = lead is Num(n,_) && n == 1.0
+  if (lead is Num(n,_) && n == 0.0) || (state == OPENER_COMPACT_FAILED && !led) { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
+  let set = if state == OPENER_COMPACT_FAILED { 0 } else { db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)],child,true)? }
   // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
-  if set > 0 { r.events.changed([comma_session_row(parent)]) }
+  if set > 0 { on_changed(parent) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))
-  r.notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),lead is Num(n,_) && n == 1.0))
+  on_notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),led))
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))
 }
 
@@ -406,8 +437,8 @@ fn peer_configure_at(
     _ => ()
   }
   let chat_ref = field(ask,"chat").trim()
-  let thread = match peer_thread(db_conn,cloud,ws,chat_ref) {
-    Ok(t) => t
+  let key = match resolve_configure_target(db_conn,cloud,ws,chat_ref) {
+    Ok(k) => k
     Err(e) if e.message == "unknown chat in this workspace" => {
       match resolve_handed_chat(db_conn, cloud, ws, chat_ref)? {
         Some(info) => {
@@ -440,8 +471,6 @@ fn peer_configure_at(
     }
     Err(e) => return Err(e)
   }
-  let key = text_column(thread,"home")
-  if key == "" { return Err(reject("that conversation has no chat to configure")) }
   let key_j = base_codec::json_str(key)
   // (chat-configure.ts `configureForPeer`'s `title`: a leader on another station renames the chat it leads)
   match base_codec::json_get(ask,"title") {
@@ -481,7 +510,7 @@ fn peer_configure_at(
       changed = db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led IS NOT 0",[key_j],key,true)? > 0
     } else if mode == "me" {
       let parent = field(lead,"parent")
-      if parent == "" || text_column(thread,"surface") != "chat" { return Err(reject("lead.parent and a still.fail chat are required")) }
+      if parent == "" || db.first("SELECT 1 FROM threads WHERE home=?1 AND surface='chat' LIMIT 1",[key_j])?.is_none() { return Err(reject("lead.parent and a still.fail chat are required")) }
       for a in values(prop(lead,"parentAncestors")) {
         if field(a,"station") == field(cloud,"station") && field(a,"session") == key { return Err(reject("cannot lead a chat that already leads this one")) }
       }
@@ -511,7 +540,8 @@ fn peer_configure_at(
     }
   }
   let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1",[key_j])? { Some(sr) => text_column(sr,"title"); None => "" }
-  let effective_title = optional(text_column(thread,"title")).unwrap_or(sess_title)
+  let thread_title = match db_conn.first("SELECT title FROM threads WHERE home=?1 LIMIT 1",[key_j])? { Some(tr) => text_column(tr,"title"); None => "" }
+  let effective_title = optional(thread_title).unwrap_or(sess_title)
   Ok(base_codec::json_obj([
     ("text",base_codec::json_str(base_codec::json_stringify(out_json))),("target",key_j),
     ("title",nullable_text(effective_title)),("link",nullable_text(peer_chat_link(cloud,ws,key))),("leadChanged",base_codec::json_bool(lead_changed)),

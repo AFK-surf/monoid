@@ -55,10 +55,12 @@ struct StationSearches {
   pub mut workspace_parses : Int64
   mut workspace_docs_held : Int
   mut search_history_db : Option[sql::Sql]
+  mut search_history_soon_losses : Int64
   search_history_loaded : Map[String, Bool]
   search_history : Map[String, Array[String]]
   mut frecency_gen : Int64
   mut frecency_db : Option[sql::Sql]
+  mut frecency_soon_losses : Int64
   frecency_loaded : Map[String, Bool]
   frecency : Map[String, Map[String, (Int, Int64)]]
   mut observed_db : Option[sql::Sql]
@@ -121,8 +123,8 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     workspace_docs: Map::new(),
     workspace_parses: 0L,
     workspace_docs_held: 0,
-    search_history_db: None, search_history_loaded: Map::new(), search_history: Map::new(),
-    frecency_gen: 0L, frecency_db: None, frecency_loaded: Map::new(), frecency: Map::new(),
+    search_history_db: None, search_history_soon_losses: -1L, search_history_loaded: Map::new(), search_history: Map::new(),
+    frecency_gen: 0L, frecency_db: None, frecency_soon_losses: -1L, frecency_loaded: Map::new(), frecency: Map::new(),
     observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
@@ -172,9 +174,11 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.ready.clear()
   self.frecency_gen += 1L
   self.search_history_db = None
+  self.search_history_soon_losses = -1L
   self.search_history_loaded.clear()
   self.search_history.clear()
   self.frecency_db = None
+  self.frecency_soon_losses = -1L
   self.frecency_loaded.clear()
   self.frecency.clear()
   self.observed_db = None

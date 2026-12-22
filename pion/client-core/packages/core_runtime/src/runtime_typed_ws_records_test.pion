@@ -65,6 +65,22 @@ test "runtime: 远程's records go whole and typed, nothing where only what no p
   }
   let typed = fn(v : base_codec::Json) { rwx_frames(refresh(v), 43L, v) }
   let _ = core_bus::enable(typed=true)
+  let remote = now[0]
+  now[0] = base_codec::json_obj([("rows", base_codec::json_arr([
+    rwx_row("station_folder", "sf", base_codec::json_obj([("name", base_codec::json_str("GPU"))]), 1),
+  ]))])
+  ask(45, "station_folder,station_item")
+  let mut station_seen = false
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(45L, core_bus::TypedView::StationRecords(v)) => station_seen = v.folders.length() == 1 && v.folders[0].name == "GPU"
+      _ => ()
+    }
+  }
+  if !station_seen { panic("station folders not delivered") }
+  send(h, sess, "{\"id\":45,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  now[0] = remote
   ask(43, "remote_folder,remote_item")
   if rwx_frames(rtc_frames(), 43L, now[0]) != "t1" || sess.router_typed.views.length() != 1 { panic("first value: " + emitted_text()) }
   if typed(rwx_value("t1", 1, "v1")) != "" { panic("unchanged") }

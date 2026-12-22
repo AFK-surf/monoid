@@ -357,6 +357,11 @@ pub fn open_drive_fixture(mode : String) -> Unit {
 /// first row's chat (opened at a message from a notification for chat-flash…), its cards' states; the drive's pages;
 /// a history, a chat's sheets; a new chat, the bar's panel, a place; a page of the settings.
 pub fn open_fixture_mode(mode : String) -> Unit {
+  if mode == "place-stations-folders-40" {
+    sfbase::station_folder_fold("team", "sf0", true)
+    sfbase::station_folder_fold("team", "sf1", true)
+    sfbase::station_folder_fold("team", "sf2", true)
+  }
   settings::register_fixture_reset()
   sfdesk::register_settings_fixture()
   sfpages::register_screen_fixture()
@@ -841,7 +846,7 @@ pub fn open_mode(mode : String) -> Unit {
   if mode.starts_with("newchat") {
     match mode {
       "newchat-station" | "newchat-station-console-only" => sfpages::new_chat_ask("station")
-      "newchat-station-many" | "newchat-station-many-console-only" => sfpages::new_chat_ask("station")
+      "newchat-stations-folders" | "newchat-station-many" | "newchat-station-many-console-only" => sfpages::new_chat_ask("station")
       "newchat-preset" | "newchat-preset-many" => sfpages::new_chat_ask("preset")
       "newchat-preset-new" => sfpages::new_chat_ask("preset-new")
       "newchat-preset-edit" => sfpages::new_chat_ask("preset-edit")
@@ -897,6 +902,9 @@ pub fn open_mode(mode : String) -> Unit {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Hub)
+  } else if mode.starts_with("place-stations-folders") {
+    sfbase::app.nav.replace(.Place("stations"))
+    sfdesk::place_pick_station("ws1", "ws1/st1")
   } else if mode == "place-stations-tasks" {
     // the stations' place with those that only run tasks in its list (the settings' rigs_fixture.mbt), the first of
     // them picked: its page beside the list
@@ -1179,6 +1187,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "history", "history-details", "drive", "drive-roots", "drive-download", "drive-empty", "drive-failed", "drive-loading", "drive-sub", "drive-upload",
     "files", "files-add-folder", "files-clash", "files-columns", "files-list", "files-preview", "files-split", "files-transfers",
     "files-tree", "place-stations", "place-profiles", "profiles-manage", "profiles-manage-station", "place-remote", "place-remote-tabs", "chat-remote", "chat-terminal-side", "reader", "reader-bars", "reader-contents", "reader-layout", "reader-md", "newchat", "newchat-files", "newchat-lend", "share-card", "share-card-dark",
+    "newchat-stations-folders", "place-stations-folders", "settings-stations-folders", "place-stations-folders-40",
     "newchat-model", "newchat-borrow-model", "newchat-profiles", "newchat-reading", "newchat-station", "newchat-station-many",
     "newchat-station-models", "newchat-station-empty",
     // (a preset's dialog and its steps further in: 添加目录, the folder picker at a station's home and in a folder of
@@ -1211,7 +1220,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     // failed, its accounts moving, done, done with accounts left; and a
     // station taking retired ones' chats in)
     "settings-station-retire-panel", "settings-station-retire-panel-pick", "settings-station-retire-panel-none", "settings-station-retire-panel-joined", "settings-station-retire-panel-long", "settings-station-retire-sending", "settings-station-retire-sent", "settings-station-retire-sent-failed", "settings-station-retire-quiet", "settings-station-retire-failed", "settings-station-retire-accounts", "settings-station-retire-done", "settings-station-retire-done-left", "settings-station-taking", "settings-station-move", "settings-station-move-chats", "settings-station-move-held", "settings-station-move-paused", "settings-station-move-ended", "settings-station-move-empty", "settings-station-move-none", "settings-station-move-all", "settings-station-move-section", "settings-station-move-offered", "settings-profile-move", "settings-profile-move-key",
-    "settings-stations-add",
+    "settings-stations-add", "settings-stations-add-ways", "settings-stations-add-arrived", "settings-stations-add-asking", "settings-stations-add-joined", "settings-stations-add-linux", "settings-stations-add-over", "settings-stations-add-wrong",
     "settings-stations-existing", "settings-stations-command", "settings-first-station", "settings-adb", "settings-adb-unpaired", "settings-adb-pairing", "settings-adb-connected", "settings-adb-failed", "settings-adb-chats", "settings-adb-chats-long", "settings-adb-lock-two", "settings-adb-idle", "settings-adb-desk",
     // (a request for the phone waiting on a phone that lacks something; granted, the card under it for each kind of step
     // left: the switch off, Developer options, Wi-Fi, Wireless debugging (refused the app), the pairing dialog, the code,

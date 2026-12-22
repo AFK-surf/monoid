@@ -158,6 +158,9 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["auto", opt("bool"), { doc: "A station a return waits for: its auto-update is on." }],
     ["failed", opt("bool"), { doc: "A station a return waits for: its update failed." }],
     ["detail", opt("String"), { said: true, doc: "A station a return waits for whose update failed: what it said." }],
+    ["reason", opt("String"), { doc: "A station a return waits for when neither updating nor directly updatable: `removed`, `unprotected`, `otherLock`, `lockRefused`, `unreachable`, `manualUpdate`, `offline`, or `pending`." }],
+    ["canRemove", opt("bool"), { doc: "A station a return waits for: this device can sign removing it from safe mode (`lock.removeStation`)." }],
+    ["canProtect", opt("bool"), { doc: "A station a return waits for whose `reason` is `unprotected`: this device can protect it (`lock.joinStation`)." }],
   ], { doc: "A line of the upgrade of safe mode (`LockUpgrade.lines`; cc_lock_handover_view.pion `hand_over_waited_lines`, `return_station_line`)." }),
   LockPromptWorkspace: struct([
     ["id", "String"],

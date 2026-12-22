@@ -402,7 +402,7 @@ test "opened summary: sixteen point lookups and seventeen changes rebuild" {
     let start = sh.ran.length()
     om_must(summary_read(c, parent) == expected, "boundary bytes")
     if n == 16 {
-      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id FROM json_each") > 0 && co_ran(sh, start, "INDEXED BY chat_listed") == 0, "point patch")
+      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "INDEXED BY chat_listed") == 0, "point patch")
     } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed") > 0, "cold rebuild") }
   }
   sh.dispose()

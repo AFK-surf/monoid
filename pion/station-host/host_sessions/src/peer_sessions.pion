@@ -190,7 +190,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
     | "session.create.preset"
     | "session.create.speed"
     | "session.create.preset.speed"
-    | "session.create.preset.tui" => peer_create(w,self,cloud,ws,req.peer,request)
+    | "session.create.preset.tui" => peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))
     other => Err(reject("unknown peer write method " + other))
   }
   reply_peer(req,match result { Ok(v) => Ok(v); Err(e) => Err(e.message) })
@@ -486,7 +486,7 @@ fn archive_for_peer_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner :
     let thread = row_id(row,"id")?
     let _ = station_store::hide_thread(db,thread,now)?
   } else {
-    let got = archive_chat_at(db,jobs,owner,None,key,now,home_ws=field(cloud,"workspace"))?
+    let got = archive_chat_at(db,jobs,owner,None,key,now,home_ws=field(cloud,"workspace"),by_agent=true)?
     if got.starts_with("Already archived") { return Ok("Already archived: "+given+".") }
   }
   Ok("Archived "+given+".")

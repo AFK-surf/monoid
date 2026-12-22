@@ -1139,3 +1139,44 @@ test "row_box_node: after_baseline aligns bare row_tag_node on baseline while de
     }
   }
 }
+
+test "page curtain: narrow and wide blocks glide, reverse and respect reduced motion" {
+  for w in [390.0, 1280.0] {
+    let t = ui::Tester::new(fn(_) { }, w=w, h=800.0, platform=if w < 500.0 { 2 } else { 0 })
+    let open = signals::signal(true)
+    ui::set_view_app(fn(root) {
+      root.box(fn(b) {
+        b.height(.Is(Some(800.0))).width(.Is(Some(w))) |> ignore
+        page_node(b, fn() { "Title" }, fn() { if open.get() { ["head", "child", "tail"] } else { ["head", "tail"] } }, fn(v, k) {
+          v.box(fn(r) { r.height(.Is(Some(60.0))).words(.Is(k)) |> ignore }) |> ignore
+        }, on_back=fn() { }, curtain=fn(k) { k == "child" }, reorders=fn(_) { true })
+      }) |> ignore
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let word = fn(key : String) { collections::opt_unwrap(collections::arr_find_first(t.words(), fn(x) { x.0 == key })) }
+    let y = fn() { word("tail").2 }
+    let start = y()
+    let full = word("child").3
+    let flip = fn() { view::transition(fn() { open.set(!open.untracked()) }); t.draw() }
+    flip()
+    let dt = ui::frame_period_default
+    t.run_for(dt * 3.0)
+    let prev = y()
+    t.run_for(dt)
+    let mid = y()
+    let zoom = word("child").3 / full
+    if !(mid < prev && prev < start && zoom < 0.9999 && zoom >= fold_zoom - 0.001) { panic("page \{w}: \{start} \{prev} \{mid} \{zoom}") }
+    flip()
+    if (y() - mid).abs() > 0.5 { panic("page jumped on press") }
+    t.run_for(dt)
+    if (y() - mid).abs() > (prev - mid).abs() + 1.0 { panic("page jumped after press") }
+    t.run_for(ui::move_most_ms)
+    t.set_reduce_motion(true)
+    flip()
+    let closed = y()
+    t.run_for(ui::move_most_ms)
+    if closed >= start || y() != closed { panic("reduced motion") }
+    t.set_reduce_motion(false)
+  }
+}

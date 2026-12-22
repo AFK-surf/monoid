@@ -241,6 +241,118 @@ pub fn take_meter_top(most : Int = 8) -> Array[String] {
   meter_lines(sqlite_ffi::take_meter_json(), "entries", most)
 }
 
+/// One `take_meter_json()` drain projected into both legacy step ordering and latency ordering with cache misses.
+pub struct MeterTopSnapshot {
+  pub top_by_steps : Array[String]
+  pub top_by_steps_misses : Array[Int64]
+  pub top_by_ms : Array[String]
+}
+
+struct MeterEntry {
+  fp : String
+  steps : Int64
+  calls : Int64
+  us : Int64
+  misses : Int64
+  text : String
+}
+
+fn meter_json_i64(e : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(e, k) {
+    Some(base_codec::Json::Num(n, repr)) => match parse_int64_strict(repr) {
+      Some(v) => v
+      None => n.to_int64()
+    }
+    _ => 0L
+  }
+}
+
+fn meter_json_str(e : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(e, k) {
+    Some(base_codec::Json::Str(t)) => t
+    _ => ""
+  }
+}
+
+fn meter_entry_of_json(e : base_codec::Json) -> MeterEntry {
+  MeterEntry::{
+    fp: meter_json_str(e, "fp"),
+    steps: meter_json_i64(e, "steps"),
+    calls: meter_json_i64(e, "calls"),
+    us: meter_json_i64(e, "us"),
+    misses: meter_json_i64(e, "misses"),
+    text: meter_json_str(e, "text"),
+  }
+}
+
+fn format_meter_line(e : MeterEntry) -> String {
+  e.fp + " " + e.steps.to_string() + "st×" + e.calls.to_string() + " " + (e.us / 1000L).to_string() + "ms " + e.text
+}
+
+fn format_meter_ms_line(e : MeterEntry) -> String {
+  e.fp + " " + e.steps.to_string() + "st×" + e.calls.to_string() + " " + (e.us / 1000L).to_string() + "ms " + e.misses.to_string() + "miss " + e.text
+}
+
+fn meter_by_ms_before(a : MeterEntry, b : MeterEntry) -> Bool {
+  if a.us != b.us {
+    return a.us > b.us
+  }
+  if a.steps != b.steps {
+    return a.steps > b.steps
+  }
+  a.fp < b.fp
+}
+
+/// Pure parser from `stq_meter_take` JSON into `MeterTopSnapshot`: keeps `entries` order for `top_by_steps`
+/// and ranks all entries by `us` descending (tie-break: `steps` descending, `fp` ascending) for `top_by_ms`.
+pub fn meter_snapshot_from_json(json : String, most : Int = 8) -> MeterTopSnapshot {
+  if most <= 0 {
+    return MeterTopSnapshot::{ top_by_steps: [], top_by_steps_misses: [], top_by_ms: [] }
+  }
+  let list = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "entries") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => []
+    }
+    base_codec::JsonParseResult::Err(_) => []
+  }
+  let top_by_steps : Array[String] = []
+  let top_by_steps_misses : Array[Int64] = []
+  let ms_entries : Array[MeterEntry] = []
+  for raw in list {
+    let e = meter_entry_of_json(raw)
+    if top_by_steps.length() < most {
+      top_by_steps.push(format_meter_line(e))
+      top_by_steps_misses.push(e.misses)
+    }
+    if ms_entries.length() == most && !meter_by_ms_before(e, ms_entries[most - 1]) {
+      continue
+    }
+    ms_entries.push(e)
+    let mut j = ms_entries.length() - 1
+    while j > 0 && meter_by_ms_before(ms_entries[j], ms_entries[j - 1]) {
+      let tmp = ms_entries[j - 1]
+      ms_entries[j - 1] = ms_entries[j]
+      ms_entries[j] = tmp
+      j -= 1
+    }
+    if ms_entries.length() > most {
+      let _ = ms_entries.pop()
+    }
+  }
+  let top_by_ms : Array[String] = []
+  for e in ms_entries {
+    top_by_ms.push(format_meter_ms_line(e))
+  }
+  MeterTopSnapshot::{ top_by_steps, top_by_steps_misses, top_by_ms }
+}
+
+/// Drains `sqlite_ffi::take_meter_json()` once and returns both step-ranked and latency-ranked top entries with misses.
+pub fn take_meter_snapshot(most : Int = 8) -> MeterTopSnapshot {
+  meter_snapshot_from_json(sqlite_ffi::take_meter_json(), most)
+}
+
 /// The calling thread's CPU time (ns): a read's is what it adds (reader_serve's slow line).
 pub fn thread_cpu_ns() -> Int64 {
   sqlite_ffi::thread_cpu_ns()

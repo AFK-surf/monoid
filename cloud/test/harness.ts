@@ -277,6 +277,7 @@ export async function harness(
   const adminOrigin = options.adminOrigin ?? "https://admin.relay.example";
   const previewOrigin = options.previewOrigin ?? "https://preview.relay.example";
   const betaOrigin = options.betaOrigin ?? "https://app.beta-domain.example";
+  const shortOrigin = "https://short.example";
   const oldOrigin = options.oldOrigin ?? "https://old.relay.example";
   /** The organization console's host (ORG_ORIGIN): its /v1/ calls come to the API as on Cloudflare (wrangler.jsonc). */
   const orgOrigin = "https://org.relay.example";
@@ -325,7 +326,7 @@ export async function harness(
   // still.fail cloud's Workers as Cloudflare runs them: the static sites on their hosts, and routes (which take
   // precedence) sending the API's and the relay's paths to theirs (cloud/wrangler*.jsonc); on each host's new name
   // and its old one.
-  const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host, orgHost = new URL(orgOrigin).host;
+  const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host, orgHost = new URL(orgOrigin).host, shortHost = new URL(shortOrigin).host;
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
   const apiBindings: Record<string, unknown> = {
         ...(options.openCore ? { TEST_OPEN_CORE: "1" } : {}),
@@ -335,6 +336,7 @@ export async function harness(
         ORG_ORIGIN: orgOrigin,
         ADMIN_ORIGIN_ALIASES: oldAdminOrigin,
         BETA_ORIGIN: betaOrigin,
+        SHORT_ORIGINS: { [origin]: shortOrigin },
         GOOGLE_CLIENT_ID: options.noGoogle ? "" : "test-google-client",
         GOOGLE_CLIENT_SECRET: options.oidc ? "" : randomSecret(),
         ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n", ...(options.afkName !== undefined ? { AFK_OIDC_NAME: options.afkName } : {}) } : {}),
@@ -562,11 +564,11 @@ export async function harness(
             { type: "ESModule", path: "api.js", contents: scripts.api },
             { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
           ],
-          routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`)],
+          routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/i`, `${host}/i/*`, `${host}/ps`, `${host}/ps/*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`), `${shortHost}/i`, `${shortHost}/i/*`, `${shortHost}/ps`, `${shortHost}/ps/*`],
           bindings: apiBindings as any,
           r2Buckets: ["RELEASES"],
           durableObjects: {
-            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS"][i], { className, useSQLite: true }])),
+            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "Pairing"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "PAIRINGS"][i], { className, useSQLite: true }])),
             ...(options.openCore
               ? { DIRECTORY: { className: "OpenDirectory", useSQLite: true } }
               : { ORG_AUDIT: { className: "OrgAudit", useSQLite: true } }),
@@ -713,7 +715,7 @@ export async function harness(
   const fetchWorker = async (name: string, url: string, init?: RequestInit) => ((await mf.getWorker(name)) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> }).fetch(url, init);
   /** One of the API's Durable Objects, by its binding and name, with the test hooks test/worker.ts gives it. */
   // deno-lint-ignore no-explicit-any
-  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT", name: string): Promise<any> => {
+  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT" | "PAIRINGS", name: string): Promise<any> => {
     const namespace: any = await mf.getDurableObjectNamespace(binding, "api");
     return namespace.get(namespace.idFromName(name));
   };

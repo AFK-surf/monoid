@@ -674,6 +674,11 @@ switch (command) {
     // A rig (a station that only runs tasks): its person's own lock's hash, which the command that adds it names.
     const rig = flag(args, "--rig");
     if (!origin || !token || !PROVIDERS.includes(provider) || (lock !== undefined && !/^[0-9a-f]{64}$/.test(lock)) || (rig !== undefined && !/^[0-9a-f]{64}$/.test(rig))) usage();
+    // (a pairing code, six characters where a token has 43: the Pion station's to take, host_main's enroll_pair.pion)
+    if (/^[ -]*(?:[0-9A-Za-z][ -]*){6}$/.test(token)) {
+      console.error(tr(stationLang(), "station.cli.pair.unsupported"));
+      process.exit(1);
+    }
     // One more workspace, staying in those it is in: at the control plane it is enrolled with.
     // --stay (the installers'): joins when the station is in a workspace already, else enrolls; at the control plane it
     // is enrolled with whatever host the command names (the test channel's app.youdid.wtf is still.fail's API too), a

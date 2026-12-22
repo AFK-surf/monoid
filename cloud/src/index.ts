@@ -24,7 +24,7 @@ verifyMlDsa87With((publicKey, signature, message) => {
 import { TUI_FEED } from "./install-tui.ts";
 import { verifyTuiFeedResponse } from "./tui-feed-verify.ts";
 import { windowsInstallScript } from "./install-windows.ts";
-import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
+import { cloudProduct, isLang, requestLang, setCloud, tr } from "./i18n.ts";
 import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
 import { logAdminDenied } from "./admin";
 import { afkConfigured } from "./afk";
@@ -40,7 +40,7 @@ import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
-import { revokeRetired } from "./l4es";
+import { revokeRetired, settleStarting } from "./l4es";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
@@ -48,6 +48,7 @@ export { Account } from "./account";
 import { cloudContext, cloudEnterprise, NO_CLOUD_ENTERPRISE, type CloudEnterprise } from "./enterprise";
 export { CoreDirectory, Directory } from "./directory";
 export { LoginAttempt, LoginLimiter } from "./login";
+export { Pairing } from "./pairing";
 export { RelayLoad } from "./relay-load";
 export { ServiceStatus } from "./status";
 export { Station } from "./station";
@@ -110,6 +111,13 @@ async function notBeta(request: Request, env: Env): Promise<boolean> {
 /** The same request on PUBLIC_ORIGIN: where a browser's sign-in goes, so its cookie is on the host Google calls back. */
 const toPublic = (env: Env, url: URL) => new Response(null, { status: 302, headers: { location: `${env.PUBLIC_ORIGIN}${url.pathname}${url.search}`, "cache-control": "no-store" } });
 
+/** A request that came to the shorter host of one of this cloud's origins (SHORT_ORIGINS), as made on that origin. */
+function onLongOrigin(request: Request, env: Env): Request {
+  const url = new URL(request.url);
+  const long = Object.entries(env.SHORT_ORIGINS ?? {}).find(([, short]) => short === url.origin)?.[0];
+  return long ? new Request(`${long}${url.pathname}${url.search}`, request) : request;
+}
+
 export function createCloudWorker(enterprise: CloudEnterprise = NO_CLOUD_ENTERPRISE) {
   return {
     // A /v1/* call in a recorded trace (a client core's) is a span of it, sent once the answer is out.
@@ -133,6 +141,7 @@ export default createCloudWorker();
 /** The API's answer to `request` before HSTS (`fetch`). */
 async function reach(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   setCloud(env.PUBLIC_ORIGIN);
+  request = onLongOrigin(request, env);
   // A cloud that moved into another (guests.ts): what reaches it goes there, but for its releases, which stay here.
   if (env.FORWARD_TO && !new URL(request.url).pathname.startsWith("/releases/")) return forward(request, env);
   // A request a guest forwarded is answered as made on its origin, as its product (guests.ts); this Worker's own
@@ -268,6 +277,8 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
   );
   // (L4ES tokens no binding holds that L4ES did not answer for as their binding went: l4es.ts)
   ctx.waitUntil(runCron(env, ctx, "revokeRetired", undefined, () => revokeRetired(env)));
+  // (serverless stations not joined yet whose sandbox L4ES gave up on: L4ES tells nobody)
+  ctx.waitUntil(runCron(env, ctx, "settleStarting", undefined, () => settleStarting(env)));
   if (minute % 60 === MODELS_MINUTE && !env.FORWARD_TO) ctx.waitUntil(runCron(env, ctx, "checkModels", undefined, () => checkModels(env)));
   if (minute % 60 === CLASSIC_ADOPTION_MINUTE && env.GCP_TELEMETRY) {
     ctx.waitUntil(runCron(env, ctx, "reportClassicAdoption", undefined, () => reportClassicAdoption(env)));
@@ -313,6 +324,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const channel = url.searchParams.get("channel") === "beta" || (onBeta && url.searchParams.get("channel") !== "stable") ? "beta" : "stable";
     if (request.method === "GET") {
       if (path === "/install.sh") return new Response(installScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
+      // The two a person types (api.ts pairCommands): these ask for a code even where a station is already.
+      const typed = /^\/(i|ps)(?:\/([\w-]+))?$/.exec(path);
+      if (typed) {
+        const lang = isLang(typed[2]) ? typed[2] : requestLang(request);
+        const text = typed[1] === "i" ? installScript(env.PUBLIC_ORIGIN, channel, lang, true) : windowsInstallScript(env.PUBLIC_ORIGIN, channel, lang, true);
+        return new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+      }
       if (path === "/install-tui.sh") return new Response(tuiInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/x-shellscript; charset=utf-8", "cache-control": "no-store" } });
       if (path === "/install.ps1") return new Response(windowsInstallScript(env.PUBLIC_ORIGIN, channel, requestLang(request)), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     }

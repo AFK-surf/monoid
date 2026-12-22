@@ -26,6 +26,14 @@
     { "pattern": "app.still.fail/install.sh*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/install-tui.sh*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/install.ps1*", "zone_name": "still.fail" },
+    { "pattern": "app.still.fail/i", "zone_name": "still.fail" },
+    { "pattern": "app.still.fail/i/*", "zone_name": "still.fail" },
+    { "pattern": "app.still.fail/ps", "zone_name": "still.fail" },
+    { "pattern": "app.still.fail/ps/*", "zone_name": "still.fail" },
+    { "pattern": "still.fail/i", "zone_name": "still.fail" },
+    { "pattern": "still.fail/i/*", "zone_name": "still.fail" },
+    { "pattern": "still.fail/ps", "zone_name": "still.fail" },
+    { "pattern": "still.fail/ps/*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/releases/*", "zone_name": "still.fail" },
     { "pattern": "app.still.fail/.well-known/*", "zone_name": "still.fail" },
     // The test channel's host, on its own domain (youdid.wtf, the dual of still.fail): the same API (index.ts gates it to
@@ -35,6 +43,14 @@
     { "pattern": "app.youdid.wtf/install.sh*", "zone_name": "youdid.wtf" },
     { "pattern": "app.youdid.wtf/install-tui.sh*", "zone_name": "youdid.wtf" },
     { "pattern": "app.youdid.wtf/install.ps1*", "zone_name": "youdid.wtf" },
+    { "pattern": "app.youdid.wtf/i", "zone_name": "youdid.wtf" },
+    { "pattern": "app.youdid.wtf/i/*", "zone_name": "youdid.wtf" },
+    { "pattern": "app.youdid.wtf/ps", "zone_name": "youdid.wtf" },
+    { "pattern": "app.youdid.wtf/ps/*", "zone_name": "youdid.wtf" },
+    { "pattern": "youdid.wtf/i", "zone_name": "youdid.wtf" },
+    { "pattern": "youdid.wtf/i/*", "zone_name": "youdid.wtf" },
+    { "pattern": "youdid.wtf/ps", "zone_name": "youdid.wtf" },
+    { "pattern": "youdid.wtf/ps/*", "zone_name": "youdid.wtf" },
     { "pattern": "app.youdid.wtf/releases/*", "zone_name": "youdid.wtf" },
     { "pattern": "app.youdid.wtf/.well-known/*", "zone_name": "youdid.wtf" },
     { "pattern": "ember.3720.org/v1/*", "zone_name": "3720.org" },
@@ -43,6 +59,10 @@
     { "pattern": "ember.3720.org/install.sh*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/install-tui.sh*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/install.ps1*", "zone_name": "3720.org" },
+    { "pattern": "ember.3720.org/i", "zone_name": "3720.org" },
+    { "pattern": "ember.3720.org/i/*", "zone_name": "3720.org" },
+    { "pattern": "ember.3720.org/ps", "zone_name": "3720.org" },
+    { "pattern": "ember.3720.org/ps/*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/releases/*", "zone_name": "3720.org" },
     { "pattern": "ember.3720.org/.well-known/*", "zone_name": "3720.org" },
   ],
@@ -56,6 +76,8 @@
     "ADMIN_ORIGIN_ALIASES": "https://admin.ember.3720.org",
     // The web app's test channel (stillfail-web-beta); removing it turns the channel off (its calls answer 421).
     "BETA_ORIGIN": "https://app.youdid.wtf",
+    // The site's host in front of each of these, where the commands a person types are short (api.ts pairCommands).
+    "SHORT_ORIGINS": { "https://app.still.fail": "https://still.fail", "https://app.youdid.wtf": "https://youdid.wtf" },
     // The relays probed from China's carriers every half hour by Globalping's free probes (src/probes.ts).
     "RELAY_PROBES": "globalping",
     // The pages still.fail/status checks (src/status.ts).
@@ -82,6 +104,8 @@
       { "name": "LOGINS", "class_name": "LoginAttempt" },
       { "name": "LOGIN_LIMITS", "class_name": "LoginLimiter" },
       { "name": "TELEMETRY_LIMITS", "class_name": "TelemetryLimiter" },
+      // The codes stations are being added by, one object a slot (src/pairing.ts).
+      { "name": "PAIRINGS", "class_name": "Pairing" },
       // How loaded the relays are, for the console (src/relay-load.ts).
       { "name": "RELAY_LOAD", "class_name": "RelayLoad" },
       // What still.fail/status shows (src/status.ts).
@@ -101,5 +125,6 @@
     { "tag": "stillfail-v2", "new_sqlite_classes": ["RelayLoad"] },
     { "tag": "stillfail-v3", "new_sqlite_classes": ["ServiceStatus"] },
     { "tag": "stillfail-v4", "new_sqlite_classes": ["Station"] },
+    { "tag": "stillfail-v5", "new_sqlite_classes": ["Pairing"] },
   ],
 }

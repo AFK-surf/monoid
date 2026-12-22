@@ -473,13 +473,11 @@ test "wide: the Station place with none in the workspace is the first to add, no
   if t.find(sf::t("web-pages.settings.stations.noneYet")) is Some(_) { panic("no dead end: an owner may add it") }
   // (nothing beside it says the same again: no 添加 station in the side, the page adds the first)
   if t.find("添加 station") is Some(_) { panic("no 添加 station beside the page that adds the first") }
-  // and it adds it: another machine's command made from here
+  // and it adds it: another machine's code shown here
   t.tap_text("添加其他电脑或服务器")
   t.run_for(ui::move_most_ms)
-  let (x, y) = collections::opt_unwrap(t.find_last("生成命令"))
-  t.tap(x, y)
-  t.run_for(ui::move_most_ms)
-  if collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).count() != 1 { panic("生成命令 asks the cloud for the command") }
+  if collections::arr_iter(calls).filter(fn(m) { m.name == "station.pair" }).count() != 1 { panic("its steps ask for a code") }
+  if !(t.find("K7M") is Some(_)) { panic("the code, with nothing named first") }
 }
 
 ///|

@@ -49,3 +49,14 @@ test "wsRecords rows read as 远程 reads them: realms and kinds kept, orphans d
   let none = typed_ws_records_from_base(td_base("[1]"))
   if none.folders.length() != 0 || none.items.length() != 0 { panic("not an object") }
 }
+
+test "station records keep only members of a folder in the same scope" {
+  let snap = typed_station_records_from_base(td_base("{\"viewer\":\"v\",\"rows\":[" +
+    "{\"kind\":\"station_item\",\"scope\":\"team\",\"id\":\"i2\",\"rank\":\"a\",\"body\":{\"folderId\":\"f\",\"station\":\"exec-02\"}}," +
+    "{\"kind\":\"station_folder\",\"scope\":\"team\",\"id\":\"f\",\"rank\":\"b\",\"body\":{\"name\":\"GPU\",\"icon\":\"🚀\",\"note\":\"fast\"}}," +
+    "{\"kind\":\"station_folder\",\"scope\":\"personal\",\"id\":\"g\",\"rank\":\"a\",\"body\":{\"name\":\"Mine\"}}," +
+    "{\"kind\":\"station_item\",\"scope\":\"personal\",\"id\":\"bad\",\"body\":{\"folderId\":\"f\",\"station\":\"exec-03\"}}," +
+    "{\"kind\":\"station_item\",\"scope\":\"team\",\"id\":\"i1\",\"rank\":\"a\",\"body\":{\"folderId\":\"f\",\"station\":\"exec-01\"}}]}"))
+  if snap.folders.length() != 2 || snap.folders[1].icon != "🚀" || snap.folders[1].note != "fast" { panic("folders") }
+  if snap.items.length() != 2 || snap.items[0].station != "exec-01" || snap.items[1].id != "i2" { panic("items") }
+}

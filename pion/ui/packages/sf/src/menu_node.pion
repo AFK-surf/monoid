@@ -1594,10 +1594,12 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
       .padding(.Is((at, 14.0, at, at)), loc="src/controls/menu_node.pion@ui")
       .shrink(.Is(0.0), loc="src/controls/menu_node.pion@ui")
       |> ignore
+      // (in Comma's look the panel's corner less how far in they stand, as the rows of a menu are)
+      corner_card_node(f, fn() { look_corner(r_menu) }, inset=fn() { at })
       if interactive {
-        button_node(f, fn() { t("common.cancel") }, cancel, tone=.Ghost, loc="src/controls/menu_node.pion@ui") |> ignore
-        button_node(f, fn() { c.action }, c.run, tone=if c.danger { .DangerSolid } else { Tone::Primary }, default_on?=if c.danger { Option::None } else { Some(fn() { true }) }, loc="src/controls/menu_node.pion@ui")
-        |> ignore
+        comma_concentric_node(button_node(f, fn() { t("common.cancel") }, cancel, tone=.Ghost, loc="src/controls/menu_node.pion@ui"), loc="src/controls/menu_node.pion@ui")
+        let act = button_node(f, fn() { c.action }, c.run, tone=if c.danger { .DangerSolid } else { Tone::Primary }, default_on?=if c.danger { Option::None } else { Some(fn() { true }) }, loc="src/controls/menu_node.pion@ui")
+        comma_concentric_node(act, loc="src/controls/menu_node.pion@ui")
       } else {
         let h = button_height()
         let static_btn = fn(label : String, solid : Bool, danger : Bool) {
@@ -1619,6 +1621,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
               }
             }), loc="src/controls/menu_node.pion@ui")
             |> ignore
+            comma_concentric_node(b, loc="src/controls/menu_node.pion@ui")
             b.box(fn(w) {
               let th = signals::untracked(theme)
               w

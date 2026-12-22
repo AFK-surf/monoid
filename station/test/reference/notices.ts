@@ -110,6 +110,10 @@ function askedOf(s: Store, thread: number, createdBy: string | null, n: number |
   return starterOf(createdBy);
 }
 
+/// Whether another chat's agent leads this one: what goes wrong in it is that agent's to hear, never pushed to a person.
+const isLed = (s: Store, key: string) =>
+  store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined;
+
 /// A session changed: its last turn, if it ended since `since` and is not `ended` (the end already told), told to its
 /// chats. Gives the end it saw.
 export function turnNotices(s: Store, key: string, since: number, ended: number | null, lang: Lang): { ended: number | null; notices: Notice[] } {
@@ -119,7 +123,7 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
   if (turn === null || typeof at !== "number" || at < since) return { ended, notices: [] };
   if (at === ended) return { ended, notices: [] };
   // A chat another chat's agent leads (chat_create for me) asks that agent, not its people: they are told nothing.
-  if (store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined) return { ended: at, notices: [] };
+  if (isLed(s, key)) return { ended: at, notices: [] };
   const api = apiOf(s);
   const missing: number[] = [];
   const found: { thread: ReturnType<typeof store.sessionThreads>[number]; last: MessageRow | null }[] = [];
@@ -190,7 +194,7 @@ export function saidNotices(s: Store, id: number, entries: EntryRow[], since: nu
     if (n !== null) out.push(n);
   }
   const starter = starterOf(thread.createdBy);
-  if (wrong !== undefined && starter !== null) {
+  if (wrong !== undefined && starter !== null && !isLed(s, session)) {
     const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter, [], false, wrong.code);
     if (n !== null) out.push(n);
   }

@@ -345,6 +345,10 @@ fn ClientCore::call_ws_records_batch(self : ClientCore, id : Int64, params : bas
   if !(self.ws_records_ready(ws) is WsReady::Ready) {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: "ws_records: the records cannot be written" }))
   }
+  let batch = base_codec::json_obj([("ops", given)])
+  if base_codec::json_stringify(batch).to_bytes().length() > ws_records::WS_RECORDS_BATCH_BYTES {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid", message: "the body is too large" }))
+  }
   let now = self.choose_now()
   // (when what is kept of each was written, read first in one statement: one that cannot be read leaves nothing shown
   // of the batch)
@@ -401,19 +405,44 @@ fn ClientCore::call_ws_records_batch(self : ClientCore, id : Int64, params : bas
     }
     self.ws_records_told(ws)
   }
-  let st = match self.ws_records_station(ws) {
-    Some(s) => s
-    None => {
-      settle()
-      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station_offline", message: "no station of the workspace is reached" }))
-    }
+  let stations : Array[String] = []
+  for s in self.stars_stations(ws) {
+    if self.stars_reached(s.0) && self.write_refused(s.0).is_none() { stations.push(s.0) }
   }
-  let sent = self.station_send_k(st, "POST", "/ws-records/batch", base_codec::json_obj([("ops", given)]), "ws-records-batch", fn(got : StationGot) -> Unit {
+  self.ws_records_send_batch(id, ws, stations, 0, false, batch, ops.length(), settle)
+}
+
+/// Only a definite refusal before the transaction may go to another station. Older
+/// stations checked the 200-op limit before checking whether they knew the kinds.
+fn ClientCore::ws_records_send_batch(
+  self : ClientCore, id : Int64, ws : String, stations : Array[String], start : Int, skipped : Bool,
+  batch : base_codec::Json, count : Int, settle : () -> Unit,
+) -> Option[protocol::CoreEvent] {
+  let mut next = start
+  while next < stations.length() && (!self.stars_reached(stations[next]) || self.write_refused(stations[next]).is_some()) { next += 1 }
+  let skipped = skipped || next > start
+  if next == stations.length() {
+    settle()
+    if start > 0 && !skipped {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station.refused.records.badKind", message: i18n::tr(self.lang, "core-misc.folders.station_unsupported", []) }))
+    }
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "station_offline", message: "no station of the workspace is reached" }))
+  }
+  let at = next
+  let st = stations[at]
+  let sent = self.station_send_k(st, "POST", "/ws-records/batch", batch, "ws-records-batch", fn(got : StationGot) -> Unit {
     match got {
       StationGot::Answered(status, said) if status >= 200 && status < 300 => {
         self.ws_records_take(ws, present::choose_station_id(st), base_codec::json_obj([("rows", base_codec::json_get(said, "rows").unwrap_or(base_codec::json_arr([])))]))
         settle()
         self.reply_later(protocol::CoreEvent::Ok(id, said, None))
+      }
+      StationGot::Answered(400, said) if j_str(said, "code") == "station.refused.records.badKind" ||
+      (count > 200 && j_str(said, "code") == "station.refused.records.tooMany") => {
+        match self.ws_records_send_batch(id, ws, stations, at + 1, skipped, batch, count, settle) {
+          Some(ev) => self.reply_later(ev)
+          None => ()
+        }
       }
       StationGot::Answered(status, said) => {
         settle()

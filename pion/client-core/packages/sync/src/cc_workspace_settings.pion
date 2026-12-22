@@ -55,7 +55,7 @@ pub fn ClientCore::agy_file_input(self : ClientCore, ws : String) -> Bool {
 }
 
 fn ClientCore::ws_settings_write(self : ClientCore, ws : String, held : views::WorkspaceSettingsHeld) -> Unit {
-  let _ = self.put_workspace_pref_soon(ws, WS_SETTINGS_PREF, base_codec::json_stringify(views::workspace_settings_held_json(held)))
+  let _ = self.put_workspace_pref_soon_staged(ws, WS_SETTINGS_PREF, base_codec::json_stringify(views::workspace_settings_held_json(held)))
 }
 
 /// `#mark`: station `id` of `ws` put in or taken out of `owed` or `met`, where it changed.

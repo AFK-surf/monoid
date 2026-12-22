@@ -52,6 +52,11 @@ fn sidebar_reset() -> Unit {
   archived_n.v = 0
   flip_reset()
   fdrag_reset()
+  sdrag.opened = Option::None
+  sdrag_let_go(sdrag.win.untracked())
+  sdrag.folds.clear()
+  sdrag.targets.clear()
+  sdrag.scrolls.clear()
   organize_reset()
 }
 
@@ -570,11 +575,12 @@ fn cvp_scope_mine_row_node(parent : view::View, scope_now : () -> String, on_pic
 
 ///|
 /// A filter panel's bottom row that leads to a view of its own (`chats_view_panel`'s 已隐藏 / 已归档, the inbox's
-/// 最近通知记录): its icon, its words, and at its end a check while `checked()` (that view shown, read out checked too), a
-/// chevron otherwise.
-pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : () -> Bool, on_press : () -> Unit, comma? : Bool) -> Unit {
+/// 最近通知记录) or triggers an action (`action=true`, omitting the trailing chevron): its icon, its words, and for
+/// view-navigation rows a check while `checked()` (that view shown, read out checked too), a chevron otherwise.
+pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () -> String, checked : () -> Bool, on_press : () -> Unit, comma? : Bool, action? : Bool, icon_now? : () -> String) -> Unit {
   let comma = match comma { Some(x) => x, None => false }
-  sf::action_box_node(parent, label, fn(_) { on_press() }, check=fn() { if checked() { view::Check::On } else { view::Check::Off } }, fn(row) {
+  let action = match action { Some(x) => x, None => false }
+  sf::action_box_node(parent, label, fn(_) { on_press() }, check?=if action { None } else { Some(fn() { if checked() { view::Check::On } else { view::Check::Off } }) }, fn(row) {
     let px = if comma { if sf::in_small_panel_node(row) { 6.0 } else { 0.0 } } else { 8.0 }
     row
     .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
@@ -586,7 +592,7 @@ pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () 
     |> ignore
     sf::concentric_radius_node(row, fn() { if sf::in_small_panel_node(row) { sf::row_corner } else { sf::quiet_row_corner } }, loc="src/sfpages/sidebar.pion@stillfail")
     sf::hover_ground_node(row)
-    sf::icon_node(row, icon, 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    sf::icon_node(row, icon, 15.0, .By(fn() { sf::theme().p.muted }), name_now?=icon_now, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
     sf::words_node(row, label, fn() { cvp_nav_words }, loc="src/sfpages/sidebar.pion@stillfail")
     .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
@@ -595,7 +601,9 @@ pub fn filter_panel_nav_row_node(parent : view::View, icon : String, label : () 
     .cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
     .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-    sf::icon_node(row, "", 14.0, .By(fn() { let p = sf::theme().p; if checked() { p.accent } else { p.muted } }), name_now=fn() { if checked() { "check" } else { "chevron-right" } }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    if !action {
+      sf::icon_node(row, "", 14.0, .By(fn() { let p = sf::theme().p; if checked() { p.accent } else { p.muted } }), name_now=fn() { if checked() { "check" } else { "chevron-right" } }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    }
   }, loc="src/sfpages/sidebar.pion@stillfail")
   |> ignore
 }
@@ -1117,6 +1125,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       |> ignore
       filter_panel_rule_node(col, bleed?=rule_bleed)
       // Bottom nav
+      let can_organize = !in_board && folders_writable(src, ws) && !sfbase::local_space_is(ws)
       col.box(fn(nav) {
         let nav_px = if comma { 0.0 } else { body_px }
         nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((nav_px, 0.0, nav_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -1131,6 +1140,22 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
             go("attention")
             close()
           }, comma=comma)
+        }
+        if can_organize {
+          nav.show(at_once=true, fn() { !(organize_shown(ws) && og().stage.get() is .Applying) }, fn(slot) {
+            slot.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            let pending = fn() { organize_shown(ws) && og().stage.get() is .Asking }
+            filter_panel_nav_row_node(slot, "sparks", fn() {
+              if pending() {
+                sf::t("web-main.folders.cancel")
+              } else {
+                sf::t("web-main.folders.organize")
+              }
+            }, fn() { false }, fn() {
+              close()
+              organize_from_menu(src, ws, from)
+            }, comma=comma, action=true, icon_now=fn() { if pending() { "close" } else { "sparks" } })
+          }, loc="src/sfpages/sidebar.pion@stillfail")
         }
         if archive_ok {
           filter_panel_nav_row_node(nav, "archive", fn() { sf::t("web-main.filter.archived") }, fn() { false }, fn() {

@@ -13,11 +13,11 @@
 //
 // Pure, and run by Hermes too (no `Intl`, no `toSorted`).
 
-export const WS_RECORDS_KINDS = ["remote_folder", "remote_item"] as const;
+export const WS_RECORDS_KINDS = ["remote_folder", "remote_item", "station_folder", "station_item"] as const;
 export type WsRecordScope = "team" | "personal";
 
 /// What a request may write at most: ops a batch, bytes a body, items an organizing.
-export const WS_RECORDS_BATCH_MOST = 200;
+export const WS_RECORDS_BATCH_MOST = 1000;
 export const WS_RECORDS_BATCH_BYTES = 256 * 1024;
 export const WS_RECORDS_ORGANIZE_BYTES = 128 * 1024;
 export const WS_RECORDS_ORGANIZE_MOST = 100;
@@ -115,6 +115,25 @@ const untilGone = (v: Record<string, any>) => v.until_gone === true || v.untilGo
 export function recordBody(kind: string, scope: WsRecordScope, raw: unknown): Record<string, unknown> {
   if (!isObj(raw)) return refuse("body: an object", "badBody");
   if (untilGone(raw) || (isObj(raw.target) && untilGone(raw.target))) refuse("a sign-in waiting to end is not kept as a bookmark", "untilGone");
+  if (kind === "station_folder") {
+    const out: Record<string, unknown> = { name: trimmed(raw.name, 80, "name", "badBody") };
+    for (const key of ["note", "icon"] as const) {
+      const value = raw[key];
+      if (value === undefined) continue;
+      if (typeof value !== "string") return refuse(`${key}: text`, "badBody");
+      const text = value.trim();
+      const most = key === "note" ? 200 : 32;
+      if (text.length > most) refuse(`${key}: at most ${most} characters`, "badBody");
+      if (text) out[key] = text;
+    }
+    return out;
+  }
+  if (kind === "station_item") {
+    const { folderId, station } = raw;
+    if (typeof folderId !== "string" || !ID.test(folderId)) return refuse("folderId: an id", "badBody");
+    if (typeof station !== "string" || !ID.test(station)) return refuse("station: an id", "badBody");
+    return { folderId, station };
+  }
   if (kind === "remote_folder") {
     const out: Record<string, unknown> = { name: trimmed(raw.name, 80, "name", "badName") };
     if (raw.note !== undefined && raw.note !== null && raw.note !== "") {
@@ -149,7 +168,7 @@ export function recordBody(kind: string, scope: WsRecordScope, raw: unknown): Re
 
 /// A row's identity as a member asks to write it, checked; `owner` is the asker's for a personal row, "" for a team's.
 export function recordTarget(op: { kind?: unknown; scope?: unknown; id?: unknown }, owner: string): { kind: string; scope: WsRecordScope; owner: string; id: string } {
-  const kind = typeof op.kind === "string" && (WS_RECORDS_KINDS as readonly string[]).includes(op.kind) ? op.kind : refuse("kind: remote_folder or remote_item", "badKind");
+  const kind = typeof op.kind === "string" && (WS_RECORDS_KINDS as readonly string[]).includes(op.kind) ? op.kind : refuse("kind: remote_folder, remote_item, station_folder or station_item", "badKind");
   const scope = op.scope === "team" || op.scope === "personal" ? op.scope : refuse("scope: team or personal", "badScope");
   const id = typeof op.id === "string" && ID.test(op.id) ? op.id : refuse("id: 1 to 128 of A-Z a-z 0-9 _ . : -", "badId");
   return { kind, scope, owner: scope === "team" ? "" : owner, id };

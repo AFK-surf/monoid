@@ -227,7 +227,10 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
       if let Some(prev) = old_heard { heard_pending_restore(db, mark, workspace, key, prev) }
       sql::SqlResult::Err(e)
     }
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok(n) => {
+      if n > 0 {
+        note_pref_write(b.db, workspace, key, raw)
+      }
       if let Some(prev) = old_heard {
         db.on_savepoint_rollback(fn() -> Unit { heard_pending_restore(db, mark, workspace, key, prev) })
       }
@@ -412,17 +415,26 @@ pub fn heard_flush_pending(b : sql::Burst, keep : Bool = false) -> sql::SqlResul
   let mut at = 0
   while at < rows.length() {
     let end = if at + HEARD_BATCH_ROWS < rows.length() { at + HEARD_BATCH_ROWS } else { rows.length() }
-    let params : Array[base_codec::Json] = []
+    let params : Array[sql::SqlParam] = []
     for i in at..<end {
       let (ws, key, raw) = rows[i]
-      params.push(base_codec::json_str(ws))
-      params.push(base_codec::json_str(key))
-      params.push(base_codec::json_str(raw))
+      params.push(sql::SqlParam::Text(ws))
+      params.push(sql::SqlParam::Text(key))
+      params.push(sql::SqlParam::Text(raw))
     }
     let stmt = if end - at == 1 { sql_pref_put() } else { heard_put_many_sql(end - at) }
-    match b.run(stmt, params=params) {
+    match b.run_typed(stmt, params) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(n) => {
+        // When SQLite reports `n > 0`, attribute all input rows and bound bytes of this mutating chunk
+        // (and keep executed chunks counted if a later chunk or outer COMMIT fails), matching `sql_native` `write_top` 1:1.
+        if n > 0 {
+          for i in at..<end {
+            let (ws, key, raw) = rows[i]
+            note_pref_write(b.db, ws, key, raw)
+          }
+        }
+      }
     }
     at = end
   }
@@ -642,7 +654,11 @@ pub fn pref_put_many_soon_staged(
   sql::Burst::new(db).in_soon_tx(schedule, write, deadline_ms=deadline_ms)
 }
 
-pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false) -> sql::SqlResult[Unit] {
+pub let PREF_BATCH_ROWS : Int = 16
+pub let PREF_BATCH_MAX_BYTES : Int = 131072
+
+pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false, batch_rows : Int = PREF_BATCH_ROWS) -> sql::SqlResult[Unit] {
+  let max_rows = if batch_rows < 1 { 1 } else { batch_rows }
   let map = match pending_map(b.db, PREF_PENDING) {
     Some(m) => m
     None => return sql::SqlResult::Ok(())
@@ -663,12 +679,42 @@ pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false) -> sql::SqlResult
   }
   if changed.length() > 0 {
     let gen = pref_table_gen(b.db)
-    for row in changed {
-      let (ws, key, raw) = row
-      match b.run_typed(sql_pref_put(), [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Text(raw)]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+    let mut at = 0
+    while at < changed.length() {
+      let mut end = at
+      let mut chunk_bytes = 0
+      while end < changed.length() && end - at < max_rows {
+        let (ws, key, raw) = changed[end]
+        let row_bytes = ws.to_bytes().length() + key.to_bytes().length() + raw.to_bytes().length()
+        if end > at && chunk_bytes + row_bytes > PREF_BATCH_MAX_BYTES {
+          break
+        }
+        chunk_bytes += row_bytes
+        end += 1
       }
+      let count = end - at
+      let params : Array[sql::SqlParam] = []
+      for i in at..<end {
+        let (ws, key, raw) = changed[i]
+        params.push(sql::SqlParam::Text(ws))
+        params.push(sql::SqlParam::Text(key))
+        params.push(sql::SqlParam::Text(raw))
+      }
+      let stmt = if count == 1 { sql_pref_put() } else { heard_put_many_sql(count) }
+      match b.run_typed(stmt, params) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => {
+          // Match `sql_native` `write_top` 1:1: when a chunk changes >= 1 row, count all input rows & bound bytes
+          // of that statement, and keep already-executed chunks counted if a later chunk or COMMIT fails.
+          if n > 0 {
+            for i in at..<end {
+              let (ws, key, raw) = changed[i]
+              note_pref_write(b.db, ws, key, raw)
+            }
+          }
+        }
+      }
+      at = end
     }
     logical_pref_cache_preserved(b.db, "vault_pref_gen", gen)
     logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", gen)
