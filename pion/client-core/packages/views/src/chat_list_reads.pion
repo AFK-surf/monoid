@@ -6,6 +6,7 @@ import "sql"
 import "i18n"
 
 let row_touched_max : Int = 512
+let station_touched_max : Int = 64
 let told_seen_cap : Int = 1024
 
 struct GroupIndex {
@@ -384,8 +385,8 @@ fn RowsMemo::list_count_read(self : RowsMemo, station : String, tag_index : Bool
 }
 
 /// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
-pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
-  self.break_row_span()
+pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String, keep_row_span~ : Bool = false) -> Unit {
+  if !keep_row_span { self.break_row_span() }
   self.fleet.drop(station)
   match self.projects { Some(c) => c.drop(station); None => () }
   self.archive_filters.remove(station)
@@ -447,8 +448,8 @@ pub fn RowsMemo::lists_have_openers(self : RowsMemo) -> Bool {
 }
 
 /// Drop cached list bodies that display resolved opener titles (e.g. when an archived opener row changes).
-pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
-  self.break_row_span()
+pub fn RowsMemo::invalidate_openers(self : RowsMemo, keep_row_span~ : Bool = false) -> Unit {
+  if !keep_row_span { self.break_row_span() }
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) if list.opener_keys.length() > 0 => list.body = None
@@ -505,6 +506,7 @@ fn RowsMemo::break_row_span(self : RowsMemo) -> Unit {
   self.row_gen_from = -1L
   self.row_gen_to = -1L
   self.row_touched.clear()
+  self.station_touched.clear()
 }
 
 fn RowsMemo::observe_rows(self : RowsMemo, db : sql::Sql, gen : Int64) -> Unit {
@@ -517,20 +519,29 @@ fn RowsMemo::observe_rows(self : RowsMemo, db : sql::Sql, gen : Int64) -> Unit {
   }
 }
 
-fn RowsMemo::record_current(self : RowsMemo, prev : MemoEntry, key : String, db : sql::Sql, trusted : Bool, gen : Int64) -> Bool {
+fn RowsMemo::record_current(self : RowsMemo, prev : MemoEntry, station : String, key : String, db : sql::Sql, trusted : Bool, gen : Int64) -> Bool {
   if memo_fresh(prev, db, trusted, gen) { return true }
   trusted && gen >= 0L && gen == self.row_gen_to && prev.chat_gen >= self.row_gen_from &&
   prev.chat_gen < gen && prev.db is Some(d) && physical_equal(d, db) &&
   self.row_db is Some(handle) && physical_equal(handle, db) &&
-  self.row_touched.get(key).unwrap_or(-1L) <= prev.chat_gen
+  self.row_touched.get(key).unwrap_or(-1L) <= prev.chat_gen &&
+  self.station_touched.get(station).unwrap_or(-1L) <= prev.chat_gen
 }
 
 // One generation interval per commit, even when it changed only archived rows.
 // Dirty keys describe this burst, not any writes missing before it.
-pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)], rows_complete~ : Bool = true) -> Unit {
-  // Archived writes can omit keys. Break the interval before any reader sees the new counts.
+pub fn RowsMemo::count_commit(self : RowsMemo, span : Option[(Int64, Int64)], rows_complete~ : Bool = true, touched_station~ : Option[String] = None) -> Unit {
+  // Archived or untracked writes name either rows or one station; break the span otherwise.
   match span {
-    Some((start, end)) if rows_complete && start >= 0L && start == self.row_gen_to && end > start => self.row_gen_to = end
+    Some((start, end)) if start >= 0L && start == self.row_gen_to && end > start =>
+    match (rows_complete, touched_station) {
+      (true, _) => self.row_gen_to = end
+      (false, Some(st)) if self.station_touched.length() < station_touched_max || self.station_touched.contains(st) => {
+        self.row_gen_to = end
+        self.station_touched.set(st, end)
+      }
+      _ => self.break_row_span()
+    }
     _ => self.break_row_span()
   }
   self.fleet.commit(span)
@@ -566,15 +577,18 @@ pub fn RowsMemo::commit_restore_delete(
   }
 }
 
-pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta] = None) -> Unit {
-  if self.row_gen_to >= 0L {
-    let key = memo_key(station, id)
-    if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) {
-      self.break_row_span()
-    } else {
-      self.row_touched.set(key, self.row_gen_to)
-    }
+pub fn RowsMemo::touch_row(self : RowsMemo, station : String, id : String) -> Unit {
+  if self.row_gen_to < 0L { return }
+  let key = memo_key(station, id)
+  if self.row_touched.length() >= row_touched_max && !self.row_touched.contains(key) {
+    self.break_row_span()
+  } else {
+    self.row_touched.set(key, self.row_gen_to)
   }
+}
+
+pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[ListCountDelta] = None) -> Unit {
+  self.touch_row(station, id)
   self.fleet.told(station, id, before, after, counts)
   match self.projects { Some(c) => c.told(station, before, after, counts); None => () }
   let (projects_changed, tags_changed) = archive_filter_delta(before, after)
