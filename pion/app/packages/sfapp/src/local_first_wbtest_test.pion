@@ -222,6 +222,12 @@ test "who signs in new here gets a workspace of their own, this machine joined t
   settings::local_station_heard("{\"runner\":\"other\",\"door\":\"3\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}")
   t.frame()
   lf_expect(named("workspace.enroll").length() == 2, "joined again")
+  // and its chats are this device's own again: asked back once, beside the account
+  let back = fn() -> Int { collections::arr_filter(named("local.open"), fn(m) { settings::flag(Some(m.params), "back") }).length() }
+  lf_expect(back() == 1, "asked back " + back().to_string())
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"4\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}")
+  t.frame()
+  lf_expect(back() == 1, "asked back again")
 }
 
 test "an agent signed in to in the terminal that its person took off here is offered again, never waited for" {

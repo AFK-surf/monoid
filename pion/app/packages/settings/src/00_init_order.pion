@@ -993,6 +993,8 @@ let add_people_label : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibo
 // origin: run_more.mbt:1127:1:39:39
 let add_people_said : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, w=.Full, leading=.L6)
 
+let add_people_carried_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg)
+
 // origin: sheet.mbt:11:1:54:61
 pub let panels_core : signals::Ref[signals::Signal[Option[(String, Core)]]] = signals::ref_new(panels_core_new())
 
@@ -1711,6 +1713,22 @@ let words_keys : String =
 "android-misc.versions.update\u{1e}" +
 "android-settings.add.added\u{1e}" +
 "android-settings.add.already\u{1e}" +
+"android-settings.add.carried.keep\u{1e}" +
+"android-settings.add.carried.keepAdd\u{1e}" +
+"android-settings.add.carried.keepAllAdd\u{1e}" +
+"android-settings.add.carried.keepAllLink\u{1e}" +
+"android-settings.add.carried.keepLink\u{1e}" +
+"android-settings.add.carried.keptSaid\u{1e}" +
+"android-settings.add.carried.keptSaidMany\u{1e}" +
+"android-settings.add.carried.remove\u{1e}" +
+"android-settings.add.carried.removeAdd\u{1e}" +
+"android-settings.add.carried.removeLink\u{1e}" +
+"android-settings.add.carried.removeManyAdd\u{1e}" +
+"android-settings.add.carried.removeManyLink\u{1e}" +
+"android-settings.add.carried.removedSaid\u{1e}" +
+"android-settings.add.carried.removedSaidMany\u{1e}" +
+"android-settings.add.carried.title\u{1e}" +
+"android-settings.add.carried.titleMany\u{1e}" +
 "android-settings.add.done\u{1e}" +
 "android-settings.add.emails\u{1e}" +
 "android-settings.add.emailsPlaceholder\u{1e}" +
@@ -3800,6 +3818,22 @@ let en_packed : String =
 "Update\u{1e}" +
 "{n} people join on first sign-in to {app}.\u{1f}1 person joins on first sign-in to {app}.\u{1e}" +
 "{n} are already members.\u{1f}1 is already a member.\u{1e}" +
+"Keep\u{1e}" +
+"Keep and add\u{1e}" +
+"Keep all and add\u{1e}" +
+"Keep all and copy link\u{1e}" +
+"Keep and copy link\u{1e}" +
+"If you keep it, new members can read the chats on this computer and have agents work on it.\u{1e}" +
+"On computers you keep, new members can read the chats and have agents work.\u{1e}" +
+"Remove\u{1e}" +
+"Remove and add\u{1e}" +
+"Remove and copy link\u{1e}" +
+"Remove {n} and add\u{1e}" +
+"Remove {n} and copy link\u{1e}" +
+"If you remove it, your own chats stay on this computer only, and you can go on with them.\u{1e}" +
+"If you remove one, your own chats stay on that computer only, and you can go on with them.\u{1e}" +
+"Remove this computer first?\u{1e}" +
+"Which computers to remove first?\u{1e}" +
 "{list}\u{1e}" +
 "Emails\u{1e}" +
 "name@example.com (you can paste several)\u{1e}" +
@@ -5877,6 +5911,22 @@ let ja_packed : String =
 "更新\u{1e}" +
 "{n} 人は {app} への初回サインイン時に自動参加します\u{1e}" +
 "{n} 人はすでにメンバーです\u{1e}" +
+"残す\u{1e}" +
+"残して追加\u{1e}" +
+"すべて残して追加\u{1e}" +
+"すべて残してリンクをコピー\u{1e}" +
+"残してリンクをコピー\u{1e}" +
+"残すと、新しいメンバーはこのコンピューターのチャットを読み、agent を動かせます。\u{1e}" +
+"残したコンピューターでは、新しいメンバーがチャットを読み、agent を動かせます。\u{1e}" +
+"外す\u{1e}" +
+"外して追加\u{1e}" +
+"外してリンクをコピー\u{1e}" +
+"{n} 台を外して追加\u{1e}" +
+"{n} 台を外してリンクをコピー\u{1e}" +
+"外すと、自分のチャットはこのコンピューターだけに残り、そのまま続けられます。\u{1e}" +
+"外すと、自分のチャットは元のコンピューターだけに残り、そのまま続けられます。\u{1e}" +
+"先にこのコンピューターを外しますか？\u{1e}" +
+"先に外すコンピューターは？\u{1e}" +
 "{list}。\u{1e}" +
 "メールアドレス\u{1e}" +
 "name@example.com（複数貼り付け可）\u{1e}" +
@@ -7954,6 +8004,22 @@ let ko_packed : String =
 "업데이트\u{1e}" +
 "{n}명은 {app} 첫 로그인 시 자동으로 참여합니다\u{1e}" +
 "{n}명은 이미 멤버입니다\u{1e}" +
+"유지\u{1e}" +
+"유지하고 추가\u{1e}" +
+"모두 유지하고 추가\u{1e}" +
+"모두 유지하고 링크 복사\u{1e}" +
+"유지하고 링크 복사\u{1e}" +
+"유지하면 새 멤버가 이 컴퓨터의 채팅을 읽고 agent를 실행할 수 있습니다.\u{1e}" +
+"유지한 컴퓨터에서는 새 멤버가 채팅을 읽고 agent를 실행할 수 있습니다.\u{1e}" +
+"제거\u{1e}" +
+"제거하고 추가\u{1e}" +
+"제거하고 링크 복사\u{1e}" +
+"{n}대 제거하고 추가\u{1e}" +
+"{n}대 제거하고 링크 복사\u{1e}" +
+"제거하면 내 채팅은 이 컴퓨터에만 남고 계속 사용할 수 있습니다.\u{1e}" +
+"제거하면 내 채팅은 원래 컴퓨터에만 남고 계속 사용할 수 있습니다.\u{1e}" +
+"먼저 이 컴퓨터를 제거할까요?\u{1e}" +
+"먼저 제거할 컴퓨터를 선택하세요\u{1e}" +
 "{list}.\u{1e}" +
 "이메일\u{1e}" +
 "name@example.com, 여러 개 붙여넣기 가능\u{1e}" +
@@ -10031,6 +10097,22 @@ let zh_packed : String =
 "更新\u{1e}" +
 "{n} 人首次登录 {app} 时自动加入\u{1e}" +
 "{n} 人已是成员\u{1e}" +
+"保留\u{1e}" +
+"保留并添加\u{1e}" +
+"全部保留并添加\u{1e}" +
+"全部保留并复制链接\u{1e}" +
+"保留并复制链接\u{1e}" +
+"保留的话，新成员能看到这台电脑上的对话，也能让 agent 在上面运行。\u{1e}" +
+"保留的电脑，新成员能看到上面的对话，也能让 agent 在上面运行。\u{1e}" +
+"移除\u{1e}" +
+"移除并添加\u{1e}" +
+"移除并复制链接\u{1e}" +
+"移除 {n} 台并添加\u{1e}" +
+"移除 {n} 台并复制链接\u{1e}" +
+"移除后，你自己的对话只留在这台电脑上，可以继续用。\u{1e}" +
+"移除后，你自己的对话只留在原来那台电脑上，可以继续用。\u{1e}" +
+"要先移除这台电脑吗？\u{1e}" +
+"要先移除哪些电脑？\u{1e}" +
 "{list}。\u{1e}" +
 "邮箱\u{1e}" +
 "name@example.com，可粘贴多个\u{1e}" +
@@ -12108,6 +12190,22 @@ let zh_tw_packed : String =
 "更新\u{1e}" +
 "{n} 人首次登入 {app} 時自動加入\u{1e}" +
 "{n} 人已是成員\u{1e}" +
+"保留\u{1e}" +
+"保留並新增\u{1e}" +
+"全部保留並新增\u{1e}" +
+"全部保留並複製連結\u{1e}" +
+"保留並複製連結\u{1e}" +
+"保留的話，新成員能看到這台電腦上的對話，也能讓 agent 在上面執行。\u{1e}" +
+"保留的電腦，新成員能看到上面的對話，也能讓 agent 在上面執行。\u{1e}" +
+"移除\u{1e}" +
+"移除並新增\u{1e}" +
+"移除並複製連結\u{1e}" +
+"移除 {n} 台並新增\u{1e}" +
+"移除 {n} 台並複製連結\u{1e}" +
+"移除後，你自己的對話只留在這台電腦上，可以繼續用。\u{1e}" +
+"移除後，你自己的對話只留在原來那台電腦上，可以繼續用。\u{1e}" +
+"要先移除這台電腦嗎？\u{1e}" +
+"要先移除哪些電腦？\u{1e}" +
 "{list}。\u{1e}" +
 "信箱\u{1e}" +
 "name@example.com，可貼上多個\u{1e}" +

@@ -52,12 +52,20 @@ int main(void) {
   release = station_own_release(data, carried, &why);
   sh("[ -e \"$1/bundled/120/kept\" ] && [ ! -e \"$1/bundled/90\" ] && [ ! -e \"$1/bundled/.part.1\" ]", data, NULL);
 
+  // one up with no door: waited for while it is up, and no longer
+  pid_t closing = fork();
+  if (closing == 0) pause(), _exit(0);
+  assert(station_own_door_or_end(data, 0, closing) == 0);
+  kill(closing, SIGKILL);
+  assert(waitpid(closing, NULL, 0) == closing && station_own_door_or_end(data, 60000, closing) == -1);
+
   // run: its data and what the shell says named; the door is there while it runs, its end told
   char *more[] = {"PATH=/usr/bin:/bin:/from/the/shell", NULL};
   assert(!station_own_door(data));
   assert(station_own_start(release, data, more, on_ended) == 0 && station_own_running());
   assert(station_own_start(release, data, more, on_ended) == 0);
   assert(station_own_door_wait(data, 5000, 1) == 1);
+  assert(station_own_door_or_end(data, 0, getpid()) == 1);
   char *door = station_own_door(data), *said_at = at(data, "said"), *said = station_own_read(said_at, 4096);
   assert(door && strstr(door, "\"port\":7"));
   assert(said && strstr(said, "run --app ") && strstr(said, "--with-parent|/usr/bin:/bin:/from/the/shell"));

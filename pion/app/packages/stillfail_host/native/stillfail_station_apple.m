@@ -521,10 +521,8 @@ static NSString *local_open(NSString *data, NSString *service) {
   const char *dir = data.fileSystemRepresentation;
   NSString *version = nil;
   station_own_watch(dir, local_own_changed);
-  if (local_pid(data, &version) != 0) {
-    station_own_door_wait(dir, 5000, 0);
-    return nil;
-  }
+  pid_t up = local_pid(data, &version);
+  if (up != 0 && station_own_door_or_end(dir, 5000, up) >= 0) return nil;
   if (service) {
     NSString *failed = local_service_start(data, service, NO);
     if (!failed) station_own_door_wait(dir, 60000, 0);

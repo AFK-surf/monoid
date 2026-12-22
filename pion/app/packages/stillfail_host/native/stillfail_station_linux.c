@@ -386,12 +386,9 @@ static void local_own_changed(void) {
 static char *local_open(local_job *j) {
   station_own_watch(j->data, local_own_changed);
   jv run = local_json(j->data, "run/station.json");
-  int up = local_alive(jnum(&run, "pid", -1));
+  double pid = jnum(&run, "pid", -1);
   jv_free(&run);
-  if (up) {
-    station_own_door_wait(j->data, 5000, 0);
-    return NULL;
-  }
+  if (local_alive(pid) && station_own_door_or_end(j->data, 5000, (pid_t)pid) >= 0) return NULL;
   if (j->argv) {
     char *failed = local_run(j);
     if (!failed) station_own_door_wait(j->data, 60000, 0);

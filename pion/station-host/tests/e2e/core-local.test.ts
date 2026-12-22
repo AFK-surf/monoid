@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { before, test } from "node:test";
 import { ask, buildCore, coreAndStation, coreAt, coreSkip } from "./core-station-harness.ts";
 import { binary, binOf, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
@@ -124,4 +125,46 @@ test("what is said at this machine is no member's of the workspace its station i
   assert.ok((await ask(w.door, "POST", `/threads/${chat.thread}/messages`, { text: "hello" })).status >= 400, "written into");
   assert.equal(rows<{ n: number }>(w.data, `SELECT count(*) AS n FROM entries WHERE text = 'hello'`)[0].n, 0);
   assert.equal(rows<{ ws: string }>(w.data, "SELECT ws FROM sessions")[0].ws, LOCAL);
+});
+
+// Its person let someone into the workspace they were alone in, and took the station the app carries out of it first: its
+// chats there are this machine's own again, and so are its accounts.
+test("the app's own station taken out of a workspace brings its chats back to this machine", { skip, timeout: 120_000 }, async () => {
+  const { s, up, door } = await station();
+  const dir = fresh("core-data");
+  const core = await localCore(dir);
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  const st = `${LOCAL}/${s.id}`;
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "claude");
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "mine alone" })).error);
+  core.send({ id: 13, subscribe: { topic: "chats", scope: LOCAL } });
+  await core.shown(13, (v) => /r-reply/i.test(JSON.stringify(v ?? null)));
+  await up.stop();
+  core.proc.kill();
+  // (as the station keeps them once given to the workspace, and as the cloud's word of its removal leaves it)
+  const W = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const db = new DatabaseSync(path.join(s.data, "stillfail.db"));
+  db.exec("UPDATE sessions SET ws = NULL; UPDATE entries SET author = 'lin@example.com' WHERE author_kind = 'person'");
+  db.close();
+  fs.mkdirSync(path.join(s.data, "mesh"), { recursive: true });
+  fs.writeFileSync(path.join(s.data, "mesh", "cloud.json"), JSON.stringify({ workspace: W, workspace_name: "Lin", station: s.id, name: "mac", origin: "https://cloud.invalid", peers: [], grant_keys: [], relay_url: "", relay_urls: [], revocations: [], removed_at: 1700000000 }));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  fs.writeFileSync(path.join(s.data, "config.json"), JSON.stringify({ ...config(), profiles: config().profiles.map((p: object) => ({ ...p, workspaces: undefined })) }));
+  const app = path.join(s.data, "bundled", "99999", "stillfail");
+  fs.mkdirSync(path.dirname(app), { recursive: true });
+  fs.cpSync(s.app, app, { recursive: true });
+  const again = await launch(s.data, app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  await given("the local door told", () => door()?.token, again.err);
+  const next = await localCore(fresh("core-data"));
+  assert.deepEqual((await next.call(1, "local.open", { door: door(), back: true })).ok, { open: true });
+  next.send({ id: 13, subscribe: { topic: "chats", scope: LOCAL } });
+  await next.shown(13, (v) => /r-reply/i.test(JSON.stringify(v ?? null)));
+  assert.deepEqual(rows<{ ws: string }>(s.data, "SELECT DISTINCT ws FROM sessions").map((r) => r.ws), [LOCAL]);
+  assert.deepEqual(rows<{ author: string }>(s.data, "SELECT DISTINCT author FROM entries WHERE author_kind = 'person'").map((r) => r.author), ["local"]);
+  assert.deepEqual(config().profiles.map((p: any) => p.localOnly), [true]);
+  next.send({ id: 14, subscribe: { topic: "stations", scope: LOCAL } });
+  await next.shown(14, (v) => v?.[0]?.overview?.features?.includes("appCarried"));
+  await again.stop();
 });

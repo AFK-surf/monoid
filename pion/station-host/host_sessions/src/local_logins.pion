@@ -57,10 +57,10 @@ fn asked_profile_body(body : String, ws : String) -> String {
 }
 
 /// A login asked for in workspace `ws` that a `localOnly` profile is on: that one given to the station's workspaces as
-/// any other profile is (`runtime` "": every `localOnly` one, as its chats go there). Its id (the last's), or none where
-/// there is no such profile.
-fn give_local_login(w : World, data : String, runtime : String, ws : String) -> Option[String] {
-  if ws == "" || ws == host_mesh::LOCAL_WORKSPACE { return None }
+/// any other profile is (`runtime` "": every `localOnly` one, as its chats go there). Its id (the last's), none where
+/// there is no such profile, or why it is not kept.
+fn give_local_login(w : World, data : String, runtime : String, ws : String) -> Result[Option[String], String] {
+  if ws == "" || ws == host_mesh::LOCAL_WORKSPACE { return Ok(None) }
   let mut given : Option[String] = None
   let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let next : Array[base_codec::Json] = []
@@ -79,5 +79,28 @@ fn give_local_login(w : World, data : String, runtime : String, ws : String) -> 
     base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next))
     Ok(true)
   })
-  if kept is Ok(_) { given } else { None }
+  match kept { Ok(_) => Ok(given); Err(e) => Err(e) }
+}
+
+/// Every account here this machine's own chats' alone again, as the station is out of the workspace of its person's: one
+/// it joins later runs on none of them unasked.
+fn take_back_logins(w : World, data : String) -> Result[Unit, String] {
+  let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let next : Array[base_codec::Json] = []
+    let mut changed = false
+    for p in values(prop(base_codec::json_obj(fs), "profiles")) {
+      match p {
+        Obj(kvs) if !(prop(p, "localOnly") is Bool(true)) => {
+          let mine = kvs.copy()
+          base_codec::json_obj_set(mine, "localOnly", base_codec::json_bool(true))
+          next.push(base_codec::json_obj(mine))
+          changed = true
+        }
+        _ => next.push(p)
+      }
+    }
+    if changed { base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next)) }
+    Ok(changed)
+  })
+  match kept { Ok(_) => Ok(()); Err(e) => Err(e) }
 }

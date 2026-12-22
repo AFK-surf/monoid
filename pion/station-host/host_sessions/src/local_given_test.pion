@@ -8,7 +8,7 @@ fn lg_must[T](r : Result[T, sql_db::SqlError]) -> T {
 
 fn lg_to(ws : String) -> LocalTo { LocalTo::{ workspace: ws, email: "Lin@example.com", sub: "u1" } }
 
-test "this machine's own chats given to a workspace are its person's there, no one else's chat touched" {
+fn lg_db() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   lg_must(db.exec(
     "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT); CREATE TABLE threads (id INTEGER PRIMARY KEY, created_by TEXT);" +
@@ -17,6 +17,11 @@ test "this machine's own chats given to a workspace are its person's there, no o
     "CREATE TABLE kept_chats (viewer TEXT, thread INTEGER); CREATE TABLE session_creators (session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT);" +
     "CREATE TABLE usage_15m (scope TEXT, bucket INTEGER);",
   ))
+  db
+}
+
+test "this machine's own chats given to a workspace are its person's there, no one else's chat touched" {
+  let db = lg_db()
   let local = host_mesh::LOCAL_WORKSPACE
   lg_must(db.exec(
     "INSERT INTO sessions VALUES ('a','" + local + "'),('b','w2'),('c',NULL);" +
@@ -44,4 +49,34 @@ test "chats are given only to a workspace named whole, never back to this machin
   if of("{\"localTo\":{\"workspace\":\"w1\",\"email\":\"\",\"sub\":\"u\"}}").is_some() { panic("no address") }
   if of("{\"localTo\":{\"workspace\":\"" + host_mesh::LOCAL_WORKSPACE + "\",\"email\":\"a@b\",\"sub\":\"u\"}}").is_some() { panic("its own") }
   if of("{\"localTo\":{\"workspace\":\"w1\",\"email\":\"a@b\",\"sub\":\"u\"}}").is_none() { panic("one named whole") }
+}
+
+test "a workspace left gives its chats back to this machine, with a colleague's words in them none" {
+  for colleague in [false, true] {
+    let db = lg_db()
+    let local = host_mesh::LOCAL_WORKSPACE
+    lg_must(db.exec(
+      "INSERT INTO sessions VALUES ('a','w1'),('b',NULL),('c','w2'),('d',NULL);" +
+      "INSERT INTO threads VALUES (1,'lin@example.com'),(2,'lin@example.com'),(3,'lin@example.com'),(4,'');" +
+      "INSERT INTO thread_sessions VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d');" +
+      "INSERT INTO entries VALUES (1,1,'person','Lin@example.com'),(1,2,'agent','bot'),(2,1,'person','lin@example.com'),(3,1,'person','lin@example.com'),(4,1,'person','U0SLACK');" +
+      "INSERT INTO pins VALUES ('lin@example.com','a'); INSERT INTO session_creators VALUES ('a','lin@example.com','u1');",
+    ))
+    if colleague { lg_must(db.exec("INSERT INTO entries VALUES (2,2,'person','alice@example.com')")) }
+    if local_chats_back(db, "w1") != Ok(if colleague { 0 } else { 2 }) { panic("how many") }
+    let said = fn(q : String) -> String {
+      let out : Array[String] = []
+      for r in lg_must(db.all(q, [])) { out.push(base_codec::json_stringify(sql_db::row_val(r, "v"))) }
+      out.join(",")
+    }
+    let mine = "\"" + local + "\""
+    let ws = if colleague { "\"w1\",null,\"w2\",null" } else { mine + "," + mine + ",\"w2\",null" }
+    if said("SELECT ws AS v FROM sessions ORDER BY key") != ws { panic("whose they are: " + said("SELECT ws AS v FROM sessions ORDER BY key")) }
+    if !colleague {
+      if said("SELECT author AS v FROM entries ORDER BY thread, n") != "\"local\",\"bot\",\"local\",\"lin@example.com\",\"U0SLACK\"" { panic("whose words") }
+      if said("SELECT viewer AS v FROM pins") != "\"local\"" || said("SELECT sub AS v FROM session_creators") != "\"local\"" { panic("whose pins") }
+      // (given again as its person joins it anew)
+      if local_chats_given(db, lg_to("w3")) != Ok(2) { panic("not given again") }
+    }
+  }
 }
