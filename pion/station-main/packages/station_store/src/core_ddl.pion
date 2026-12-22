@@ -218,7 +218,8 @@ pub fn core_schema_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS runtime_sessions_by_id ON runtime_sessions (id);" +
   "CREATE INDEX IF NOT EXISTS sessions_by_runtime_id ON sessions (runtime_session_id) WHERE runtime_session_id IS NOT NULL;" +
   "CREATE TABLE IF NOT EXISTS usage_files (" +
-  "  path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT" +
+  "  path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT," +
+  "  counter_cutoff INTEGER, counter_anchor TEXT, speed TEXT" +
   ");" +
   "CREATE TABLE IF NOT EXISTS opened_chats (" +
   "  child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL," +
