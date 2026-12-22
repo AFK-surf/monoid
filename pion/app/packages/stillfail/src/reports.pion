@@ -770,8 +770,13 @@ fn hang_summary_thermal_throttled_causes_params(attrs : collections::OrderedMap[
 
 ///|
 /// Sanitized structured summary of a severe hang: page kind, layout class, stall ms, max layout passes, and
-/// trigger/work kind alone (never user text, paths, or session identifiers).
+/// trigger/work kind, plus a marker for hidden hangs (never user text, paths, or session identifiers).
 fn safe_hang_summary(h : ui::Hang) -> String {
+  safe_hang_summary_with_count(h, true)
+}
+
+///|
+fn safe_hang_summary_with_count(h : ui::Hang, counted : Bool) -> String {
   let page = if h.page == "" { "unknown" } else { h.page }
   let layout = if h.arranged == "" { "" } else { " layout=\{h.arranged}" }
   let stall_ms = dmath::round_half_up(h.stall_ms).to_int()
@@ -786,7 +791,8 @@ fn safe_hang_summary(h : ui::Hang) -> String {
   } else {
     hang_done_name(h.contributors[0].what)
   }
-  "page=\{page}\{layout} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}"
+  let hidden = if counted { "" } else { " hidden=1" }
+  "page=\{page}\{layout} stall_ms=\{stall_ms} passes=\{passes} cause=\{cause}\{hidden}"
 }
 
 ///|
@@ -804,15 +810,30 @@ fn hang_keep_local(h : ui::Hang) -> Unit {
 }
 
 ///|
+fn raises_hang_peak(stall_ms : Double, counted : Bool, peak : Double) -> Bool {
+  counted && stall_ms <= hang_outlier_ms && stall_ms > peak
+}
+
+///|
+// Keep severe hidden hangs in error reports with hidden=1 so we can group them separately.
+// The 60 s limit applies only to the peak. Longer foreground hangs still need a report.
+fn hang_error_message(h : ui::Hang, counted : Bool, allowed : () -> Bool) -> Option[String] {
+  if h.stall_ms >= hang_severe_ms && allowed() {
+    Some(safe_hang_summary_with_count(h, counted))
+  } else {
+    Option::None
+  }
+}
+
+///|
 fn listen_for_hangs() -> Unit {
-  // Only the summary peak follows the journal's count. Hidden hangs still reach the log and error reports.
   ui::hangs_told_with_count(Some(fn(h, counted) {
     hang_keep_local(h)
-    if counted && h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
+    if raises_hang_peak(h.stall_ms, counted, max_hang_ms.v) {
       max_hang_ms.v = h.stall_ms
     }
-    if h.stall_ms >= hang_severe_ms && reporting_allowed() {
-      core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(safe_hang_summary(h)))])))
+    if hang_error_message(h, counted, reporting_allowed) is Some(message) {
+      core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("ui_hang")), ("message", codec::Json::String(message))])))
     }
   }))
 }
