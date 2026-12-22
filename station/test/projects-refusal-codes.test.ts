@@ -47,7 +47,7 @@ const said = (error: string, key?: string, args?: Record<string, string | number
 
 async function rig() {
   const f = withModels(new Rig({ link: true, workspaces: [ws], projectsOn: () => true }));
-  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any);
+  const routes = projectRoutes({ store: f.hub.store, agents: { hub: f.hub } as any, data: f.dir } as any, { home: () => ws } as any);
   const call = async (method: string, path: string, body: unknown): Promise<Reply> => {
     const req = makeReq(method, path, body);
     for (const r of routes) {

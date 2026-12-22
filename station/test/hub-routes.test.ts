@@ -55,6 +55,7 @@ function rig(withAgents = true) {
     mcpUrl: "http://127.0.0.1:1/mcp",
     internal: new InternalChat(),
     runners: () => [],
+    workspaces: () => [viewer.workspace],
   });
   const jobs = new Jobs({ store, data, notify: () => {}, link: () => null });
   hub.setJobs(jobs);

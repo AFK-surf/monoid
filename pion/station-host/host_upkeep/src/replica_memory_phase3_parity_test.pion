@@ -272,7 +272,7 @@ test "phase3 memory-sync-history: production Memory::save writes 0600 state file
     dirty: Map::new(),
     projects_changed: [],
   }
-  let kept = Kept::{ clock: 300L, files: Map::new(), dir: Some("") }
+  let kept = Kept::{ clock: 300L, files: Map::new(), dir: KeptDir::At("") }
   kept.files.set("skills/restored/SKILL.md", r_restored)
   mem.kept.set("ws-hist", kept)
 
@@ -292,7 +292,7 @@ test "phase3 memory-sync-history: production Memory::save writes 0600 state file
   // Reload from disk via kept_of and verify full metadata + ancestry survival.
   let raw = match station_sys::read_file_strict(saved_path) { Ok(b) => b.to_string(); Err(_) => panic("read saved state failed") }
   let loaded = kept_of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic("parse saved state: " + e) })
-  debug_assert(loaded.clock == 300L && loaded.dir == Some(""), "clock and dir survived Memory::save")
+  debug_assert(loaded.clock == 300L && kept_dir_is(loaded.dir, ""), "clock and dir survived Memory::save")
   match loaded.files.get("skills/restored/SKILL.md") {
     Some(r) => {
       debug_assert(r.hash == h1 && r.at == 300L && r.by == st_b && r.size == body.length().to_int64() && r.mode == 420 && !r.origin, "all Rec fields survived Memory::save")

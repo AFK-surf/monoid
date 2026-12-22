@@ -120,7 +120,7 @@ test("PUT /projects/info: an icon alone keeps the prompt, a prompt alone keeps t
   let now = 0;
   const told: (string | null)[] = [];
   const store = { now: () => now, listPendingRenameInfoOpIds: () => new Set<string>() };
-  const routes = projectRoutes({ data: dir, store, events: { projectsChanged: (w: string | null) => told.push(w) } } as any);
+  const routes = projectRoutes({ data: dir, store, events: { projectsChanged: (w: string | null) => told.push(w) } } as any, { home: () => "w1" } as any);
   const call = async (method: string, body: string, at: number): Promise<{ status: number; body: string }> => {
     now = at;
     const route = routes.find((r) => r.method === method && r.pattern.test("/projects/info"))!;

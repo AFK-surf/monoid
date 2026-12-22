@@ -72,15 +72,15 @@ test "memory-sync & history parity: rec_of validation, rec_descends, rec_after 1
   debug_assert(rec_newer(tie_b2, tie_b) && !rec_newer(tie_b, tie_b2), "hash breaks by tie")
 
   // Kept::word is deterministic regardless of insertion order
-  let k1 = Kept::{ clock: 10L, files: Map::new(), dir: Some("agent") }
+  let k1 = Kept::{ clock: 10L, files: Map::new(), dir: KeptDir::At("agent") }
   k1.files.set("MEMORY.md", r1)
   k1.files.set("skills/team/SKILL.md", r_edit)
-  let k2 = Kept::{ clock: 10L, files: Map::new(), dir: Some("agent") }
+  let k2 = Kept::{ clock: 10L, files: Map::new(), dir: KeptDir::At("agent") }
   k2.files.set("skills/team/SKILL.md", r_edit)
   k2.files.set("MEMORY.md", r1)
   debug_assert(k1.word() == k2.word() && k1.word().length() == 64, "Kept::word order-independent")
   let round = kept_of(k1.to_json())
-  debug_assert(round.clock == 10L && round.dir == Some("agent") && round.files.length() == 2, "kept_of roundtrip")
+  debug_assert(round.clock == 10L && kept_dir_is(round.dir, "agent") && round.files.length() == 2, "kept_of roundtrip")
 
   // skills_of groups skill files and total_size sums their sizes; is_held guards held paths
   let grouped = skills_of(k1.files)
