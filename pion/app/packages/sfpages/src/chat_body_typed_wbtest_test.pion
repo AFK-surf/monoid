@@ -116,6 +116,7 @@ fn tbt_start(typed : Bool) -> TbtRun {
   sfbase::chats_typed_lookup.v = core::typed_of
   sfbase::chat_typed_beside.v = core::typed_messages_beside
   sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   TbtRun::{ typed, sub: core::subscribe("chat", params=tbt_params()), memo: core_bus::ChatMemo::new(), msgs: None, body: None, watch: signals::watch(fn() { }) }
 }
 

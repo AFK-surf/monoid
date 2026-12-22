@@ -1972,11 +1972,19 @@ let parsed_prefix : Array[ParsedPrefix] = []
 
 let parsed_prefix_most : Int = 8
 
+/// The latest exact `(text, nodes)` pairs looked up in or stored into `parsed`, so repeated queries for the same
+/// message within a frame return by pointer without hashing `text` again; kept separate from `parsed_prefix` so its
+/// invariants stay unchanged.
+// monoid-process-global: what a message's words and nodes read as, the same in every window (as parsed is)
+let parsed_fast : Array[(String, Array[codec::Json], Array[MdBlock])] = []
+
+let parsed_fast_most : Int = 16
+
 // origin: markdown.mbt:116:1:9:40
 // origin-probes: mbt_val_set_probe=118:76,119:64
 let init_markdown : Unit = {
   ui::on_reset(fn() {
-    parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear()
+    parsed.clear(); parsed_order.clear(); parsed_used.v = 0; parsed_prefix.clear(); parsed_fast.clear()
     markdown_asked.clear(); markdown_read.v = Option::None
   })
 }
