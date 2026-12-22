@@ -1359,6 +1359,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let mut level = present::effort_default(overview, on_name, match option { Some(x) => cj_string(x, "model"); None => None }, allowed_ids)
   if agg is Some(a) {
+    out.push(("pendingStations", base_codec::json_int(self.choose_pending_stations(scope_ws, a))))
     level = None
     if option is Some(opt) && a.by_key.get(auto_option_key(opt)) is Some(entries) {
       for pair in entries {

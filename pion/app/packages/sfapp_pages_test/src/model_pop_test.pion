@@ -2550,3 +2550,26 @@ test "instant picker switching controls finishes the old draft without closing t
     cl_must(opens.length() == 2 && drops == ["new", "session:s-1"] && t.query(.Dialog).is_none(), "the second control remained open until toggled")
   }
 }
+
+test "automatic model panel updates the loading notice in place" {
+  let pending = signals::signal(2)
+  let base = sfapp::fixture_app("newchat-crowded-model")
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    if name != "pick" { return got }
+    guard got.value is Some(codec::Json::Object(orig)) else { return got }
+    let n = pending.get()
+    let pick = orig.copy()
+    pick.set("pendingStations", codec::Json::Number(n.to_double(), Option::None))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(pick)), version: 3 - n }
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion:pending@stillfail")
+  let shown = fn(words : String) { collections::arr_iter(t.words()).any(fn(w) { w.0 == words && w.5 > 0.5 }) }
+  for n in [2, 1, 0] {
+    pending.set(n)
+    t.run_for(sfapptest::squeeze_opening)
+    if t.query(view::Role::Dialog).is_none() { panic("model panel closed") }
+    if shown(sf::t("web-main.model.pendingStations", args=[("count", "2")])) != (n == 2) { panic("plural notice") }
+    if shown(sf::t("web-main.model.pendingStation")) != (n == 1) { panic("singular notice") }
+  }
+}

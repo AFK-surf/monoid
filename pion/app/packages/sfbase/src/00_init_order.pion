@@ -4409,6 +4409,8 @@ let words_keys : String =
 "web-main.model.none\u{1e}" +
 "web-main.model.noneHere\u{1e}" +
 "web-main.model.otherSeries\u{1e}" +
+"web-main.model.pendingStation\u{1e}" +
+"web-main.model.pendingStations\u{1e}" +
 "web-main.model.pick\u{1e}" +
 "web-main.model.runSettings\u{1e}" +
 "web-main.model.runtime\u{1e}" +
@@ -9781,6 +9783,8 @@ let en_packed : String =
 "No models available\u{1e}" +
 "No models on this station\u{1e}" +
 "Other\u{1e}" +
+"1 more station is loading. Some models may be missing.\u{1e}" +
+"{count} more stations are loading. Some models may be missing.\u{1e}" +
 "Choose model\u{1e}" +
 "Run settings\u{1e}" +
 "Runtime\u{1e}" +
@@ -15141,6 +15145,8 @@ let ja_packed : String =
 "利用可能なモデルがありません\u{1e}" +
 "この station で利用できるモデルはありません\u{1e}" +
 "その他\u{1e}" +
+"あと 1 台のステーションを読み込み中のため、一部のモデルが表示されない場合があります。\u{1e}" +
+"あと {count} 台のステーションを読み込み中のため、一部のモデルが表示されない場合があります。\u{1e}" +
 "モデルを選択\u{1e}" +
 "実行設定\u{1e}" +
 "ランタイム\u{1e}" +
@@ -20501,6 +20507,8 @@ let ko_packed : String =
 "사용 가능한 모델 없음\u{1e}" +
 "이 station에 사용 가능한 모델이 없습니다\u{1e}" +
 "기타\u{1e}" +
+"스테이션 1대를 불러오는 중이라 일부 모델이 표시되지 않을 수 있습니다.\u{1e}" +
+"스테이션 {count}대를 불러오는 중이라 일부 모델이 표시되지 않을 수 있습니다.\u{1e}" +
 "모델 선택\u{1e}" +
 "실행 설정\u{1e}" +
 "런타임\u{1e}" +
@@ -25861,6 +25869,8 @@ let zh_packed : String =
 "没有可用模型\u{1e}" +
 "本机没有可用的模型\u{1e}" +
 "其他\u{1e}" +
+"另有 1 台 station 尚未加载，模型可能不全\u{1e}" +
+"另有 {count} 台 station 尚未加载，模型可能不全\u{1e}" +
 "选择模型\u{1e}" +
 "运行设置\u{1e}" +
 "运行时\u{1e}" +
@@ -31221,6 +31231,8 @@ let zh_tw_packed : String =
 "沒有可用模型\u{1e}" +
 "本機沒有可用的模型\u{1e}" +
 "其他\u{1e}" +
+"另有 1 台 station 尚未載入，模型可能不全\u{1e}" +
+"另有 {count} 台 station 尚未載入，模型可能不全\u{1e}" +
 "選擇模型\u{1e}" +
 "執行設定\u{1e}" +
 "執行階段\u{1e}" +
