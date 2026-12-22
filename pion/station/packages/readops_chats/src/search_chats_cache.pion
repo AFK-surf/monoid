@@ -180,14 +180,52 @@ fn opt_str_len(v : Option[String]) -> Int {
   }
 }
 
-fn build_cached_thread(r : RawSearchThread, first_text : base_codec::Json, said_text : base_codec::Json) -> CachedSearchThread {
-  let title_lo = opt_lower_non_null(r.title)
-  let auto_title_lo = opt_lower_non_null(r.auto_title)
+fn lower_opt_non_null(v : base_codec::Json) -> Option[String] {
+  match v {
+    base_codec::Json::Null => None
+    _ => Some(jscase::lower(readops_core::js_text(v)))
+  }
+}
+
+fn try_build_cached_thread(
+  r : RawSearchThread,
+  first_text : base_codec::Json,
+  said_text : base_codec::Json,
+  max_bytes : Int,
+) -> Option[CachedSearchThread] {
+  if max_bytes < 0 {
+    return None
+  }
+  let mut used = 0
+  let title_raw = lower_opt_non_null(r.title)
+  let title_len = opt_str_len(title_raw)
+  if title_len > max_bytes - used {
+    return None
+  }
+  used += title_len
+  let auto_title_raw = lower_opt_non_null(r.auto_title)
+  let auto_title_len = opt_str_len(auto_title_raw)
+  if auto_title_len > max_bytes - used {
+    return None
+  }
+  used += auto_title_len
+  let first_text_raw = lower_opt_non_null(first_text)
+  let first_text_len = opt_str_len(first_text_raw)
+  if first_text_len > max_bytes - used {
+    return None
+  }
+  used += first_text_len
+  let said_raw = jscase::lower(readops_core::js_text(said_text))
+  if said_raw.length() > max_bytes - used {
+    return None
+  }
+  used += said_raw.length()
+  let title_lo = match title_raw { Some(s) => Some(own_str(s)); None => None }
+  let auto_title_lo = match auto_title_raw { Some(s) => Some(own_str(s)); None => None }
   let created_by_lo = opt_lower_non_empty(r.created_by)
-  let first_text_lo = opt_lower_non_null(first_text)
-  let said_text_lo = own_str(jscase::lower(readops_core::js_text(said_text)))
-  let bytes = opt_str_len(title_lo) + opt_str_len(auto_title_lo) + opt_str_len(first_text_lo) + said_text_lo.length()
-  CachedSearchThread::{
+  let first_text_lo = match first_text_raw { Some(s) => Some(own_str(s)); None => None }
+  let said_text_lo = own_str(said_raw)
+  Some(CachedSearchThread::{
     id: cached_atom(r.id),
     id_i64: r.id_i64,
     title: cached_atom(r.title),
@@ -206,8 +244,8 @@ fn build_cached_thread(r : RawSearchThread, first_text : base_codec::Json, said_
     created_by_lo,
     first_text_lo,
     said_text_lo,
-    bytes,
-  }
+    bytes: used,
+  })
 }
 
 fn build_cached_session(
@@ -378,10 +416,12 @@ fn scan_corpus_threads(
       first_text: match first { Some(v) => v; None => cur.json(10) },
       stamp: cur.json(11), said: cur.json(12),
     }
-    let row = build_cached_thread(r, r.first_text, r.said_text)
-    if row.bytes > SEARCH_CORPUS_MAX_BYTES - bytes {
-      outcome = CorpusScan::Overflow(CorpusOverflow::Bytes)
-      return false
+    let row = match try_build_cached_thread(r, r.first_text, r.said_text, SEARCH_CORPUS_MAX_BYTES - bytes) {
+      Some(v) => v
+      None => {
+        outcome = CorpusScan::Overflow(CorpusOverflow::Bytes)
+        return false
+      }
     }
     bytes += row.bytes
     threads.set(tid, row)

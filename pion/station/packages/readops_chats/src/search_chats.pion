@@ -980,32 +980,75 @@ pub fn search_chat_list_at(
           } else {
             (row.first_text, row.said_text)
           }
-          let title_parts : Array[String] = []
-          let base_titles = [row.title, row.auto_title, fw]
-          for j in 0..<base_titles.length() {
-            match base_titles[j] {
-              base_codec::Json::Null => ()
-              t => title_parts.push(readops_core::js_text(t))
+          let matched = if !query.contains(" ") {
+            let mut hit = false
+            let base_titles = [row.title, row.auto_title, fw]
+            for j in 0..<base_titles.length() {
+              match base_titles[j] {
+                base_codec::Json::Null => ()
+                t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                  hit = true
+                  break
+                }
+              }
             }
-          }
-          for j in 0..<members.length() {
-            match members[j].title {
-              base_codec::Json::Null => ()
-              t => title_parts.push(readops_core::js_text(t))
+            if !hit {
+              for j in 0..<members.length() {
+                match members[j].title {
+                  base_codec::Json::Null => ()
+                  t => if jscase::lower(readops_core::js_text(t)).contains(query) {
+                    hit = true
+                    break
+                  }
+                }
+              }
             }
+            if !hit && jscase::lower(readops_core::js_text(said)).contains(query) {
+              hit = true
+            }
+            if !hit {
+              for j in 0..<members.length() {
+                if jscase::lower(readops_core::js_text(members[j].session)).contains(query) {
+                  hit = true
+                  break
+                }
+              }
+            }
+            hit
+          } else {
+            let sb = StringBuilder::new()
+            let mut wrote_title = false
+            let base_titles = [row.title, row.auto_title, fw]
+            for j in 0..<base_titles.length() {
+              match base_titles[j] {
+                base_codec::Json::Null => ()
+                t => {
+                  if wrote_title { sb.write_string(" ") }
+                  sb.write_string(readops_core::js_text(t))
+                  wrote_title = true
+                }
+              }
+            }
+            for j in 0..<members.length() {
+              match members[j].title {
+                base_codec::Json::Null => ()
+                t => {
+                  if wrote_title { sb.write_string(" ") }
+                  sb.write_string(readops_core::js_text(t))
+                  wrote_title = true
+                }
+              }
+            }
+            sb.write_string(" ")
+            sb.write_string(readops_core::js_text(said))
+            sb.write_string(" ")
+            for j in 0..<members.length() {
+              if j > 0 { sb.write_string(" ") }
+              sb.write_string(readops_core::js_text(members[j].session))
+            }
+            jscase::lower(sb.to_string()).contains(query)
           }
-          let sess_parts : Array[String] = []
-          for j in 0..<members.length() {
-            sess_parts.push(readops_core::js_text(members[j].session))
-          }
-          let haystack = jscase::lower(
-            host_shim::join_strings(title_parts, " ") +
-            " " +
-            readops_core::js_text(said) +
-            " " +
-            host_shim::join_strings(sess_parts, " "),
-          )
-          if !haystack.contains(query) {
+          if !matched {
             continue
           }
           found_first.set(readops_core::id_key(id), fw)
