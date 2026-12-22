@@ -19,6 +19,17 @@ import "view"
 // moved to 00_init_order.pion: group_chevron
 
 ///|
+/// Find the group entry with key `gk` in `ds`.
+fn find_chat_day(ds : Array[sfbase::ChatDay], gk : String) -> Option[sfbase::ChatDay] {
+  for let mut i = 0; i < ds.length(); i = i + 1 {
+    if ds[i].key == gk {
+      return Some(ds[i])
+    }
+  }
+  None
+}
+
+///|
 /// Render either a plain time-mode day heading (`@sf.list_heading_node`) or an interactive collapsible project group header.
 /// The header is a pressable row over its chats, so it lines up with them, not with a time heading (20 in on both sides
 /// across the whole screen): its name as far in as their titles (`@sf.list_row_in`), its chevron centred in the column
@@ -26,16 +37,14 @@ import "view"
 fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, order_from? : () -> (String) -> Unit, organizes~ : Bool = false, new_chat~ : Bool = false, compact~ : () -> Bool = fn() { false }, row_width~ : () -> Double = fn() { 0.0 }, drags? : (view::View, () -> String, () -> Double) -> Unit) -> Unit {
   // (its group as the list has it, or as it last had it while it leaves: what it shows kept as it goes)
   let day_now = signals::computed(fn(was : Option[Option[sfbase::ChatDay]]) {
-    let ds = days()
     let gk = gkey()
-    for let mut i = 0; i < ds.length(); i = i + 1 {
-      if ds[i].key == gk {
-        return Some(ds[i])
+    match find_chat_day(days(), gk) {
+      Some(d) => Some(d)
+      None =>
+      match was {
+        Some(Some(d)) if d.key == gk => Some(d)
+        _ => None
       }
-    }
-    match was {
-      Some(Some(d)) if d.key == gk => Some(d)
-      _ => None
     }
   }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/folder_heading_node.pion@stillfail")
   let day_of = fn() { day_now.get() }
@@ -392,14 +401,23 @@ fn folder_plus_fits(row : view::View, at : sf::ListAt, w : Double, title : Strin
 
 ///|
 /// What a folder with no chat says in its place, open (`fempty/`): where chats come from, quietly.
-fn folder_none_node(line : view::View, at : sf::ListAt, src : sfbase::Source, ws : String, row_width : () -> Double, name : String) -> Unit {
-  if name != "" {
+fn folder_none_node(line : view::View, at : sf::ListAt, src : sfbase::Source, ws : String, days : () -> Array[sfbase::ChatDay], row_width : () -> Double, gkey : String) -> Unit {
+  let fid = if gkey.starts_with("folder:") { utf16::exact_view(gkey, start=7) } else { "" }
+  if fid != "" {
     let touch = ui::pointing() is .Finger
-    line.pick(fn() { folders_writable(src, ws) && (touch || !folder_plus_fits(line, at, row_width(), name, 0.0, sfbase::list_compact(src))) }, fn(slot, create) {
+    // Look up the display label from `days()` so width matches the heading instead of the folder ID.
+    let label_now = signals::computed(fn(was : Option[String]) {
+      match find_chat_day(days(), gkey) {
+        Some(d) => d.label
+        None => was.unwrap_or(gkey)
+      }
+    }, same=fn(a, b) { a == b }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+    line.owns(fn() { label_now.dispose() }) |> ignore
+    line.pick(fn() { folders_writable(src, ws) && (touch || !folder_plus_fits(line, at, row_width(), label_now.get(), 0.0, sfbase::list_compact(src))) }, fn(slot, create) {
       if !create {
         folder_hint_node(slot, at)
       } else {
-        sf::action_box_node(slot, fn() { sf::t("web-main.folders.new_chat") }, fn(_) { folder_new_chat(ws, name) }, fn(h) {
+        sf::action_box_node(slot, fn() { sf::t("web-main.folders.new_chat") }, fn(_) { folder_new_chat(ws, fid) }, fn(h) {
           sf::style_node(h, fn() { sf::list_row_in(at).then(ui::style(row=true, w=.Full, h=.Fixed(if touch { folder_head_touch_least } else { folder_head_least }), align=.ACenter, gap=sf::room_of(compact_mark_gap(touch)), pl=sf::room_of(sf::list_row_start(at) + folder_row_in))) }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           sf::icon_node(h, "plus", compact_mark_w_of(touch), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
           sf::words_node(h, fn() { sf::t("web-main.folders.new_chat") }, fn() { ui::text_style(size=.Ui, leading=.Exact(22.0), color=.Muted, wrap=false) }, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore

@@ -225,9 +225,17 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     } else {
       let th = full_top(true, lists_in_archive())
       let fh = lists_foot_h(src, workspace)
-      let ti = sf::dmax(0.0, th - side_glass_cut_in)
+      let held_band = band_at(true)
+      let raw_under = if held_band.tape { side_new_under } else { band_pane_under(at=held_band) }
+      let filter_on = match workspace() {
+        Some(w) => sfbase::has_active_list_filters(w.id) && side_place() != "archive"
+        Option::None => false
+      }
+      // Keep the glass top clip/fade strictly below the 32pt controls (or 4pt under active filter pills).
+      let top_cut = sf::dmin(side_glass_cut_in, if filter_on { sf::dmin(raw_under, 4.0) } else { raw_under })
+      let ti = sf::dmax(0.0, th - top_cut)
       let fi = sf::dmax(0.0, fh - side_glass_cut_in)
-      let tf = sf::dmin(th, side_glass_cut_in + sf::dmin(side_glass_fade_below, sf::theme().chat_list.top_in))
+      let tf = sf::dmin(th, top_cut + sf::dmin(side_glass_fade_below, sf::theme().chat_list.top_in))
       let ff = sf::dmin(fh, side_glass_cut_in + side_glass_fade_below)
       (ti, fi, tf, ff)
     }
@@ -379,15 +387,20 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         a.ground
       }
     }
-    // Keep the last pixels of 新建对话 on the sidebar color. The native tape has a glass workspace button here.
+    let todo_on = fn() { collections::opt_map(workspace(), fn(w) { todo_shown(src, w) }).unwrap_or(false) }
+    let filter_bar_on = fn() {
+      collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) }).unwrap_or(false) &&
+      side_place() != "archive"
+    }
+    // Keep the scrim opaque across the full 32pt control row (and active filter pills) so scrolled content fades
+    // strictly below the buttons. The native tape has a glass workspace button here.
     band.fades(.By(fn() {
       let a = band_at()
       let fade = if a.tape && sf::native_on() {
         14.0
       } else {
-        let line = sf::node_sp(band, ui::style_words(sf::theme().chat_list.title).line)
-        let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
-        sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0))
+        let under = if filter_bar_on() { 4.0 } else if a.tape { side_new_under } else { band_pane_under(at=a) }
+        sf::dmin(14.0, under)
       }
       (0.0, 0.0, 0.0, fade)
     }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
@@ -617,11 +630,6 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
     |> ignore
     // 待处理 under 新建对话 where the rail has no bell, plus fixed active filter bar when projects filters are active
     // (combined under one `band.show` so zero extra nodes exist when both are inactive).
-    let todo_on = fn() { collections::opt_map(workspace(), fn(w) { todo_shown(src, w) }).unwrap_or(false) }
-    let filter_bar_on = fn() {
-      collections::opt_map(workspace(), fn(w) { sfbase::has_active_list_filters(w.id) }).unwrap_or(false) &&
-      side_place() != "archive"
-    }
     band.show(at_once=true, fn() { todo_on() || filter_bar_on() }, fn(extra) {
       extra.drawn_clear_of(band) |> ignore
       extra.show(at_once=true, todo_on, fn(t) {
@@ -852,15 +860,14 @@ fn remote_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, w
         a.ground
       }
     }
-    // (as the chats' band fades into their list: its last pixels on the sidebar's colour)
+    // Keep the scrim opaque across the full 32pt control row so scrolled content fades strictly below the buttons.
     band.fades(.By(fn() {
       let a = side_band_at(at(), false)
       if !arc() {
         (0.0, 0.0, 0.0, 14.0)
       } else {
-        let line = sf::node_sp(band, ui::style_words(sf::theme().chat_list.title).line)
         let under = if a.tape { side_new_under } else { band_pane_under(at=a) }
-        (0.0, 0.0, 0.0, sf::dmin(14.0, under + sf::dmax(0.0, (sf::band_row_h() - line) / 2.0)))
+        (0.0, 0.0, 0.0, sf::dmin(14.0, under))
       }
     }), smooth=true, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
     band.box(fn(scrim) {

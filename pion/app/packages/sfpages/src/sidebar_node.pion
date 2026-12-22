@@ -1407,7 +1407,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
         "fbar" => folders_bar_node(line, src, id, frame.at)
         "fsec" => folder_section_node(line, src, id, frame.at, tips, days, fn() { is_grouped.get() }, has_more=fn() { more.get() > 0 }, compact=fn() { sfbase::list_compact(src) })
         _ if k.starts_with("fempty/") => {
-          folder_none_node(line, frame.at, src, id, row_width, if k.starts_with("fempty/folder:") { utf16::exact_view(k, start=14) } else { "" })
+          folder_none_node(line, frame.at, src, id, days, row_width, utf16::exact_view(k, start=7))
         }
         "empty" => list_empty_node(line, src, id, read, filter, frame.at, unread=fn() { query().unread })
         _ if k.starts_with("gmore/") => {
