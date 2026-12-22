@@ -40,6 +40,9 @@ struct ComposingNode {
   mut side_shown : String
   mut focus_waits : String
   mut wanted : Option[WantedFocus]
+  /// How far the main pane's chat composer shown last is drawn as a box (1) or a capsule (0) now: what the next chat's,
+  /// come in its place, goes on from. None after a page with no chat's composer.
+  mut drawn : Option[() -> Double]
   choosing_cache : sf::LiveMap[String, Bool]
 }
 
@@ -60,6 +63,8 @@ struct ComposerShapeState {
   mut quiet_depth : Int
   mut quiet_focus_pending : Bool
   mut field_mounted : Bool
+  /// Come in another chat's place: at which moment, and how far that one's was drawn as a box then.
+  mut came : Option[(Double, Double)]
   mut next_intent : Option[ComposerShapeIntent]
   mut intent_gen : Int
   quiet_n : signals::Signal[Int]
@@ -75,6 +80,7 @@ fn ComposerShapeState::new(morph_init : Double) -> ComposerShapeState {
     quiet_depth: 0,
     quiet_focus_pending: false,
     field_mounted: false,
+    came: Option::None,
     next_intent: Option::None,
     intent_gen: 0,
     quiet_n: signals::signal(0),
@@ -162,6 +168,7 @@ fn ComposerShapeState::quiet_focus(self : ComposerShapeState, focused : () -> Bo
 ///|
 /// Clear wide-layout node composer handoff state when switching to a page without a composer.
 pub fn composer_node_left() -> Unit {
+  composing_node.untracked().drawn = Option::None
   composer_departed.untracked().v = Option::None
 }
 
@@ -180,6 +187,7 @@ fn composing_node_reset() -> Unit {
   cn.side_shown = ""
   cn.focus_waits = ""
   cn.wanted = Option::None
+  cn.drawn = Option::None
   cn.choosing_cache.clear(loc="src/sfpages/composer_node.pion@stillfail")
   composer_recall_reset()
 }
@@ -422,7 +430,13 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     if in_side {
       cn.side_shown = draft
     } else {
+      // (in another chat's place: drawn from the shape that one was seen in, to its own)
+      if come && made is Option::None && cn.shown != "" && !ui::reduced_motion() {
+        shape_state.came = collections::opt_map(cn.drawn, fn(drawn) { (v.cause_at(), drawn()) })
+      }
       cn.shown = draft
+      let morph = shape_state.morph
+      cn.drawn = if made is Option::None { Some(fn() { morph.value_at(ui::clock_now()) }) } else { Option::None }
     }
     // (and the new chat it was, become it under the cursor where its composer had it: that cursor kept, the keyboard as
     // it was; sent from it without it (its send pressed alone), none, as the old composer's)
@@ -2277,6 +2291,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       shape_ways.stop()
       if !(is_first && will_focus && !on && !signals::untracked(short)) {
         morph.put(to, loc="src/sfpages/composer_node.pion@stillfail")
+        // (come in another chat's place, empty, opened: from the shape that one was seen in there, as one composer all along;
+        // one with something in it is as tall as that is at once)
+        match shape_state.came {
+          Some((at, from)) => {
+            shape_state.came = Option::None
+            if at == foot.cause_at() && on && from != to && !resized && !signals::untracked(fn() { held_in() || composer_wrong(w) != "" }) {
+              morph.put(from, loc="src/sfpages/composer_node.pion@stillfail")
+              shape_ways.go(to, composer_shape_ms, waits=true)
+            }
+          }
+          Option::None => ()
+        }
       }
     } else if to != morph.target() {
       let on_send = foot.cause_at() == sent_at.v

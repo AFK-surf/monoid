@@ -1567,6 +1567,7 @@ let composing_node : ui::WindowSlot[ComposingNode] = ui::WindowSlot::new(fn() {
     side_shown: "",
     focus_waits: "",
     wanted: Option::None,
+    drawn: Option::None,
     choosing_cache: sf::LiveMap::new(),
   }
 })
