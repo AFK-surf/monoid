@@ -142,13 +142,27 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
         sf::set_dark(Some(dark))
         login_step_card_node(root, fn() { "Claude Code" }, fn(c) {
           login_active_node(c, fn() { true }, fn(x, _) {
-            login_paste_node(x, fn() { LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() { LoginStep::{ ..u16_step("打开登录页", false, [], fn() { }), external: true, last: false } }, field, fn() { sent.get() != "" }, fn(code) { sent.set(code) }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
+            login_paste_node(x, fn() { LoginSaid::{ words: "把页面给出的码粘贴回来", red: false, busy: false, last: false } }, fn() { LoginStep::{ ..u16_step("打开登录页", true, [], fn() { }), external: true, last: false } }, field, fn() { sent.get() != "" }, fn(code) { sent.set(code) }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
           })
         }, loc="src/sfbase/login_step_card_node_wbtest_test.pion@stillfail")
       }, theme=sf::ui_theme_now)
       t.draw()
+      let want_primary = sf::theme().p.primary
+      let want_on_primary = sf::theme().p.on_primary
+      let drawn0 = collections::opt_unwrap(ui::view_tree()).drawn()
+      let open_words = collections::arr_filter(drawn0, fn(d) { d.words == "打开登录页" })
+      if !(open_words.length() == 1 && open_words[0].ink == want_on_primary) {
+        panic("expected solid step button label ink \{want_on_primary} (comma=\{comma} dark=\{dark}), got \{open_words.length()}")
+      }
+      let (ox, oy, _, oh) = (open_words[0].x, open_words[0].y, open_words[0].w, open_words[0].h)
+      let open_btn = collections::arr_filter(drawn0, fn(d) {
+        d.h >= 30.0 && d.h <= 34.0 && d.x <= ox && d.x + d.w >= ox && d.y <= oy && d.y + d.h >= oy + oh && d.ground == want_primary
+      })
+      if !(open_btn.length() == 1) {
+        panic("expected solid step button ground \{want_primary} (comma=\{comma} dark=\{dark}), got \{open_btn.length()}")
+      }
       let (tx, ty, _, th) = collections::opt_unwrap(t.rect_of(sf::t("web-main.logins.pasteCode")))
-      let box_opt = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) {
+      let box_opt = collections::arr_filter(drawn0, fn(d) {
         d.h >= 30.0 && d.h <= 34.0 && d.x <= tx && d.x + d.w >= tx && d.y <= ty && d.y + d.h >= ty + th && d.edge.0 > 0.0
       })
       if !(box_opt.length() == 1) { panic("expected 1 bordered paste field box (comma=\{comma} dark=\{dark}), got \{box_opt.length()}") }
@@ -177,6 +191,17 @@ test "login_paste_node: visible resting border, padding click focuses with IBeam
       t.run_for(ui::move_most_ms)
       let finish = sf::t("web-main.logins.finish")
       let (fx, fy, fw, fh) = collections::opt_unwrap(t.rect_of(finish))
+      let drawn1 = collections::opt_unwrap(ui::view_tree()).drawn()
+      let done_words = collections::arr_filter(drawn1, fn(d) { d.words == finish })
+      if !(done_words.length() == 1 && done_words[0].ink == want_on_primary) {
+        panic("expected 完成 label ink \{want_on_primary} (comma=\{comma} dark=\{dark}), got \{done_words.length()}")
+      }
+      let done_btn = collections::arr_filter(drawn1, fn(d) {
+        d.h >= 22.0 && d.h <= 26.0 && d.x <= fx && d.x + d.w >= fx + fw && d.y <= fy && d.y + d.h >= fy + fh && d.ground == want_primary
+      })
+      if !(done_btn.length() == 1) {
+        panic("expected 完成 button ground \{want_primary} (comma=\{comma} dark=\{dark}), got \{done_btn.length()}")
+      }
       t.move_to(fx + fw / 2.0, fy + fh / 2.0)
       t.run_for(ui::move_most_ms)
       if !(t.cursor() == view::Cursor::Hand) { panic("expected Hand cursor on 完成 button (comma=\{comma} dark=\{dark}), got \{t.cursor().to_string()}") }

@@ -1860,7 +1860,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
   let base = if t.dark { ui::Theme::narrow_dark() } else { ui::Theme::narrow_light() }
   // a link's ink: the accent's ink (the darker one on paper, the lighter in the dark), which reads in words; the
   // accent itself in the dark was 4.3 to 1 on a raised ground (Invar's ui/contrast.pion)
-  ui::Theme::{ ..base, fg: t.p.text, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: if comma_look_set.untracked() { comma_radii } else { radii }, link: t.p.accent_text, accent: t.p.accent, focus: {
+  ui::Theme::{ ..base, fg: t.p.text, primary: t.p.primary, on_primary: t.p.on_primary, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: if comma_look_set.untracked() { comma_radii } else { radii }, link: t.p.accent_text, accent: t.p.accent, focus: {
     let more = ui::more_contrast()
     if t.dark {
       alpha(t.p.accent_text, if more { 0.92 } else { 0.78 })
