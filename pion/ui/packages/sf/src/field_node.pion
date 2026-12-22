@@ -280,6 +280,69 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, in
 }
 
 ///|
+/// Decorates a custom single-line field container `f` (such as a code field sharing its frame with an inline action
+/// button) with the active look's ground, border, hover/focus edge, focus ring, shadow, full-frame `ui::field_backdrop`,
+/// and I-beam / not-allowed cursor. `writing`: whether to draw the focused border and ring (pass `editor.focused()` when
+/// mouse clicks should show the focus ring too, or `editor.focus_shown()` for keyboard-only rings).
+pub fn field_box_decorate(f : view::View, field : ui::Field, writing : () -> Bool, disabled? : () -> Bool, solid? : Bool, radius? : () -> Double) -> Unit {
+  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let solid = match solid { Some(v) => v, None => false }
+  let rad = match radius { Some(v) => v, None => fn() { field_round() } }
+  let live = fn() { !disabled() }
+  if comma_look_set.untracked() {
+    let hot = fn() {
+      field_edge(
+        hot=!disabled() && ui::pointing() is .Mouse && f.pointed_in(),
+        solid=solid,
+      )
+    }
+    comma_ui::input_frame_decorate(
+      f,
+      writing,
+      disabled=disabled,
+      radius=rad,
+      edge_override=fn() { Some(hot()) },
+      active=comma_look,
+    )
+    .shadow_outside(.Is(true))
+    |> ignore
+    ui::field_backdrop(f, field, enabled=live)
+    f
+    .presses(.Is(true))
+    .cursor(.By(fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
+    |> ignore
+    return
+  }
+  f.ground(.By(fn() { ui::tree_theme().color(if solid { .Bg } else { .Surface }) }), loc="src/controls/field_node.pion@ui") |> ignore
+  f.radius(.By(rad), loc="src/controls/field_node.pion@ui") |> ignore
+  ui::field_backdrop(f, field, enabled=live)
+  f
+  .presses(.Is(true))
+  .cursor(.By(fn() { Some(if disabled() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
+  |> ignore
+  let hot = fn() {
+    writing() ||
+    (!disabled() && (match ui::pointing() {
+      .Mouse => f.pointed_in()
+      .Finger => f.press_shown()
+    }))
+  }
+  let hot_w = motion::NodeWay::new(if signals::untracked(hot) { 1.0 } else { 0.0 })
+  f.reacts(hot, at_start=false, fn(h) { hot_w.go_ms(f, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/field_node.pion@ui") })
+  f.edge(.By(fn() {
+    let p = hot_w.shown(f)
+    if p <= 0.0 {
+      field_edge(hot=false, solid=solid)
+    } else if p >= 1.0 {
+      field_edge(hot=true, solid=solid)
+    } else {
+      (control_edge_now(), mix(field_edge(hot=true, solid=solid).1, p, field_edge(hot=false, solid=solid).1))
+    }
+  }), loc="src/controls/field_node.pion@ui")
+  |> ignore
+}
+
+///|
 /// Comma uses its placeholder token. Increase Contrast uses full `subtle` in both looks.
 /// In the default look, the placeholder is one step quieter than `subtle` on
 /// the field's own ground so sample values read clearly as placeholders rather than filled input, while keeping
