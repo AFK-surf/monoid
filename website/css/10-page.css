@@ -193,6 +193,13 @@ h1 { font-size: clamp(40px, 5vw, 64px); line-height: 1.06; letter-spacing: -.032
 .nav-more .chev { width: 14px; height: 14px; transition: transform .2s var(--ease-out); }
 .nav-more[open] .chev { transform: rotate(180deg); }
 @media (hover: hover) { .nav-more summary:hover, .nav-in:hover { color: var(--text); } }
+/* GitHub, with the repository's stars once the build has their number (build.mjs readStars); the name stays for a screen reader. */
+.gh { gap: 6px; }
+.gh-n { font-variant-numeric: tabular-nums; text-align: end; }
+.gh-s { width: 13px; height: 13px; color: #f5b301; }
+.gh[data-stars=""] :is(.gh-n, .gh-s) { display: none; }
+.gh:not([data-stars=""]) .gh-l { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 880px) { .nav-tools .gh { display: none; } .nav-list { gap: 0; } .nav .w { gap: 16px; } } /* no room beside the links; a phone has it in the menu */
 .nav-in { padding: 0 4px; color: var(--sub); font-size: 13px; letter-spacing: -.003em; white-space: nowrap; transition: color .15s; }
 @media (min-width: 721px) {
   .nav-panel { position: absolute; top: calc(100% + 12px); left: 0; display: grid; grid-template-columns: repeat(2, 256px); gap: 2px; padding: 8px; border: 1px solid var(--line-2); border-radius: var(--r-l); background: var(--raised); box-shadow: var(--pop); }
