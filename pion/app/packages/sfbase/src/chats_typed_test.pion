@@ -163,6 +163,7 @@ test "the list read, live and its more read of a value handed typed, which holds
   if chats_more_query(src, "ws1", q) != 7 { panic("more") }
   if chats_scale_seen.v != (5, snap.rows + 7) { panic("scale") }
   chat_windows_reset()
+  last_said_set([])
   chats_typed_lookup.v = was
 }
 
@@ -284,7 +285,6 @@ fn ct_list_json(rows : Array[base_codec::Json], stations : Array[base_codec::Jso
 
 ///|
 test "typed chats skip fallback map on in-place edit, full replace, and pagination append" {
-  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
   let make_row = fn(i : Int, title : String) {
     base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("c" + i.to_string())), ("title", base_codec::json_str(title))])
   }
@@ -427,6 +427,7 @@ test "typed chats preserve physical_equal for offline, reconnecting, and updatin
     }
   }
   chat_windows_reset()
+  last_said_set([])
   chats_typed_lookup.v = was
 }
 
@@ -513,4 +514,52 @@ test "typed chats duplicate station entries follow last write wins for linear an
       panic("dup stations map lost physical_equal at " + i.to_string())
     }
   }
+}
+
+///|
+test "typed chats preserve unchanged identity across multi-day edits and cross-group moves" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let row = fn(id : String, title : String) {
+    base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str(id)), ("title", base_codec::json_str(title))])
+  }
+  let make_days = fn(d0 : Array[base_codec::Json], d1 : Array[base_codec::Json]) {
+    base_codec::json_obj([
+      (
+        "days",
+        base_codec::json_arr([
+          base_codec::json_obj([("key", base_codec::json_str("d0")), ("label", base_codec::json_str("Today")), ("items", base_codec::json_arr(d0))]),
+          base_codec::json_obj([("key", base_codec::json_str("d1")), ("label", base_codec::json_str("Yesterday")), ("items", base_codec::json_arr(d1))]),
+        ]),
+      ),
+    ])
+  }
+  let row_a = row("a", "A")
+  let row_b1 = row("b", "B1")
+  let row_b2 = row("b", "B2")
+  let row_c = row("c", "C")
+  let row_d = row("d", "D")
+  let row_e = row("e", "E")
+  let (v1, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(make_days([row_a, row_b1, row_c], [row_d, row_e]), memo), [])
+  let (v2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(make_days([row_a, row_b2, row_c, row_e], [row_d]), memo), r1)
+  let ref2 = "{\"days\":[{\"key\":\"d0\",\"label\":\"Today\",\"items\":[{\"station\":\"s\",\"id\":\"a\",\"title\":\"A\"},{\"station\":\"s\",\"id\":\"b\",\"title\":\"B2\"},{\"station\":\"s\",\"id\":\"c\",\"title\":\"C\"},{\"station\":\"s\",\"id\":\"e\",\"title\":\"E\"}]},{\"key\":\"d1\",\"label\":\"Yesterday\",\"items\":[{\"station\":\"s\",\"id\":\"d\",\"title\":\"D\"}]}]}"
+  ct_check_same(chats_view_made(ct_codec(ref2)), v2, "multi-day edit and move")
+  if !physical_equal(v2.days[0].items[0], v1.days[0].items[0]) { panic("a rebuilt") }
+  if physical_equal(v2.days[0].items[1], v1.days[0].items[1]) || v2.days[0].items[1].title != "B2" { panic("b not rebuilt") }
+  if !physical_equal(v2.days[0].items[2], v1.days[0].items[2]) { panic("c rebuilt") }
+  if !physical_equal(v2.days[0].items[3], v1.days[1].items[1]) { panic("e rebuilt on cross-group move") }
+  if !physical_equal(v2.days[1].items[0], v1.days[1].items[0]) { panic("d rebuilt") }
+}
+
+///|
+test "typed chats keep accurate content when the same TypedChatItem pointer repeats" {
+  let memo : Map[String, (base_codec::Json, core_bus::TypedChatItem)] = Map::new()
+  let row_a = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("a")), ("title", base_codec::json_str("A"))])
+  let row_b = base_codec::json_obj([("station", base_codec::json_str("s")), ("id", base_codec::json_str("b")), ("title", base_codec::json_str("B"))])
+  let (v1, r1) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([row_b, row_a], []), memo), [])
+  let (v2, _) = chats_view_from_typed_memo(core_bus::typed_chats_from_base(ct_list_json([row_a, row_a, row_b], []), memo), r1)
+  let ref2 = "{\"days\":[{\"label\":\"Today\",\"items\":[{\"station\":\"s\",\"id\":\"a\",\"title\":\"A\"},{\"station\":\"s\",\"id\":\"a\",\"title\":\"A\"},{\"station\":\"s\",\"id\":\"b\",\"title\":\"B\"}]}]}"
+  ct_check_same(chats_view_made(ct_codec(ref2)), v2, "repeated pointer")
+  if !physical_equal(v2.days[0].items[0], v1.days[0].items[1]) { panic("first A not reused") }
+  if v2.days[0].items[1].id != "a" || v2.days[0].items[1].title != "A" { panic("second A stale") }
+  if v2.days[0].items[2].id != "b" || v2.days[0].items[2].title != "B" { panic("B stale") }
 }

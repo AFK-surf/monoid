@@ -147,6 +147,7 @@ test "a typed output's value found by the host or kept with it as it was said" {
   // (said as a lasting list: its view kept with it, found once the host has let it go of)
   let _ = core_bus::enable()
   last_said_set([])
+  core_bus::drain_trash()
   let src = made_source()
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   last_put(src, "jobLog", params, "jobLog\u{1}k", head)
