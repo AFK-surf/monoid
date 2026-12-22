@@ -35,6 +35,7 @@ pub struct Fixture {
   pub comma_prefs : collections::OrderedMap[String, codec::Json]
   pub mut notice_window : String
   pub mut notice_window_on_top : String
+  pub mut snooze_for : String
   pub mut app_update : String
   pub mut send_key : String
   // (each account's built-in browser's store's name, the prefs' webPartitions: kept as the core's prefs.ts keeps a map)
@@ -1842,6 +1843,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
         if f.comma_prefs.get(key) is Some(value) { o.set(key, value) }
       }
       if f.notice_window != "" { o.set("noticeWindow", codec::Json::String(f.notice_window)) }
+      if f.snooze_for != "" { o.set("snoozeFor", codec::Json::String(f.snooze_for)) }
       if f.notice_window_on_top != "" { o.set("noticeWindowOnTop", codec::Json::String(f.notice_window_on_top)) }
       let chosen_lang = f_language(f)
       if chosen_lang != "" {
@@ -2807,6 +2809,7 @@ fn made_fixture(mode : String) -> Fixture {
     comma_prefs: fixture_comma_prefs(),
     notice_window: "",
     notice_window_on_top: "",
+    snooze_for: "",
     app_update: "",
     send_key: "",
     web_partitions: collections::ordered_map_new(),
@@ -3586,6 +3589,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "noticeWindowOnTop") {
             Some(codec::Json::String(value)) => f.notice_window_on_top = value
             Some(codec::Json::Null) => f.notice_window_on_top = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "snoozeFor") {
+            Some(codec::Json::String(value)) => f.snooze_for = value
             _ => ()
           }
           match settings::field(Some(params), "appUpdate") {

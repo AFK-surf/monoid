@@ -201,7 +201,7 @@ fn main() -> Unit {
       sfbase::workspace_window_drawn(own)
     }
     // (STILLFAIL_FILM_CHAT_WINDOW=<station>|<session>: the window drawn as that chat's window of its own, its bar's keys
-    // (移回主窗口, a notice's 下一条 N) as a window beside the first has them)
+    // (移回主窗口) as a window beside the first has them)
     let lone = native_env("STILLFAIL_FILM_CHAT_WINDOW")
     let at = lone.index_of("|")
     if at > 0 {

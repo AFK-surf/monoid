@@ -1682,7 +1682,15 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
       _ => ()
     }
   })
+  // (the notification center's: its list beside its chat, sfdesk's window_center.pion; else its page's alone)
+  sfdesk::window_center_frame(v, src, wid, fn(at) { lone_pages(at, src, wid, shown) })
+}
+
+///|
+/// The page a window of its own shows in `v` (lone_tree's), made again for another put in its place.
+fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::Signal[Option[sfbase::Page]]) -> Unit {
   v.pick(at_once=true, fn() {
+    if sfdesk::window_center_covers(v, wid) { return None }
     sfpages::screen_revokes_now() |> ignore
     sfbase::workspace_owners_version.get() |> ignore
     match shown.get() {
@@ -1752,6 +1760,7 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
           q.reacts(fn() { ui::window_visible_of(wid) && ui::window_focused_of(wid) }, fn(active) {
             sfbase::notices_window_chat(wid, if active { Some(r) } else { None })
           })
+          q.owns(fn() { sfbase::notices_window_chat(wid, None) }) |> ignore
         }
         sfdesk::chat_window_node(q, src, r, wid)
       }

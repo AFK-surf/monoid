@@ -3781,6 +3781,16 @@ let words_keys : String =
 "web-main.attention.ago.now\u{1e}" +
 "web-main.attention.alertOne\u{1e}" +
 "web-main.attention.archive\u{1e}" +
+"web-main.attention.center.earlier\u{1e}" +
+"web-main.attention.center.end\u{1e}" +
+"web-main.attention.center.endLeft\u{1e}" +
+"web-main.attention.center.fresh\u{1e}" +
+"web-main.attention.center.goFresh\u{1e}" +
+"web-main.attention.center.goWaits\u{1e}" +
+"web-main.attention.center.handled\u{1e}" +
+"web-main.attention.center.later\u{1e}" +
+"web-main.attention.center.list\u{1e}" +
+"web-main.attention.center.waits\u{1e}" +
 "web-main.attention.clear\u{1e}" +
 "web-main.attention.clearNote\u{1e}" +
 "web-main.attention.clearRead\u{1e}" +
@@ -3830,6 +3840,13 @@ let words_keys : String =
 "web-main.attention.snooze.1h\u{1e}" +
 "web-main.attention.snooze.3h\u{1e}" +
 "web-main.attention.snooze.tomorrow\u{1e}" +
+"web-main.attention.snoozeNow.1h\u{1e}" +
+"web-main.attention.snoozeNow.3h\u{1e}" +
+"web-main.attention.snoozeNow.tomorrow\u{1e}" +
+"web-main.attention.snoozeOther\u{1e}" +
+"web-main.attention.snoozedFor.1h\u{1e}" +
+"web-main.attention.snoozedFor.3h\u{1e}" +
+"web-main.attention.snoozedFor.tomorrow\u{1e}" +
 "web-main.attention.snoozedHeader\u{1e}" +
 "web-main.attention.space.all\u{1e}" +
 "web-main.attention.space.currentMuted\u{1e}" +
@@ -4290,6 +4307,8 @@ let words_keys : String =
 "web-main.jobs.untitled\u{1e}" +
 "web-main.jobs.working\u{1e}" +
 "web-main.jobs.wrote\u{1e}" +
+"web-main.keymap.attention.read\u{1e}" +
+"web-main.keymap.attention.snooze\u{1e}" +
 "web-main.keymap.chat.archive\u{1e}" +
 "web-main.keymap.chat.history\u{1e}" +
 "web-main.keymap.chat.latest\u{1e}" +
@@ -5815,12 +5834,8 @@ let words_keys : String =
 "web-pages.chat.xshare.verb\u{1e}" +
 "web-pages.chat.xshare.write\u{1e}" +
 "web-pages.chat.xshare.writeNote\u{1e}" +
-"web-pages.chatWindow.allSeen\u{1e}" +
-"web-pages.chatWindow.allSeenClose\u{1e}" +
 "web-pages.chatWindow.denied\u{1e}" +
-"web-pages.chatWindow.inInbox\u{1e}" +
 "web-pages.chatWindow.inWindow\u{1e}" +
-"web-pages.chatWindow.next\u{1e}" +
 "web-pages.chatWindow.open\u{1e}" +
 "web-pages.chatWindow.openTab\u{1e}" +
 "web-pages.chatWindow.pin\u{1e}" +
@@ -9194,6 +9209,16 @@ let en_packed : String =
 "now\u{1e}" +
 "Went wrong\u{1e}" +
 "Archive\u{1e}" +
+"Read earlier\u{1e}" +
+"All caught up\u{1e}" +
+"That’s the end of the list\u{1e}" +
+"New since you started: {n}\u{1e}" +
+"Go to the new ones\u{1e}" +
+"Go to those waiting\u{1e}" +
+"Handled this round: {n}\u{1e}" +
+"Snoozed: {n}\u{1e}" +
+"Back to the list\u{1e}" +
+"Still waiting for your decision: {n}\u{1e}" +
 "All caught up\u{1e}" +
 "New items will show up here\u{1e}" +
 "Clear read\u{1e}" +
@@ -9243,6 +9268,13 @@ let en_packed : String =
 "In 1 hour\u{1e}" +
 "In 3 hours\u{1e}" +
 "Tomorrow 9:00\u{1e}" +
+"Snooze 1 hour\u{1e}" +
+"Snooze 3 hours\u{1e}" +
+"Snooze to tomorrow\u{1e}" +
+"Snooze for another time\u{1e}" +
+"Snoozed for 1 hour\u{1e}" +
+"Snoozed for 3 hours\u{1e}" +
+"Snoozed until 9:00 tomorrow\u{1e}" +
 "Snoozed {n}\u{1e}" +
 "All workspaces\u{1e}" +
 "{name} (current, muted)\u{1e}" +
@@ -9703,6 +9735,8 @@ let en_packed : String =
 "Untitled chat\u{1e}" +
 "Active\u{1e}" +
 "Output {ago}\u{1e}" +
+"Mark read or remove from inbox, and go to next\u{1e}" +
+"Snooze the chat and go to next\u{1e}" +
 "Archive chat\u{1e}" +
 "Run history\u{1e}" +
 "Jump to latest\u{1e}" +
@@ -11228,12 +11262,8 @@ let en_packed : String =
 "share the chat\u{1e}" +
 "Can send messages\u{1e}" +
 "When off, they can only read\u{1e}" +
-"All seen\u{1e}" +
-"You have seen them all. Close this window\u{1e}" +
 "Can't view this chat now\u{1e}" +
-"View in inbox\u{1e}" +
 "In its own window\u{1e}" +
-"Next {n}\u{1e}" +
 "Open chat in new window\u{1e}" +
 "Open in New Tab\u{1e}" +
 "Keep window on top\u{1e}" +
@@ -14595,6 +14625,16 @@ let ja_packed : String =
 "たった今\u{1e}" +
 "エラー\u{1e}" +
 "アーカイブ\u{1e}" +
+"以前に確認済み\u{1e}" +
+"すべて確認しました\u{1e}" +
+"最後まで見ました\u{1e}" +
+"新着：{n}\u{1e}" +
+"新着を見る\u{1e}" +
+"決定待ちを見る\u{1e}" +
+"今回対応した件数：{n}\u{1e}" +
+"スヌーズ：{n}\u{1e}" +
+"リストに戻る\u{1e}" +
+"決定待ち：{n}\u{1e}" +
 "すべて対応済みです\u{1e}" +
 "新しい項目はここに表示されます\u{1e}" +
 "既読を消去\u{1e}" +
@@ -14644,6 +14684,13 @@ let ja_packed : String =
 "1時間後\u{1e}" +
 "3時間後\u{1e}" +
 "明朝 9:00\u{1e}" +
+"1時間スヌーズ\u{1e}" +
+"3時間スヌーズ\u{1e}" +
+"明朝までスヌーズ\u{1e}" +
+"別の時間までスヌーズ\u{1e}" +
+"1時間スヌーズしました\u{1e}" +
+"3時間スヌーズしました\u{1e}" +
+"明朝9:00までスヌーズしました\u{1e}" +
 "スヌーズ中 {n}\u{1e}" +
 "すべてのワークスペース\u{1e}" +
 "{name}（現在、ミュート中）\u{1e}" +
@@ -15104,6 +15151,8 @@ let ja_packed : String =
 "無題のチャット\u{1e}" +
 "進行中\u{1e}" +
 "{ago}に出力\u{1e}" +
+"既読にするか受信箱から外して次へ\u{1e}" +
+"開いているチャットを後で通知にして次へ\u{1e}" +
 "チャットをアーカイブ\u{1e}" +
 "実行履歴\u{1e}" +
 "最新へ移動\u{1e}" +
@@ -16629,12 +16678,8 @@ let ja_packed : String =
 "チャットを共有\u{1e}" +
 "メッセージの送信を許可\u{1e}" +
 "オフの場合は閲覧のみ可能です\u{1e}" +
-"すべて確認済み\u{1e}" +
-"すべて確認しました。このウィンドウを閉じる\u{1e}" +
 "現在このチャットを表示できません\u{1e}" +
-"受信箱で見る\u{1e}" +
 "別のウィンドウで表示中\u{1e}" +
-"次へ {n}\u{1e}" +
 "チャットを新しいウィンドウで開く\u{1e}" +
 "新しいタブで開く\u{1e}" +
 "ウィンドウを常に最前面に表示\u{1e}" +
@@ -19996,6 +20041,16 @@ let ko_packed : String =
 "방금\u{1e}" +
 "오류 발생\u{1e}" +
 "보관\u{1e}" +
+"이전에 확인함\u{1e}" +
+"모두 확인했습니다\u{1e}" +
+"끝까지 확인했습니다\u{1e}" +
+"새로 도착함: {n}\u{1e}" +
+"새 항목 보기\u{1e}" +
+"결정 대기 항목 보기\u{1e}" +
+"이번에 처리함: {n}\u{1e}" +
+"미룸: {n}\u{1e}" +
+"목록으로 돌아가기\u{1e}" +
+"결정 대기 중: {n}\u{1e}" +
 "모두 처리했습니다\u{1e}" +
 "새 항목이 여기에 표시됩니다\u{1e}" +
 "읽은 항목 지우기\u{1e}" +
@@ -20045,6 +20100,13 @@ let ko_packed : String =
 "1시간 후\u{1e}" +
 "3시간 후\u{1e}" +
 "내일 오전 9:00\u{1e}" +
+"1시간 미루기\u{1e}" +
+"3시간 미루기\u{1e}" +
+"내일 아침까지 미루기\u{1e}" +
+"다른 시간으로 미루기\u{1e}" +
+"1시간 미뤘습니다\u{1e}" +
+"3시간 미뤘습니다\u{1e}" +
+"내일 오전 9:00까지 미뤘습니다\u{1e}" +
 "보류됨 {n}\u{1e}" +
 "모든 워크스페이스\u{1e}" +
 "{name} (현재, 음소거됨)\u{1e}" +
@@ -20505,6 +20567,8 @@ let ko_packed : String =
 "제목 없는 대화\u{1e}" +
 "진행 중\u{1e}" +
 "{ago} 출력\u{1e}" +
+"읽음으로 표시하거나 받은편지함에서 빼고 다음으로\u{1e}" +
+"보고 있는 대화를 미루고 다음으로\u{1e}" +
 "대화 보관\u{1e}" +
 "실행 기록\u{1e}" +
 "최신 메시지로 이동\u{1e}" +
@@ -22030,12 +22094,8 @@ let ko_packed : String =
 "대화 공유\u{1e}" +
 "메시지 전송 허용\u{1e}" +
 "끄면 읽기만 가능합니다\u{1e}" +
-"모두 확인함\u{1e}" +
-"모두 확인했습니다. 이 창 닫기\u{1e}" +
 "지금은 이 대화를 볼 수 없습니다\u{1e}" +
-"받은편지함에서 보기\u{1e}" +
 "별도 창에서 열림\u{1e}" +
-"다음 {n}\u{1e}" +
 "대화를 새 창에서 열기\u{1e}" +
 "새 탭에서 열기\u{1e}" +
 "창을 항상 위에 표시\u{1e}" +
@@ -25397,6 +25457,16 @@ let zh_packed : String =
 "刚刚\u{1e}" +
 "出错\u{1e}" +
 "归档\u{1e}" +
+"之前看过的\u{1e}" +
+"都看完了\u{1e}" +
+"这一轮看完了\u{1e}" +
+"又来了 {n} 条新的\u{1e}" +
+"去看新来的\u{1e}" +
+"去看等你决定的\u{1e}" +
+"这一轮处理了 {n} 条\u{1e}" +
+"延后了 {n} 条\u{1e}" +
+"返回列表\u{1e}" +
+"还有 {n} 条在等你决定\u{1e}" +
 "全部处理完毕\u{1e}" +
 "新的待处理会出现在这里\u{1e}" +
 "清除已读\u{1e}" +
@@ -25446,6 +25516,13 @@ let zh_packed : String =
 "1 小时后\u{1e}" +
 "3 小时后\u{1e}" +
 "明早 9:00\u{1e}" +
+"延后 1 小时\u{1e}" +
+"延后 3 小时\u{1e}" +
+"延后到明早\u{1e}" +
+"延后到其他时间\u{1e}" +
+"已延后 1 小时\u{1e}" +
+"已延后 3 小时\u{1e}" +
+"已延后到明早 9:00\u{1e}" +
 "已延后 {n}\u{1e}" +
 "全部空间\u{1e}" +
 "{name}（当前，已静音）\u{1e}" +
@@ -25906,6 +25983,8 @@ let zh_packed : String =
 "未命名对话\u{1e}" +
 "进行中\u{1e}" +
 "{ago}有输出\u{1e}" +
+"标为已读或移出收件箱并看下一条\u{1e}" +
+"延后正在看的对话并看下一条\u{1e}" +
 "归档对话\u{1e}" +
 "执行历史\u{1e}" +
 "跳到最新\u{1e}" +
@@ -27431,12 +27510,8 @@ let zh_packed : String =
 "分享对话\u{1e}" +
 "可发送消息\u{1e}" +
 "关闭时仅可查看\u{1e}" +
-"看完了\u{1e}" +
-"都看过了，关掉这个小窗\u{1e}" +
 "暂时无法查看此对话\u{1e}" +
-"在收件箱查看\u{1e}" +
 "在独立窗口中\u{1e}" +
-"下一条 {n}\u{1e}" +
 "在新窗口打开对话\u{1e}" +
 "在新标签页打开\u{1e}" +
 "窗口始终置顶\u{1e}" +
@@ -30798,6 +30873,16 @@ let zh_tw_packed : String =
 "剛剛\u{1e}" +
 "發生錯誤\u{1e}" +
 "封存\u{1e}" +
+"之前看過的\u{1e}" +
+"都看完了\u{1e}" +
+"這一輪看完了\u{1e}" +
+"又來了 {n} 則新的\u{1e}" +
+"去看新來的\u{1e}" +
+"去看等你決定的\u{1e}" +
+"這一輪處理了 {n} 則\u{1e}" +
+"延後了 {n} 則\u{1e}" +
+"返回清單\u{1e}" +
+"還有 {n} 則在等你決定\u{1e}" +
 "全部處理完畢\u{1e}" +
 "新的待處理會出現在這裡\u{1e}" +
 "清除已讀\u{1e}" +
@@ -30847,6 +30932,13 @@ let zh_tw_packed : String =
 "1 小時後\u{1e}" +
 "3 小時後\u{1e}" +
 "明早 9:00\u{1e}" +
+"延後 1 小時\u{1e}" +
+"延後 3 小時\u{1e}" +
+"延後到明早\u{1e}" +
+"延後到其他時間\u{1e}" +
+"已延後 1 小時\u{1e}" +
+"已延後 3 小時\u{1e}" +
+"已延後到明早 9:00\u{1e}" +
 "已延後 {n}\u{1e}" +
 "全部空間\u{1e}" +
 "{name}（目前，已靜音）\u{1e}" +
@@ -31307,6 +31399,8 @@ let zh_tw_packed : String =
 "未命名對話\u{1e}" +
 "進行中\u{1e}" +
 "{ago}有輸出\u{1e}" +
+"標為已讀或移出收件匣並看下一則\u{1e}" +
+"延後正在看的對話並看下一則\u{1e}" +
 "封存對話\u{1e}" +
 "執行歷史\u{1e}" +
 "跳到最新\u{1e}" +
@@ -32832,12 +32926,8 @@ let zh_tw_packed : String =
 "分享對話\u{1e}" +
 "可傳送訊息\u{1e}" +
 "關閉時僅可查看\u{1e}" +
-"看完了\u{1e}" +
-"都看過了，關閉這個小視窗\u{1e}" +
 "暫時無法查看此對話\u{1e}" +
-"在收件匣查看\u{1e}" +
 "在獨立視窗中\u{1e}" +
-"下一則 {n}\u{1e}" +
 "在新視窗開啟對話\u{1e}" +
 "在新分頁開啟\u{1e}" +
 "視窗保持在最上層\u{1e}" +

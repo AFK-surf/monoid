@@ -76,6 +76,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["groundTint", opt("String"), { doc: "The app's grounds on this device: `off` (white and greys in no hue, the accent alone coloured), or none for\ngrounds in the colour theme's hue." }],
     ["noticeWindow", opt("String"), { doc: "On this device, open a new chat window when a desktop chat notification is clicked when set to `on` (off by default; `off` is also accepted)." }],
     ["noticeWindowOnTop", opt("String"), { doc: "On this device, keep new chat windows opened from desktop notifications on top by default unless set to `off`." }],
+    ["snoozeFor", opt("String"), { doc: "How long an inbox row is put off for at one press on this device, as last chosen: `1h`, `3h` or `tomorrow`; none means `1h`." }],
     ["windowZoom", opt("String"), { default: true, doc: "The window's content size on this device, as a percentage; none means 100%." }],
     ["terminalZoom", opt("String"), { default: true, doc: "The remote terminal's font zoom on this device, as a percentage; none means 100%." }],
     ["motion", opt("String"), { doc: "Motion on this device's pages: `reduce` (what moves only fades or is there at once), `full`, or none to\nfollow the system's setting." }],
@@ -200,7 +201,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
   ]),
   KeyGroupName: words(["global","chat","files"], { doc: "Where an action works: anywhere in the app, in a chat, or in a folder of the files." }),
   KeyTyping: words(["yes","no","empty"], { doc: "Whether an action works with the cursor in a text field: always (a binding with ⌘ or ⌥ does nothing there),\nnever (it is a key the field types), or when the field is empty (the key moves the cursor in text)." }),
-  KeyActionName: words(["chat.switch","chat.new","chat.prev","chat.next","attention.open","sidebar.toggle","nav.back","nav.forward","settings","shortcuts","zoom.in","zoom.out","zoom.reset","composer.focus","composer.file","chat.stop","chat.history","chat.jobs","chat.screen","chat.latest","chat.find","chat.outline","chat.said.prev","chat.said.next","composer.recall.older","composer.recall.newer","chat.archive","attention.read","panel.close","panel.tab.close","panel.tab.reopen","panel.tab.prev","panel.tab.next","files.preview"], { doc: "An action keys do (keymap.ts ACTIONS)." }),
+  KeyActionName: words(["chat.switch","chat.new","chat.prev","chat.next","attention.open","sidebar.toggle","nav.back","nav.forward","settings","shortcuts","zoom.in","zoom.out","zoom.reset","composer.focus","composer.file","chat.stop","chat.history","chat.jobs","chat.screen","chat.latest","chat.find","chat.outline","chat.said.prev","chat.said.next","composer.recall.older","composer.recall.newer","chat.archive","attention.read","attention.snooze","panel.close","panel.tab.close","panel.tab.reopen","panel.tab.prev","panel.tab.next","files.preview"], { doc: "An action keys do (keymap.ts ACTIONS)." }),
   KeyAction: struct([
     ["action", "KeyActionName"],
     ["group", "KeyGroupName"],

@@ -104,6 +104,18 @@ test "prefs.set: notification windows and keeping them on top can be configured 
   }
 }
 
+test "prefs.set: how long 延后 puts a row off for takes its three times alone" {
+  let empty = base_codec::json_obj([])
+  for value in ["1h", "3h", "tomorrow"] {
+    let kept = ps_ok(empty, "{\"snoozeFor\":\"" + value + "\"}")
+    ps_must(ps_field(kept, "snoozeFor") == "\"" + value + "\"", "snoozeFor kept " + value)
+    ps_must(ps_field(ps_ok(kept, "{\"snoozeFor\":null}"), "snoozeFor") == "absent", "snoozeFor cleared")
+  }
+  for value in ["\"2h\"", "3600000", "true"] {
+    ps_must(ps_err(empty, "{\"snoozeFor\":" + value + "}") == "invalid:snoozeFor", "snoozeFor refused " + value)
+  }
+}
+
 test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad mouse take only what prefs.ts takes" {
   let empty = base_codec::json_obj([])
   let a = ps_ok(empty, "{\"groundTint\":\"off\",\"glass\":\"solid\",\"screenBitrate\":35,\"screenChroma444\":\"on\",\"screenGamepadMouse\":\"on\"}")

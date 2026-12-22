@@ -555,7 +555,7 @@ class PlanPionUiTest(unittest.TestCase):
         # while still triggering host_win on merge_group; test-only and ui_check-only files skip host_win on both.
         for p in (
             "pion/app/packages/sfapp/src/window_chat.pion",
-            "pion/app/packages/sfdesk/src/window_inbox.pion",
+            "pion/app/packages/sfdesk/src/window_center.pion",
             "pion/ui/packages/sf/src/presented_windows.pion",
             "pion/app/packages/sfapp/src/win_text_polish.pion",
         ):

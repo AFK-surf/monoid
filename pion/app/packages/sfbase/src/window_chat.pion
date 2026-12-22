@@ -130,6 +130,38 @@ fn notice_window_free() -> Option[Int] {
 }
 
 ///|
+/// The notification center in a window of its own (the inbox on; sfdesk's window_center.pion draws it): what it shows
+/// beside its list. `ended`: the page after its last row, in the chat's place. `listing`: in a window too narrow for
+/// both, its list, in the chat's place.
+pub struct ChatCenter {
+  pub ended : signals::Signal[Bool]
+  pub listing : signals::Signal[Bool]
+}
+
+// monoid-process-global: Keyed by the window's own id, each let go of as its window closes (windows_here_remove).
+let chat_centers : collections::OrderedMap[Int, ChatCenter] = collections::ordered_map_new()
+
+fn chat_center_begin(wid : Int) -> Unit {
+  let off = fn() { signals::signal(false, same=fn(a, b) { a == b }) }
+  chat_centers.set(wid, ChatCenter::{ ended: off(), listing: off() })
+}
+
+///|
+/// Window `wid`'s notification center, where it is one: from the window's opening to its closing.
+pub fn chat_center_of(wid : Int) -> Option[ChatCenter] {
+  collections::ordered_map_get_mapkey(chat_centers, wid)
+}
+
+///|
+/// Chat `r` asked for where the notification center's window shows it: the chat itself again, whatever stands in its
+/// place there.
+fn chat_center_shows(r : ChatRef) -> Unit {
+  guard signals_untracked_window(r) is Some(wid) && chat_center_of(wid) is Some(at) else { return }
+  at.ended.set(false)
+  at.listing.set(false)
+}
+
+///|
 /// What is told as chat `r`'s reader moves between a window of this run and the first (sfpages': the page that reads
 /// it next tells the core anew that it shows it, its window's own): set once, in sfpages' init.
 // kept across runs: a wire, set once in sfpages' init
@@ -140,14 +172,19 @@ fn notice_window_free() -> Option[Int] {
 /// showing it (its page, still on the stack, showing only that it is there: chat_page_made's), its own attention to it
 /// let go of (`left`); what reads it (its subscription, held by the page there as by the window)
 /// never let go of, where it was in it, what was read and its draft going on there. A notice's (`notice`) goes in the
-/// notices' window where one is free (notice_window_free), in place of the chat it shows. Whether it went.
+/// notices' window where one is free (notice_window_free), in place of the chat it shows; with the inbox on, in the
+/// notification center's window (ChatCenter), one for them all. Whether it went.
 pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : Bool) -> Bool {
   guard chat_window_opens(r) else { return false }
   if window_front(.Chat(r)) {
+    chat_center_shows(r)
     return true
   }
   let from_notice = notice.unwrap_or(false)
-  if from_notice && notice_window_free() is Some(wid) {
+  let center = from_notice && signals::untracked(fn() { inbox_on(src) })
+  // (the notification center is one window whatever is written in it: a chat's draft and a card's answer stay theirs)
+  let taken = if center { collections::arr_last(chat_centers.keys()) } else { notice_window_free() }
+  if from_notice && taken is Some(wid) {
     // (brought to the front by who asked, at the notice's message: chat_window_front_at)
     chat_window_replace(src, wid, r)
     return true
@@ -156,7 +193,7 @@ pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : 
     let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
     prefs is Some(_) && settings::pref_from(prefs, "noticeWindowOnTop") != "off"
   })
-  chat_window_moves(src, r, fn() { open_window(.Chat(r), notice?=notice, floating=floating, at_cursor?=at_cursor) })
+  chat_window_moves(src, r, fn() { open_window(.Chat(r), notice?=notice, center=center, floating=floating, at_cursor?=at_cursor) })
 }
 
 ///|
@@ -200,6 +237,7 @@ fn chat_window_replace(src : Source, wid : Int, r : ChatRef) -> Unit {
     true
   })
   |> ignore
+  chat_center_shows(r)
   chat_window_gone(was, wid)
 }
 
@@ -466,6 +504,7 @@ fn chat_window_on_top(src : Source, r : ChatRef) -> Unit {
 /// Whether one showed it.
 pub fn chat_window_front_at(r : ChatRef, at : Option[Double]) -> Bool {
   guard window_jump(.Chat(r)) else { return false }
+  chat_center_shows(r)
   match at {
     Some(seq) => go_to(r, seq, keep_place=false, ask=true)
     None => ()

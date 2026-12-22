@@ -1,0 +1,587 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The notification center in a window of its own: what a notice pressed opens with the inbox on (sfbase's ChatCenter).
+// Its list stands beside the chat the notice is of; a window too narrow for both shows one of them, the list come back
+// to by the key at the bar's start. It is gone through once, from the top down, one way to its end: a row dealt with
+// (answered, read, archived) stays where it was, faded, so that going back finds it; one put off is taken out until it
+// is due; what comes meanwhile goes to the top and moves nothing the person is at. After the last row a page of its own
+// says what was done and what still waits for them, with the way to it. Nothing here ever closes the window.
+
+///|
+/// Where a row of the round stands: listed by the inbox now; gone from it (dealt with); put off here; put back by its
+/// 撤销, till the inbox lists it again.
+#derive(Eq)
+enum CenterState {
+  Live
+  Gone
+  Later
+  Back
+}
+
+///|
+/// A row of the round: the chat or system item it is of (`key`), its workspace, the inbox's item as it last was, where
+/// it stands, whether it was shown in this round, and whether it was read before the round began (listed under the
+/// round, gone past by 上一条 / 下一条).
+#derive(Eq)
+struct CenterRow {
+  key : String
+  ws : String
+  name : String
+  item : codec::Json
+  state : CenterState
+  passed : Bool
+  old : Bool
+}
+
+///|
+/// A window's round: its rows in the order listed, and its places.
+struct CenterRound {
+  rows : signals::Signal[Array[CenterRow]]
+  at : sfbase::ChatCenter
+}
+
+// monoid-process-global: Keyed by the window's own id, let go of with the window's tree (window_center_frame).
+let center_rounds : collections::OrderedMap[Int, CenterRound] = collections::ordered_map_new()
+
+fn center_round(wid : Int) -> Option[CenterRound] {
+  collections::ordered_map_get_mapkey(center_rounds, wid)
+}
+
+///|
+/// How wide the list stands beside the chat, and the least width of a window that holds both.
+let center_list_w : Double = 288.0
+
+let center_both_least : Double = 760.0
+
+fn center_chat_key(r : sfbase::ChatRef) -> String {
+  r.station + "\u{1}" + r.session
+}
+
+///|
+/// What a row of the inbox is of, whatever is said in it since: a chat however many of its cards wait, a system item.
+fn center_key(i : codec::Json) -> String {
+  if attention_is_system(i) { attention_dismiss_key(i) } else { center_chat_key(attention_chat(i)) }
+}
+
+///|
+/// The inbox's rows now, whatever the first window's filter shows of them, newest first, one for each chat: the most
+/// urgent of its.
+fn center_live(src : sfbase::Source, w : sfbase::Workspace) -> Array[CenterRow] {
+  let all : Array[CenterRow] = []
+  for g in attention_groups(src, w, true) {
+    for i in g.2 {
+      all.push(CenterRow::{ key: center_key(i), ws: g.0, name: g.1, item: i, state: .Live, passed: false, old: false })
+    }
+  }
+  let rank = fn(r : CenterRow) { if attention_read_kept(r.item) { 3 } else { attention_urgency_rank(settings::text(Some(r.item), "kind")) } }
+  let at = fn(r : CenterRow) { settings::number(Some(r.item), "at") }
+  let later = fn(a : CenterRow, b : CenterRow) { if at(b) > at(a) { 1 } else if at(b) < at(a) { -1 } else { 0 } }
+  collections::arr_sort_by(all, fn(a, b) { if rank(a) != rank(b) { rank(a) - rank(b) } else { later(a, b) } })
+  let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let out : Array[CenterRow] = []
+  for r in all {
+    if !seen.contains(r.key) {
+      seen.set(r.key, true)
+      out.push(r)
+    }
+  }
+  collections::arr_sort_by(out, fn(a, b) {
+    if later(a, b) != 0 { later(a, b) } else if rank(a) != rank(b) { rank(a) - rank(b) } else if a.key < b.key { -1 } else { 1 }
+  })
+  out
+}
+
+///|
+/// Whether nothing is left to do of a row: gone from the inbox, or read and kept there.
+fn center_settled(r : CenterRow) -> Bool {
+  match r.state {
+    .Live => attention_read_kept(r.item)
+    .Gone => true
+    _ => false
+  }
+}
+
+///|
+/// The round `was` as the inbox lists `live` now, `now` the chat shown: every row stays at its place; one that comes
+/// new, or anew (something more said where nothing was left to do, one put off come due), goes to the top, but the one
+/// being shown. What was read before it was ever listed here goes under the rest.
+fn center_merge(was : Array[CenterRow], live : Array[CenterRow], now : String) -> Array[CenterRow] {
+  let by : collections::OrderedMap[String, CenterRow] = collections::ordered_map_new()
+  for r in live { by.set(r.key, r) }
+  let known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let kept : Array[CenterRow] = []
+  let anew : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for r in was {
+    known.set(r.key, true)
+    match by.get(r.key) {
+      Some(l) => {
+        let same = attention_key(l.item) == attention_key(r.item)
+        let back = match r.state {
+          .Later => true
+          _ => center_settled(r) && !same && !attention_read_kept(l.item)
+        }
+        if back && r.key != now {
+          anew.set(r.key, true)
+        } else {
+          kept.push(CenterRow::{ ..l, passed: r.key == now || (r.passed && same), old: r.old && attention_read_kept(l.item) })
+        }
+      }
+      None => kept.push(match r.state { .Live => CenterRow::{ ..r, state: .Gone }, _ => r })
+    }
+  }
+  let top : Array[CenterRow] = []
+  let under : Array[CenterRow] = []
+  for l in live {
+    if known.contains(l.key) && !anew.contains(l.key) { continue }
+    let old = attention_read_kept(l.item) && l.key != now
+    let row = CenterRow::{ ..l, passed: l.key == now, old: old }
+    if old { under.push(row) } else { top.push(row) }
+  }
+  for r in kept { if r.old { under.push(r) } else { top.push(r) } }
+  for r in under { top.push(r) }
+  top
+}
+
+///|
+/// The rows 上一条 and 下一条 go through: the round's chats, but one another window shows (it would come forward there
+/// and this one stay as it is). A row of the system's is answered in its sheet, from the list.
+fn center_walk(rows : Array[CenterRow], wid : Int) -> Array[CenterRow] {
+  collections::arr_filter(rows, fn(r) {
+    !r.old && !(r.state is .Later) && !attention_is_system(r.item) && {
+      let c = attention_chat(r.item)
+      match sfbase::chat_window_of(c.station, c.session) { Some(other) => other == wid, None => true }
+    }
+  })
+}
+
+fn center_index(walk : Array[CenterRow], now : String) -> Int {
+  for k, r in walk { if r.key == now { return k } }
+  -1
+}
+
+///|
+/// The row to go to from place `at` of `walk`, `way` down (1) or up (-1): down, what was dealt with elsewhere and never
+/// shown here is passed over; up, the one before whatever it is. None: past an end.
+fn center_to(walk : Array[CenterRow], at : Int, way : Int) -> Option[CenterRow] {
+  let mut k = at + way
+  while k >= 0 && k < walk.length() {
+    if way < 0 || walk[k].passed || !center_settled(walk[k]) { return Some(walk[k]) }
+    k += 1
+  }
+  None
+}
+
+///|
+/// What the round came to: how many were dealt with, put off, still wait for a decision, came and were not looked at.
+fn center_sums(rows : Array[CenterRow]) -> (Int, Int, Int, Int) {
+  let mut done = 0
+  let mut later = 0
+  let mut waits = 0
+  let mut fresh = 0
+  for r in rows {
+    if r.old { continue }
+    match r.state {
+      .Later => later += 1
+      _ if center_settled(r) => done += 1
+      _ if settings::text(Some(r.item), "kind") != "done" => waits += 1
+      _ => if r.passed { done += 1 } else { fresh += 1 }
+    }
+  }
+  (done, later, waits, fresh)
+}
+
+///|
+/// The chat window `wid` shows, by its row's key ("" none).
+fn center_now(wid : Int) -> String {
+  match sfbase::window_here_page(wid) {
+    Some(.Chat(r)) => center_chat_key(r)
+    _ => ""
+  }
+}
+
+///|
+/// Row `row` opened in window `wid`: its chat in the chat's place, at the card it waits with and kept in the inbox as
+/// one opened there is; a system item's sheet over the window.
+fn center_open(src : sfbase::Source, wid : Int, row : CenterRow) -> Unit {
+  guard center_round(wid) is Some(round) else { return }
+  ui::as_window(wid, fn() {
+    if attention_is_system(row.item) {
+      if signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) is Some(w) && row.state is .Live { attention_open_system(src, w, row.ws, row.item) }
+      return
+    }
+    let chat = attention_chat(row.item)
+    if row.state is .Live && settings::text(Some(row.item), "kind") == "wait" && settings::field(Some(row.item), "seq") is Some(codec::Json::Number(seq, _)) {
+      sfbase::go_to(chat, seq, ask=true)
+    }
+    if row.key == signals::untracked(fn() { center_now(wid) }) {
+      round.at.ended.set(false)
+      round.at.listing.set(false)
+    } else if !sfbase::chat_window_here_replace(src, chat) {
+      return
+    }
+    if row.state is .Live && attention_keep_on_open(src, row.item) {
+      sfbase::after_page_opens(fn() { attention_keep(src, row.item, false) })
+    }
+  })
+}
+
+///|
+/// 上一条 (-1) or 下一条 (1) in window `wid`: the row before or after the chat shown; after the last, the round's end
+/// (it never begins again by itself); back from there, the chat it ended on. Whether the window is a notification
+/// center.
+pub fn window_center_step(src : sfbase::Source, wid : Int, way : Int) -> Bool {
+  guard center_round(wid) is Some(round) else { return false }
+  if round.at.ended.untracked() {
+    if way < 0 { round.at.ended.set(false) }
+    return true
+  }
+  let (walk, at) = signals::untracked(fn() {
+    let walk = center_walk(round.rows.get(), wid)
+    (walk, center_index(walk, center_now(wid)))
+  })
+  let to = center_to(walk, at, way)
+  // (left behind as read: one that only told something waits for nothing more)
+  if way > 0 && at >= 0 && walk[at].state is .Live && settings::text(Some(walk[at].item), "kind") == "done" {
+    match attention_read_one(src, walk[at].item) { Some(read) => read(), None => () }
+  }
+  match to {
+    Some(row) => center_open(src, wid, row)
+    None => if way > 0 { round.at.ended.set(true) }
+  }
+  true
+}
+
+///|
+fn center_mark(round : CenterRound, key : String, state : CenterState) -> Unit {
+  round.rows.set(collections::arr_map(round.rows.untracked(), fn(r) { if r.key == key { CenterRow::{ ..r, state: state } } else { r } }))
+}
+
+///|
+/// Row `row` put off for `span` (attention_snooze_for) from window `wid`: out of the round at once, on to the next
+/// where it was the one shown; its 撤销 puts it back at its place, shown again where it was.
+fn center_snooze(src : sfbase::Source, wid : Int, row : CenterRow, span : String) -> Unit {
+  guard center_round(wid) is Some(round) else { return }
+  let (shown, next) = signals::untracked(fn() {
+    let walk = center_walk(round.rows.get(), wid)
+    let at = center_index(walk, row.key)
+    (center_now(wid) == row.key && !round.at.ended.get(), center_to(walk, at, 1))
+  })
+  ui::as_window(wid, fn() {
+    attention_snooze_for(src, row.item, span, undone=fn() {
+      center_mark(round, row.key, .Back)
+      if shown { center_open(src, wid, row) }
+    })
+    center_mark(round, row.key, .Later)
+    if shown {
+      match next {
+        Some(to) => center_open(src, wid, to)
+        None => round.at.ended.set(true)
+      }
+    }
+  })
+}
+
+///|
+/// The row of the chat window `wid` shows, where it can be put off now.
+fn center_can_snooze(wid : Int) -> Option[CenterRow] {
+  guard center_round(wid) is Some(round) && !round.at.ended.get() else { return None }
+  let now = center_now(wid)
+  for r in round.rows.get() { if r.key == now && r.state is .Live { return Some(r) } }
+  None
+}
+
+///|
+/// ⌘⇧S in window `wid`: the chat shown put off for as long as was last chosen. Whether there was one to put off.
+pub fn window_center_snooze(src : sfbase::Source, wid : Int) -> Bool {
+  guard signals::untracked(fn() { center_can_snooze(wid) }) is Some(row) else { return false }
+  center_snooze(src, wid, row, signals::untracked(fn() { attention_snooze_span(src) }))
+  true
+}
+
+///|
+/// Whether something stands in the place of window `wid`'s chat (the round's end; in a narrow window, the list): the
+/// chat is not drawn then, so nothing of it is told as read.
+pub fn window_center_covers(v : view::View, wid : Int) -> Bool {
+  guard sfbase::chat_center_of(wid) is Some(at) else { return false }
+  at.ended.get() || (at.listing.get() && v.window_w() < center_both_least)
+}
+
+///|
+/// Whether window `wid` is a notification center with its list beside the chat.
+fn window_center_wide(v : view::View, wid : Int) -> Bool {
+  sfbase::chat_center_of(wid) is Some(_) && v.window_w() >= center_both_least
+}
+
+///|
+/// Whether window `wid` is a notification center too narrow for its list beside the chat.
+fn window_center_narrow(v : view::View, wid : Int) -> Bool {
+  sfbase::chat_center_of(wid) is Some(_) && v.window_w() < center_both_least
+}
+
+///|
+/// Window `wid` of this run laid out in `v` (sfapp's lone_tree): `pages` its page's place. Where it is the notification
+/// center, its list beside that place, the round's end over it; else that place alone, as it was.
+pub fn window_center_frame(v : view::View, src : sfbase::Source, wid : Int, pages : (view::View) -> Unit) -> Unit {
+  guard sfbase::chat_center_of(wid) is Some(at) else {
+    pages(v)
+    return
+  }
+  let round = CenterRound::{ rows: signals::signal([]), at: at }
+  // (kept where the window's tree is made again, its look changed)
+  let round = match center_round(wid) { Some(r) if physical_equal(r.at, at) => r, _ => round }
+  center_rounds.set(wid, round)
+  attention_panel_opened()
+  v.owns(fn() {
+    attention_panel_closed()
+    if sfbase::chat_center_of(wid) is None { center_rounds.remove(wid) }
+  }) |> ignore
+  attention_let_go_settled(v, src)
+  v.reacts(fn() {
+    let live = match sfbase::workspace_in_view(src).0 {
+      Some(w) if src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value is Some(_) => Some(center_live(src, w))
+      _ => None
+    }
+    (live, center_now(wid))
+  }, fn(x) {
+    guard x.0 is Some(live) else { return }
+    round.rows.set(center_merge(round.rows.untracked(), live, x.1))
+  })
+  for way in [-1, 1] {
+    v.on_action(if way < 0 { "chat.prev" } else { "chat.next" }, fn(_) { window_center_step(src, wid, way) }) |> ignore
+  }
+  v.on_action("attention.snooze", fn(_) { window_center_snooze(src, wid) }) |> ignore
+  v.box(fn(f) {
+    f.over(.Is(true)).row(.Is(true)) |> ignore
+    f.show(at_once=true, fn() { window_center_wide(f, wid) || at.listing.get() }, fn(side) {
+      side.shrink(.Is(0.0)).min_height(.Is(Some(0.0))).width(.By(fn() { Some(if window_center_wide(f, wid) { center_list_w } else { f.window_w() }) })) |> ignore
+      center_list_node(side, src, wid, round)
+      side.show(at_once=true, fn() { window_center_wide(f, wid) }, fn(edge) {
+        edge.over(.Is(true)).points(.Is(false)).row(.Is(true)).lies_along(.Is(.End)) |> ignore
+        edge.box(fn(line) { line.width(.Is(Some(1.0))).ground(.By(fn() { sf::theme().p.line })) |> ignore }) |> ignore
+      })
+    })
+    f.box(fn(host) {
+      host.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).min_height(.Is(Some(0.0))) |> ignore
+      pages(host)
+      host.show(at_once=true, fn() { at.ended.get() && !(at.listing.get() && window_center_narrow(host, wid)) }, fn(e) {
+        e.over(.Is(true)).ground(.By(fn() { sf::theme().p.bg })) |> ignore
+        center_end_node(e, src, wid, round)
+      })
+      // (a narrow window's way back to the list, at the bar's start over the chat's title's room: chat_window_bar_ends)
+      host.show(at_once=true, fn() { window_center_narrow(host, wid) && !at.listing.get() }, fn(o) {
+        o.box(fn(b) {
+          b.over(.Is(true)).height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) })).row(.Is(true)).lines_up(.Is(Some(.Middle))).padding(.By(fn() { (center_keys_clear() + 6.0, sf::window_keys_bar_over_now(), 0.0, 0.0) })) |> ignore
+          sf::icon_button_node(b, "chevron-left", fn() { sf::t("web-main.attention.center.list") }, fn() { at.listing.set(true) }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+        }) |> ignore
+      })
+    }) |> ignore
+  }) |> ignore
+}
+
+///|
+/// The room a Mac's three buttons take at the window's start (0 where they stand elsewhere).
+fn center_keys_clear() -> Double {
+  if ui::window_keys_left_now() { 72.0 } else { 0.0 }
+}
+
+///|
+/// A row as its line draws it: one dealt with as the inbox draws a chat read and kept, faded at its place.
+fn center_drawn(r : CenterRow) -> codec::Json {
+  guard r.state is .Gone && r.item is codec::Json::Object(of) else { return r.item }
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for k in collections::ordered_map_keys_iter(of).to_array() {
+    match collections::ordered_map_get_mapkey(of, k) { Some(x) if k != "loginEnds" => m.set(k, x), _ => () }
+  }
+  m.set("kind", codec::Json::String("done"))
+  m.set("read", codec::Json::True)
+  codec::Json::Object(m)
+}
+
+///|
+/// The notification center's list in `side`: its name in the window's top row, then the round, what was read before it
+/// under a line of its own.
+fn center_list_node(side : view::View, src : sfbase::Source, wid : Int, round : CenterRound) -> Unit {
+  let list_at = sf::ListAt::Side
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  let wide = fn() { window_center_wide(side, wid) }
+  side.ground(.By(fn() { sf::theme().p.sidebar })) |> ignore
+  side.box(fn(head) {
+    head
+    .row(.Is(true))
+    .shrink(.Is(0.0))
+    .lines_up(.Is(Some(.Middle)))
+    .height(.By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }))
+    .padding(.By(fn() { (sf::dmax(sf::list_line_in(list_at) + sf::band_pad_in(list_at), center_keys_clear() + bar_in), sf::window_keys_bar_over_now(), 12.0, 0.0) }))
+    .presses(.Is(true))
+    .moves_window(.By(ui::window_inset_now))
+    |> ignore
+    sf::words_node(head, fn() { sf::t("web-main.attention.inboxTitle") }, fn() { att_side_title }, loc="src/sfdesk/window_center.pion@stillfail").grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+  }) |> ignore
+  let minute = sf::countdown_now_node(side, src.now, fn() { 1.0e18 })
+  let rows = side.keyed_by(fn() {
+    collections::arr_map(collections::arr_filter(round.rows.get(), fn(r) { !(r.state is .Later) }), fn(r) { ("i/" + r.key, r) })
+  }, fn(x) { x.0 })
+  let now_key = signals::computed(fn(_) { if round.at.ended.get() { "" } else { center_now(wid) } }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_center.pion@stillfail")
+  let lines = fn() {
+    let out : Array[PlaceLine] = []
+    let mut old = false
+    for r in round.rows.get() {
+      if r.state is .Later { continue }
+      if r.old && !old {
+        old = true
+        out.push(PlaceLine::{ key: "old", data: None })
+      }
+      out.push(PlaceLine::{ key: "i/" + r.key, data: None })
+    }
+    if out.length() == 0 { out.push(PlaceLine::{ key: "none", data: None }) }
+    out
+  }
+  side.box(fn(from) {
+    from.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_height(.Is(Some(0.0))).margin(.Is((side_into_rail, 0.0, 0.0, 0.0))) |> ignore
+    from.box(fn(l) {
+      sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0, pb=.S3)) }, loc="src/sfdesk/window_center.pion@stillfail")
+      l.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
+      place_list_node(l, list_at, lines, attention_line_shape, fn(_) { false }, est=58.0, fn(b, key, _, more) {
+        if attention_line_shape(signals::untracked(key)) != 0 {
+          b.box(fn(e) {
+            sf::style_node(e, fn() { att_empty().then(ui::style(px=sf::room_of(sf::band_pad_in(list_at)))) }, loc="src/sfdesk/window_center.pion@stillfail")
+            sf::words_node(e, fn() { sf::t(if key() == "old" { "web-main.attention.center.earlier" } else { "web-main.attention.empty" }) }, fn() { att_empty_words }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+          }) |> ignore
+          return
+        }
+        // (a row's block outlives its row by a frame as it leaves: the row it last was)
+        let last : signals::Ref[Option[CenterRow]] = signals::ref_new(None)
+        let row = fn() {
+          match rows.get(key()) { Some(x) => last.v = Some(x.1), None => () }
+          last.v
+        }
+        let item = fn() { match row() { Some(r) => center_drawn(r), None => codec::Json::Null } }
+        attention_item_node(b, src, item, ws_name=fn() {
+          match (row(), sfbase::workspace_in_view(src).0) { (Some(r), Some(w)) if r.ws != w.id => r.name, _ => "" }
+        }, now_at=minute, at=list_at, more=more, tips=tips, offers=fn() { row() is Some(r) && r.state is .Live }, snooze=fn(_, span) {
+          if signals::untracked(row) is Some(r) { center_snooze(src, wid, r, span) }
+        }, lit=fn() { row() is Some(r) && r.key == now_key.get() && wide() }, done=fn(_) {
+          // (taken out from its row: on to the next where it was the one shown)
+          if signals::untracked(row) is Some(r) && r.key == signals::untracked(fn() { now_key.get() }) { window_center_step(src, wid, 1) |> ignore }
+        }, fn() {
+          if signals::untracked(row) is Some(r) { center_open(src, wid, r) }
+        })
+      })
+    }) |> ignore
+  }) |> ignore
+  tips_at.v = Some(side.box(fn(l) { l.over(.Is(true)) |> ignore }))
+}
+
+///|
+/// 上一条 and 下一条 in a bar's group `p` of window `wid`: the first dead at the round's top, the second only at its end.
+fn center_step_keys(p : view::View, src : sfbase::Source, wid : Int, round : CenterRound, tips : sf::TipLayer) -> Unit {
+  sf::icon_button_node(p, "chevron-up", fn() { sf::t("web-main.attention.prev") }, fn() { window_center_step(src, wid, -1) |> ignore }, tips=tips, shortcut="chat.prev", disabled=fn() {
+    !round.at.ended.get() && {
+      let walk = center_walk(round.rows.get(), wid)
+      center_to(walk, center_index(walk, center_now(wid)), -1) is None
+    }
+  }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+  sf::icon_button_node(p, "chevron-down", fn() { sf::t("web-main.attention.next") }, fn() { window_center_step(src, wid, 1) |> ignore }, tips=tips, shortcut="chat.next", disabled=fn() { round.at.ended.get() }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+}
+
+///|
+/// The notification center's keys in its chat's bar (`slot`, in window `wid`; nothing in a chat's window that is none):
+/// 延后 for as long as last chosen, at one press, and the other times beside it; 上一条 and 下一条.
+fn window_center_keys(slot : view::View, src : sfbase::Source, wid : Int, tips : sf::TipLayer) -> Unit {
+  guard center_round(wid) is Some(round) else { return }
+  slot.show(at_once=true, fn() { center_can_snooze(wid) is Some(_) }, fn(on) {
+    sf::bar_pill_group_node(on, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=0.0, adaptive=true, fn(p) {
+      let label = fn() { attention_snooze_words(attention_snooze_span(src)) }
+      let press = fn() { window_center_snooze(src, wid) |> ignore }
+      p.pick(at_once=true, fn() { window_center_narrow(p, wid) }, fn(k, slim) {
+        if slim {
+          sf::icon_button_node(k, "wait", label, press, tips=tips, shortcut="attention.snooze", loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+        } else {
+          sf::capsule_words_button_node(k, label, label, press, fn() { att_rest_words }, room=8.0, tips=tips, quiet=true, icon="wait", icon_size=14.0, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+        }
+      })
+      p.box(fn(m) {
+        let open = signals::signal(false, same=fn(a, b) { a == b })
+        let made = signals::signal(false, same=fn(a, b) { a == b })
+        let key = sf::icon_button_node(m, "chevron-down", fn() { sf::t("web-main.attention.snoozeOther") }, fn() {
+          made.set(true)
+          open.set(!open.untracked())
+        }, tips=tips, icon_size=12.0, loc="src/sfdesk/window_center.pion@stillfail")
+        let holder = m.tree.root().box(fn(h) { h.over(.Is(true)) |> ignore }).lives_with(key)
+        holder.show(contents=true, fn() { made.get() }, fn(h) {
+          attention_snooze_menu_in(h, key, src, open, fn(span) {
+            if signals::untracked(fn() { center_can_snooze(wid) }) is Some(row) { center_snooze(src, wid, row, span) }
+          })
+        })
+      }) |> ignore
+    }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+  })
+  sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
+    center_step_keys(p, src, wid, round, tips)
+  }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+}
+
+///|
+/// The page after the round's last row, in `e`: what was dealt with and put off, what still waits for a decision or came
+/// meanwhile, and the way to it; 上一条 back to where the round ended.
+fn center_end_node(e : view::View, src : sfbase::Source, wid : Int, round : CenterRound) -> Unit {
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  let ends = chat_window_bar_ends(e, wid)
+  e.box(fn(bar) {
+    bar
+    .row(.Is(true))
+    .shrink(.Is(0.0))
+    .lines_up(.Is(Some(.Middle)))
+    .lies_along(.Is(.End))
+    .height(.By(fn() { Some(sf::wide_bar_h() + (ends.over)()) }))
+    .padding(.By(fn() { (0.0, (ends.over)(), (ends.end)(false, false), 0.0) }))
+    .presses(.Is(true))
+    .moves_window(.By(ui::window_inset_now))
+    |> ignore
+    sf::bar_pill_group_node(bar, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
+      center_step_keys(p, src, wid, round, tips)
+    }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+  }) |> ignore
+  let sums = signals::computed(fn(_) { center_sums(round.rows.get()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_center.pion@stillfail")
+  // (the first of those the page leads to)
+  let go = fn(waits : Bool) {
+    for r in round.rows.untracked() {
+      if !r.old && r.state is .Live && !center_settled(r) && (settings::text(Some(r.item), "kind") != "done") == waits && (waits || !r.passed) {
+        center_open(src, wid, r)
+        return
+      }
+    }
+  }
+  e.box(fn(mid) {
+    mid.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(mid, "check-circle", fn() { sf::t(if sums.get().2 + sums.get().3 > 0 { "web-main.attention.center.endLeft" } else { "web-main.attention.center.end" }) }, note=fn() {
+      let (done, later, waits, fresh) = sums.get()
+      let n = fn(k : String, x : Int) { sf::t(k, args=[("n", x.to_string())]) }
+      let said : Array[String] = []
+      if done > 0 { said.push(n("web-main.attention.center.handled", done)) }
+      if later > 0 { said.push(n("web-main.attention.center.later", later)) }
+      if waits > 0 { said.push(n("web-main.attention.center.waits", waits)) }
+      if fresh > 0 { said.push(n("web-main.attention.center.fresh", fresh)) }
+      said.join("\n")
+    }, action=fn(a) {
+      a.show(at_once=true, fn() { sums.get().3 > 0 }, fn(b) {
+        sf::button_node(b, fn() { sf::t("web-main.attention.center.goFresh") }, fn() { go(false) }, tone=.Primary, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+      })
+      a.pick(at_once=true, fn() { (sums.get().2 > 0, sums.get().3 > 0) }, fn(b, now) {
+        if now.0 {
+          sf::button_node(b, fn() { sf::t("web-main.attention.center.goWaits") }, fn() { go(true) }, tone=if now.1 { .Plain } else { .Primary }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+        }
+      })
+    }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+  }) |> ignore
+  tips_at.v = Some(e.box(fn(l) { l.over(.Is(true)) |> ignore }))
+}

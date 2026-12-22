@@ -934,7 +934,7 @@ fn attention_acts(src : sfbase::Source, i : codec::Json) -> Array[(String, Strin
 /// (always to a finger, which hovers over nothing) what it offers (attention_acts: shown only while it can be pressed,
 /// never a clear one under the hand), `done` only when a row leaves; `lit`: the one open beside the list. A plain card's answers
 /// under its line where `quick`: each's detail its tip (a finger's: under them). Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : () -> core_bus::TypedNotice, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, ws_name? : () -> String, mobile? : Bool, now_at? : () -> Double, lit? : () -> Bool, snoozed? : Bool, history? : () -> core_bus::TypedNotice, done? : (codec::Json) -> Unit, tips? : sf::TipLayer, at? : sf::ListAt, more? : () -> Bool, offers? : () -> Bool, snooze? : (codec::Json, String) -> Unit, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
   let _ = quick
   let ws_name = match ws_name { Some(v2) => v2, None => fn() { "" } }
@@ -988,43 +988,38 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     Some(t) => Some(t)
     Option::None => sf::panel_tips_of(row)
   }
-  let snooze_open = signals::signal(false, same=fn(a, b) { a == b })
-  let menu_open = signals::signal(false, same=fn(a, b) { a == b })
-  // (its two menus, each put over all of the window only as it is first opened on the row, never before: a row of a
-  // list of hundreds is opened on hardly ever; the snooze presets' only where a pointer's hover offers them, and
-  // the context menu nowhere in 记录, which offers nothing; each holder let go with the row)
-  let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  let snooze_made = signals::ref_new(false)
-  let menu_made = signals::ref_new(false)
-  let snooze_in = signals::signal(false, same=fn(a, b) { a == b })
-  let menu_in = signals::signal(false, same=fn(a, b) { a == b })
-  let snooze_mount = fn() {
-    guard !mobile && !is_history && !is_snoozed && card_at.v is Some(card) && card.alive() else { return }
-    if !snooze_made.v {
-      snooze_made.v = true
-      attention_snooze_menu_node(row, card, src, i, snooze_in, snooze_open, done)
+  // (`offers`: false for a row nothing can be done of any more; `snooze`: a list's own way to put one off)
+  let offers = match offers { Some(f) => f, None => fn() { true } }
+  let snooze = match snooze {
+    Some(f) => f
+    None => fn(it, span) {
+      attention_snooze_for(src, it, span)
+      done(it)
     }
-    snooze_in.set(true)
   }
+  let menu_open = signals::signal(false, same=fn(a, b) { a == b })
+  // (its menu, put over all of the window only as it is first opened on the row, never before: a row of a list of
+  // hundreds is opened on hardly ever; nowhere in 记录, which offers nothing; its holder let go with the row)
+  let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let menu_made = signals::ref_new(false)
+  let menu_in = signals::signal(false, same=fn(a, b) { a == b })
   let menu_mount = fn() {
-    guard !is_history && card_at.v is Some(card) && card.alive() else { return }
+    guard !is_history && offers() && card_at.v is Some(card) && card.alive() else { return }
     if !menu_made.v {
       menu_made.v = true
-      attention_row_menu_node(row, card, src, i, menu_in, menu_open, is_snoozed, done, go)
+      attention_row_menu_node(row, card, src, i, menu_in, menu_open, is_snoozed, done, snooze, go)
     }
     menu_in.set(true)
   }
   // (a row's block given another row (a list's reused block): a menu open on the one before let go at once, nothing
   // of it left going out over the row the block shows now nor taking a press there; made again as it is next opened)
   row.on_reused(fn() {
-    snooze_open.set(false)
     menu_open.set(false)
-    snooze_in.set(false)
     menu_in.set(false)
   })
   // Hover quick actions on desktop (at most 3 icons): Snooze (`wait`) + `done`/`alert` primary + `archive`.
   let hover_acts = fn(it : codec::Json) -> Array[(String, String, String, () -> Unit)] {
-    if is_history {
+    if is_history || !offers() {
       return []
     }
     if is_snoozed {
@@ -1035,10 +1030,9 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     let kind = settings::text(Some(it), "kind")
     let out : Array[(String, String, String, () -> Unit)] = []
     if sfbase::inbox_on(src) {
-      out.push((sf::t("web-main.attention.snooze"), "wait", sf::t("web-main.attention.snooze"), fn() {
-        snooze_mount()
-        snooze_open.set(!snooze_open.untracked())
-      }))
+      // (at once, for as long as last chosen: the other times are in the row's menu)
+      let span = attention_snooze_span(src)
+      out.push((attention_snooze_words(span), "wait", attention_snooze_words(span), fn() { snooze(it, span) }))
     }
     if kind == "alert" && !sfbase::inbox_on(src) {
       match attention_dismiss(src, it) {
@@ -1074,7 +1068,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     }, loc="src/sfdesk/attention.pion@stillfail")
     // (held or right clicked, a notice of 记录 offers nothing, but the press is still taken as that, never a tap)
     r.on_menu(fn(_) {
-      if !is_history {
+      if !is_history && signals::untracked(offers) {
         menu_mount()
         menu_open.set(true)
       }
@@ -1271,25 +1265,13 @@ fn attention_login_tick(row : view::View, src : sfbase::Source, ends : Double, s
 }
 
 ///|
-/// A row's snooze presets (opened by a pointer's hover `wait` clock icon), anchored to its `card`, put over all of the
-/// window `row` is in and let go with the card, made while `made` holds; `open` says whether it shows.
-fn attention_snooze_menu_node(row : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, made : signals::Signal[Bool], open : signals::Signal[Bool], done : (codec::Json) -> Unit) -> Unit {
-  let holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
-  holder.show(contents=true, fn() { made.get() }, fn(m) { attention_snooze_menu_in(m, card, src, i, open, done) }, loc="src/sfdesk/attention.pion@stillfail")
-}
-
-///|
-fn attention_snooze_menu_in(holder : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, open : signals::Signal[Bool], done : (codec::Json) -> Unit) -> Unit {
+/// How long to put a row off for, `card`'s menu while `open`, in `holder`: `pick` done of the time chosen.
+fn attention_snooze_menu_in(holder : view::View, card : view::View, src : sfbase::Source, open : signals::Signal[Bool], pick : (String) -> Unit) -> Unit {
   sf::menu_node(holder, fn() { open.get() }, fn(_) { card }, fn() {
-    let it = i()
-    let ws = settings::text(Some(it), "workspace")
     let out : Array[Option[sf::MenuItem]] = []
-    for preset in attention_snooze_presets((src.now)()) {
-      let (lbl, until) = preset
-      out.push(Some(sf::menu_item_of(lbl, icon="wait", fn() {
-        attention_snooze_item(src, ws, it, until)
-        done(it)
-      })))
+    let last = attention_snooze_span(src)
+    for k, span in attention_spans {
+      out.push(Some(sf::menu_item_of(attention_snooze_presets(0.0)[k].0, chosen=span == last, fn() { pick(span) })))
     }
     out
   }, "", .End, 4.0, false, false, fn(item) {
@@ -1302,13 +1284,13 @@ fn attention_snooze_menu_in(holder : view::View, card : view::View, src : sfbase
 /// A row's context menu (a pointer's right click, a finger's long press), anchored to its `card`, put over all of the
 /// window `row` is in and let go with the card, made while `made` holds; `open` says whether it shows. A snoozed row's:
 /// woken alone.
-fn attention_row_menu_node(row : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, made : signals::Signal[Bool], open : signals::Signal[Bool], is_snoozed : Bool, done : (codec::Json) -> Unit, go : () -> Unit) -> Unit {
+fn attention_row_menu_node(row : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, made : signals::Signal[Bool], open : signals::Signal[Bool], is_snoozed : Bool, done : (codec::Json) -> Unit, snooze : (codec::Json, String) -> Unit, go : () -> Unit) -> Unit {
   let holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
-  holder.show(contents=true, fn() { made.get() }, fn(m) { attention_row_menu_in(m, card, src, i, open, is_snoozed, done, go) }, loc="src/sfdesk/attention.pion@stillfail")
+  holder.show(contents=true, fn() { made.get() }, fn(m) { attention_row_menu_in(m, card, src, i, open, is_snoozed, done, snooze, go) }, loc="src/sfdesk/attention.pion@stillfail")
 }
 
 ///|
-fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, open : signals::Signal[Bool], is_snoozed : Bool, done : (codec::Json) -> Unit, go : () -> Unit) -> Unit {
+fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, open : signals::Signal[Bool], is_snoozed : Bool, done : (codec::Json) -> Unit, snooze : (codec::Json, String) -> Unit, go : () -> Unit) -> Unit {
   sf::menu_node(holder, fn() { open.get() }, fn(_) { card }, fn() {
     let it = i()
     if is_snoozed {
@@ -1317,15 +1299,10 @@ fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::S
       }))]
     }
     let kind = settings::text(Some(it), "kind")
-    let ws = settings::text(Some(it), "workspace")
     let out : Array[Option[sf::MenuItem]] = []
     if sfbase::inbox_on(src) {
-      for preset in attention_snooze_presets((src.now)()) {
-        let (lbl, until) = preset
-        out.push(Some(sf::menu_item_of(lbl, icon="wait", fn() {
-          attention_snooze_item(src, ws, it, until)
-          done(it)
-        })))
+      for k, span in attention_spans {
+        out.push(Some(sf::menu_item_of(attention_snooze_presets(0.0)[k].0, icon="wait", fn() { snooze(it, span) })))
       }
       out.push(None)
     }
