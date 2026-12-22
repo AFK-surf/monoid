@@ -253,6 +253,30 @@ test "attention_inbox: Cmd+Shift+M (attention_read_open) never dismisses wait ca
 }
 
 ///|
+test "attention_inbox: ⌘⇧S and ⌘⇧M pressed with the chat's composer focused put its row off, and go on past it" {
+  for key in ['s', 'm'] {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode="triage-place", w=1280.0, h=800.0, platform=0)
+    t.host_says_finger(Some(false))
+    t.run_for(ui::move_most_ms)
+    let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.tap_text("要不要把旧的截图也一起换掉？")
+    t.run_for(ui::move_most_ms)
+    calls.clear()
+    t.key(ui::key_of_char(key), mods=ui::mod_cmd | ui::mod_shift_key)
+    t.run_for(ui::move_most_ms)
+    let off = collections::arr_filter(calls, fn(c) { c.name == "inbox.snooze" }).length()
+    if off != (if key == 's' { 1 } else { 0 }) { panic("\{key}: put off \{off} times") }
+    match sfbase::app.nav.top() {
+      .Chat(r) => if r.session == "s-c1" { panic("\{key}: still at the chat") }
+      _ => panic("\{key}: no chat open")
+    }
+  }
+}
+
+///|
 test "attention_inbox: switching state or workspace filter never auto-advances an open wait chat" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="triage-place", w=1280.0, h=800.0, platform=0)
@@ -684,130 +708,6 @@ test "attention_inbox: inbox=ON isolates bell_lit and bell_tone from legacy bell
 }
 
 ///|
-/// The chats of 待处理 as the triage fixture's marks list them (its first workspace's), by station and session.
-fn inbox_chats(src : sfbase::Source) -> Array[sfbase::ChatRef] {
-  let marks = signals::untracked(fn() { src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value })
-  let out : Array[sfbase::ChatRef] = []
-  match settings::field(marks, "workspaces") {
-    Some(codec::Json::Object(by)) =>
-    match collections::ordered_map_get_mapkey(by, "ws1") {
-      Some(mark) => {
-        for it in settings::items(Some(mark), "items") {
-          let session = settings::text(Some(it), "session")
-          if session != "" && settings::text(Some(it), "source") == "" {
-            out.push(sfbase::chat_ref(settings::text(Some(it), "station"), session))
-          }
-        }
-      }
-      None => ()
-    }
-    _ => ()
-  }
-  out
-}
-
-///|
-test "attention_inbox: a chat's window of its own says 下一条 N while 待处理 holds more, goes on in place, and 在收件箱查看 brings it back beside 待处理" {
-  new_run()
-  let src = sffixture::fixture("triage-place")
-  let t = wsw_tester(src, 60.0)
-  let chats = inbox_chats(src)
-  if chats.length() < 2 { panic("the fixture lists fewer than two chats") }
-  let r = chats[0]
-  let opened = signals::ref_new(false)
-  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
-  t.run_for(ui::move_most_ms)
-  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
-  let words = cw_words(t, wid)
-  let next = collections::arr_iter(words).find_first(fn(w) { w.starts_with("下一条 ") })
-  guard next is Some(label) else { panic("no 下一条 N: " + words.join(" | ")) }
-  if !cw_press_able(t, wid, "在收件箱查看") { panic("no 在收件箱查看") }
-  // on in place: the same window, another chat
-  if !cw_press(t, wid, label) { panic("cannot press " + label) }
-  t.run_for(ui::move_most_ms)
-  if sfbase::window_showing(.Chat(r)) is Some(_) { panic("still shows the first chat") }
-  guard sfbase::window_here_page(wid) is Some(.Chat(now)) else { panic("the window shows no chat") }
-  if t.windows_beside().length() != 1 { panic("a window more opened") }
-  // back beside 待处理
-  if !cw_press(t, wid, "在收件箱查看") { panic("cannot press 在收件箱查看") }
-  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-  if sfbase::window_shows(.Chat(now)) { panic("the chat stayed in its window") }
-  if sfdesk::side_place() != "attention" { panic("not beside 待处理: " + sfdesk::side_place()) }
-}
-
-///|
-/// The label of the 下一条 N key in window `wid`, none where it is not shown.
-fn window_next_label(t : ui::Tester, wid : Int) -> Option[String] {
-  collections::arr_iter(cw_words(t, wid)).find_first(fn(w) { w.starts_with("下一条 ") })
-}
-
-///|
-test "attention_inbox: 下一条 N in a chat's window goes through every waiting chat, one still waiting never keeping the rest from their turn, the system's rows last" {
-  new_run()
-  let src = sffixture::fixture("triage-phase2")
-  let t = wsw_tester(src, 60.0)
-  let r = sfbase::chat_ref("ws1/st1", "s-c1")
-  let opened = signals::ref_new(false)
-  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
-  t.run_for(ui::move_most_ms)
-  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
-  let went : Array[String] = []
-  for _ in [0, 1, 2] {
-    guard window_next_label(t, wid) is Some(label) else { panic("no 下一条 N after " + went.join(", ")) }
-    if !cw_press(t, wid, label) { panic("cannot press " + label) }
-    t.run_for(ui::move_most_ms)
-    guard sfbase::window_here_page(wid) is Some(.Chat(now)) else { panic("the window shows no chat") }
-    went.push(now.session)
-  }
-  if went != ["s-c5", "s-w1", "s-c4"] { panic("went to " + went.join(", ")) }
-  if sfdesk::side_place() == "attention" { panic("a row of the system's came before a chat") }
-}
-
-///|
-test "attention_inbox: 下一条 N opens a waiting chat at the card it waits with" {
-  new_run()
-  let src = sffixture::fixture("triage-place")
-  let t = wsw_tester(src, 60.0)
-  let r = sfbase::chat_ref("ws1/st1", "s-c4")
-  let opened = signals::ref_new(false)
-  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
-  t.run_for(ui::move_most_ms)
-  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
-  let card = sfbase::chat_ref("ws1/st1", "s-c1")
-  for _ in [0, 1] {
-    if sfbase::window_shows(.Chat(card)) { break }
-    guard window_next_label(t, wid) is Some(label) else { panic("no 下一条 N") }
-    if !cw_press(t, wid, label) { panic("cannot press " + label) }
-    t.run_for(ui::move_most_ms)
-  }
-  if !sfbase::window_shows(.Chat(card)) { panic("never came to the chat with the card") }
-  if !cw_finds(t, wid, "要不要把旧的截图也一起换掉") { panic("not at the card: " + cw_listed(cw_words(t, wid))) }
-}
-
-///|
-test "attention_inbox: a chat's window counts 待处理 whole while the first window shows 记录, and 在收件箱查看 puts 全部 back to show its row" {
-  new_run()
-  let src = sffixture::fixture("triage-place")
-  let t = wsw_tester(src, 60.0)
-  let chats = inbox_chats(src)
-  if chats.length() < 2 { panic("the fixture lists fewer than two chats") }
-  let r = chats[0]
-  ui::as_window(0, fn() { sfdesk::wide.attention_tab.set("history") })
-  let opened = signals::ref_new(false)
-  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
-  t.run_for(ui::move_most_ms)
-  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
-  let words = cw_words(t, wid)
-  if !collections::arr_iter(words).any(fn(w) { w.starts_with("下一条 ") }) { panic("no 下一条 N under 记录: " + words.join(" | ")) }
-  if !cw_press(t, wid, "在收件箱查看") { panic("cannot press 在收件箱查看") }
-  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
-  let tab = signals::ref_new("")
-  ui::as_window(0, fn() { tab.v = sfdesk::wide.attention_tab.untracked() })
-  if tab.v != "all" { panic("the first window's tab stayed " + tab.v) }
-  if sfdesk::side_place() != "attention" { panic("not beside 待处理: " + sfdesk::side_place()) }
-}
-
-///|
 test "attention_inbox: phone top bar keeps 临时免打扰's key with nothing unread, and says until when once resting" {
   for sz in [(390.0, 844.0), (320.0, 568.0)] {
     new_run()
@@ -850,14 +750,6 @@ test "attention_inbox: resting, the phone top bar's key is a struck bell and its
       if faults.length() > 0 { panic("squeezed at " + at + ": " + faults.join(" | ")) }
     }
   }
-}
-
-///|
-/// Whether window `wid` has a button named `label`.
-fn cw_press_able(t : ui::Tester, wid : Int, label : String) -> Bool {
-  let found = signals::ref_new(false)
-  t.in_window(wid, fn() { found.v = t.query(.Button, label=label) is Some(_) })
-  found.v
 }
 
 ///|

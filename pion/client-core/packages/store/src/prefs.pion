@@ -18,7 +18,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
   f == "commaCustomLightness" || f == "commaCustomScheme" ||
-  f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" ||
+  f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" || f == "snoozeFor" ||
   f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
   f == "glass" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
@@ -1031,6 +1031,11 @@ pub fn apply_prefs_patch(
   match prefs.get("noticeWindowOnTop") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:noticeWindowOnTop")
+    None => ()
+  }
+  match prefs.get("snoozeFor") {
+    Some(base_codec::Json::Str("1h")) | Some(base_codec::Json::Str("3h")) | Some(base_codec::Json::Str("tomorrow")) => ()
+    Some(_) => return Err("invalid:snoozeFor")
     None => ()
   }
   match prefs.get("haptics") {

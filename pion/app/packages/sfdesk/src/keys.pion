@@ -131,6 +131,8 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   })
   // ⌘⇧M beside 待处理: the chat open read (its failure, its card let go), on to the next (when `inbox` is ON)
   act("attention.read", fn(w) { sfbase::inbox_on(src) && sfbase::attention_allowed(src) && attention_read_open(src, w) })
+  // ⌘⇧S beside 待处理: the chat open put off for as long as last chosen, on to the next (when `inbox` is ON)
+  act("attention.snooze", fn(w) { sfbase::inbox_on(src) && sfbase::attention_allowed(src) && attention_snooze_open(src, w) })
   // ⌃1 … ⌃9 on a Mac (Alt elsewhere): the workspace at that place at the rail's foot, as the web's keys (keymap.ts
   // workspaceIndexOf), where the rail shows them
   for k in 0..<9 {

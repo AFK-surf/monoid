@@ -88,7 +88,7 @@ test "inbox rail: a long title's hover offers at its line's end, the title cut b
   let long = "very.long.agent.workflow.review.session.title@example.com（测试）"
   let row = collections::opt_unwrap(t.query(.Button, label=long)).rect
   let inside = fn(r : (Double, Double, Double, Double)) { r.0 >= row.0 && r.1 >= row.1 && r.0 + r.2 <= row.0 + row.2 + 0.5 && r.1 + r.3 <= row.1 + row.3 + 0.5 }
-  let snoozes = fn() { collections::arr_filter(collections::arr_map(t.all(.Button, label="稍后提醒"), fn(b) { b.rect }), fn(r) { r.2 > 0.0 && inside(r) }) }
+  let snoozes = fn() { collections::arr_filter(collections::arr_map(t.all(.Button, label="延后 1 小时"), fn(b) { b.rect }), fn(r) { r.2 > 0.0 && inside(r) }) }
   if snoozes().length() != 0 { panic("an offer shown before the hand is on the row") }
   t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
   t.run_for(ui::move_most_ms)

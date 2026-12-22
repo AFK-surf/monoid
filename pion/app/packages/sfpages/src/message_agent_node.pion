@@ -271,7 +271,13 @@ fn agent_asks_node(b : view::View, src : sfbase::Source, here : MessageNodeHere,
     has_ask()
   }, fn(d) {
     // (the bell gone to it: it, whole, what the go-to brings before the eyes (View::sought), not the post's top)
-    d.sought(fn() { if sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
+    // (in a chat's window of its own too short for all of it at the middle with the question over it: its first choice)
+    d.sought(fn() {
+      guard sought() else { return Option::None }
+      let short = sfbase::chat_window_short(d)
+      Some(fn(w, h) { Some((0.0, 0.0, w, if short { sf::dmin(h, 48.0) } else { h })) })
+    })
+    |> ignore
     message_decision_node(d, src, here, m, core=core)
   }, loc="src/sfpages/message_agent_node.pion@stillfail")
 }

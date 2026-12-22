@@ -695,6 +695,7 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
     let mk = r.station + "\u{1}" + r.session
     sfbase::go_tos.remove(mk)
     sfbase::go_to_passages.remove(mk)
+    sfbase::go_to_asks.remove(mk)
     sfbase::go_to_words.remove(mk)
     sfbase::go_back_offsets.remove(mk)
     sfbase::go_back_pieces.remove(mk)

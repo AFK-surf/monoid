@@ -279,6 +279,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
     if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
       if chat_window_front_at(r, at) { flush_keep(); return true }
+      // It goes in the window the last notice's chat is in, where that one is free (chat_window_open).
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
       // the app, the system may bring the app forward first: the window goes to the display under the pointer.
       let made = signals::ref_new(false)
@@ -392,7 +393,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       let r = chat_ref(address, t.chat)
       if notice && ws == current && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
-        match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
+        match at { Some(seq) => go_to(r, seq, keep_place=false, ask=notice); Option::None => () }
         return true
       }
       if notice && outside && notice_over_stack(src, address, t.chat, Option::None, t.history != "", at) {
@@ -401,7 +402,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         }
         return true
       }
-      match at { Some(seq) => go_to(r, seq); Option::None => () }
+      match at { Some(seq) => go_to(r, seq, ask=notice); Option::None => () }
       let top_chat = match notice_chat {
         Some(c) => Some(c)
         Option::None => match app.nav.top() {
@@ -413,7 +414,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         Some(top) if top.station == address && top.session == t.chat =>
         if outside {
           (shell.v.close_overlays)()
-          match at { Some(seq) => go_to(top, seq, keep_place=false); Option::None => () }
+          match at { Some(seq) => go_to(top, seq, keep_place=false, ask=notice); Option::None => () }
         } else if t.history != "" {
           promote_notice()
         }
@@ -449,10 +450,10 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       let r = chat_ref(address, t.session)
       if notice && ws == current && t.service == "" && t.history == "" && notice_on_board(r) {
         (shell.v.close_overlays)()
-        match at { Some(seq) => go_to(r, seq, keep_place=false); Option::None => () }
+        match at { Some(seq) => go_to(r, seq, keep_place=false, ask=notice); Option::None => () }
         return true
       }
-      match at { Some(seq) => go_to(r, seq); Option::None => () }
+      match at { Some(seq) => go_to(r, seq, ask=notice); Option::None => () }
       let service = if t.service == "" { None } else { Some(t.service) }
       let top = app.nav.top()
       let active_chat = match notice_chat {
@@ -471,7 +472,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         match (top, at) {
           (Chat(top_r), Some(seq)) => {
             hostapi::log("notice opens \{address}|\{t.session} at \{seq.to_int()}")
-            go_to(top_r, seq, keep_place=false)
+            go_to(top_r, seq, keep_place=false, ask=notice)
           }
           _ => ()
         }
@@ -731,7 +732,7 @@ fn notice_over_stack(src : Source, station : String, session : String, service :
     match at {
       Some(seq) => {
         hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
-        go_to(dest, seq, keep_place=false)
+        go_to(dest, seq, keep_place=false, ask=true)
       }
       Option::None => ()
     }
@@ -805,7 +806,7 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
         // (what the end-to-end flows of a notification tapped look for: e2e/flows/40-notice-wait.check)
         hostapi::log("notice opens \{station}|\{session} at \{seq.to_int()}")
         // (one that opens the chat: no place kept to go back to)
-        go_to(r, seq, keep_place=false)
+        go_to(r, seq, keep_place=false, ask=notice)
       }
       Option::None => ()
     }
