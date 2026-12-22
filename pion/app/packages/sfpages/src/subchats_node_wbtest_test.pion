@@ -656,6 +656,7 @@ test "Comma look: archived sub-chat rows use single-line height and 10pt corner 
 
 ///|
 test "subchat_row_body_node reads injected now instead of global sfbase::src_now" {
+  sf::set_words(sfbase::fill)
   let prev = sfbase::src_now.v
   sfbase::src_now.v = fn() { 0.0 }
   let base_now = 1_000_000.0
@@ -676,7 +677,7 @@ test "subchat_row_body_node reads injected now instead of global sfbase::src_now
   let has_zero = t.find(zero) is Some(_)
   t.dispose()
   sfbase::src_now.v = prev
-  if !has_want || has_zero {
+  if want == zero || !has_want || has_zero {
     panic("expected running clock '\{want}' (not '\{zero}'), got has_want=\{has_want} has_zero=\{has_zero}")
   }
 }
