@@ -1852,7 +1852,8 @@ type Step = {
   "timeout-minutes"?: number;
   "continue-on-error"?: boolean;
 };
-const docs: Record<string, { env?: Record<string, string | number>; jobs?: Record<string, { if?: string; env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+type WorkflowInputs = { workflow_dispatch?: { inputs?: Record<string, { description?: string; default?: string }> } };
+const docs: Record<string, { on?: WorkflowInputs; true?: WorkflowInputs; env?: Record<string, string | number>; jobs?: Record<string, { if?: string; env?: Record<string, string>; steps?: Step[] }>; runs?: { steps?: Step[] } }> =
   JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
     'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
     'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
@@ -3258,5 +3259,62 @@ test("plan names the base owner and only check-linux can skip its check cache", 
   for (const name of ["plan", "check-base"]) {
     assert.ok(jobBlock(pipeline, name).includes("bash scripts/git-history.sh main"));
     assert.ok(!jobBlock(pipeline, name).includes("git-history.sh --bounded"));
+  }
+});
+
+test("monoid.yml default parts exist in cloud/deploy.py and its parts step rejects unknown or empty parts", () => {
+  const doc = docs[".github/workflows/monoid.yml"]!;
+  const input = (doc.on ?? doc.true)?.workflow_dispatch?.inputs?.parts;
+  assert.ok(input?.default && input.description);
+  assert.doesNotMatch(input.description, /\bshare\b/);
+  const parts = input.default.trim().split(/\s+/);
+  assert.ok(parts.length > 0);
+  assert.ok(!parts.includes("share"));
+
+  const deployParts = JSON.parse(execFileSync("python3", [
+    "-c",
+    'import importlib.util, json; s = importlib.util.spec_from_file_location("deploy", "cloud/deploy.py"); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(list(m.PARTS)))',
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8", env: { ...process.env, STILLFAIL_CLOUD: "" } })) as string[];
+  const known = new Set(deployParts);
+  for (const part of parts) assert.ok(known.has(part), `unknown default part in monoid.yml: ${part}`);
+
+  const script = doc.jobs!.deploy!.steps!.find((s) => s.id === "parts")!.run!;
+  const dir = mkdtempSync(join(tmpdir(), "monoid-parts-"));
+  try {
+    const out = join(dir, "out");
+    const run = (raw: string) => {
+      writeFileSync(out, "");
+      return {
+        res: spawnSync("bash", ["--noprofile", "--norc", "-eu", "-c", script], {
+          cwd: dir,
+          encoding: "utf8",
+          env: { ...process.env, BASH_ENV: "", ENV: "", RAW_PARTS: raw, GITHUB_OUTPUT: out },
+        }),
+        output: readFileSync(out, "utf8"),
+      };
+    };
+
+    const ok = run(input.default);
+    assert.equal(ok.res.status, 0, ok.res.stderr);
+    assert.equal(ok.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview\nhas_admin=true\n");
+
+    const all = run(deployParts.join(" "));
+    assert.equal(all.res.status, 0, all.res.stderr);
+    assert.equal(all.output, "has_relay=true\nhas_api=true\nstatic_core_parts=web web-beta preview status site site-beta\nhas_admin=true\n");
+
+    for (const [bad, want] of [["relay api share admin", "share"], ["*", "*"]] as const) {
+      const r = run(bad);
+      assert.equal(r.res.status, 1, `expected failure for ${bad}`);
+      assert.equal(r.res.stderr.trim(), `::error::unknown deploy part: ${want}`);
+      assert.equal(r.output, "");
+    }
+    for (const empty of ["", "   "]) {
+      const r = run(empty);
+      assert.equal(r.res.status, 1, `expected failure for ${JSON.stringify(empty)}`);
+      assert.match(r.res.stderr, /::error::deploy parts must not be empty/);
+      assert.equal(r.output, "");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

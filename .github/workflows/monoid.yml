@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       parts:
-        description: "deploy.py's parts (relay api web web-beta admin preview share)"
+        description: "deploy.py's parts (relay api web web-beta admin preview)"
         required: true
-        default: "relay api web web-beta admin preview share"
+        default: "relay api web web-beta admin preview"
       relay_access:
         description: "Whether the relay asks for relay tokens (off, observe, enforce: docs/operations.md); empty keeps vars.MONOID_RELAY_ACCESS"
         required: false
@@ -57,19 +57,27 @@ jobs:
         env:
           RAW_PARTS: ${{ inputs.parts }}
         run: |
+          set -eu
           set -f
           has_relay=false
           has_api=false
           static_core=""
           has_admin=false
+          count=0
           for p in $RAW_PARTS; do
+            count=$((count + 1))
             case "$p" in
               relay) has_relay=true ;;
               api) has_api=true ;;
               admin) has_admin=true ;;
-              *) static_core="${static_core:+$static_core }$p" ;;
+              web|web-beta|preview|status|site|site-beta) static_core="${static_core:+$static_core }$p" ;;
+              *) echo "::error::unknown deploy part: $p" >&2; exit 1 ;;
             esac
           done
+          if [ "$count" -eq 0 ]; then
+            echo "::error::deploy parts must not be empty" >&2
+            exit 1
+          fi
           echo "has_relay=$has_relay" >> "$GITHUB_OUTPUT"
           echo "has_api=$has_api" >> "$GITHUB_OUTPUT"
           echo "static_core_parts=$static_core" >> "$GITHUB_OUTPUT"
