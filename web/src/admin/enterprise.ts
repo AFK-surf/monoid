@@ -2,7 +2,6 @@ import { createContext, type ComponentType } from "preact";
 import { useContext } from "preact/hooks";
 import type { Account } from "./auth.ts";
 import type { WorkspacePage } from "./types.ts";
-import { ORG_RUNTIME } from "./org-api.ts";
 
 export interface AdminEnterprisePlugin {
   navItem?: { to: string; icon: ComponentType<any>; label: () => string };
@@ -14,8 +13,7 @@ export interface AdminEnterprisePlugin {
 
 export const NO_ADMIN_ENTERPRISE: AdminEnterprisePlugin = {};
 
-// Direct API callers still use the local rules until the enterprise console moves out.
-let current: AdminEnterprisePlugin = ORG_RUNTIME;
+let current: AdminEnterprisePlugin = NO_ADMIN_ENTERPRISE;
 export function setAdminEnterprise(plugin: AdminEnterprisePlugin): void {
   current = plugin;
 }

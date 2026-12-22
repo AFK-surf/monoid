@@ -4186,6 +4186,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: &cloud-api-paths |
             .github
             scripts
@@ -4201,6 +4202,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-api-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
@@ -4208,6 +4210,8 @@ jobs:
         with: { pnpm-save: 'false' }
       - name: Deploy api
         env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
           DEPLOY_KEYS_JSON: ${{ secrets.DEPLOY_KEYS_JSON }}
@@ -4225,7 +4229,7 @@ jobs:
           # its API forwards there (cloud/src/guests.ts).
           FORWARD_TO: ${{ vars.CLOUD_MOVED == 'on' && 'https://app.monoid.build' || '' }}
           FORWARD_SECRET: ${{ vars.CLOUD_MOVED == 'on' && secrets.CLOUD_FORWARD_SECRET || '' }}
-        run: sh .github/deploy.sh api
+        run: sh .github/deploy-enterprise.sh api
 
   # The app for the browser (each of the web's pages: pion/app/scripts/web-app.sh), handed to the static job: the
   # pure-Pion one, built as pion-ui.yml's pion-app-web-build builds it (sparse checkout, actions/node, pionc of
@@ -4482,6 +4486,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-static-paths
         id: checkout
         timeout-minutes: 1
@@ -4491,6 +4496,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-static-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
@@ -4520,12 +4526,29 @@ jobs:
           path: ${{ runner.temp }}/stillfail-web-br
           key: web-br-q11-v1-${{ github.sha }}
           restore-keys: web-br-q11-v1-
-      - name: Deploy ${{ needs.plan.outputs.parts }}
+      - id: split-parts
         if: github.ref == 'refs/heads/main'
+        env:
+          PARTS: ${{ needs.plan.outputs.parts }}
+        run: |
+          set -f
+          core=""
+          has_admin=false
+          for p in $PARTS; do
+            if [ "$p" = admin ]; then
+              has_admin=true
+            else
+              core="${core:+$core }$p"
+            fi
+          done
+          echo "core_parts=$core" >> "$GITHUB_OUTPUT"
+          echo "has_admin=$has_admin" >> "$GITHUB_OUTPUT"
+      - name: Deploy ${{ steps.split-parts.outputs.core_parts }}
+        if: github.ref == 'refs/heads/main' && steps.split-parts.outputs.core_parts != ''
         env:
           STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: sh .github/deploy.sh ${{ needs.plan.outputs.parts }}
+        run: sh .github/deploy.sh ${{ steps.split-parts.outputs.core_parts }}
       - if: github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true' && steps.web-br-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
@@ -4540,6 +4563,13 @@ jobs:
       - if: github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true'
         uses: actions/upload-artifact@v7
         with: { name: "cloud-web-pion-${{ github.sha }}", path: dist/cloud-web, include-hidden-files: true, retention-days: 90 }
+      - name: Deploy admin
+        if: github.ref == 'refs/heads/main' && steps.split-parts.outputs.has_admin == 'true'
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: sh .github/deploy-enterprise.sh admin
 
   # monoid's cloud (deploy.py CLOUDS: monoid.build, its test channel monoid.zone), in the company's Cloudflare account:
   # the same API and static parts, after still.fail's, as their own jobs (each fits its 5 minutes on its own). Its
@@ -4560,6 +4590,7 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-api-paths
         id: checkout
         timeout-minutes: 1
@@ -4569,6 +4600,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-api-paths
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
@@ -4576,6 +4608,8 @@ jobs:
         with: { pnpm-save: 'false' }
       - name: Deploy api to monoid
         env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
           STILLFAIL_CLOUD: monoid
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           STILLFAIL_CI_NATIVE_R2: 'on'
@@ -4596,7 +4630,7 @@ jobs:
           L4ES_OAUTH_JSON: ${{ secrets.L4ES_OAUTH_JSON }}
           REVIEW_ACCOUNTS_JSON: ${{ secrets.REVIEW_ACCOUNTS_JSON }}
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
-        run: sh .github/deploy.sh api
+        run: sh .github/deploy-enterprise.sh api
 
   monoid-static:
     needs: [plan, static, monoid-api]
@@ -4608,13 +4642,29 @@ jobs:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
     steps:
       - id: parts
+        env:
+          RAW_PARTS: ${{ needs.plan.outputs.parts }}
         run: |
           # (its site's stable one with the stable release, stable.yml; its test channel's, monoid.zone, here)
-          parts=$(printf '%s\n' ${{ needs.plan.outputs.parts }} | { grep -vE '^(site|status)$' || true; } | tr '\n' ' ')
+          set -f
+          parts=""
+          core=""
+          has_admin=false
+          for p in $RAW_PARTS; do
+            case "$p" in
+              site|status) continue ;;
+              admin) has_admin=true ;;
+              *) core="${core:+$core }$p" ;;
+            esac
+            parts="${parts:+$parts }$p"
+          done
           echo "parts=$parts" >> "$GITHUB_OUTPUT"
+          echo "core_parts=$core" >> "$GITHUB_OUTPUT"
+          echo "has_admin=$has_admin" >> "$GITHUB_OUTPUT"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-static-paths
         if: steps.parts.outputs.parts != ''
         id: checkout
@@ -4625,6 +4675,7 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: *cloud-static-paths
         if: steps.parts.outputs.parts != '' && steps.checkout.outcome != 'success'
         timeout-minutes: 1
@@ -4651,16 +4702,24 @@ jobs:
           path: ${{ runner.temp }}/stillfail-web-br
           key: web-br-q11-v1-${{ github.sha }}
           restore-keys: web-br-q11-v1-
-      - name: Deploy ${{ steps.parts.outputs.parts }} to monoid
-        if: steps.parts.outputs.parts != ''
+      - name: Deploy ${{ steps.parts.outputs.core_parts }} to monoid
+        if: steps.parts.outputs.core_parts != ''
         env:
           STILLFAIL_BROTLI_CACHE_DIR: ${{ runner.temp }}/stillfail-web-br
           STILLFAIL_CLOUD: monoid
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: sh .github/deploy.sh ${{ steps.parts.outputs.parts }}
+        run: sh .github/deploy.sh ${{ steps.parts.outputs.core_parts }}
       - if: contains(steps.parts.outputs.parts, 'web-beta')
         uses: actions/upload-artifact@v7
         with: { name: "monoid-cloud-web-pion-${{ github.sha }}", path: dist/cloud-web, include-hidden-files: true, retention-days: 90 }
+      - name: Deploy admin to monoid
+        if: steps.parts.outputs.has_admin == 'true'
+        env:
+          MONOID_ENTERPRISE_DEPLOY_KEY: ${{ secrets.MONOID_ENTERPRISE_DEPLOY_KEY }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          STILLFAIL_CLOUD: monoid
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: sh .github/deploy-enterprise.sh admin
 
   # TUI builds go straight to the shared releases bucket. Only the signed feed is published after all three.
   tui-linux:

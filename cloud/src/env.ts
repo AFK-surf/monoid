@@ -2,7 +2,6 @@ import type { Account } from "./account";
 import type { Directory } from "./directory";
 import type { LoginAttempt, LoginLimiter } from "./login";
 import type { Mailer } from "./mail";
-import type { OrgAudit } from "./org-audit";
 import type { RelayLoad } from "./relay-load";
 import type { ServiceStatus } from "./status";
 import type { Relay } from "./relay-worker";
@@ -15,8 +14,6 @@ export interface Env {
   DIRECTORY: DurableObjectNamespace<Directory>;
   /** One per station, by its key: its presence socket, and whether it is enrolled (station.ts). */
   STATIONS: DurableObjectNamespace<Station>;
-  /** One per enterprise org, by its id: its audit log, written from the Directory's outbox (org-audit.ts). */
-  ORG_AUDIT: DurableObjectNamespace<OrgAudit>;
   /**
    * "primary": devices' events sockets and stations' presence sockets open on the Directory again, as before their own
    * objects (directory.ts `sockets`): the way back, deployed as a change of this variable alone. Unset: on their objects.

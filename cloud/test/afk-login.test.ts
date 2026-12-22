@@ -231,63 +231,28 @@ for (const provider of ["afk", "google"]) {
   });
 }
 
-test("the organization console's host says how to sign in and signs in with AFK through the public host", async t => {
-  const review = JSON.stringify([{ email: "lin@example.com", password: "p".repeat(16) }]);
-  const h = await harness({ afk: true, afkName: " Example AFK \n", reviewAccounts: review });
+test("the organization console's host is rejected without the enterprise plugin", async t => {
+  const h = await harness({ afk: true, afkName: " Example AFK \n" });
   t.after(() => h.close());
   const methods = await h.fetchOrg("/v1/auth/methods");
-  assert.equal(methods.status, 200);
-  assert.equal(methods.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await methods.json(), { afk: true, afk_name: "Example AFK", google: true, apple: false, email: false, password: true });
-  const org = "https://org.relay.example", state = randomSecret(), verifier = randomSecret();
-  const query = new URLSearchParams({ name: "Organization console", state, code_challenge: await digest(verifier), code_challenge_method: "S256",
-    redirect_uri: org + "/auth/callback", prompt: "select_account" });
-  const begin = await h.fetchOrg(`/v1/auth/afk/start?${query}`, { redirect: "manual" });
-  assert.equal(begin.status, 302);
-  assert.equal(begin.headers.get("location"), `${h.origin}/v1/auth/afk/start?${query}`);
-  const response = await h.fetch(`/v1/auth/afk/start?${query}`, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  const auth = new URL(response.headers.get("location")!);
-  assert.equal(auth.origin, "https://afk.example.test");
-  assert.equal(auth.searchParams.get("prompt"), "select_account");
-  const code = randomSecret();
-  h.codes.set(code, { sub: "usr_org", nonce: auth.searchParams.get("nonce")!, challenge: auth.searchParams.get("code_challenge")! });
-  const back = await h.fetch(`/v1/auth/afk/callback?state=${auth.searchParams.get("state")}&code=${code}`,
-    { headers: { cookie: response.headers.get("set-cookie")!.split(";")[0]! }, redirect: "manual" });
-  assert.equal(back.status, 302);
-  const finish = new URL(back.headers.get("location")!);
-  assert.equal(finish.origin + finish.pathname, org + "/auth/callback");
-  assert.equal(finish.searchParams.get("state"), state);
-  const exchanged = await h.fetchOrg("/v1/auth/token", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: finish.searchParams.get("code"), code_verifier: verifier, redirect_uri: org + "/auth/callback" }) });
-  assert.equal(exchanged.status, 200);
-  const tokens = await exchanged.json() as Tokens;
-  assert.equal(tokens.subject, "usr_org");
-  const authorization = `Bearer ${tokens.access_token}`;
-  const orgs = await h.fetchOrg("/v1/orgs", { headers: { authorization } });
-  assert.equal(orgs.status, 200);
-  assert.deepEqual((await orgs.json() as { orgs: unknown[] }).orgs, []);
-  for (const path of ["/v1/admin/me", "/v1/workspaces"]) {
-    const refused = await h.fetchOrg(path, { headers: { authorization } });
-    assert.equal(refused.status, 404, path);
-    await refused.body?.cancel();
-  }
+  assert.equal(methods.status, 421);
+  assert.deepEqual(await methods.json(), { error: "invalid_origin" });
 });
 
 test("the sign-in methods say what is off, and nothing when signing in is not set up", async t => {
   const plain = await harness({});
   t.after(() => plain.close());
-  for (const fetch of [plain.fetch, plain.fetchOrg, plain.fetchAdmin, plain.fetchBeta]) {
+  for (const fetch of [plain.fetch, plain.fetchAdmin, plain.fetchBeta]) {
     const methods = await fetch("/v1/auth/methods");
     assert.equal(methods.status, 200);
     assert.deepEqual(await methods.json(), { afk: false, afk_name: "AFK", google: true, apple: false, email: false, password: false });
   }
   const off = await harness({ noGoogle: true });
   t.after(() => off.close());
-  const methods = await off.fetchOrg("/v1/auth/methods");
+  const methods = await off.fetchAdmin("/v1/auth/methods");
   assert.equal(methods.status, 200);
   assert.deepEqual(await methods.json(), { afk: false, afk_name: "AFK", google: false, apple: false, email: false, password: false });
-  const start = await off.fetchOrg("/v1/auth/afk/start?state=x", { redirect: "manual" });
+  const start = await off.fetchAdmin("/v1/auth/afk/start?state=x", { redirect: "manual" });
   assert.equal(start.status, 503);
   await start.body?.cancel();
 });

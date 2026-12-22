@@ -16,12 +16,16 @@ test("only the enterprise runtime handles organization writes and refusals", () 
   const path = "/v1/admin/orgs/o/adopt";
   const code = "org_byod_required";
   try {
+    assert.equal(previous, NO_ADMIN_ENTERPRISE);
     setAdminEnterprise(NO_ADMIN_ENTERPRISE);
     assert.notDeepEqual(adminListsForWrite(path), ["orgs", "workspaces", "users"]);
     assert.equal(cloudError(code, 409).message, code);
-    setAdminEnterprise(previous);
+    setAdminEnterprise({
+      extraErrorWords: { [code]: "web-pages.admin.ws.adopt" },
+      listsForWrite: (p) => (p === path ? ["orgs", "workspaces", "users"] : null),
+    });
     assert.deepEqual(adminListsForWrite(path), ["orgs", "workspaces", "users"]);
-    assert.equal(cloudError(code, 409).message, catalog("zh")["web-pages.admin.orgs.error.org_byod_required"]);
+    assert.equal(cloudError(code, 409).message, catalog("zh")["web-pages.admin.ws.adopt"]);
     setAdminEnterprise({ extraErrorWords: { forbidden: "ignored" }, listsForWrite: () => [] });
     assert.equal(cloudError("forbidden", 403).message, catalog("zh")["core-misc.cloud.forbidden"]);
     assert.deepEqual(adminListsForWrite("/v1/admin/users/lin"), []);
@@ -45,7 +49,7 @@ test("catalog overlays keep core keys, supply fallback words and reject malforme
   assert.throws(() => catalog("en", undefined, [dir]), SyntaxError);
 });
 
-test("the console and workspace pane show organization controls only with the local plugin", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+test("the console and workspace pane show organization controls only with an enterprise plugin", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
   const out = mkdtempSync(join(tmpdir(), "admin-seam-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   await build({
@@ -69,10 +73,18 @@ test("the console and workspace pane show organization controls only with the lo
           import { loadWords } from "./words.ts";
           import { Console } from "./console.tsx";
           import { AdminEnterpriseContext, NO_ADMIN_ENTERPRISE, setAdminEnterprise } from "./enterprise.ts";
-          import { LOCAL_ADMIN_ENTERPRISE } from "./local-enterprise.tsx";
           import { cloudError } from "./api.ts";
+          import { t } from "../i18n.ts";
+          const fixturePlugin = {
+            navItem: { to: "/orgs", icon: () => null, label: () => "Orgs" },
+            route: { path: "/orgs", load: async () => ({ default: () => <div>Orgs</div> }) },
+            extraErrorWords: { org_byod_required: "web-pages.admin.ws.adopt" },
+            WorkspaceOrgActions: ({ workspace }) => (
+              <button type="button">{t(workspace.org ? "web-pages.admin.ws.claim" : "web-pages.admin.ws.adopt")}</button>
+            ),
+          };
           await loadWords("zh");
-          const plugin = location.search === "?local" ? LOCAL_ADMIN_ENTERPRISE : NO_ADMIN_ENTERPRISE;
+          const plugin = location.search === "?local" ? fixturePlugin : NO_ADMIN_ENTERPRISE;
           setAdminEnterprise(plugin);
           document.title = cloudError("org_byod_required", 409).message;
           render(<ToastProvider><Tooltip.Provider><AdminEnterpriseContext.Provider value={plugin}>
@@ -107,7 +119,7 @@ test("the console and workspace pane show organization controls only with the lo
         check();
       }), expected ? String(words["web-pages.admin.ws." + expected]) : null);
       assert.ok(await page.getByText("Design", { exact: true }).isVisible());
-      assert.equal(await page.title(), local ? words["web-pages.admin.orgs.error.org_byod_required"] : "org_byod_required");
+      assert.equal(await page.title(), local ? words["web-pages.admin.ws.adopt"] : "org_byod_required");
       assert.equal(await page.locator('nav a[href="/orgs"]').count(), Number(local));
       if (id === "owned") assert.ok(await page.getByText("Studio", { exact: true }).isVisible());
       for (const action of ["adopt", "claim"]) {

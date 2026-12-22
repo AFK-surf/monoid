@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
-import { enroll, json, stationKey } from "./org-fixture.ts";
+import { enroll, json, stationKey } from "./fixture.ts";
 
 test("the core Worker and Directory serve personal workspaces without organization storage", async () => {
   const h = await harness({ openCore: true });

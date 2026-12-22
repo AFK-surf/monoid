@@ -3,7 +3,9 @@ import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
 import { NO_CLOUD_ENTERPRISE } from "../src/enterprise";
-import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, OrgAudit as ProductionOrgAudit, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
+import { DurableObject } from "cloudflare:workers";
+import * as productionEntry from "../src/index";
+import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
 import { forgetChangelogFixes } from "../src/admin-isolate";
 import { resetNotedForTests } from "../src/admin-noted";
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
@@ -123,6 +125,8 @@ export class LoginLimiter extends ProductionLoginLimiter {
     super(ctx, isolatedEnv(env));
   }
 }
+
+const ProductionOrgAudit = (Reflect.get(productionEntry, "OrgAudit") ?? DurableObject) as new (ctx: DurableObjectState, env: Env) => DurableObject<Env>;
 
 export class OrgAudit extends ProductionOrgAudit {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -583,7 +587,7 @@ export class Directory extends ProductionDirectory {
   }
   /**
    * The org model before RFD v3.1 put back (its tables, a workspace of an old org, a one-way binding), then the
-   * startup migration run again: what it leaves (directory/schema.ts `migrateOrgs`).
+   * startup migration run again: what it leaves (enterprise schema migration).
    */
   migrateOldOrgs(workspace: string, station: string) {
     const db = new DirectoryDb(this.ctx, this.env);
@@ -618,7 +622,7 @@ export class Directory extends ProductionDirectory {
   /**
    * An org as RFD v3.1 kept it put back (its control grants, a team's owner grant among them, its workspace access rules,
    * two rules saying the same thing, an owner invited by `control_role`; no role bindings yet), then the startup
-   * migration run twice: what it leaves (directory/schema.ts `migrateOrgRbac`).
+   * migration run twice: what it leaves (enterprise RBAC schema migration).
    */
   migrateRbacFromV31(o: { org: string; owner: string; admin: string; auditor: string; teamAdmin: string; team: string; child: string; ws: string; member: string; invited: string }) {
     const db = new DirectoryDb(this.ctx, this.env);

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { json, orgSetUp } from "./org-fixture.ts";
 
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
 
@@ -779,36 +778,4 @@ test("parallel Directory RPCs on /v1/me, /v1/admin/relays/list, and /v1/admin/us
   } finally {
     await h.close();
   }
-});
-
-test("workspace lists and detail show the organization and which whole stations it manages", async () => {
-  const h = await harness();
-  try {
-    const { operator, adam, org, sub } = await orgSetUp(h, { platform_access_days: 7 });
-    const workspace = (await json(adam("POST", "/v1/workspaces", { name: "Studio" }))).id;
-    const dir = await h.object("DIRECTORY", "primary");
-    const first = "a".repeat(64), second = "b".repeat(64);
-    for (const id of [first, second]) {
-      await dir.sqlRun("INSERT INTO stations (id, last_seen, version) VALUES (?, 42, 'v1')", id);
-      await dir.sqlRun("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, 'Studio', 17, ?)", workspace, id, sub.adam);
-    }
-    const read = async () => {
-      const path = "/v1/admin/workspaces";
-      const list = await json(operator("GET", path));
-      const item = await json(operator("GET", path + "/" + workspace));
-      return [list.workspaces.find((w: { id: string }) => w.id === workspace), item.workspace];
-    };
-    for (const w of await read()) {
-      assert.equal("org" in w, false);
-      assert.equal(w.stations.length, 2);
-      for (const s of w.stations) assert.equal("managed" in s, false);
-    }
-    await json(operator("POST", `/v1/admin/orgs/${org}/adopt`, { workspace }));
-    await json(operator("POST", `/v1/admin/orgs/${org}/stations/claim`, { workspace, stations: [first] }));
-    for (const w of await read()) {
-      assert.deepEqual(w.org, { id: org, name: "Acme Corp" });
-      assert.equal(w.stations.find((s: { id: string }) => s.id === first).managed, "org");
-      assert.equal("managed" in w.stations.find((s: { id: string }) => s.id === second), false);
-    }
-  } finally { await h.close(); }
 });

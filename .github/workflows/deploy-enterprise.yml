@@ -38,8 +38,9 @@ on:
 permissions:
   contents: read
 
-# PR A is a workflow_dispatch-only transition bridge while public main still holds equivalent enterprise code.
-# PR B will switch pipeline.yml and monoid.yml onto .github/deploy-enterprise.sh and align concurrency groups.
+# Regular main deploys run via pipeline.yml (serialized under pipeline-refs/heads/main, with monoid-api under
+# monoid-api-production). Use this workflow for manual deploys, replays, pinned enterprise_ref rollbacks, and org.
+# Avoid dispatching api/admin concurrently with an active main pipeline run.
 concurrency:
   group: deploy-enterprise-production
   cancel-in-progress: false
