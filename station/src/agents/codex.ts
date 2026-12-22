@@ -28,6 +28,7 @@ import { Said } from "../ops/i18n.ts";
 import { code } from "../ops/notice-code.ts";
 import { findCommandSoon, run } from "../updates/runtimes.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "./desktop-apps.ts";
 import { versionIn } from "../updates/versions.ts";
 import { findMissingCodexHost } from "../updates/codex-repair.ts";
 
@@ -370,7 +371,7 @@ class Host {
     const host = new Host(profile.id, hostSignature(profile), 1, false, key);
     host.lentUntil = until;
     const label = `codex app-server ${key}`;
-    await HostedProcess.start(agents, data, id, command, hostArgs(profile), childEnv, cwd, host.hostedOptions(label), null, {
+    await HostedProcess.start(agents, data, id, await resolveCommandOrDesktop(command, childEnv), hostArgs(profile), childEnv, cwd, host.hostedOptions(label), null, {
       ...guard,
       started: (proc) => {
         host.proc = proc;
@@ -756,6 +757,7 @@ export class CodexDriver implements AgentDriver {
     return this.time.now();
   }
 
+  /// (A desktop app's Codex is on no PATH: never matched, so an update of the station's is not taken for one of it.)
   async updateMatchesStation(profile: Profile): Promise<boolean> {
     if (this.command !== "codex") return false;
     const env = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(profile, "codex"), profile.id) });
@@ -783,7 +785,8 @@ export class CodexDriver implements AgentDriver {
     if (!fresh && this.installed !== null && wall.now() - this.installed.at < INSTALLED_MS) return this.installed.version;
     if (this.installedReading) return this.installedReading;
     const read = this.options.installedVersion ?? (async () => {
-      const [ok, said] = await run(this.command, ["--version"], cleanEnv(SCRUBBED), 20_000).catch(() => [false, ""] as const);
+      const env = cleanEnv(SCRUBBED);
+      const [ok, said] = await run(await resolveCommandOrDesktop(this.command, env), ["--version"], env, 20_000).catch(() => [false, ""] as const);
       return ok ? versionIn(said) : null;
     });
     this.installedReading = read()
@@ -1385,7 +1388,7 @@ export class CodexDriver implements AgentDriver {
     // A text-only request uses no tools.
     if (!options.textOnly) {
       const env = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(options.profile, "codex"), options.profile.id), CODEX_HOME: options.profile.home });
-      const missing = await (this.options.missingHost ?? findMissingCodexHost)(this.command, env);
+      const missing = await (this.options.missingHost ?? findMissingCodexHost)(await resolveCommandOrDesktop(this.command, env), env);
       this.checkRunning();
       if (missing) {
         this.options.incompleteInstallation?.();
