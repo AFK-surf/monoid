@@ -77,9 +77,10 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
   let rigs_now = signals::computed(fn(_) { if stations() is Some(_) { settings::rigs_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_list.pion@stillfail")
   let devices_now = signals::computed(fn(_) { if stations() is Some(_) { settings::devices_listed(core, here()) } else { [] } }, same=jsons_same, loc="src/sfpages/stations_list.pion@stillfail")
   let rig_ids_now = signals::computed(fn(_) { collections::arr_map(rigs_now.get(), fn(x) { settings::text(Some(x), "id") }) }, same=fn(a, b) { a == b }, loc="src/sfpages/stations_list.pion@stillfail")
+  let shown_records = collections::opt_map(src, fn(source) { station_shown_records(v, source, fn() { here().workspace }) })
   let groups = signals::computed(fn(_) -> Option[sfbase::StationGroups] {
-    guard src is Some(source) else { return Option::None }
-    let (folders, items) = sfbase::station_records_of_ws(source, here().workspace)
+    guard shown_records is Some(read) else { return Option::None }
+    let (folders, items) = read()
     guard !folders.is_empty() else { return Option::None }
     Some(sfbase::station_folder_groups(folders, items, stations().unwrap_or([]), rigs_now.get()))
   })
@@ -139,7 +140,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
     Some(f) => f(fn(l) { l.show(plus, fn(a) { sf::page_add_node(a, label, adding, loc="src/sfpages/stations_list.pion@stillfail") }, loc="src/sfpages/stations_list.pion@stillfail") }, fn(_) { sf::button_height() })
     Option::None => ()
   }
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.stations") }, fn() {
+  let blocks_for = fn(folded_of : (String, String) -> Bool) -> Array[String] {
     match stations() {
       Option::None => ["waiting"]
       Some(a) => {
@@ -156,7 +157,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
             let f = group.folder
             let fk = f.realm + "/" + f.id
             out.push("fh/" + fk)
-            if sfbase::station_folder_folded(f.realm, f.id) { continue }
+            if folded_of(f.realm, f.id) { continue }
             if group.members.is_empty() { out.push("fe/" + fk) }
             for m in group.members {
               out.push("fi/" + fk + (if m.rig { "/r/" } else { "/s/" }) + sfbase::station_bare_id(m.row))
@@ -191,7 +192,9 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         out
       }
     }
-  }, fn(b, key) {
+  }
+  let (curtain_pred, on_fold) = station_curtain_controller(v, blocks_for)
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.stations") }, fn() { blocks_for(sfbase::station_folder_folded) }, curtain=curtain_pred, reorders=fn(k) { k != "folders" && k != "loose" && k != "rigs_flat" }, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {
@@ -264,7 +267,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
               let current = fn() { group().unwrap_or(first) }
               let folder = fn() { current().folder }
               if k.starts_with("fh/") {
-                station_folder_heading_node(line, source, ws, at, tl, folder, fn() { current().members.length() }, fn() { current().online })
+                station_folder_heading_node(line, source, ws, at, tl, folder, fn() { current().members.length() }, fn() { current().online }, on_fold=on_fold)
               } else {
                 station_folder_empty_node(line, source, signals::untracked(ws), folder, at)
               }
@@ -273,7 +276,12 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
               let rig = parts[if child { 3 } else { 1 }] == "r"
               let id = parts[parts.length() - 1]
               let address = if child || rig { signals::untracked(ws) + "/" + id } else { utf16::exact_view(k, start=5) }
-              let data = fn() { if rig { rigs_by.get(id) } else { stations_by.get(address) } }
+              let last_data : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+              let data = fn() {
+                let next = if rig { rigs_by.get(id) } else { stations_by.get(address) }
+                if next.is_some() { last_data.v = next }
+                last_data.v
+              }
               if child {
                 line.padding(.By(fn() {
                   let last = match group() {

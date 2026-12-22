@@ -349,6 +349,10 @@ struct SDragged {
 }
 
 struct SDrag {
+  folds : collections::OrderedMap[Int, (String, String, Bool) -> Unit]
+  mut opened : Option[(String, String)]
+  mut spring_due : () -> Unit
+  pulse : signals::Signal[String]
   what : signals::Signal[Option[SDragged]]
   win : signals::Signal[Int]
   at : signals::Signal[(Double, Double)]
@@ -395,7 +399,19 @@ fn sdrag_source_node(v : view::View, what : () -> SDragged) -> Unit {
 
 ///|
 /// Nothing carried any more in window `win`: no place lit, row un-dimmed, its sidebar still.
+fn sdrag_restore(win : Int) -> Unit {
+  if sdrag.opened is Some((realm, id)) {
+    sdrag.opened = Option::None
+    let fold = collections::ordered_map_get_mapkey(sdrag.folds, win).unwrap_or(sfbase::station_folder_fold)
+    fold(realm, id, true)
+  }
+}
+
 fn sdrag_let_go(win : Int) -> Unit {
+  (sdrag.spring_due)()
+  sdrag.spring_due = fn() { }
+  sdrag_restore(win)
+  sdrag.pulse.set("")
   sdrag.over.set("")
   sdrag.held.set(Option::None)
   sdrag.row_h.v = 0.0
@@ -429,10 +445,11 @@ fn sdrag_edge_at(win : Int, y : Double) -> Unit {
 ///|
 /// What scrolls window `win`'s sidebar (`port` its viewport, `sc` its way, `top`/`foot` its covered insets), gone on
 /// while something carried is held at its edges, kept while `port` lives.
-pub fn station_drag_scrolls(port : view::View, sc : view::Scroll, top? : () -> Double, foot? : () -> Double) -> Unit {
+pub fn station_drag_scrolls(port : view::View, sc : view::Scroll, on_fold? : (String, String, Bool) -> Unit, top? : () -> Double, foot? : () -> Double) -> Unit {
   let win = ui::reactive_window_id()
   let top = top.unwrap_or(fn() { 0.0 })
   let foot = foot.unwrap_or(fn() { 0.0 })
+  sdrag.folds.set(win, on_fold.unwrap_or(sfbase::station_folder_fold))
   sdrag.scrolls.set(win, (port, sc, top, foot))
   let mut mounted = false
   port.reacts(fn() { sdrag.what.get().is_some() }, fn(active) {
@@ -443,7 +460,11 @@ pub fn station_drag_scrolls(port : view::View, sc : view::Scroll, top? : () -> D
   }) |> ignore
   port.owns(fn() {
     match collections::ordered_map_get_mapkey(sdrag.scrolls, win) {
-      Some((p, _, _, _)) if physical_equal(p, port) => sdrag.scrolls.remove(win)
+      Some((p, _, _, _)) if physical_equal(p, port) => {
+        if sdrag.win.untracked() == win { sdrag_let_go(win) }
+        sdrag.folds.remove(win)
+        sdrag.scrolls.remove(win)
+      }
       _ => ()
     }
   })
@@ -460,15 +481,21 @@ fn sdrag_over(v : view::View, x : Double, y : Double) -> Unit {
   if key == sdrag.over.untracked() {
     return
   }
+  (sdrag.spring_due)()
+  sdrag.spring_due = fn() { }
+  let win = sdrag.win.untracked()
+  let into = collections::opt_map(collections::ordered_map_get_mapkey(sdrag.targets, key), fn(t) { (t.realm, t.folder) })
+  if sdrag.opened != into { sdrag_restore(win) }
   sdrag.over.set(key)
   match collections::ordered_map_get_mapkey(sdrag.targets, key) {
     Some(t) if t.kind == "folder" && signals::untracked(fn() { sfbase::station_folder_folded(t.realm, t.folder) }) =>
-    v.at_moment(v.cause_at() + rdrag_open_ms, fn() {
+    sdrag.spring_due = v.at_moment(v.cause_at() + rdrag_open_ms, fn() {
       if sdrag.over.untracked() == key {
-        sfbase::station_folder_fold(t.realm, t.folder, false)
+        sdrag.opened = Some((t.realm, t.folder))
+        let fold = collections::ordered_map_get_mapkey(sdrag.folds, win).unwrap_or(sfbase::station_folder_fold)
+        fold(t.realm, t.folder, false)
       }
     })
-    |> ignore
     _ => ()
   }
 }
@@ -514,6 +541,13 @@ fn sdrag_at(x : Double, y : Double) -> Option[RTarget] {
 ///|
 fn sdrag_drop(w : SDragged, t : RTarget) -> Unit {
   guard sdrag_takes(t) else { return }
+  if sdrag.opened == Some((t.realm, t.folder)) { sdrag.opened = Option::None }
+  if t.kind == "folder" && signals::untracked(fn() { sfbase::station_folder_folded(t.realm, t.folder) }) {
+    let key = t.realm + "/" + t.folder
+    signals::after_flush(fn() { sdrag.pulse.set(key)
+      signals::after_flush(fn() { sdrag.pulse.set("") })
+    })
+  }
   let items = signals::untracked(fn() { sfbase::station_records_of_ws(t.src, w.ws).1 })
   sfbase::station_records_write(t.src, w.ws, station_membership_ops(items, t.realm, t.folder, [w.id], before=t.before, origin=w.origin))
 }
@@ -671,7 +705,8 @@ pub fn station_folder_empty_node(line : view::View, src : sfbase::Source, ws : S
   }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
 }
 
-pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> core_bus::TypedStationFolder, count : () -> Int, online : () -> Int) -> Unit {
+pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> core_bus::TypedStationFolder, count : () -> Int, online : () -> Int, on_fold? : (String, String, Bool) -> Unit) -> Unit {
+  let fold = on_fold.unwrap_or(sfbase::station_folder_fold)
   let first = signals::untracked(f)
   let touch = !signals::untracked(sf::pointer_rests)
   let folded = fn() { sfbase::station_folder_folded(f().realm, f().id) }
@@ -680,13 +715,13 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
   let end_w = if touch { 14.0 } else { folder_act_btn }
   line.box(fn(slot) {
     if at != .Whole {
-      sf::style_node(slot, fn() { if folded() { ui::style(mb=.S0) } else { compact_row_apart } })
+      sf::style_node(slot, fn() { compact_row_apart })
     }
     let over = sdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::reactive_window_id() })
     let offers = fn() { !touch && (sf::lit_in_node(slot) || slot.focus_within()) }
     let btn = sf::action_box_node(slot, fn() { f().name + " " + online().to_string() + "/" + count().to_string() }, fn(_) {
       let now = signals::untracked(f)
-      sfbase::station_folder_fold(now.realm, now.id, !signals::untracked(folded))
+      fold(now.realm, now.id, !signals::untracked(folded))
     }, expanded=fn() { !folded() }, fn(row) {
       sf::style_node(row, fn() {
         (if at == .Whole && touch { folder_head_whole } else { folder_head_side })
@@ -727,12 +762,13 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       let own_mark = fn() { f().icon }
       row.box(fn(fi) {
         fi.width(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(mark)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-        fi.switch_by(fn() { own_mark() != "" }, contents=true, fn(mark_slot, has_mark) {
-          if has_mark {
+        fi.switch_by(fn() { if own_mark() != "" { 0 } else if f().realm == "team" { 1 } else { 2 } }, contents=true, fn(mark_slot, mode) {
+          if mode == 0 {
             sf::station_mark_node(mark_slot, fn() { if own_mark().starts_with("glyph:") { "" } else { own_mark() } }, fn() { if own_mark().starts_with("glyph:") { own_mark() } else { "" } }, mark, fn() { sf::alpha(sf::theme().p.text, 0.56) }, fn() { 0 }, loc="src/sfpages/station_folders_node.pion@stillfail")
           } else {
             let ink = fn() { if sf::lit_in_node(row) { sf::theme().p.muted } else { sf::alpha(sf::theme().p.text, 0.56) } }
-            for which in [(if first.realm == "team" { "users" } else { "folder" }, false), (if first.realm == "team" { "users" } else { "folder-open" }, true)] {
+            if mode == 1 { sf::icon_node(mark_slot, "users", mark, .By(ink)) |> ignore; return }
+            for which in [("folder", false), ("folder-open", true)] {
               mark_slot.box(fn(k) {
                 k.over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
                 let shown = fn() {
@@ -758,7 +794,14 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       |> ignore
       row.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
       // (shut: how many it holds, beside its chevron; a mouse's keys in its place as it is pointed at)
-      row.show(at_once=true, fn() { folded() && count() > 0 && (touch || !offers()) }, fn(cb) {
+      row.show(at_once=true, fn() { (folded() || open_t.shown(row) < 1.0) && count() > 0 && (touch || !offers()) }, fn(cb) {
+        let pulse = motion::NodeWay::new(1.0)
+        cb.reacts(fn() { sdrag.pulse.get() }, fn(key) {
+          if key == signals::untracked(gkey) && !signals::untracked(ui::reduced_motion) {
+            pulse.go_from(cb, 1.3, 1.0, motion::spring(ratio=0.45, stiffness=420.0, threshold=0.01))
+          }
+        })
+        cb.scale(.By(fn() { pulse.shown(cb) })).alpha(.By(fn() { 1.0 - open_t.shown(cb) })) |> ignore
         cb.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/station_folders_node.pion@stillfail").min_width(.Is(Some(folder_count_w)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
         sf::words_node(cb, fn() { online().to_string() + "/" + count().to_string() }, fn() { folder_count_quiet }, loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_folders_node.pion@stillfail")
@@ -780,7 +823,9 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       // (its chevron in the end column always, as the chats' Arc folders')
       row.box(fn(cv) {
         cv.width(.Is(Some(end_w)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-        sf::icon_node(cv, "chevron-down", if touch { 14.0 } else { folder_chevron }, .By(fn() { sf::alpha(sf::theme().p.text, folder_chevron_ink) }), name_now=fn() { if folded() { "chevron-right" } else { "chevron-down" } }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+        let down = fn() { open_t.shown(cv) >= 1.0 }
+        let arrow = sf::icon_node(cv, "chevron-right", if touch { 14.0 } else { folder_chevron }, .By(fn() { sf::alpha(sf::theme().p.text, folder_chevron_ink) }), name_now=fn() { if down() { "chevron-down" } else { "chevron-right" } })
+        arrow.turn(.By(fn() { if down() { 0.0 } else { open_t.shown(cv) * (3.141592653589793 / 2.0) } })) |> ignore
       }, loc="src/sfpages/station_folders_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/station_folders_node.pion@stillfail")
@@ -793,4 +838,59 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
     |> ignore
   }, loc="src/sfpages/station_folders_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Keep both lists in step with incoming membership changes without animating a switch to or from the plain list.
+pub fn station_shown_records(v : view::View, source : sfbase::Source, ws : () -> String) -> () -> (ImmArray[core_bus::TypedStationFolder], ImmArray[core_bus::TypedStationItem]) {
+  let records = signals::computed(fn(_) { sfbase::station_records_of_ws(source, ws()) })
+  let shown_records = signals::signal(records.untracked())
+  v.reacts(fn() { records.get() }, fn(next) {
+    let prev = shown_records.untracked()
+    if !view::answering_now() && prev.0.is_empty() == next.0.is_empty() {
+      view::transition(within=v, fn() { shown_records.set(next) })
+    } else {
+      shown_records.set(next)
+    }
+  }, at_start=false)
+  fn() { shown_records.get() }
+}
+
+///|
+/// Arm just the rows entering or leaving on this fold. Later edits use ordinary list motion.
+pub fn station_curtain_controller(v : view::View, keys_for : ((String, String) -> Bool) -> Array[String]) -> ((String) -> Bool, (String, String, Bool) -> Unit) {
+  let plan : signals::Ref[Option[collections::OrderedMap[String, Bool]]] = signals::ref_new(Option::None)
+  let gen = signals::ref_new(0)
+  let pred = fn(k : String) {
+    match plan.v {
+      Some(keys) if collections::ordered_map_contains_mapkey(keys, k) => {
+        keys.remove(k)
+        true
+      }
+      _ => false
+    }
+  }
+  let fold = fn(realm : String, id : String, folded : Bool) {
+    let keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    // Symmetric difference of unique list keys.
+    let mark = fn(rows : Array[String]) {
+      for k in rows {
+        if k.starts_with("fi/") || k.starts_with("fe/") {
+          if collections::ordered_map_contains_mapkey(keys, k) { keys.remove(k) } else { keys.set(k, true) }
+        }
+      }
+    }
+    signals::untracked(fn() {
+      mark(keys_for(sfbase::station_folder_folded))
+      mark(keys_for(fn(r, i) { if r == realm && i == id { folded } else { sfbase::station_folder_folded(r, i) } }))
+    })
+    gen.v += 1
+    let now = gen.v
+    plan.v = Some(keys)
+    view::transition(within=v, fn() { sfbase::station_folder_fold(realm, id, folded) })
+    signals::after_flush(fn() {
+      signals::after_flush(fn() { if gen.v == now { plan.v = Option::None } })
+    })
+  }
+  (pred, fold)
 }

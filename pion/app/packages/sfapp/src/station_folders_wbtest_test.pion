@@ -327,3 +327,87 @@ test "station folders: Comma filters keep contrast and the table stays in place"
     if start != gpu() || height != panel() { panic("filter changed sibling bounds or panel height") }
   }
 }
+
+test "station folders: curtain keeps members visible and reverses continuously" {
+  for item in [("place-stations-folders", 1280.0), ("settings-stations-folders", 390.0), ("settings-stations-folders", 1280.0)] {
+    let (scene,width) = item
+    new_run()
+    let src = fixture_app(scene)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=if width < 500.0 { 844.0 } else { 800.0 }, platform=if width < 500.0 { 2 } else { 0 }, env=[("STILLFAIL_LOCALE", "zh"), ("STILLFAIL_LOOK", "comma")])
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (x,y) = fat(t, "生产节点")
+    let tap = fn() { t.tap(x,y); t.draw() }
+    let below = fn() { fat(t,"GPU 执行集群").1 }
+    let child = fn() { collections::opt_unwrap(collections::arr_find_first(t.words(), fn(w) { w.0 == "Willow" && w.1 < (if scene == "place-stations-folders" { 290.0 } else { width }) })) }
+    let full = child().3
+    let check = fn(phase : String) {
+      let c = child()
+      let scale = c.3 / full
+      if !(scale < 0.9999 && scale >= sf::fold_zoom - 0.001 && c.5 > 0.0) { panic("member lost \{phase} x=\{c.1} on \{scene} \{width}: \{scale}") }
+    }
+    let dt = ui::frame_period_default
+    let start = below()
+    let stamp = t.time()
+    tap()
+    let immediate = below()
+    t.move_to(1.0,1.0)
+    t.run_for(3.0 * dt)
+    let prev = below()
+    t.run_for(dt)
+    let mid = below()
+    if !(mid < prev && prev < start) { panic("close dt=\{t.time()-stamp} immediate=\{immediate} \{scene} \{width}: \{start} \{prev} \{mid}") }
+    check("close")
+    if scene == "place-stations-folders" {
+      let tree = collections::opt_unwrap(ui::view_tree())
+      if !collections::arr_any(tree.drawn(), fn(d) { d.x < 290.0 && tree.drawn_name(d.id) == "/icon/chevron-right/" && d.turn > 0.0 && d.turn < 1.571 }) { panic("no rotating chevron") }
+      if !collections::arr_any(t.words(), fn(w) { w.0 == "2/2" && w.5 > 0.0 && w.5 < 1.0 }) { panic("count not fading") }
+    }
+    tap()
+    let press = below()
+    t.run_for(dt)
+    let after = below()
+    if (press-mid).abs() > 0.5 || (after-mid).abs() > (prev-mid).abs()+1.0 { panic("jump \{scene}: \{prev} \{mid} \{press} \{after}") }
+    t.run_for(ui::move_most_ms)
+    if (below()-start).abs() > 0.5 { panic("not reopened") }
+    tap()
+    t.run_for(ui::move_most_ms)
+    let closed = below()
+    tap()
+    t.run_for(4.0*dt)
+    if !(below() > closed && below() < start) { panic("opening") }
+    check("open")
+    t.run_for(ui::move_most_ms)
+    let tail = fn() { fat(t,"我的调试").1 }
+    let old = tail()
+    let (gx,gy) = fat(t,"GPU 执行集群")
+    t.tap(gx,gy)
+    t.run_for(4.0*dt)
+    let part = tail()
+    t.run_for(ui::move_most_ms)
+    if !(tail() < part && part < old) { panic("empty curtain") }
+    t.set_reduce_motion(true)
+    tap()
+    if (below()-closed).abs() > 0.5 { panic("reduced motion") }
+    t.set_reduce_motion(false)
+  }
+}
+
+test "station folders: spring hover opens with a curtain and restores on exit" {
+  let (t, src) = fdesk("place-stations-folders")
+  station_press_word(t,"生产节点")
+  let (x,y) = fat(t,"gpu-01")
+  let (a,b) = fat(t,"生产节点")
+  let below = fn() { fat(t,"GPU 执行集群").1 }
+  let start = below()
+  t.hold_drag(x,y,a,b,steps=12)
+  t.run_for(515.0)
+  let mid = below()
+  t.run_for(ui::move_most_ms)
+  if !(start < mid && mid < below()) { panic("hover \{start} \{mid} \{below()}") }
+  t.hold_move(600.0,b)
+  if !sfbase::station_folder_folded("team","sf0") { panic("not restored") }
+  t.release(600.0,b)
+  t.run_for(ui::move_most_ms)
+  fcarry(t,"gpu-01","生产节点")
+  if !sfbase::station_folder_folded("team","sf0") || signals::untracked(fn() { sfbase::station_records_of_ws(src,"ws1").1.length() }) != 4 { panic("closed drop") }
+}

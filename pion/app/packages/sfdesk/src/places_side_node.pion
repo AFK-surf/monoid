@@ -36,9 +36,9 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     }
     // (its lines in their order: overview when any station/rig exists, the stations, those that only run tasks under
     // their heading, the devices under theirs)
-    let records = signals::computed(fn(_) { sfbase::station_records_of_ws(src, w.id) })
+    let shown_records = sfpages::station_shown_records(q, src, fn() { w.id })
     let grouped = signals::computed(fn(_) -> Option[sfbase::StationGroups] {
-      let (folders, items) = records.get()
+      let (folders, items) = shown_records()
       if folders.is_empty() { return Option::None }
       let all = stations_listed(src, w)
       let local = settings::this_machine_id()
@@ -47,11 +47,10 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       Some(sfbase::station_folder_groups(folders, items, rows, settings::rigs_listed(core, here())))
     })
     let sc = view::Scroll::list()
-    sfpages::station_drag_scrolls(q, sc, foot=fn() { side_foot_inset(at().bar) })
     q.on_menu(fn(m) {
       sf::menu([Some(sf::menu_item_of(sf::t("web-pages.remote.folders.newTitle") + "…", icon="folder-plus", fn() { sfpages::station_folder_sheet(src, w.id) }))], from=sf::at_point(m.wx, m.wy))
     }) |> ignore
-    let lines = fn() -> Array[PlaceLine] {
+    let lines_for = fn(folded_of : (String, String) -> Bool) -> Array[PlaceLine] {
       let out = []
       // Display this machine's station first (matching small-screen `stations_list.mbt`) without changing
       // `stations_listed`'s core order used by `place_route_first` and `place_reads`.
@@ -85,7 +84,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           let f = group.folder
           let fk = f.realm + "/" + f.id
           out.push(PlaceLine::{ key: "fh/" + fk, data: Option::None })
-          if sfbase::station_folder_folded(f.realm, f.id) { continue }
+          if folded_of(f.realm, f.id) { continue }
           if group.members.is_empty() { out.push(PlaceLine::{ key: "fe/" + fk, data: Option::None }) }
           for m in group.members {
             let row = Some(m.row)
@@ -124,6 +123,11 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
       out
     }
+    let lines = fn() { lines_for(sfbase::station_folder_folded) }
+    let list_place : view::ListPlace[String] = view::ListPlace::new()
+    let (curtain_pred, on_fold) = sfpages::station_curtain_controller(q, fn(folded_of) { collections::arr_map(lines_for(folded_of), fn(p) { p.key }) })
+    list_place.set_curtain(curtain_pred, blur=sf::fold_blur, zoom=sf::fold_zoom)
+    sfpages::station_drag_scrolls(q, sc, on_fold=on_fold, foot=fn() { side_foot_inset(at().bar) })
     // (the one picked, read by member: a choice that moves tells the two rows it concerns)
     // (worked out once as the list changes, told on only as it comes out otherwise)
     let chosen = signals::computed(fn(_) {
@@ -160,7 +164,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
     })
     // Section rules keep their full width as the folder and station rows move into place.
     let moves = fn(key : String) { key != "folders" && key != "loose" }
-    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, moves=moves, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
+    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, moves=moves, place=list_place, reorders=moves, scroll=sc, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (a station's or a rig's address as its key now says it)
       let shape = stations_line_shape(signals::untracked(key))
@@ -184,7 +188,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           let group = fn() { current().unwrap_or(first) }
           let folder = fn() { group().folder }
           if shape == 13 {
-            sfpages::station_folder_heading_node(slot, src, fn() { w.id }, list_at, tips, folder, fn() { group().members.length() }, fn() { group().online })
+            sfpages::station_folder_heading_node(slot, src, fn() { w.id }, list_at, tips, folder, fn() { group().members.length() }, fn() { group().online }, on_fold=on_fold)
           } else {
             sfpages::station_folder_empty_node(slot, src, w.id, folder, list_at)
           }
@@ -1308,19 +1312,33 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// last. It scrolls by `scroll` where one is given (a list's own where none is), for what reads where it is. Every
 /// place's list (收件箱's too) stands so, in from the sidebar's edge by the theme's side_list: the room between its rows
 /// is each row's own (`more`: sf::list_more, nav_item_node's), never this list's, so it is given once.
-fn place_list_node(l : view::View, list_at : sf::ListAt, moves? : (String) -> Bool, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+fn place_list_node(l : view::View, place? : view::ListPlace[String], reorders? : (String) -> Bool, list_at : sf::ListAt, moves? : (String) -> Bool, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
   let foot_extra = match foot_extra { Some(f) => f, None => fn() { 0.0 } }
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
   let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let scroll = match scroll { Some(v) => v, None => view::Scroll::list() }
-  l.scrolls_reused(scroll, fn() { keys.get() }, comes?=moves, goes?=moves, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
+  l.scrolls_reused(scroll, fn() { keys.get() }, comes?=moves, goes?=moves, place?=place, reorders?=reorders, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
     b.box(fn(back) {
       back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
       sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
       // (each told on only as it comes out otherwise: a row put in under it tells what reads its line nothing)
-      let line_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.line }) })
-      let more_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.more }).unwrap_or(false) })
+      let last_key = signals::ref_new("")
+      let last_row : signals::Ref[Option[PlaceRow]] = signals::ref_new(Option::None)
+      b.on_reused(fn() { last_key.v = ""; last_row.v = Option::None })
+      let current = fn() {
+        let key_now = k()
+        if key_now != last_key.v {
+          last_key.v = key_now
+          last_row.v = Option::None
+        }
+        match held.get(key_now) {
+          Some(row) => { last_row.v = Some(row); Some(row) }
+          None => last_row.v
+        }
+      }
+      let line_c = signals::computed(fn(_) { collections::opt_map(current(), fn(p) { p.line }) })
+      let more_c = signals::computed(fn(_) { collections::opt_map(current(), fn(p) { p.more }).unwrap_or(false) })
       make(back, k, fn() { line_c.get() }, fn() { more_c.get() })
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     |> ignore
