@@ -149,7 +149,8 @@ fn ajq_seed_status(db : sql_db::Db, id : String, check_json : String, quota_json
   )
 }
 
-test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 30m unanswered-only TTL, real tickets, and logical login generation" {
+test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 30m unanswered-only TTL, real tickets, and logical login generation" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-quota-checked-parity-" + station_sys::random_hex(6).unwrap_or("test")
   debug_assert(station_sys::mkdir_p(dir + "/profiles/sh-1"), "mkdir tmp profile dir")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -289,6 +290,8 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
       url: None,
       user_code: None,
       error: None,
+      callback_error: None,
+      cli_missing: false,
       started_at: 1000L,
       expires_at: 901000L,
       created: None,
@@ -340,7 +343,7 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
   let cfg_prof = match base_codec::json_parse("{\"id\":\"sh-1\",\"name\":\"Claude A\",\"runtime\":\"claude\",\"enabled\":true,\"access\":{\"kind\":\"api_key\",\"apiKey\":\"sk-old\"}}") { Ok(v) => v; Err(e) => panic(e) }
   let cfg_json = base_codec::json_obj([("profiles", base_codec::json_arr([cfg_prof]))])
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg_json).to_bytes()), "write config.json")
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u", name: "Ada", email: "ada@example.com", role: "admin", workspace: "ws-home", home: true, device: "d", lock_base: None, lock_proof: None,
   }
   let updater = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
@@ -414,7 +417,8 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
   lrm_rm_dir(dir)
 }
 
-test "parity(quota-dedup): background apply_quota_checked suppresses changed=true when only checkedAt changes" {
+test "parity(quota-dedup): background apply_quota_checked suppresses changed=true when only checkedAt changes" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-quota-dedup-" + station_sys::random_hex(6).unwrap_or("test")
   debug_assert(station_sys::mkdir_p(dir + "/profiles/dedup-1"), "mkdir tmp profile dir")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }

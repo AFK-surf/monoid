@@ -1,3 +1,4 @@
+import "station_sys"
 // Domain 4 parity tests (Part 1): pending-handed-bounded, pending-existence,
 // close-card-bounded, closed-card-bounded, inbound-existing-lookup, state-default-card-reader.
 
@@ -109,16 +110,18 @@ fn d4_setup_session(store : station_store::Store, session : String) -> Int64 {
   tid
 }
 
-test "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bound, closed_card_in_db tuple, and all 7+6 cases" {
+test "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bound, closed_card_in_db tuple, and all 7+6 cases" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db) = d4_open_temp_db("cc-5k")
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\",\"action\":\"close\"}]}"
   let tx1 = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','close',1)", [])?
     let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,1,'message','one','agent','a','choose',1,?1)", [base_codec::json_str(card)])?
-    for n in 2..<5002 {
-      let nj = base_codec::json_int(n)
-      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,?1,'message',?2,'agent','a','work',?1,NULL)", [nj, base_codec::json_str("m-" + n.to_string())])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 5001) " +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) SELECT 1,n,'message','m-' || n,'agent','a','work',n,NULL FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(tx1.is_ok(), "seed 5000 entries")
@@ -175,7 +178,8 @@ test "domain(close-and-closed-card-bounded): 5000-row SQLite VM/fullscan step bo
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(inbound-existing-lookup): deferred_files by_id/unresolved and downloaded_files PK/prune EQP and runtime" {
+test "domain(inbound-existing-lookup): deferred_files by_id/unresolved and downloaded_files PK/prune EQP and runtime" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db) = d4_open_temp_db("inbound-df")
   let scope_key = base_codec::json_str("ws:slack:T1")
   let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -209,7 +213,8 @@ test "domain(inbound-existing-lookup): deferred_files by_id/unresolved and downl
   d4_cleanup_dir(dir, path)
 }
 
-test "domain(state-default-card-reader): ordering, missing ts, options fallback, closed/answered, and unprepared index recovery" {
+test "domain(state-default-card-reader): ordering, missing ts, options fallback, closed/answered, and unprepared index recovery" (w : World) {
+  station_sys::set_world(w)
   let (dir, path, db) = d4_open_temp_db("sdcr")
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
   let tx1 = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

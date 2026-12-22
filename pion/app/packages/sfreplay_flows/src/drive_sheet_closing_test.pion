@@ -3,7 +3,7 @@ import "sfbase"
 import "sfreplay"
 import "ui"
 
-// 52-drive-sheet-closing (e2e/traces/drive-sheet-closing.trace, MBUI_OPEN_PAGE=files): what can be done to a row let
+// 52-drive-sheet-closing (e2e/traces/drive-sheet-closing.trace, STILLFAIL_OPEN_PAGE=files): what can be done to a row let
 // go of: right clicked, its menu beside the pointer; a press beside the menu closes it, and 重命名 where it was drawn
 // asks nothing (no drive rename in the asks).
 // before it: 15-drive-lend
@@ -12,7 +12,7 @@ import "ui"
 test "52-drive-sheet-closing" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("drive-sheet-closing"), seed=seed, loc="src/sfreplay/flows/drive_sheet_closing_test.mbt:9:13-9:81@stillfail")
-    // 文件 over Home from the start, as the run's MBUI_OPEN_PAGE=files had it
+    // 文件 over Home from the start, as the run's STILLFAIL_OPEN_PAGE=files had it
     f.open_page(sfbase::Page::Files, loc="src/sfreplay/flows/drive_sheet_closing_test.mbt:11:5-11:37@stillfail")
     f.tap("=e2e-084126", loc="src/sfreplay/flows/drive_sheet_closing_test.mbt:12:5-12:25@stillfail")
     f.run_for(ui::move_most_ms)

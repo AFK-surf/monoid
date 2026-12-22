@@ -1,0 +1,476 @@
+// Real SQLite tests and benchmarks for Wave #137:
+// - batched `pc_share_allow` writes (`pc_put_allows_batch`, skip_delete when `nothing_kept`)
+// - batched profile/member drops (`pc_drop_profiles_batch`, `pc_drop_members_batch`, PK EXPLAIN QUERY PLAN)
+// - kept-projection profile digest (`pc_profile_kept_digest`, 0 writes on dropped-field churn, sensitive to allow[8..])
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn pab_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pc allow batch: " + msg)
+  }
+}
+
+fn pab_allows(db : sql::Sql, address : String, pid : String, station : String) -> Bool {
+  match store::pc_allows(db, address, pid, station) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("pc allow batch: pc_allows: " + e.message)
+  }
+}
+
+fn pab_shared_profile(n : Int, allow : Array[String], extra_debug : Int, uptime : Int, users : Array[String]) -> base_codec::Json {
+  let id = "team-" + n.to_string()
+  let allow_json : Array[base_codec::Json] = []
+  for a in allow {
+    allow_json.push(base_codec::json_str(a))
+  }
+  let share_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("role", base_codec::json_str("host")),
+    ("host", base_codec::json_str("st1")),
+    ("allow", base_codec::json_arr(allow_json)),
+  ]
+  if users.length() > 0 {
+    let users_json : Array[base_codec::Json] = []
+    for u in users {
+      users_json.push(base_codec::json_str(u))
+    }
+    share_fields.push(("users", base_codec::json_arr(users_json)))
+  }
+  let p = pcs_sub(id, "Team " + n.to_string(), id + "@example.com", true)
+  let p2 = j_set_field(p, "share", base_codec::json_obj(share_fields))
+  let p3 = j_set_field(p2, "serving", base_codec::json_obj([
+    ("state", base_codec::json_str("ready")),
+    ("error", base_codec::Json::Null),
+    ("uptime", base_codec::json_int(uptime)),
+  ]))
+  j_set_field(p3, "debugMetric", base_codec::json_int(extra_debug))
+}
+
+fn pab_plan_lines(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> Array[String] {
+  let out : Array[String] = []
+  match db.query_each("EXPLAIN QUERY PLAN " + stmt, params, fn(r : sql::SqlRow) -> Bool {
+    out.push(r.col_text(3))
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("pc allow batch: explain: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  out
+}
+
+test "pc allow batch T1: 29 shared profiles cold build skips DELETE and uses 1 INSERT" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  psr_put_roster(core, [1, 2, 3, 4], [], 1)
+  for i in 1..<5 {
+    let a = pcs_address(i)
+    if a != DL_ST {
+      core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+    }
+    core.note_station_link(a, ConnectionState::Connected)
+    let ov = if i == 1 {
+      let ps : Array[base_codec::Json] = []
+      for n in 0..<29 {
+        ps.push(pab_shared_profile(n, ["st2", "st3", "st4", "st5", "st6"], 1, 10, []))
+      }
+      pcs_overview(ps, 0)
+    } else {
+      pcs_overview([pcs_own(i)], 0)
+    }
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a), base_codec::json_str(ov)]) {
+      sql::SqlResult::Err(e) => panic("T1 overview: " + e.message)
+      _ => ()
+    }
+  }
+  let from = s.ran.length()
+  let _ = core.evaluate_view_topic(0L, protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(OPS_WS))] })
+  pcs_turns(rt)
+  let del_n = psf_asked(s, from, "DELETE FROM pc_share_allow", "")
+  let ins_n = psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pab_must(del_n == 0, "T1: expected 0 DELETE FROM pc_share_allow, got " + del_n.to_string())
+  pab_must(ins_n == 1, "T1: expected 1 INSERT OR IGNORE INTO pc_share_allow, got " + ins_n.to_string())
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 29 * 5, "T1: expected 145 allow rows")
+  pab_must(pab_allows(core.db, pcs_address(1), "team-0", "st2"), "T1: team-0 allows st2")
+  pab_must(pab_allows(core.db, pcs_address(1), "team-28", "st6"), "T1: team-28 allows st6")
+  pab_must(!pab_allows(core.db, pcs_address(1), "team-0", "st99"), "T1: team-0 does not allow st99")
+  pcs_same_as_whole(core, rt, "T1 cold 29 shared profiles")
+  core.stop()
+}
+
+test "pc allow batch T2: 29 shared profiles allow changes and >512 pairs / >256 pids chunking" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  let init_ps : Array[base_codec::Json] = []
+  for n in 0..<29 {
+    init_ps.push(pab_shared_profile(n, ["st2", "st3"], 1, 10, []))
+  }
+  pcs_write(core, 1, pcs_overview(init_ps, 0))
+  pcs_turns(rt)
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 58, "T2: initial 58 rows")
+  // Change all 29: profile 0 emptied, profiles 1..28 expanded to 20 distinct stations + 2 duplicates (616 raw pairs > 512, 560 distinct rows)
+  let next_ps : Array[base_codec::Json] = [pab_shared_profile(0, [], 1, 10, [])]
+  let big_allow : Array[String] = []
+  for k in 2..<22 {
+    big_allow.push("st" + k.to_string())
+  }
+  big_allow.push("st2")
+  big_allow.push("st5")
+  for n in 1..<29 {
+    next_ps.push(pab_shared_profile(n, big_allow, 1, 10, []))
+  }
+  pcs_write(core, 1, pcs_overview(next_ps, 0))
+  let from = s.ran.length()
+  let _ = psf_settle(core)
+  let del_n = psf_asked(s, from, "DELETE FROM pc_share_allow", "")
+  let ins_n = psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pab_must(del_n == 1, "T2a: expected 1 batched DELETE, got " + del_n.to_string())
+  pab_must(ins_n == 2, "T2a: expected 2 batched INSERTs for >512 pairs, got " + ins_n.to_string())
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 28 * 20, "T2a: expected 560 rows")
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow WHERE pid = 'team-0'") == 0, "T2a: team-0 emptied")
+  pcs_same_as_whole(core, rt, "T2a 29 profiles allow update >512 pairs")
+  // Verify newline in pid/station does not collide (no string-keyed dedup)
+  let b_nl = sql::Burst::new(core.db)
+  match b_nl.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    store::pc_put_allows_batch(tx, pcs_address(1), [("a", ["b\nc"]), ("a\nb", ["c"])], skip_delete=false)
+  }) {
+    sql::SqlResult::Err(e) => panic("T2 newline test: " + e.message)
+    _ => ()
+  }
+  pab_must(pab_allows(core.db, pcs_address(1), "a", "b\nc") && pab_allows(core.db, pcs_address(1), "a\nb", "c"), "T2: newline pid/station must not collide")
+  match b_nl.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    store::pc_put_allows_batch(tx, pcs_address(1), [("a", []), ("a\nb", [])], skip_delete=false)
+  }) {
+    sql::SqlResult::Err(e) => panic("T2 newline cleanup: " + e.message)
+    _ => ()
+  }
+  // Now test >256 pids chunking (260 profiles on station 1 changing allow)
+  let many_init : Array[base_codec::Json] = []
+  for n in 0..<260 {
+    many_init.push(pab_shared_profile(n, ["st2"], 1, 10, []))
+  }
+  pcs_write(core, 1, pcs_overview(many_init, 0))
+  pcs_turns(rt)
+  let many_next : Array[base_codec::Json] = []
+  for n in 0..<260 {
+    many_next.push(pab_shared_profile(n, ["st3"], 1, 10, []))
+  }
+  pcs_write(core, 1, pcs_overview(many_next, 0))
+  let from2 = s.ran.length()
+  let _ = psf_settle(core)
+  let del_n2 = psf_asked(s, from2, "DELETE FROM pc_share_allow", "")
+  let ins_n2 = psf_asked(s, from2, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pab_must(del_n2 == 2, "T2b: expected 2 batched DELETEs for 260 pids, got " + del_n2.to_string())
+  pab_must(ins_n2 == 2, "T2b: expected 2 batched INSERTs for 260 pids, got " + ins_n2.to_string())
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_share_allow") == 260, "T2b: expected 260 rows")
+  pcs_same_as_whole(core, rt, "T2b 260 pids chunking")
+  core.stop()
+}
+
+test "pc allow batch T3: dropped-field churn produces zero pc_profile, pc_share_allow, pc_account, pc_view_gen writes" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  let users1 : Array[String] = ["u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9"]
+  let ps1 : Array[base_codec::Json] = []
+  for n in 0..<10 {
+    ps1.push(pab_shared_profile(n, ["st2", "st3"], 1, 100, users1))
+  }
+  pcs_write(core, 1, pcs_overview(ps1, 0))
+  pcs_turns(rt)
+  let gen_before = pcs_int(core, "SELECT gen FROM pc_view_gen")
+  // Mutate only dropped fields: debugMetric, serving.uptime, and share.users[9] (beyond PC_SHARE_LIST_MOST=8)
+  let users2 : Array[String] = ["u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9-moved"]
+  let ps2 : Array[base_codec::Json] = []
+  for n in 0..<10 {
+    ps2.push(pab_shared_profile(n, ["st2", "st3"], 999, 555, users2))
+  }
+  pcs_write(core, 1, pcs_overview(ps2, 0))
+  let from = s.ran.length()
+  let _ = psf_settle(core)
+  let prof_puts = psf_asked(s, from, "INSERT INTO pc_profile", "")
+  let allow_writes = psf_asked(s, from, "DELETE FROM pc_share_allow", "") + psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
+  let acct_writes = psf_asked(s, from, "INSERT INTO pc_account", "") + psf_asked(s, from, "DELETE FROM pc_account", "")
+  let gen_after = pcs_int(core, "SELECT gen FROM pc_view_gen")
+  pab_must(prof_puts == 0, "T3: expected 0 pc_profile writes, got " + prof_puts.to_string())
+  pab_must(allow_writes == 0, "T3: expected 0 pc_share_allow writes, got " + allow_writes.to_string())
+  pab_must(acct_writes == 0, "T3: expected 0 pc_account writes, got " + acct_writes.to_string())
+  pab_must(gen_after == gen_before, "T3: expected pc_view_gen unchanged (" + gen_before.to_string() + " -> " + gen_after.to_string() + ")")
+  core.stop()
+}
+
+test "pc allow batch T4: share.allow[9] change beyond PC_SHARE_LIST_MOST updates digest and pc_share_allow" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  let allow1 = ["st1", "st2", "st3", "st4", "st5", "st6", "st7", "st8", "st9", "st10"]
+  pcs_write(core, 1, pcs_overview([pab_shared_profile(0, allow1, 1, 10, [])], 0))
+  pcs_turns(rt)
+  pab_must(pab_allows(core.db, pcs_address(1), "team-0", "st10"), "T4: st10 initially allowed")
+  let allow2 = ["st1", "st2", "st3", "st4", "st5", "st6", "st7", "st8", "st9", "st11"]
+  pcs_write(core, 1, pcs_overview([pab_shared_profile(0, allow2, 1, 10, [])], 0))
+  let from = s.ran.length()
+  let _ = psf_settle(core)
+  let prof_puts = psf_asked(s, from, "INSERT INTO pc_profile", "")
+  let allow_dels = psf_asked(s, from, "DELETE FROM pc_share_allow", "")
+  let allow_ins = psf_asked(s, from, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pab_must(prof_puts == 1, "T4: expected 1 pc_profile write, got " + prof_puts.to_string())
+  pab_must(allow_dels == 1 && allow_ins == 1, "T4: expected 1 allow delete and 1 allow insert")
+  pab_must(pab_allows(core.db, pcs_address(1), "team-0", "st11"), "T4: st11 now allowed")
+  pab_must(!pab_allows(core.db, pcs_address(1), "team-0", "st10"), "T4: st10 no longer allowed")
+  pcs_same_as_whole(core, rt, "T4 allow[9] change")
+  core.stop()
+}
+
+test "pc allow batch T5: batch drop 15 profiles and 15 cross-station members with PK EXPLAIN QUERY PLAN" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  // Verify EXPLAIN QUERY PLAN for pc_account_rank and pc_account_member batch DELETEs
+  let rank_plan = pab_plan_lines(core.db, "DELETE FROM pc_account_rank WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", [sql::SqlParam::Text(pcs_address(1)), sql::SqlParam::Text("[\"p0\",\"p1\"]")])
+  let member_plan = pab_plan_lines(core.db, "DELETE FROM pc_account_member WHERE address = ? AND pid IN (SELECT value FROM json_each(?))", [sql::SqlParam::Text(pcs_address(1)), sql::SqlParam::Text("[\"p0\",\"p1\"]")])
+  let rank_plan_s = rank_plan.join(" | ")
+  let member_plan_s = member_plan.join(" | ")
+  pab_must(rank_plan_s.contains("SEARCH pc_account_rank USING PRIMARY KEY") && !rank_plan_s.contains("SCAN pc_account_rank"), "T5: rank plan must use PRIMARY KEY without SCAN: " + rank_plan_s)
+  pab_must(member_plan_s.contains("SEARCH pc_account_member USING PRIMARY KEY") && !member_plan_s.contains("SCAN pc_account_member"), "T5: member plan must use PRIMARY KEY without SCAN: " + member_plan_s)
+  // Seed 20 shared profiles on station 1, then drop 15 of them
+  let ps20 : Array[base_codec::Json] = []
+  for n in 0..<20 {
+    ps20.push(pab_shared_profile(n, ["st2", "st3"], 1, 10, []))
+  }
+  pcs_write(core, 1, pcs_overview(ps20, 0))
+  pcs_turns(rt)
+  let ps5 : Array[base_codec::Json] = []
+  for n in 0..<5 {
+    ps5.push(pab_shared_profile(n, ["st2", "st3"], 1, 10, []))
+  }
+  pcs_write(core, 1, pcs_overview(ps5, 0))
+  let from = s.ran.length()
+  let _ = psf_settle(core)
+  let drop_prof = psf_asked(s, from, "DELETE FROM pc_profile WHERE address = ? AND pid IN", "")
+  let drop_allow = psf_asked(s, from, "DELETE FROM pc_share_allow WHERE address = ? AND pid IN", "")
+  let drop_rank = psf_asked(s, from, "DELETE FROM pc_account_rank WHERE address = ? AND pid IN", "")
+  let drop_member = psf_asked(s, from, "DELETE FROM pc_account_member WHERE address = ? AND pid IN", "")
+  pab_must(drop_prof == 1 && drop_allow == 1, "T5: expected 1 batch profile+allow drop, got " + drop_prof.to_string() + "/" + drop_allow.to_string())
+  pab_must(drop_rank == 1 && drop_member == 1, "T5: expected 1 batch rank+member drop, got " + drop_rank.to_string() + "/" + drop_member.to_string())
+  pcs_same_as_whole(core, rt, "T5 drop 15 profiles")
+  // Direct cross-station pc_drop_members_batch (15 pairs across 2 stations)
+  let st1_ps : Array[base_codec::Json] = []
+  let st2_ps : Array[base_codec::Json] = []
+  for n in 0..<8 {
+    st1_ps.push(pcs_sub("m1-" + n.to_string(), "M1 " + n.to_string(), "m1-" + n.to_string() + "@example.com", true))
+  }
+  for n in 0..<7 {
+    st2_ps.push(pcs_sub("m2-" + n.to_string(), "M2 " + n.to_string(), "m2-" + n.to_string() + "@example.com", true))
+  }
+  pcs_write(core, 1, pcs_overview(st1_ps, 0))
+  pcs_turns(rt)
+  pcs_write(core, 2, pcs_overview(st2_ps, 0))
+  pcs_turns(rt)
+  let pairs : Array[(String, String)] = []
+  for n in 0..<8 { pairs.push((pcs_address(1), "m1-" + n.to_string())) }
+  for n in 0..<7 { pairs.push((pcs_address(2), "m2-" + n.to_string())) }
+  let from2 = s.ran.length()
+  let b = sql::Burst::new(core.db)
+  match b.in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] { store::pc_drop_members_batch(tx, pairs) }) {
+    sql::SqlResult::Err(e) => panic("T5 direct drop_members_batch: " + e.message)
+    _ => ()
+  }
+  let dr2 = psf_asked(s, from2, "DELETE FROM pc_account_rank WHERE address = ? AND pid IN", "")
+  let dm2 = psf_asked(s, from2, "DELETE FROM pc_account_member WHERE address = ? AND pid IN", "")
+  pab_must(dr2 == 2 && dm2 == 2, "T5: expected 2 rank + 2 member batch deletes across 2 stations, got " + dr2.to_string() + "/" + dm2.to_string())
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_account_member WHERE pid LIKE 'm1-%' OR pid LIKE 'm2-%'") == 0, "T5: all 15 members dropped")
+  pab_must(pcs_int(core, "SELECT count(*) FROM pc_account_rank WHERE pid LIKE 'm1-%' OR pid LIKE 'm2-%'") == 0, "T5: all 15 ranks dropped")
+  core.stop()
+}
+
+test "pc allow batch T6: legacy uncut SHA-256 sum upgrades smoothly then achieves 0 writes on dropped-field churn" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  let p0 = pab_shared_profile(0, ["st2", "st3"], 1, 100, [])
+  pcs_write(core, 1, pcs_overview([p0], 0))
+  pcs_turns(rt)
+  // Simulate legacy DB row with uncut SHA-256 sum after a cold restart
+  let legacy_sum = crypto::sha256_hex(base_codec::json_stringify(p0).to_bytes())
+  match core.db.run("UPDATE pc_profile SET sum = ? WHERE address = ? AND pid = 'team-0'", params=[base_codec::json_str(legacy_sum), base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Err(e) => panic("T6 update legacy sum: " + e.message)
+    _ => ()
+  }
+  core.pc.forget_parsed_all()
+  pcs_write(core, 1, pcs_overview([p0], 1))
+  let from1 = s.ran.length()
+  let _ = psf_settle(core)
+  let upg_prof = psf_asked(s, from1, "INSERT INTO pc_profile", "")
+  let upg_allow = psf_asked(s, from1, "DELETE FROM pc_share_allow", "") + psf_asked(s, from1, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pab_must(upg_prof == 1, "T6: legacy sum upgrade should rewrite pc_profile once, got " + upg_prof.to_string())
+  pab_must(upg_allow == 0, "T6: unchanged allow list should do 0 pc_share_allow writes on upgrade, got " + upg_allow.to_string())
+  pcs_same_as_whole(core, rt, "T6 legacy upgrade")
+  // Subsequent dropped-field churn should produce 0 writes
+  let p0_churn = pab_shared_profile(0, ["st2", "st3"], 42, 999, [])
+  pcs_write(core, 1, pcs_overview([p0_churn], 2))
+  let from2 = s.ran.length()
+  let _ = psf_settle(core)
+  let churn_prof = psf_asked(s, from2, "INSERT INTO pc_profile", "")
+  let churn_allow = psf_asked(s, from2, "DELETE FROM pc_share_allow", "") + psf_asked(s, from2, "INSERT OR IGNORE INTO pc_share_allow", "")
+  pab_must(churn_prof == 0 && churn_allow == 0, "T6: post-upgrade dropped-field churn must write 0 rows")
+  core.stop()
+}
+
+test "pc allow batch bench: 29 shared profiles x 10 allows and 50 profiles dropped-field churn" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  // Case 1: 29 shared profiles x 10 allow stations (batch vs per-row allow puts)
+  let allow_a = ["st2", "st3", "st4", "st5", "st6", "st7", "st8", "st9", "st10", "st11"]
+  let allow_b = ["st2", "st3", "st4", "st5", "st6", "st7", "st8", "st9", "st10", "st12"]
+  let ps_a : Array[base_codec::Json] = []
+  let ps_b : Array[base_codec::Json] = []
+  let items_a : Array[(String, Array[String])] = []
+  let items_b : Array[(String, Array[String])] = []
+  for n in 0..<29 {
+    ps_a.push(pab_shared_profile(n, allow_a, 1, 10, []))
+    ps_b.push(pab_shared_profile(n, allow_b, 1, 10, []))
+    items_a.push(("team-" + n.to_string(), allow_a))
+    items_b.push(("team-" + n.to_string(), allow_b))
+  }
+  pcs_write(core, 1, pcs_overview(ps_a, 0))
+  pcs_turns(rt)
+  // Warm up both prepared statement paths before alternating 5 measured rounds
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::pc_put_allows_batch(b, pcs_address(1), items_b, skip_delete=false) }) {
+    sql::SqlResult::Err(e) => panic("bench warmup batch: " + e.message)
+    _ => ()
+  }
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for item in items_a {
+      match store::pc_put_allow(b, pcs_address(1), item.0, item.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Err(e) => panic("bench warmup row: " + e.message)
+    _ => ()
+  }
+  let mut batch_us = 0L
+  let mut batch_sql = 0
+  let mut batch_vm = 0L
+  let mut row_us = 0L
+  let mut row_sql = 0
+  let mut row_vm = 0L
+  let run_batch = fn(items : Array[(String, Array[String])]) -> (Int, Int64, Int64) {
+    let _ = or_asked(s)
+    let f = s.ran.length()
+    let t0 = clock_monotonic_us()
+    match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { store::pc_put_allows_batch(b, pcs_address(1), items, skip_delete=false) }) {
+      sql::SqlResult::Err(e) => panic("bench batch: " + e.message)
+      _ => ()
+    }
+    let dt = clock_monotonic_us() - t0
+    let sql_n = s.ran.length() - f
+    let (_, vm) = or_asked(s)
+    (sql_n, vm, dt)
+  }
+  let run_row = fn(items : Array[(String, Array[String])]) -> (Int, Int64, Int64) {
+    let _ = or_asked(s)
+    let f = s.ran.length()
+    let t0 = clock_monotonic_us()
+    match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for item in items {
+        match store::pc_put_allow(b, pcs_address(1), item.0, item.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+      sql::SqlResult::Ok(())
+    }) {
+      sql::SqlResult::Err(e) => panic("bench per-row: " + e.message)
+      _ => ()
+    }
+    let dt = clock_monotonic_us() - t0
+    let sql_n = s.ran.length() - f
+    let (_, vm) = or_asked(s)
+    (sql_n, vm, dt)
+  }
+  // Alternate order each round (even: batch then row; odd: row then batch), always switching items_a <-> items_b
+  for round in 0..<5 {
+    if round % 2 == 0 {
+      let (bs, bv, bu) = run_batch(items_b)
+      batch_sql += bs
+      batch_vm += bv
+      batch_us += bu
+      let (rs, rv, ru) = run_row(items_a)
+      row_sql += rs
+      row_vm += rv
+      row_us += ru
+    } else {
+      let (rs, rv, ru) = run_row(items_b)
+      row_sql += rs
+      row_vm += rv
+      row_us += ru
+      let (bs, bv, bu) = run_batch(items_a)
+      batch_sql += bs
+      batch_vm += bv
+      batch_us += bu
+    }
+  }
+  cw_say("w137-bench case=allow29x10 rounds=5 batch_sql=" + batch_sql.to_string() + " row_sql=" + row_sql.to_string() +
+    " batch_vm=" + batch_vm.to_string() + " row_vm=" + row_vm.to_string() +
+    " batch_us=" + batch_us.to_string() + " row_us=" + row_us.to_string())
+  // Case 2: 50 profiles with dropped-field churn only (5 rounds: kept-projection digest vs legacy uncut digest)
+  let users50 = ["u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9"]
+  let p50_init : Array[base_codec::Json] = []
+  for n in 0..<50 {
+    p50_init.push(pab_shared_profile(n, ["st2", "st3"], 0, 0, users50))
+  }
+  pcs_write(core, 1, pcs_overview(p50_init, 0))
+  pcs_turns(rt)
+  let mut churn_us = 0L
+  let mut churn_writes = 0
+  let mut churn_sql = 0
+  for round in 1..<6 {
+    let p50 : Array[base_codec::Json] = []
+    let u_next = ["u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9-r" + round.to_string()]
+    for n in 0..<50 {
+      p50.push(pab_shared_profile(n, ["st2", "st3"], round, round * 100, u_next))
+    }
+    pcs_write(core, 1, pcs_overview(p50, round))
+    let f = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let _ = psf_settle(core)
+    churn_us += clock_monotonic_us() - t0
+    churn_sql += s.ran.length() - f
+    churn_writes += psf_asked(s, f, "INSERT INTO pc_profile", "") + psf_asked(s, f, "DELETE FROM pc_share_allow", "") + psf_asked(s, f, "INSERT OR IGNORE INTO pc_share_allow", "")
+  }
+  // Baseline for Case 2: simulate legacy uncut digest by forcing sum mismatch on all 50 profiles (5 rounds)
+  let mut legacy_us = 0L
+  let mut legacy_writes = 0
+  let mut legacy_sql = 0
+  for round in 6..<11 {
+    let p50 : Array[base_codec::Json] = []
+    let u_next = ["u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9-r" + round.to_string()]
+    for n in 0..<50 {
+      p50.push(pab_shared_profile(n, ["st2", "st3"], round, round * 100, u_next))
+    }
+    match core.db.run("UPDATE pc_profile SET sum = 'legacy-' || ? WHERE address = ?", params=[base_codec::json_int(round), base_codec::json_str(pcs_address(1))]) {
+      sql::SqlResult::Err(e) => panic("bench legacy churn: " + e.message)
+      _ => ()
+    }
+    pcs_write(core, 1, pcs_overview(p50, round))
+    let f = s.ran.length()
+    let t0 = clock_monotonic_us()
+    let _ = psf_settle(core)
+    legacy_us += clock_monotonic_us() - t0
+    legacy_sql += s.ran.length() - f
+    legacy_writes += psf_asked(s, f, "INSERT INTO pc_profile", "") + psf_asked(s, f, "DELETE FROM pc_share_allow", "") + psf_asked(s, f, "INSERT OR IGNORE INTO pc_share_allow", "")
+  }
+  cw_say("w137-bench case=churn50 rounds=5 kept_writes=" + churn_writes.to_string() + " legacy_writes=" + legacy_writes.to_string() +
+    " kept_sql=" + churn_sql.to_string() + " legacy_sql=" + legacy_sql.to_string() +
+    " kept_us=" + churn_us.to_string() + " legacy_us=" + legacy_us.to_string())
+  pab_must(churn_writes == 0, "bench churn50 must perform 0 profile/allow writes")
+  core.stop()
+}

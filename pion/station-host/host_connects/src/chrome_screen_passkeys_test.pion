@@ -60,3 +60,37 @@ test "browser Passkey client data accepts equivalent ordering and refuses cross-
     debug_assert(!screen_passkey_client_data(base_codec::base64url_encode(changed.to_bytes()),expected),"refuse changed signed data")
   }
 }
+
+test "browser Passkey watch avoids Runtime.enable and re-adds binding on top-frame navigation" {
+  let state = ChromeScreenPasskeys::new("nav1")
+  let methods : Array[String] = []
+  let request = fn(method : String, _fields : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    methods.push(method)
+    match method {
+      "Page.enable" | "Runtime.addBinding" | "Runtime.evaluate" | "Runtime.removeBinding" | "Page.removeScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([]))
+      "Page.addScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([input_word("identifier","s1")]))
+      _ => Err("unexpected command: "+method)
+    }
+  }
+  let port = chrome_screen_passkeys(state,true,fn(_ : String) -> Bool { false },request)
+  (port.watch)(true)
+  debug_assert(methods.contains("Page.enable") && methods.contains("Runtime.addBinding"),"watch enables Page and adds binding")
+  debug_assert(!methods.contains("Runtime.enable"),"watchPasskeys must never call Runtime.enable")
+  let enqueued : Array[(String,String)] = []
+  let enq = fn(method : String, params : Array[(String,base_codec::Json)]) -> Int {
+    let expr = tab_string(base_codec::json_obj(params),"expression")
+    enqueued.push((method,expr))
+    1
+  }
+  let nav = base_codec::json_obj([
+    input_word("sessionId","sid-1"),
+    input_word("method","Page.frameNavigated"),
+    ("params",base_codec::json_obj([("frame",base_codec::json_obj([input_word("id","f1")]))])),
+  ])
+  state.hear("sid-1",nav,enqueue=Some(enq))
+  debug_assert(enqueued.length() == 2 && enqueued[0].0 == "Runtime.addBinding" && enqueued[1].0 == "Runtime.evaluate","top-frame navigation re-adds passkey binding and flushes staged asks without Runtime.enable")
+  debug_assert(enqueued[1].1.contains("__stillfailPasskeyFlush"),"post-rebind evaluate flushes staged passkey asks")
+  debug_assert(CHROME_PASSKEY_HOOK.contains("\"__stillfailPasskeyFlush\"") && CHROME_PASSKEY_HOOK.contains("everBound"),"CHROME_PASSKEY_HOOK stages early calls before binding arrives")
+  debug_assert(CHROME_PASSKEY_HOOK.contains("waiting.delete(wid);\n          w.get(w.options).then(w.yes, w.no);"),"CHROME_PASSKEY_HOOK falls back to native get() on handover failure when everBound is true")
+  (port.watch)(false)
+}

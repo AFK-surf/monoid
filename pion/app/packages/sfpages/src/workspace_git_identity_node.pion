@@ -114,7 +114,7 @@ fn workspace_git_identity_summary(git_name : String, git_email : String, outdate
   if outdated.is_empty() {
     base
   } else {
-    base + "\n" + sf::t("web-pages.workspace.gitIdentityOutdated", args=[("stations", settings::join(outdated, "、"))])
+    base + "\n" + sf::t("web-pages.workspace.gitIdentityOutdated", args=[("stations", settings::join(outdated, sf::t("web-main.list.separator")))])
   }
 }
 

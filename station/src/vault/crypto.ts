@@ -98,6 +98,10 @@ export type BrowseAnswer = {
   sig: Sig;
 };
 export type Request = {
+  grantedAt?: number;
+  grantedScope?: Scope;
+  grantedExp?: number;
+  grantedTimeout?: Timeout;
   id: string; ws: string; vault: string; item: string; session: string; chat: string; mode: Mode | "browse"; reason: string;
   timeout?: Timeout;
   command?: string; hosts?: string[]; box: string; at: number;
@@ -160,6 +164,11 @@ export type Grant = {
   secret: string; at: number; sig: Sig;
 };
 export type Deny = { v: 1; ws: string; request: string; at: number; sig: Sig };
+/// A grant held on `station` taken back by a device of whoever may (授权管理): one chat's (`grant`), the station's
+/// shared one (`pool`, with those reused from it unless `cascade` is false) or every one its chat holds (`session`).
+export type GrantRevoke = { v: 1; ws: string; station: string; request: string; kind: "grant" | "pool" | "session"; cascade?: boolean; at: number; sig: Sig };
+/// A grant held on `station` given another end (`scope`, `exp`, `timeout`), never more than its item allows.
+export type GrantAmend = { v: 1; ws: string; station: string; request: string; kind: "grant" | "pool"; scope: Scope; exp: number; timeout?: Timeout; at: number; sig: Sig };
 
 /// What each kind of record is signed under.
 export const TAG = {
@@ -172,7 +181,52 @@ export const TAG = {
   grant: "stillfail-vault-grant/1",
   deny: "stillfail-vault-deny/1",
   browse: "stillfail-vault-browse/1",
+  grantRevoke: "stillfail-vault-grant-revoke/1",
+  grantAmend: "stillfail-vault-grant-amend/1",
 } as const;
+
+const REVOKE_KEYS = new Set(["v", "ws", "station", "request", "kind", "cascade", "at", "sig"]);
+const AMEND_KEYS = new Set(["v", "ws", "station", "request", "kind", "scope", "exp", "timeout", "at", "sig"]);
+
+/// Why `raw` is not a revocation for station `station` of `ws`, its signature good, or null.
+export function grantRevokeShapeOk(raw: unknown, ws: string, station: string): string | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a revocation is an object";
+  if (!Object.keys(raw).every((k) => REVOKE_KEYS.has(k))) return "a revocation is {v: 1, ws, station, request, kind, cascade?, at, sig}";
+  const r = raw as Partial<GrantRevoke>;
+  if (r.v !== 1 || r.ws !== ws) return "the revocation is not for this workspace";
+  if (r.station !== station || station === "") return "the revocation is for another station";
+  if (typeof r.request !== "string" || r.request === "" || r.request.length > 200) return "the revocation names no grant";
+  if (r.kind !== "grant" && r.kind !== "pool" && r.kind !== "session") return "kind is grant, pool or session";
+  if (r.cascade !== undefined && typeof r.cascade !== "boolean") return "cascade is true or false";
+  if (!Number.isSafeInteger(r.at) || (r.at as number) < 0) return "the revocation's at is a whole number";
+  if (!sigShapeOk(r.sig)) return "the revocation's sig is invalid";
+  if (!signedOk(r as GrantRevoke, TAG.grantRevoke)) return "the revocation's signature is invalid";
+  return null;
+}
+
+/// Why `raw` is not a change of a grant's end for station `station` of `ws`, its signature good, or null.
+export function grantAmendShapeOk(raw: unknown, ws: string, station: string): string | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return "a change is an object";
+  if (!Object.keys(raw).every((k) => AMEND_KEYS.has(k))) return "a change is {v: 1, ws, station, request, kind, scope, exp, timeout?, at, sig}";
+  const a = raw as Partial<GrantAmend>;
+  if (a.v !== 1 || a.ws !== ws) return "the change is not for this workspace";
+  if (a.station !== station || station === "") return "the change is for another station";
+  if (typeof a.request !== "string" || a.request === "" || a.request.length > 200) return "the change names no grant";
+  if (a.kind !== "grant" && a.kind !== "pool") return "kind is grant or pool";
+  if (typeof a.scope !== "string" || !SCOPES.includes(a.scope as Scope)) return "scope is once, hour or chat";
+  if (!Number.isSafeInteger(a.exp) || !Number.isSafeInteger(a.at) || (a.at as number) < 0) return "the change's exp and at are whole numbers";
+  if (a.timeout !== undefined && !timeoutOk(a.timeout)) return "invalid grant timeout";
+  if (!sigShapeOk(a.sig)) return "the change's sig is invalid";
+  if (!signedOk(a as GrantAmend, TAG.grantAmend)) return "the change's signature is invalid";
+  return null;
+}
+
+/// Whether `t` is a timeout's shape: idle or fixed, a whole number of seconds from one.
+export function timeoutOk(t: unknown): t is Timeout {
+  if (t === null || typeof t !== "object" || Array.isArray(t)) return false;
+  const o = t as Partial<Timeout>;
+  return Object.keys(t).every((k) => k === "kind" || k === "seconds") && (o.kind === "idle" || o.kind === "fixed") && Number.isSafeInteger(o.seconds) && (o.seconds as number) >= 1;
+}
 
 /// The seal's context for a vault key, wrapped to a device or to the recovery key.
 export const keyContext = (ws: string, vault: string, epoch: number) => `stillfail-vault-key/1\0${ws}\0${vault}\0${epoch}`;

@@ -1,0 +1,382 @@
+// What a write changes reaches members' streams as Node's store tells it: a letter as `letters` with its entry
+// (store.ts `insertLetter`, events.ts `letters`), the sessions it went to changed, nothing for a write rolled back; what
+// a session still has to take counted over messages and letters alike (store.ts `markDelivered`); and a session removed
+// and made again while its summary's read is out never told over its `session-removed`.
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn soe_sink(rows : Array[base_codec::Json]) -> Option[(Array[base_codec::Json]) -> Unit] {
+  Some(fn(got : Array[base_codec::Json]) -> Unit { for r in got { rows.push(r) } })
+}
+
+test "sse omissions: a letter kept is told as GET /threads/:id/letters has it, in both chats, with the session it went to" {
+  let db = da_store()
+  let rows : Array[base_codec::Json] = []
+  match letter_here(db, "a", "b", "see the report", 40L, base_codec::json_null(), on_rows=soe_sink(rows)) {
+    Ok(said) => tc_must(said == "Sent to b.", said)
+    Err(e) => panic(e.message)
+  }
+  let s = cct_seen(rows)
+  tc_must(rows.length() == 3, "the letter in, the letter out, the session given it: " + s)
+  tc_must(s.contains("{\"type\":\"letters\",\"id\":2,\"letters\":[{\"thread\":2,\"n\":1,\"kind\":\"message\""), "b's chat's letter: " + s)
+  tc_must(s.contains("\"letter\":{\"way\":\"in\""), "its way in: " + s)
+  tc_must(s.contains("{\"type\":\"letters\",\"id\":1,\"letters\":[{") && s.contains("\"letter\":{\"way\":\"out\""), "a's own copy, sent: " + s)
+  tc_must(s.ends_with("{\"type\":\"session\",\"key\":\"b\"}"), "b changed: " + s)
+  // (told on the stream as `letters`, the index nudged once with the same rows)
+  let nudged : Array[base_codec::Json] = []
+  let ev = cct_events(db, nudged)
+  let since = ev.log.at()
+  ev.changed(rows)
+  let told = ev.log.after(since)
+  tc_must(told.length() == 2, "two letters told: " + told.length().to_string())
+  tc_must(told[0].text.contains("event: letters\ndata: {\"id\":2,\"letters\":[{"), told[0].text)
+  tc_must(nudged.length() == 3, "the index nudged once with them")
+  db.close()
+}
+
+test "sse omissions: a letter whose write rolls back tells nothing" {
+  let db = da_store()
+  tc_must(db.exec("CREATE TEMP TRIGGER soe_refuse BEFORE INSERT ON main.letter_deliveries BEGIN SELECT RAISE(ABORT, 'refused'); END;").is_ok(), "trigger")
+  let rows : Array[base_codec::Json] = []
+  tc_must(letter_here(db, "a", "b", "see the report", 40L, base_codec::json_null(), on_rows=soe_sink(rows)) is Err(_), "rolled back")
+  tc_must(rows.length() == 0, "nothing told: " + cct_seen(rows))
+  match db.first("SELECT COUNT(*) AS c FROM letters", []) {
+    Ok(Some(r)) => tc_must(text_column(r, "c") == "0" || base_codec::json_stringify(sql_db::row_val(r, "c")) == "0", "no letter kept")
+    _ => panic("count")
+  }
+  db.close()
+}
+
+fn soe_run(tid : Int64, marks : Array[(Bool, Int)]) -> Running {
+  let r = dpe_run(tid, [])
+  let ms : Array[InputMark] = []
+  for m in marks { ms.push(InputMark::{ letter: m.0, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(m.1) }) }
+  Running::{ ..r, pending: Some(PendingInput::{ deliveries: ms, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }) }
+}
+
+test "sse omissions: what a session has yet to take counts its letters with its messages" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first"])
+  tc_must(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,1,'l1','agent','x','hi',1,'{\"way\":\"in\",\"title\":\"x\"}')", [sql_db::int64_to_json(tid)]).is_ok(), "letter")
+  tc_must(station_store::deliver_letter_in_tx(db, tid, 1L, key, 1500L) is Ok(true), "letter given")
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  owner.active.set(key, soe_run(tid, [(false, 1)]))
+  tc_must(handle_turn_written(db, owner, key, "t1", 2000L).is_ok(), "written")
+  tc_must(seen == [dpe_running_pending(key, 1)], "the message taken, the letter waiting: " + seen.join(" "))
+  seen.clear()
+  owner.active.set(key, soe_run(tid, [(true, 1)]))
+  tc_must(handle_turn_written(db, owner, key, "t1", 2100L).is_ok(), "written again")
+  tc_must(seen == [dpe_running_pending(key, 0)], "the letter taken, none left: " + seen.join(" "))
+  db.close()
+}
+
+test "sse omissions: a session removed and made again while its read is out: what that read brings back is dropped, the new one read next" (w : World) {
+  station_sys::set_world(w)
+  tc_must(host_native::acquire_shell(scratch("events-session-remade-shell")), "acquire_shell")
+  let (ev, _pool, box, db, _) = session_events("events-session-remade")
+  ev.changed(session_changed("home"))
+  let job = session_job(ev)
+  // (read before it went, answered after it was made again)
+  job.execute(ReadConn::of(db), events_now())
+  let at = ev.log.at()
+  ev.changed([to([("type", base_codec::json_str("sessionRemoved")), ("key", base_codec::json_str("home")), ("ws", base_codec::json_null())])])
+  ev.changed(session_changed("home"))
+  tc_must(ev.shared.sessions.removed_inflight.contains("home") && ev.shared.sessions.pending == ["home"], "still marked, asked for the next read")
+  session_done(ev, box)
+  let told = ev.log.after(at)
+  tc_must(told.length() == 1 && told[0].text.contains("event: session-removed\n"), "session-removed stands, the old read dropped")
+  tc_must(ev.shared.sessions.reading && ev.shared.sessions.removed_inflight.length() == 0, "the one made again read next")
+  let again = session_job(ev)
+  again.execute(ReadConn::of(db), events_now())
+  session_done(ev, box)
+  let after = ev.log.after(at)
+  // (kept under the same key as its `session-removed`, the summary takes its place in the log)
+  let last = after[after.length() - 1]
+  tc_must(last.text.contains("event: session\n") && last.text.contains("\"key\":\"home\""), "its summary told after")
+  host_native::release_shell()
+  db.close()
+}
+
+test "sse omissions: a post to a connect's thread hands its thread and session to the actor once committed" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first"])
+  let owner = wt_test_owner(tmp)
+  let job = soe_post_job(tmp, owner, key, tid, "")
+  notify_connect_post_committed(job, ConnectPostCommitted::{ text: "ok", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid })
+  match owner.box.try_recv() {
+    Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[" + dpe_session(key) + ",{\"type\":\"thread\",\"id\":" + tid.to_string() + "}]", raw)
+    _ => panic("expected the rows handed to the actor")
+  }
+  // (with a turn: its thread handed on before the state written)
+  let turned = soe_post_job(tmp, owner, key, tid, "t1")
+  notify_connect_post_committed(turned, ConnectPostCommitted::{ text: "ok", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid })
+  match owner.box.try_recv() {
+    Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[{\"type\":\"thread\",\"id\":" + tid.to_string() + "}]", raw)
+    _ => panic("expected the thread handed to the actor")
+  }
+  match owner.box.try_recv() {
+    Ok(Some(Request::StateWriteDone(_, _, _, _, _, _, _, _, _, _, _))) => ()
+    _ => panic("then the state written")
+  }
+  db.close()
+}
+
+fn dpe_session(key : String) -> String { "{\"type\":\"session\",\"key\":\"" + key + "\"}" }
+
+fn soe_post_job(dir : String, owner : TurnOwner, key : String, tid : Int64, turn : String) -> ConnectPostJob {
+  let none_files : Array[String] = []
+  ConnectPostJob::{
+    stop: host_runtime::CancelToken::new(), plane: None, stands: None, drive_state: None, data: dir, box: owner.box,
+    comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), session: key,
+    connect_id: "slack:1", want_ws: "", home_ws: "", is_slack: true, is_comma: false, is_group: false, is_weixin: false,
+    is_telegram: false, is_plugin: false, session_workspace: dir, channel: "C123", reply_ts_opt: Some("200.1"),
+    explicit_reply_to: None, edit_ts_opt: None, can_fold_opening: false, existing_tid: tid, to: "C123/200.1", text: "hi",
+    files: none_files.to_imm(), card_raw: None, slack_card_raw: None, kind: "", state: "", why: "", about: None,
+    turn_id: turn, held_id: "", identity: "{}", is_progress: false, args_str: "{}", signin: None, rid: "1",
+    done: host_http::Pending::waiting(Channel::new(1)),
+  }
+}
+
+test "sse omissions: a chat made tells its session, its thread and its opener's mark of it once committed" (w : World) {
+  station_sys::set_world(w)
+  let dir = hk_dir("sse-created")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  tc_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES('parent','ember','parent','claude','cc',?1,'tok',100,100,'lin@example.com',?2)", [base_codec::json_str(dir), base_codec::json_str(CC_WS)]).is_ok(), "parent")
+  let pick_prof = fn(_ : String, _ : String, rt : String, _ : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    Ok(station_drivers::Profile::default("cc", station_drivers::runtime_kind_from_str(rt), dir))
+  }
+  let made : Array[String] = []
+  let told : Array[base_codec::Json] = []
+  let args = base_codec::json_obj([("for", base_codec::json_str("me")), ("text", base_codec::json_str("build it")), ("title", base_codec::json_str("Build"))])
+  let r = create_chat_in_db(db, dir, "parent", args, 6000L, parity_words(), parity_cloud(CC_WS, "st1"), fn(_ : String, _ : Option[String]) -> Option[base_codec::Json] { None }, pick_prof, fn(wd : String) -> Bool { station_sys::mkdir_p(wd) }, made~, told~)
+  tc_must(r is Ok(_) && made.length() == 1, "made")
+  let s = cct_seen(told)
+  let child = made[0]
+  tc_must(s.starts_with(dpe_session(child) + " {\"type\":\"thread\",\"id\":"), s)
+  tc_must(s.contains("{\"type\":\"chatMark\",\"thread\":null,\"session\":\"parent\",\"opened\":{\"childStation\":\"\",\"child\":\"" + child + "\",\"parent\":\"parent\",\"title\":\"Build\",\"openerTitle\":null,\"createdAt\":6000}}"), s)
+  db.close()
+}
+
+test "sse omissions: a chat left tells its session and the thread it left" (w : World) {
+  station_sys::set_world(w)
+  let (_, db, key, tid) = tc_chat(["first"])
+  let rows : Array[base_codec::Json] = []
+  tc_must(leave_chat_at(db, key, base_codec::json_obj([("to", base_codec::json_str("CHAT/1.1"))]), 3000L, on_rows=soe_sink(rows)) is Ok(_), "left")
+  tc_must(cct_seen(rows) == dpe_session(key) + " {\"type\":\"thread\",\"id\":" + tid.to_string() + "}", cct_seen(rows))
+  rows.clear()
+  tc_must(leave_chat_at(db, key, base_codec::json_obj([("to", base_codec::json_str("CHAT/1.1"))]), 3100L, on_rows=soe_sink(rows)) is Err(_) && rows.length() == 0, "left before: nothing told")
+  db.close()
+}
+
+test "sse omissions: an account's queue notice is told as the station's words, its thread once" (w : World) {
+  station_sys::set_world(w)
+  let (_, db, key, tid) = tc_chat(["first"])
+  tc_must(open_station_said(db).is_ok(), "station_said")
+  let info = CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "cap:" + key, offered: false, choice: None, switch_wanted: None }
+  tc_must(CapQueue::new().enqueue_and_notice(db, cap_words_from_cfg(base_codec::json_obj([])), key, tid, 2000L, info) is Ok(true), "queued")
+  let rows = station_said_rows(take_station_said(db))
+  tc_must(cct_seen(rows) == "{\"type\":\"thread\",\"id\":" + tid.to_string() + "}", "its thread once, from the station's words: " + cct_seen(rows))
+  db.close()
+}
+
+fn soe_no_told(owner : TurnOwner) -> Bool {
+  match owner.box.try_recv() { Ok(Some(Request::Told(_, _, _, _))) => false; Ok(Some(_)) => soe_no_told(owner); _ => true }
+}
+
+test "sse omissions: a post giving its chat a title tells its thread once committed, never from inside its transaction" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first"])
+  tc_must(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('t1',?1,'message',1500,?2)", [base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "turn")
+  let seen : Array[String] = []
+  let owner = dpe_owner(tmp, seen)
+  let args = base_codec::json_obj([("to", base_codec::json_str("CHAT/1.1")), ("text", base_codec::json_str("built")), ("title", base_codec::json_str("Build"))])
+  let res = base_codec::json_stringify(post_state_at(db, owner, key, args, true, 2000L, now_mono_ms=2000L))
+  tc_must(res.contains("Titled the chat"), res)
+  let bare = "{\"type\":\"thread\",\"id\":" + tid.to_string() + "}"
+  let mut bares = 0
+  for r in seen { if r == bare { bares += 1 } }
+  tc_must(bares == 1, "its thread told once as changed: " + seen.join(" "))
+  tc_must(soe_no_told(owner), "nothing told from inside the transaction")
+  // (a post rolled back: nothing told, the title not kept)
+  seen.clear()
+  tc_must(db.exec("CREATE TEMP TRIGGER soe_refuse_entry BEFORE INSERT ON main.entries BEGIN SELECT RAISE(ABORT, 'refused'); END;").is_ok(), "trigger")
+  let again = base_codec::json_obj([("to", base_codec::json_str("CHAT/1.1")), ("text", base_codec::json_str("again")), ("title", base_codec::json_str("Other"))])
+  let _ = post_state_at(db, owner, key, again, true, 3000L, now_mono_ms=3000L)
+  tc_must(seen.length() == 0 && soe_no_told(owner), "rolled back: nothing told: " + seen.join(" "))
+  db.close()
+}
+
+test "sse omissions: a connect post giving its chat a title tells nothing from inside its transaction" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, key, tid) = tc_chat(["first"])
+  let owner = wt_test_owner(tmp)
+  let job = ConnectPostJob::{ ..soe_post_job(tmp, owner, key, tid, ""), args_str: "{\"title\":\"Build\"}" }
+  let out = match with_turn_seq_tx(db, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+    connect_post_commit_in_tx(t, job, base_codec::json_obj([("title", base_codec::json_str("Build"))]), "200.2", None, 4000L)
+  }) {
+    Ok(c) => c
+    Err(e) => panic(e.message)
+  }
+  tc_must(out.tid == tid && out.text.contains("Titled the chat"), out.text)
+  tc_must(soe_no_told(owner), "nothing told from inside the transaction")
+  db.close()
+}
+
+test "sse omissions: a chat opened on another station tells its opener here once, not again when asked again" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("sse-peer-create")
+  let data = dir + "/data"
+  tc_must(station_sys::mkdir_p(data + "/ws"), "mkdir data")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  tc_must(st.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title,created_by) VALUES('parent-1','stillfail','thread','claude','cc',?1,'tokp',1,1,'Parent','lin@example.com')", [base_codec::json_str(data + "/ws")]).is_ok(), "parent")
+  st.close()
+  let owner = wt_test_owner(dir)
+  let call = StationTool::{
+    stop: host_runtime::CancelToken::new(), data, assets: "", name: "chat_create", session: "parent-1", workspace: Some("ws1"),
+    args: "{}", id: "1", done: host_http::Pending::waiting(Channel::new(1)), box: Some(owner.box), plane: None, upkeep: None, xshare: None,
+  }
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws1")), ("station", base_codec::json_str("st-local"))])
+  let args = base_codec::json_obj([("station", base_codec::json_str("st-remote")), ("for", base_codec::json_str("me")), ("key", base_codec::json_str("k1")), ("text", base_codec::json_str("hello")), ("title", base_codec::json_str("Remote"))])
+  let open = fn(at : Int64) -> Result[String, String] {
+    create_peer_chat_with(call, cloud, "ws1", args,
+      fn(_n : String) -> Result[String, String] { Ok("st-remote") },
+      fn(_p : String) -> Option[base_codec::Json] { None },
+      fn(_st : String, _b : base_codec::Json) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("session", base_codec::json_str("child-1")), ("link", base_codec::json_str("")), ("said", base_codec::json_bool(true))])) },
+      fn(_t : PeerChatTarget, _f : base_codec::Json, _w : String) -> Result[Unit, String] { Ok(()) },
+      at)
+  }
+  tc_must(open(7000L) is Ok(_), "opened")
+  match owner.box.try_recv() {
+    Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[{\"type\":\"chatMark\",\"thread\":null,\"session\":\"parent-1\",\"opened\":{\"childStation\":\"st-remote\",\"child\":\"child-1\",\"parent\":\"parent-1\",\"title\":\"Remote\",\"openerTitle\":null,\"createdAt\":7000}}]", raw)
+    _ => panic("expected the opener told")
+  }
+  tc_must(open(8000L) is Ok(_), "asked again")
+  tc_must(!(owner.box.try_recv() is Ok(Some(_))), "kept before: nothing told again")
+}
+
+test "sse omissions: a project rename off the actor keeps what it tells for the actor, handed on once done" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, _, _) = tc_chat(["first"])
+  let nudged : Array[base_codec::Json] = []
+  let ev = cct_events(db, nudged)
+  let at = ev.log.at()
+  let later = EventsLater::new()
+  let res = RenameCommitResult::{ seq: 1L, origin_seq: 1L, already_applied: false, updated: 2, skipped_locked: 0, thread_ids: [7L, 8L], preset_notifies: [("w1", "sub-1")] }
+  notify_rename_commit(Some(ev), res, later=Some(later))
+  tell_projects(Some(ev), "w1", later=Some(later))
+  tc_must(ev.log.after(at).length() == 0 && nudged.length() == 0, "nothing told on this thread")
+  let owner = wt_test_owner(tmp)
+  later.hand(owner.box)
+  let names : Array[String] = []
+  let mut rows = ""
+  for _ in 0..<4 {
+    match owner.box.try_recv() {
+      Ok(Some(Request::Told(name, _, _, _))) => names.push(name)
+      Ok(Some(Request::SharesChanged(raw))) => rows = raw
+      _ => ()
+    }
+  }
+  tc_must(names == ["presetProjects", "projects"], names.join(","))
+  tc_must(rows == "[{\"type\":\"thread\",\"id\":7},{\"type\":\"thread\",\"id\":8}]", "each chat once, as changed: " + rows)
+  // (on the actor, told at once, each chat once as changed)
+  notify_rename_commit(Some(ev), res)
+  tc_must(cct_seen(nudged) == "{\"type\":\"thread\",\"id\":7} {\"type\":\"thread\",\"id\":8}", cct_seen(nudged))
+  db.close()
+}
+
+fn soe_count(told : Array[host_http::Logged], name : String) -> Int {
+  let mut n = 0
+  for e in told { if e.text.starts_with("event: " + name + "\n") || e.text.contains("\nevent: " + name + "\n") { n = n + 1 } }
+  n
+}
+
+test "sse omissions: a proposal resolved is told once as changed, on the actor and off it" (w : World) {
+  station_sys::set_world(w)
+  let (tmp, db, _, _) = tc_chat(["first"])
+  let nudged : Array[base_codec::Json] = []
+  let ev = cct_events(db, nudged)
+  let tid = sql_db::int64_to_json(7L)
+  // (on the actor: one `chat-changed`, no `thread` frame with no entries)
+  let at = ev.log.at()
+  emit_proposal_resolved(Some(ev), tid)
+  let told = ev.log.after(at)
+  tc_must(soe_count(told, "chat-changed") == 1, "one chat-changed: " + told.length().to_string())
+  tc_must(soe_count(told, "thread") == 0, "no empty thread frame")
+  tc_must(cct_seen(nudged) == "{\"type\":\"thread\",\"id\":7}", cct_seen(nudged))
+  // (off the actor: kept, nothing told on this thread, then handed on as one changed row)
+  nudged.clear()
+  let at2 = ev.log.at()
+  let later = EventsLater::new()
+  emit_proposal_resolved(Some(ev), tid, later=Some(later))
+  tc_must(ev.log.after(at2).length() == 0 && nudged.length() == 0, "nothing told on this thread")
+  let owner = wt_test_owner(tmp)
+  later.hand(owner.box)
+  let mut tells = 0
+  let mut shares_changed = 0
+  let mut rows = ""
+  for _ in 0..<4 {
+    match owner.box.try_recv() {
+      Ok(Some(Request::Told(_, _, _, _))) => tells = tells + 1
+      Ok(Some(Request::SharesChanged(raw))) => {
+        shares_changed = shares_changed + 1
+        rows = raw
+      }
+      _ => ()
+    }
+  }
+  tc_must(tells == 0, "no event kept beside the change: " + tells.to_string())
+  tc_must(shares_changed == 1, "one change request: " + shares_changed.to_string())
+  tc_must(rows == "[{\"type\":\"thread\",\"id\":7}]", rows)
+  let forwarded = match base_codec::json_parse(rows) { Ok(Arr(xs)) => xs; _ => panic(rows) }
+  tc_must(forwarded.length() == 1, "one forwarded row")
+  ev.changed(forwarded)
+  let told2 = ev.log.after(at2)
+  tc_must(soe_count(told2, "chat-changed") == 1 && soe_count(told2, "thread") == 0, "the actor tells it once")
+  db.close()
+}
+
+test "sse omissions: worker closes and edits reach the stream, shared list and copies row once" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("worker-told")
+  let st = ds_open_station("station-A", root + "/a", [1L], 0L, 1L)
+  let ev = st.remoting.events
+  let seen : Array[base_codec::Json] = []
+  ev.on_rows = soe_sink(seen)
+  ev.shared.reading = true
+  for id in [5, 6] {
+    let entries = if id == 5 { [] } else { [base_codec::json_obj([("kind", base_codec::json_str("edit"))])] }
+    let since = ev.log.at()
+    thread_told(Some(st.requests), id.to_int64(), entries, closed=Some(7L))
+    match st.requests.try_recv() {
+      Ok(Some(Request::Told(name, data, to, key))) => apply_told_event(st.remoting, st.admin, None, name, data, to, key)
+      _ => panic("missing worker event")
+    }
+    let events = ev.log.after(since)
+    // store_told sends the same serialized batch to admin and copies.
+    match st.admin.try_recv() {
+      Ok(Some(batch)) => tc_must(batch.name == "changes" && batch.data.contains("\"closed\":7"), batch.data)
+      _ => panic("missing changes batch")
+    }
+    let expected = if id == 5 { "chat-changed" } else { "thread" }
+    tc_must(events.length() == 1 && events[0].text.contains("event: " + expected + "\n"), expected)
+    tc_must(ev.shared.pending_thread_set.contains(id.to_int64()), "shared refresh")
+    tc_must(seen.length() == id - 4 && base_codec::json_stringify(prop(seen[id - 5], "closed")) == "7", "one Comma index nudge with closed")
+  }
+  let since = ev.log.at()
+  apply_told_event(st.remoting, st.admin, None, "vault-request", "{\"id\":\"r1\"}", "{\"workspace\":\"ws\"}", "r1")
+  let direct = ev.log.after(since)
+  tc_must(direct.length() == 1 && direct[0].text.contains("event: vault-request\ndata: {\"id\":\"r1\"}"), "direct event retained")
+  tc_must(seen.length() == 2 && !st.admin.waiting(), "direct event makes no store change")
+  ev.shared.reading = false
+  st.close()
+  ds_rm_rf(root)
+}

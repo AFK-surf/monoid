@@ -763,11 +763,27 @@ fn reader_hairline(parent : view::View, paper : () -> ReaderPaper, share : () ->
     place.box(fn(line) {
       style_node(line, fn() { desk_hairline().then(ui::style(bg=.Data(alpha(paper().ink, desk_hairline_share)))) }, loc="src/controls/reader_node.pion@ui")
       line.alpha(.By(fn() { seen(line) }), loc="src/controls/reader_node.pion@ui") |> ignore
-      line.box(fn(read) {
-        read.grow(.By(fn() { dmax(desk_none, share()) }), loc="src/controls/reader_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui").ground(.By(fn() { alpha(paper().accent, desk_hairline_fill) }), loc="src/controls/reader_node.pion@ui") |> ignore
+      // (the part read painted over the line with ground_drawn, as wide as `share` (held from none to whole) of the
+      // room it is given: nothing laid out again as it is read on, a frame each step of the scroll drawing alone)
+      line.by_room(fn(inner, room) {
+        inner.over(.Is(true), loc="src/controls/reader_node.pion@ui") |> ignore
+        inner.box(fn(read) {
+          read
+          .over(.Is(true), loc="src/controls/reader_node.pion@ui")
+          .width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+          .height(.Is(Some(ui::Space::S0_5.px())), loc="src/controls/reader_node.pion@ui")
+          .ground(.By(fn() { alpha(paper().accent, desk_hairline_fill) }), loc="src/controls/reader_node.pion@ui")
+          .ground_drawn(.By(fn() {
+            let s = dmin(desk_whole, dmax(desk_none, share()))
+            view::GroundShape::{ dx: 0.0, dy: 0.0, dw: s * room.width(), dh: 0.0, corners: Option::None }
+          }), loc="src/controls/reader_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/reader_node.pion@ui")
+        |> ignore
       }, loc="src/controls/reader_node.pion@ui")
+      // (over all of the line, so its room is the line's whole width, never a share of the row)
+      .over(.Is(true), loc="src/controls/reader_node.pion@ui")
       |> ignore
-      line.box(fn(left) { left.grow(.By(fn() { dmax(desk_none, desk_whole - share()) }), loc="src/controls/reader_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui") |> ignore }, loc="src/controls/reader_node.pion@ui") |> ignore
     }, loc="src/controls/reader_node.pion@ui")
     |> ignore
   }, loc="src/controls/reader_node.pion@ui")
@@ -1347,22 +1363,40 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
           |> ignore
-          let small = fn() {
+          let chapter_name = fn() {
             match r.book.get() {
               Some(_) => {
                 let ch = chapter()
                 let all = chapters()
-                joined([if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }, pct()], " · ")
+                if ch >= 0 && all.length() >= 2 { all[ch].0 } else { "" }
               }
               Option::None => ""
             }
           }
-          title.show(fn() { small() != "" }, fn(s) {
-            s.clips(.Is(true), loc="src/controls/reader_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui") |> ignore
-            words_node(s, small, fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui")
-            .cuts(.Is(true), loc="src/controls/reader_node.pion@ui")
-            .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
+          let small_look = fn() { narrow_title_small.then(ui::text_style(color=.Data(paper().muted))) }
+          title.show(fn() { r.book.get() is Some(_) && (chapter_name() != "" || pct() != "") }, fn(s) {
+            s
+            .row(.Is(true), loc="src/controls/reader_node.pion@ui")
+            .width_share(.Is(1.0), loc="src/controls/reader_node.pion@ui")
             .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+            .clips(.Is(true), loc="src/controls/reader_node.pion@ui")
+            .lies_along(.Is(.Middle), loc="src/controls/reader_node.pion@ui")
+            .lines_up(.Is(Some(.Middle)), loc="src/controls/reader_node.pion@ui")
+            |> ignore
+            s.show(at_once=true, fn() { chapter_name() != "" }, fn(ch_box) {
+              ch_box
+              .shrink(.Is(1.0), loc="src/controls/reader_node.pion@ui")
+              .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+              .clips(.Is(true), loc="src/controls/reader_node.pion@ui")
+              |> ignore
+              words_node(ch_box, chapter_name, small_look, loc="src/controls/reader_node.pion@ui")
+              .cuts(.Is(true), loc="src/controls/reader_node.pion@ui")
+              .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
+              .min_width(.Is(Some(0.0)), loc="src/controls/reader_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/reader_node.pion@ui")
+            words_node(s, fn() { if chapter_name() != "" && pct() != "" { " · " + pct() } else { pct() } }, small_look, loc="src/controls/reader_node.pion@ui")
+            .shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui")
             |> ignore
           }, loc="src/controls/reader_node.pion@ui")
         }, loc="src/controls/reader_node.pion@ui")
@@ -1472,6 +1506,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
                 collections::opt_map(collections::arr_get(all, 0), fn(x) { x.0 }).unwrap_or("")
               }
             }, fn() { narrow_chapter_words.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui")
+            .allow_ellipsis(.Is(true), loc="src/controls/reader_node.pion@ui")
             |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore
@@ -1504,6 +1539,7 @@ fn reader_narrow_chrome(parent : view::View, r : Reading, file : ViewerFile, bac
           |> ignore
           tr.box(fn(p) {
             style_node(p, fn() { narrow_percent_box() }, loc="src/controls/reader_node.pion@ui")
+            p.shrink(.Is(0.0), loc="src/controls/reader_node.pion@ui") |> ignore
             words_node(p, pct, fn() { narrow_percent_words.then(ui::text_style(color=.Data(paper().ink))) }, loc="src/controls/reader_node.pion@ui") |> ignore
           }, loc="src/controls/reader_node.pion@ui")
           |> ignore
@@ -1540,7 +1576,7 @@ fn narrow_tool_node(row : view::View, r : Reading, icon : String, label : String
     style_node(b, fn() { narrow_tool_box() }, in_row=true, loc="src/controls/reader_node.pion@ui")
     b
     .width(.By(fn() { Some(w()) }), loc="src/controls/reader_node.pion@ui")
-    .radius(.By(fn() { paint::concentric(ui::tree_theme().corner(.Xl3), narrow_foot_in) }), loc="src/controls/reader_node.pion@ui")
+    .radius(.By(fn() { paint::concentric(if comma_look_now() { comma_card_corner } else { ui::tree_theme().corner(.Xl3) }, narrow_foot_in) }), loc="src/controls/reader_node.pion@ui")
     .ground(.By(fn() { if r.panel.get() == panel { alpha(paper().ink, narrow_tool_on) } else { no_ground } }), loc="src/controls/reader_node.pion@ui")
     |> ignore
     reader_lit_over(b, s, on=fn() { r.panel.get() != panel })
@@ -1573,6 +1609,8 @@ fn reader_sheets(parent : view::View, r : Reading, paper : () -> ReaderPaper, lo
       dock_first: false,
       focus: panel == .Find,
       ruled: false,
+      foot_visible: None,
+      even_foot: false,
       fade_out_together: false,
       form: false,
       popover: false,
@@ -1587,6 +1625,7 @@ fn reader_sheets(parent : view::View, r : Reading, paper : () -> ReaderPaper, lo
       match_panel: 0,
       scrolls_under: false,
       solid_panel: false,
+      solid_sheet: false,
       on_back: Option::None,
       nodes: PanelNodes::{
         body: fn(col, _) {
@@ -1620,6 +1659,10 @@ fn reader_sheets(parent : view::View, r : Reading, paper : () -> ReaderPaper, lo
         most: Option::None,
         flush: false,
         head_end: Option::None,
+        title_one_line: false,
+        solid_ground: Option::None,
+        compact_head: false,
+        close_on_words: false,
       },
     }
   }
@@ -1649,14 +1692,14 @@ fn reader_sheet_note(r : Reading) -> String {
 
 ///|
 /// Single-layer liquid glass for a phone reader's floating top bar and search-hit capsules,
-/// preserving the paper's opaque solid fallback under `MBUI_GLASS=solid`.
+/// preserving the paper's opaque solid fallback under `INVAR_GLASS=solid`.
 fn narrow_pill_glass(p : ReaderPaper) -> paint::Glass {
   glass::liquid_bar_pill_glass(solid=over(p.ground, alpha(p.raised, desk_glass_share)), sharing=true, adaptive=true)
 }
 
 ///|
 /// Single-layer liquid glass for a phone reader's floating bottom control panel,
-/// preserving the paper's opaque solid fallback under `MBUI_GLASS=solid`.
+/// preserving the paper's opaque solid fallback under `INVAR_GLASS=solid`.
 fn narrow_panel_glass(p : ReaderPaper) -> paint::Glass {
   glass::liquid_panel_glass(solid=over(p.ground, alpha(p.raised, desk_glass_share)))
 }

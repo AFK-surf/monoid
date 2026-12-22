@@ -58,9 +58,9 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let msg_res = ask_connect_event_with_stopping_retry_with(stop_tok, msg_req, fn() -> host_mesh::PeerReply {
     msg_calls += 1
     if msg_calls == 1 {
-      host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), unreached: true, stopped: true, stopping: true, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false }
     } else {
-      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
     }
   })
   debug_assert(msg_calls == 2 && msg_res.result.is_ok(), "ordinary connect.event retries once on typed PeerReply.stopping (calls == 2)")
@@ -70,14 +70,14 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
     let mut lc_calls = 0
     let lc_res = ask_connect_event_with_stopping_retry_with(stop_tok, lc_req, fn() -> host_mesh::PeerReply {
       lc_calls += 1
-      host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), unreached: true, stopped: true, stopping: true, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Err("the other station is stopping: the request got no answer from it"), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false }
     })
     debug_assert(lc_calls == 1 && lc_res.result.is_err(), lc_type + " MUST NOT retry on PeerStopped (calls == 1)")
   }
   let mut non_stopping_calls = 0
   let non_stopping_res = ask_connect_event_with_stopping_retry_with(stop_tok, msg_req, fn() -> host_mesh::PeerReply {
     non_stopping_calls += 1
-    host_mesh::PeerReply::{ token: 0L, result: Err("the other station's connection was gone: the request got no answer from it"), unreached: true, stopped: true, stopping: false, no_bytes: false }
+    host_mesh::PeerReply::{ token: 0L, result: Err("the other station's connection was gone: the request got no answer from it"), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
   })
   debug_assert(non_stopping_calls == 1 && non_stopping_res.result.is_err(), "ordinary PeerGone (stopping=false) MUST NOT retry")
 
@@ -85,6 +85,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let busy_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the station is busy; try again shortly"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -95,6 +96,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let pre_write_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the other station could not open stream before write"),
+    refused: false,
     unreached: true,
     stopped: false,
     stopping: false,
@@ -104,6 +106,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let post_write_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("the other station's connection was gone: the request got no answer from it"),
+    refused: false,
     unreached: true,
     stopped: true,
     stopping: false,
@@ -113,6 +116,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let amb_relay_rep = host_mesh::PeerReply::{
     token: 0L,
     result: Err("peer request timed out; execution may have happened"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -125,7 +129,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
     let rep = if cand == "st-busy" {
       busy_rep
     } else {
-      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
     }
     match rep.result {
       Ok(_) => { routed_to = cand; break }
@@ -140,6 +144,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let post_write_local_stop = host_mesh::PeerReply::{
     token: 0L,
     result: Err("station stopping"),
+    refused: false,
     unreached: true,
     stopped: true,
     stopping: false,
@@ -148,6 +153,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let remote_stopping_refusal = host_mesh::PeerReply::{
     token: 0L,
     result: Err("station stopping"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -156,6 +162,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
   let membership_changed = host_mesh::PeerReply::{
     token: 0L,
     result: Err("peer membership changed"),
+    refused: false,
     unreached: false,
     stopped: false,
     stopping: false,
@@ -169,7 +176,7 @@ test "workspace-connects parity: existing-route gone/reopen, away-notice dedupe,
     let rep = if cand == "st-a" {
       post_write_local_stop
     } else {
-      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, stopping: false, no_bytes: false }
+      host_mesh::PeerReply::{ token: 0L, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
     }
     match rep.result {
       Ok(_) => { stop_routed = cand; break }

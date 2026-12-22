@@ -1,0 +1,109 @@
+// A connection's per-table write generations (`sql_db` table_gen.pion) and `PRAGMA data_version` (schema.pion) on a
+// real file store with a second connection writing beside it (invoked from `station-readops-harness --smoke-sql-db`).
+
+import "sql_db"
+
+fn tg_gen(db : sql_db::Db) -> (Int64, Int64) {
+  (db.table_generation("profile_status"), db.table_generation("sessions"))
+}
+
+fn tg_dv(db : sql_db::Db) -> Result[Int64, String] {
+  match db.data_version() { Ok(v) => Ok(v); Err(e) => Err("data_version: " + e.message) }
+}
+
+fn tg_ok(r : Result[Unit, sql_db::SqlError], what : String) -> Result[Unit, String] {
+  match r { Ok(_) => Ok(()); Err(e) => Err(what + ": " + e.message) }
+}
+
+fn tg_run(db : sql_db::Db, sql : String) -> Result[Unit, String] {
+  match db.run(sql, []) { Ok(_) => Ok(()); Err(e) => Err(sql + ": " + e.message) }
+}
+
+/// Every table's generation moved by `f` (a write of unknown table, a rollback, a backup, a close).
+fn tg_all_moved(db : sql_db::Db, what : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+  let (p, s) = tg_gen(db)
+  f()?
+  let (p2, s2) = tg_gen(db)
+  check_cond(p2 > p && s2 > s, what + " moves every table")
+}
+
+fn run_sql_table_gen_selftest(file : String) -> Result[Unit, String] {
+  let db = match sql_db::Db::create(file, wait_ms=0) { Ok(d) => d; Err(e) => return Err("create: " + e.message) }
+  tg_ok(db.exec("PRAGMA journal_mode=WAL"), "wal")?
+  tg_ok(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)"), "make")?
+  tg_ok(db.exec("CREATE TABLE sessions (id INTEGER PRIMARY KEY, x INTEGER)"), "make sessions")?
+  let other = match sql_db::Db::attach(file, wait_ms=0) { Ok(d) => d; Err(e) => return Err("attach: " + e.message) }
+  // reads and data_version move nothing
+  let (p0, s0) = tg_gen(db)
+  let _ = db.all("SELECT * FROM profile_status", [])
+  let _ = db.each_row("SELECT profile FROM profile_status", [], fn(_c : sql_db::RowCursor) -> Unit { () })
+  let dv0 = tg_dv(db)?
+  check_cond(tg_gen(db) == (p0, s0), "reads moved a generation")?
+  // another table's writes leave profile_status's
+  tg_run(db, "INSERT INTO sessions(id, x) VALUES(1, 1)")?
+  tg_run(db, "UPDATE sessions SET x = 2")?
+  tg_run(db, "DELETE FROM sessions WHERE id = 9")?
+  let (p1, s1) = tg_gen(db)
+  check_cond(p1 == p0 && s1 >= s0 + 3L, "sessions' writes: " + p1.to_string() + " " + s1.to_string())?
+  // its own writes, by run and by exec, move it
+  for sql in [
+    "INSERT INTO profile_status(profile) VALUES('a')", "INSERT OR REPLACE INTO profile_status(profile, check_json) VALUES('a', '{}')",
+    "UPDATE profile_status SET quota_json = '{}' WHERE profile = 'a'", "DELETE FROM profile_status WHERE profile = 'zz'",
+  ] {
+    let (p, s) = tg_gen(db)
+    tg_run(db, sql)?
+    check_cond(tg_gen(db) == (p + 1L, s), "run moved its table alone: " + sql)?
+  }
+  let (p2, s2) = tg_gen(db)
+  tg_ok(db.exec("UPDATE profile_status SET check_json = '{}'"), "exec update")?
+  check_cond(tg_gen(db) == (p2 + 1L, s2), "exec moved its table alone")?
+  // a rollback (bare, of Db::tx, to a savepoint), several statements, DDL, a backup, a close: every table
+  tg_all_moved(db, "exec ROLLBACK", fn() -> Result[Unit, String] {
+    tg_ok(db.exec("BEGIN IMMEDIATE"), "begin")?
+    tg_ok(db.exec("ROLLBACK"), "rollback")
+  })?
+  tg_all_moved(db, "a failed Db::tx", fn() -> Result[Unit, String] {
+    let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT INTO sessions(id, x) VALUES(2, 2)", [])?
+      Err(sql_db::sql_error(1, "roll back"))
+    })
+    check_cond(r.is_err() && db.autocommit(), "rolled back")
+  })?
+  tg_all_moved(db, "ROLLBACK TO", fn() -> Result[Unit, String] {
+    let r = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.savepoint_err("sp", fn(s : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = s.run("INSERT INTO sessions(id, x) VALUES(3, 3)", [])?
+        Err(sql_db::sql_error(1, "to the savepoint"))
+      }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+      Ok(())
+    })
+    check_cond(r.is_ok(), "savepoint's transaction committed")
+  })?
+  tg_all_moved(db, "several statements", fn() { tg_ok(db.exec("UPDATE sessions SET x = 4; UPDATE sessions SET x = 5"), "multi") })?
+  tg_all_moved(db, "DDL", fn() { tg_ok(db.exec("CREATE INDEX sessions_x ON sessions(x)"), "ddl") })?
+  // beginning and committing a transaction with no write in it move nothing
+  let (p3, s3) = tg_gen(db)
+  let read = db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Unit, String] {
+    let _ = db.all("SELECT * FROM profile_status", [])
+    Ok(())
+  })
+  check_cond(read.is_ok() && tg_gen(db) == (p3, s3), "a read snapshot moved a generation")?
+  // data_version: another connection's commit moves it, this connection's own does not
+  let dv1 = tg_dv(db)?
+  check_cond(dv1 == dv0, "own writes moved data_version")?
+  tg_run(other, "UPDATE profile_status SET check_json = '{\"x\":1}' WHERE profile = 'a'")?
+  let dv2 = tg_dv(db)?
+  check_cond(dv2 != dv1 && tg_gen(db) == (p3, s3), "another's commit: data_version moves, generations stay")?
+  check_cond(tg_dv(db)? == dv2, "data_version steady with no commit beside")?
+  // a backup over it, and its close
+  let src = match sql_db::Db::create(file + "-src", wait_ms=0) { Ok(d) => d; Err(e) => return Err("create src: " + e.message) }
+  tg_ok(src.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)"), "make src")?
+  tg_all_moved(other, "backup_from", fn() { tg_ok(other.backup_from(src), "backup") })?
+  src.close()
+  tg_all_moved(db, "close", fn() -> Result[Unit, String] {
+    db.close()
+    Ok(())
+  })?
+  other.close()
+  Ok(())
+}

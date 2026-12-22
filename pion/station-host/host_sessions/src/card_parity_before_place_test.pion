@@ -1,3 +1,4 @@
+import "station_sys"
 // Phase2-Card parity tests for:
 // - station/test/card-before-answered-bounded.test.ts
 // - station/test/card-outcomes-no-history.test.ts
@@ -11,9 +12,10 @@ import "host_upkeep"
 import "host_vault"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn cbp_tmp_path(name : String) -> String {
-  "/tmp/pion_card_bp_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
+  station_sys::tmpdir() + "/pion_card_bp_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
 }
 
 fn cbp_open(path : String) -> sql_db::Db {
@@ -32,7 +34,8 @@ fn cbp_new_box() -> host_runtime::Mailbox[Request] {
   match r { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
 }
 
-test "parity(card-before-answered-bounded): unprepared card/options order, EXPLAIN QUERY PLAN, VM_STEP, Slack order & snapshot" {
+test "parity(card-before-answered-bounded): unprepared card/options order, EXPLAIN QUERY PLAN, VM_STEP, Slack order & snapshot" (w : World) {
+  host_shim::set_world(w)
   // 1. Unprepared card & options skip old card ended before latest person for both answer and replacement.
   for col in ["card", "options"] {
     for ev in ["answer", "replacement"] {
@@ -232,7 +235,8 @@ test "parity(card-before-answered-bounded): unprepared card/options order, EXPLA
   let _ = station_sys::unlink(spath + "-shm")
 }
 
-test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page" {
+test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page" (w : World) {
+  host_shim::set_world(w)
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
   // 1. Existing v13 DB without card_outcomes: yields under external write lock, installs on actor_card_tick
   //    without scanning entries columns (only SELECT 1 FROM entries LIMIT 1), marks card_outcomes_incomplete,
@@ -268,10 +272,9 @@ test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero e
   let worker = CardOutcomeWorker::new()
   let stop = host_runtime::CancelToken::new()
   let box = cbp_new_box()
-  let run_inline = fn(task : () -> Unit) -> Unit { task() }
-  let (ready_before, _) = actor_card_tick(run_inline, db2, path, 1000L, false, false, worker, stop, box)
+  let (ready_before, _) = actor_card_tick(None, db2, path, 1000L, false, false, worker, stop, box)
   debug_assert(!ready_before, "does not install before serving=true")
-  let (ready_after, _) = actor_card_tick(run_inline, db2, path, 1000L, true, false, worker, stop, box)
+  let (ready_after, _) = actor_card_tick(None, db2, path, 1000L, true, false, worker, stop, box)
   debug_assert(ready_after, "v13 upgrade installs card_outcomes when serving=true")
   db2.set_query_observer(None)
   debug_assert(bad_entries_sql == "", "install must not read entries columns, saw: " + bad_entries_sql)
@@ -336,7 +339,8 @@ test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero e
   let _ = station_sys::unlink(path + "-shm")
 }
 
-test "parity(card-place-bounded): bounded lookup, membership, NotReady defer, race refusal, busy retry, cancel & vault reask_in" {
+test "parity(card-place-bounded): bounded lookup, membership, NotReady defer, race refusal, busy retry, cancel & vault reask_in" (w : World) {
+  host_shim::set_world(w)
   // 1. Membership & pending-card semantics + NotReady deferral when card_post_scopes absent.
   let db = cbp_open(":memory:")
   let _ = db.exec(

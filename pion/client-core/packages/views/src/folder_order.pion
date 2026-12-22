@@ -1,0 +1,379 @@
+// A workspace's chats put in order by hand in its folders, 1:1 with `client/core-ts/src/views/folder-order.ts`: kept
+// in the account's own database, by workspace (its `choice:folderOrder` pref: never the device's prefs, never another
+// account's), as `{"<folder>":["<station>/<id>",...]}`; read by a list grouped by project (`folder_ordered`) and
+// changed one move at a time by `project.reorder` (sync's cc_calls_folder_order.pion), which also gives back where the
+// chat was (`prev`), so a move undone puts it back by its neighbours, over whatever else was moved meanwhile. A folder
+// renamed, merged or let go of takes its order along (`folder_order_renamed`, `folder_order_dropped`).
+
+import "base_codec"
+
+/// At most this many folders, of this many chats each, in at most this many UTF-8 bytes written out.
+pub let FOLDER_ORDER_FOLDERS : Int = 200
+pub let FOLDER_ORDER_CHATS : Int = 200
+pub let FOLDER_ORDER_BYTES_MAX : Int = 65536
+/// The most of a folder's latest chats read to put those in no order in its natural order (`project.reorder`).
+pub let FOLDER_FILL_READ : Int = 400
+
+/// Each folder's chats in their order, the folders as kept.
+pub struct FolderOrders {
+  pub pairs : Array[(String, Array[String])]
+}
+
+/// The order of `raw` (the pref as kept, "" none): none where it is not of its shape; a folder said twice is its last.
+pub fn folder_orders_of(raw : String) -> FolderOrders {
+  let out = FolderOrders::{ pairs: [] }
+  if raw.length() == 0 { return out }
+  match parse_json_or_null(raw) {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        let (name, v) = f
+        match v {
+          base_codec::Json::Arr(xs) => {
+            let ks : Array[String] = []
+            for x in xs { match x { base_codec::Json::Str(k) => ks.push(k); _ => () } }
+            out.set(name, ks)
+          }
+          _ => out.remove(name)
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The order of `raw` (a row's text: one there is) to write over: `Err` where it is anything but an object of lists of
+/// keys (`""`, `null`, not JSON, a folder's chats not a list of keys), so nothing is written over what could not be read
+/// (`folderOrdersForWrite`).
+pub fn folder_orders_strict(raw : String) -> Result[FolderOrders, String] {
+  let out = FolderOrders::{ pairs: [] }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      // (a folder said twice is its last, as `JSON.parse` keeps it)
+      for i in 0..<fs.length() {
+        let (name, v) = fs[i]
+        let mut later = false
+        for j in (i + 1)..<fs.length() { if fs[j].0 == name { later = true } }
+        if later { continue }
+        match v {
+          base_codec::Json::Arr(xs) => {
+            let ks : Array[String] = []
+            for x in xs { match x { base_codec::Json::Str(k) => ks.push(k); _ => return Err("corrupt") } }
+            out.set(name, ks)
+          }
+          _ => return Err("corrupt")
+        }
+      }
+      Ok(out)
+    }
+    _ => Err("corrupt")
+  }
+}
+
+/// Where a chat undone by a tidy is put back by hand in its folder (`RestoreOrder`: `projects.organizeApply`'s
+/// `restoreOrder`, as `prevOrder` gave it): its key, its place there, its neighbours then.
+pub struct RestoreOrder {
+  pub key : String
+  pub index : Int
+  pub before : Option[String]
+  pub after : Option[String]
+}
+
+/// `restoreOrder` as asked (`restoreOrderOf`): None where it is not of its shape.
+pub fn restore_order_of(v : base_codec::Json) -> Option[RestoreOrder] {
+  let key = match base_codec::json_get(v, "key") {
+    Some(base_codec::Json::Str(k)) if k.length() > 0 && utf16_len(k) <= 200 => k
+    _ => return None
+  }
+  let index = match base_codec::json_get(v, "index") {
+    None => 0
+    Some(base_codec::Json::Num(n, _)) if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 => n.to_int()
+    _ => return None
+  }
+  match v { base_codec::Json::Obj(_) => (); _ => return None }
+  let before = match base_codec::json_get(v, "before") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(b)) if b.length() > 0 && utf16_len(b) <= 200 => Some(b)
+    _ => return None
+  }
+  let after = match base_codec::json_get(v, "after") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(a)) if a.length() > 0 && utf16_len(a) <= 200 => Some(a)
+    _ => return None
+  }
+  Some(RestoreOrder::{ key, index, before, after })
+}
+
+/// `orders` with chat `key` taken out of every folder but `folder` (`folderOrderFiled`: `chat.classify` or a tidy put it
+/// there, or in none: ""), so it holds no place where it no longer is; `folder`'s own as it was. None where no other
+/// folder has it.
+pub fn folder_order_filed(orders : FolderOrders, key : String, folder : String, keep_also~ : Array[String] = []) -> Option[FolderOrders] {
+  let mut out : Option[FolderOrders] = None
+  for p in orders.pairs {
+    if p.0 == folder || keep_also.contains(p.0) || !p.1.contains(key) { continue }
+    let o = match out { Some(o) => o; None => { let o = orders.copy(); out = Some(o); o } }
+    let left : Array[String] = []
+    for k in p.1 { if k != key { left.push(k) } }
+    if left.length() > 0 { o.set(p.0, left) } else { o.remove(p.0) }
+  }
+  out
+}
+
+/// `orders` with chat key `from` named `to` wherever it is put (`folderOrderPromote`: a chat asked under its client key,
+/// made under its own id), once each; taken out where `to` is "" (one never made). None where it is nowhere.
+pub fn folder_order_promote(orders : FolderOrders, from : String, to : String) -> Option[FolderOrders] {
+  let mut out : Option[FolderOrders] = None
+  for p in orders.pairs {
+    if !p.1.contains(from) { continue }
+    let o = match out { Some(o) => o; None => { let o = orders.copy(); out = Some(o); o } }
+    let next : Array[String] = []
+    for k in p.1 {
+      let now = if k == from { to } else { k }
+      if now.length() > 0 && !next.contains(now) { next.push(now) }
+    }
+    o.set(p.0, next)
+  }
+  out
+}
+
+/// Folder `name`'s chats in order (none: None).
+pub fn FolderOrders::get(self : FolderOrders, name : String) -> Option[Array[String]] {
+  for p in self.pairs {
+    if p.0 == name { return Some(p.1) }
+  }
+  None
+}
+
+fn FolderOrders::set(self : FolderOrders, name : String, ks : Array[String]) -> Unit {
+  for i in 0..<self.pairs.length() {
+    if self.pairs[i].0 == name {
+      self.pairs[i] = (name, ks)
+      return
+    }
+  }
+  self.pairs.push((name, ks))
+}
+
+fn FolderOrders::remove(self : FolderOrders, name : String) -> Unit {
+  let kept : Array[(String, Array[String])] = []
+  for p in self.pairs { if p.0 != name { kept.push(p) } }
+  self.pairs.clear()
+  for p in kept { self.pairs.push(p) }
+}
+
+fn FolderOrders::copy(self : FolderOrders) -> FolderOrders {
+  let out = FolderOrders::{ pairs: [] }
+  for p in self.pairs { out.pairs.push(p) }
+  out
+}
+
+/// `orders` as kept: `Some("")` where no folder has a chat in order (the pref let go of); None where it is more than may
+/// be kept.
+pub fn folder_order_written(orders : FolderOrders) -> Option[String] {
+  let fields : Array[(String, base_codec::Json)] = []
+  for p in orders.pairs {
+    if p.1.length() == 0 { continue }
+    let xs : Array[base_codec::Json] = []
+    for k in p.1 { xs.push(base_codec::json_str(k)) }
+    fields.push((p.0, base_codec::json_arr(xs)))
+  }
+  if fields.length() == 0 { return Some("") }
+  if fields.length() > FOLDER_ORDER_FOLDERS { return None }
+  let text = base_codec::json_stringify(base_codec::json_obj(fields))
+  if text.to_bytes().length() > FOLDER_ORDER_BYTES_MAX { None } else { Some(text) }
+}
+
+/// What `project.reorder` asks (`reorderAsked`): chat `moved` (its `move`: `station/id`, or the `station/clientKey` it
+/// is asked under) put in folder `folder` before `before`, else after `after`, else first; taken out of `remove_from`
+/// (its place there given back, `prev`); `aliases` the other keys it was put under, taken out with it.
+pub struct ReorderAsk {
+  pub workspace : String
+  pub moved : String
+  pub folder : String
+  pub at_first : Bool
+  pub before : Option[String]
+  pub after : Option[String]
+  pub remove_from : String
+  pub aliases : Array[String]
+  /// The Arc sidebar's top (`arc_top.pion`) rather than a folder: `moved` a `pin:` or `project:` key, no folder.
+  pub top : Bool
+}
+
+/// A string field of `params` of at most `most` UTF-16 units: None where it is none (or null), `Err(field)` where it
+/// is not of its shape.
+fn reorder_text(params : base_codec::Json, field : String, most : Int, empty_ok : Bool) -> Result[Option[String], String] {
+  match base_codec::json_get(params, field) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) => if utf16_len(s) > most || (s.length() == 0 && !empty_ok) { Err(field) } else { Ok(Some(s)) }
+    _ => Err(field)
+  }
+}
+
+/// `project.reorder`'s params as asked (`reorderAsked`): `Err(field)` where they are not of its shape.
+pub fn reorder_asked(params : base_codec::Json) -> Result[ReorderAsk, String] {
+  let workspace = match base_codec::json_get(params, "workspace") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+    _ => return Err("workspace")
+  }
+  let moved = match reorder_text(params, "move", 200, false) {
+    Ok(Some(m)) => m
+    Ok(None) => return Err("move")
+    Err(e) => return Err(e)
+  }
+  let folder = match reorder_text(params, "folder", 80, true) { Ok(v) => v.unwrap_or(""); Err(e) => return Err(e) }
+  let remove_from = match reorder_text(params, "removeFrom", 80, true) { Ok(v) => v.unwrap_or(""); Err(e) => return Err(e) }
+  let at_first = match base_codec::json_get(params, "at") {
+    None | Some(base_codec::Json::Null) => false
+    Some(base_codec::Json::Str("first")) => true
+    _ => return Err("at")
+  }
+  let before = match reorder_text(params, "before", 200, false) { Ok(v) => v; Err(e) => return Err(e) }
+  let after = match reorder_text(params, "after", 200, false) { Ok(v) => v; Err(e) => return Err(e) }
+  let aliases : Array[String] = []
+  match base_codec::json_get(params, "aliases") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      if xs.length() > FOLDER_ORDER_CHATS { return Err("aliases") }
+      for x in xs {
+        match x {
+          base_codec::Json::Str(a) if a.length() > 0 && utf16_len(a) <= 200 => aliases.push(a)
+          _ => return Err("aliases")
+        }
+      }
+    }
+    _ => return Err("aliases")
+  }
+  let top = match base_codec::json_get(params, "top") {
+    None | Some(base_codec::Json::Null) => false
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return Err("top")
+  }
+  if top {
+    if !moved.starts_with("pin:") && !moved.starts_with("project:") { return Err("move") }
+    return Ok(ReorderAsk::{ workspace, moved, folder: "", at_first, before, after, remove_from: "", aliases, top })
+  }
+  if folder.length() == 0 && remove_from.length() == 0 { return Err("folder") }
+  Ok(ReorderAsk::{ workspace, moved, folder, at_first, before, after, remove_from, aliases, top })
+}
+
+/// `base` with what it keeps of chats no longer in folder `folder` let go of (`live`; none told: as it is).
+fn reorder_prune(base : Array[String], folder : String, live : Option[(String, String) -> Bool]) -> Unit {
+  match live {
+    Some(is_live) => {
+      let left : Array[String] = []
+      for k in base { if is_live(folder, k) { left.push(k) } }
+      base.clear()
+      for k in left { base.push(k) }
+    }
+    None => ()
+  }
+}
+
+fn reorder_gone(ask : ReorderAsk, k : String) -> Bool {
+  k == ask.moved || ask.aliases.contains(k)
+}
+
+/// `orders` with `ask` made (`reordered`), and where its chat was in `remove_from` (`prev`: `{inFrom, at?|after?,
+/// before?}`); `Err(field)` (nothing kept) where a place asked by a neighbour (`before`, `after`, with no `at: "first"`
+/// to fall back on) is not of the folder's first `FOLDER_ORDER_CHATS`, or the chat would be put past them.
+/// `natural(folder)` is that folder's chats in no order, in their natural order (`folder_ordered`'s), read only where a
+/// chat is put beside one of them: those up to it are put in order with it, so none of them moves, and none after it.
+pub fn reordered(
+  orders : FolderOrders,
+  ask : ReorderAsk,
+  natural : (String) -> Array[String],
+  live? : (String, String) -> Bool,
+  most~ : Int = FOLDER_ORDER_CHATS,
+) -> Result[(FolderOrders, Option[base_codec::Json]), String] {
+  let out = orders.copy()
+  let mut prev : Option[base_codec::Json] = None
+  if ask.remove_from.length() > 0 && ask.remove_from != ask.folder {
+    let list = out.get(ask.remove_from).unwrap_or([])
+    let mut idx = -1
+    for i in 0..<list.length() { if idx < 0 && reorder_gone(ask, list[i]) { idx = i } }
+    let fields : Array[(String, base_codec::Json)] = [("inFrom", base_codec::json_bool(idx >= 0))]
+    if idx >= 0 {
+      if idx == 0 { fields.push(("at", base_codec::json_str("first"))) } else { fields.push(("after", base_codec::json_str(list[idx - 1]))) }
+      if idx + 1 < list.length() { fields.push(("before", base_codec::json_str(list[idx + 1]))) }
+    }
+    prev = Some(base_codec::json_obj(fields))
+    let left : Array[String] = []
+    for k in list { if !reorder_gone(ask, k) { left.push(k) } }
+    if left.length() > 0 { out.set(ask.remove_from, left) } else { out.remove(ask.remove_from) }
+  }
+  if ask.folder.length() > 0 {
+    let base : Array[String] = []
+    for k in out.get(ask.folder).unwrap_or([]) { if !reorder_gone(ask, k) { base.push(k) } }
+    let anchors : Array[String] = []
+    match ask.before { Some(b) => anchors.push(b); None => () }
+    match ask.after { Some(a) => anchors.push(a); None => () }
+    let mut placed = false
+    for a in anchors { if base.contains(a) { placed = true } }
+    // (a folder as full as is kept: what it keeps of chats no longer in it let go of, read once and only then, before
+    // the chats in no order are put in beside it as after)
+    let mut pruned = false
+    if base.length() >= most {
+      reorder_prune(base, ask.folder, live)
+      pruned = true
+    }
+    if anchors.length() > 0 && !placed {
+      for k in natural(ask.folder) {
+        if base.length() >= most {
+          if !pruned {
+            reorder_prune(base, ask.folder, live)
+            pruned = true
+          }
+          if base.length() >= most { break }
+        }
+        if base.contains(k) || reorder_gone(ask, k) { continue }
+        base.push(k)
+        if anchors.contains(k) { break }
+      }
+    }
+    if base.length() >= most && !pruned { reorder_prune(base, ask.folder, live) }
+    let before_at = match ask.before { Some(b) => arr_index_of(base, b); None => -1 }
+    let after_at = match ask.after { Some(a) => arr_index_of(base, a); None => -1 }
+    if anchors.length() > 0 && !ask.at_first && before_at < 0 && after_at < 0 { return Err("anchor") }
+    // (a folder of as many as are kept, the chat none of them: put in, one of them would be let go of)
+    if base.length() >= most { return Err("folder") }
+    let at = if before_at >= 0 { before_at } else if after_at >= 0 { after_at + 1 } else { 0 }
+    if at >= most { return Err("folder") }
+    let kept : Array[String] = []
+    for i in 0..<at { kept.push(base[i]) }
+    kept.push(ask.moved)
+    for i in at..<base.length() { kept.push(base[i]) }
+    out.set(ask.folder, kept)
+  }
+  Ok((out, prev))
+}
+
+/// `orders` with folder `from` renamed or merged into `to` (`folderOrderRenamed`): its chats after those of `to`, once
+/// each; none where `to` is "" (put in none). None where nothing changes.
+pub fn folder_order_renamed(orders : FolderOrders, from : String, to : String) -> Option[FolderOrders] {
+  let moved = match orders.get(from) { Some(m) => m; None => return None }
+  if from == to { return None }
+  let out = orders.copy()
+  out.remove(from)
+  if to.length() > 0 {
+    let into : Array[String] = []
+    for k in out.get(to).unwrap_or([]) { into.push(k) }
+    for k in moved { if !into.contains(k) { into.push(k) } }
+    let kept : Array[String] = []
+    for i in 0..<into.length() { if i < FOLDER_ORDER_CHATS { kept.push(into[i]) } }
+    out.set(to, kept)
+  }
+  Some(out)
+}
+
+/// `orders` with folder `name` let go of (`folderOrderDropped`): None where it had no order.
+pub fn folder_order_dropped(orders : FolderOrders, name : String) -> Option[FolderOrders] {
+  if orders.get(name).is_none() { return None }
+  let out = orders.copy()
+  out.remove(name)
+  Some(out)
+}
+
+fn arr_index_of(xs : Array[String], want : String) -> Int {
+  for i in 0..<xs.length() { if xs[i] == want { return i } }
+  -1
+}

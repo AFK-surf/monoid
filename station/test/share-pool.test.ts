@@ -9,15 +9,18 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { Accounts } from "../src/accounts/index.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { routeOf, statusOf, statusServer } from "../src/api/status.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { Refused } from "../src/mesh/bus.ts";
+import { readPoolEgressFrom, resolvePoolEgress } from "../src/ops/agent-env.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import { PoolHostManaged, Sharing, type SharingDeps } from "../src/share/index.ts";
+import { PoolHostManaged, Sharing, poolMeet, portable, type SharingDeps } from "../src/share/index.ts";
+import { Store } from "../src/store/store.ts";
 import { agyToken } from "../src/agents/agy.ts";
-import { composeOutside, hostRecordMessage, OUTSIDE_SHARE_METHODS, parsePoolConfig, poolCapped, PoolConfigError, poolHealth, PoolNotKept, namedTold, POOL_STATE_BUDGET, poolStateWithin, quotaSummary, targetsSaid, workspaceCounts } from "../src/share/pool.ts";
+import { composeOutside, emptyPool, hostRecordMessage, OUTSIDE_SHARE_METHODS, parsePoolConfig, type PoolHost, type PoolHostRecord, type PoolKept, poolCapped, PoolConfigError, poolHealth, PoolNotKept, namedTold, POOL_STATE_BUDGET, poolStateWithin, quotaSummary, targetsSaid, workspaceCounts } from "../src/share/pool.ts";
 import { saveClaudeToken } from "../src/accounts/oauth.ts";
 import { chmodSync } from "node:fs";
 import { allowedIn } from "../src/sessions/config.ts";
@@ -121,7 +124,7 @@ const wire: { from: string; to: string; request: any; answer?: any; refused?: st
 /// Told of each request as it crosses between workspaces, before it is answered.
 let onCrossed: (request: any) => void = () => {};
 
-function station(id: string, profiles: any[] = [], health?: (id: string) => { check: any; quota: any }, extra: Partial<SharingDeps> = {}): Station {
+function station(id: string, profiles: any[] = [], health?: (id: string) => { check: any; quota: any; authRevoked?: boolean }, extra: Partial<SharingDeps> = {}): Station {
   const data = mkdtempSync(join(tmpdir(), "share-pool-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ profiles }));
   const config = new ConfigFile(data);
@@ -166,6 +169,45 @@ const SERVICE = { id: "colab-1", name: "Colab", access: { kind: "service", servi
 const CODEX = { id: "codex-sub", name: "ChatGPT Plus", runtime: "codex", access: { kind: "subscription" }, home: "homes/codex-sub", env: {} };
 
 const borrowedCopy = (s: Station) => s.config.raw().profiles.find((p: any) => p.share?.borrowed === true);
+
+test("pool state takes only the home name and plan from the current snapshots, within UTF-16 limits", async () => {
+  all.clear();
+  const home = "组" + "🌊".repeat(99);
+  const stName = "机" + "🌊".repeat(99);
+  const tier = "P" + "🌊".repeat(31);
+  const state = { ...cloudFor(A).state!, workspace_name: home + "🌊", name: stName + "🌊" };
+  const cloud = Object.create(cloudFor(A), { state: { value: state } });
+  const health = { check: { plan: " Pro " }, quota: { plan: tier + "🌊", extra: "private" } };
+  const pool = station(A, [SUB], () => health, { cloud });
+  const put = await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
+  assert.equal(put.workspace, POOL);
+  assert.equal(put.workspace_name, home);
+  assert.equal(put.station_name, stName);
+  assert.equal(put.accounts[0].plan, tier);
+  assert.equal(put.accounts[0].quota_summary, null);
+  assert.ok(!JSON.stringify(put).includes("private"));
+
+  health.quota.plan = "　";
+  state.workspace_name = " ";
+  state.name = " ";
+  const fallback = await pool.sharing.poolState();
+  assert.equal(fallback.accounts[0].plan, "Pro");
+  assert.equal(fallback.workspace, POOL);
+  assert.ok(!("workspace_name" in fallback));
+  assert.ok(!("station_name" in fallback));
+  state.name = A;
+  assert.ok(!("station_name" in (await pool.sharing.poolState())));
+
+  health.check.plan = "";
+  state.workspace_name = "Old name";
+  state.name = "Old Station";
+  state.removed_at = 1;
+  const removed = await pool.sharing.poolState();
+  assert.equal(removed.workspace, null);
+  assert.ok(!("workspace_name" in removed));
+  assert.ok(!("station_name" in removed));
+  assert.ok(!("plan" in removed.accounts[0]));
+});
 
 test("an account pool lends a subscription across workspaces one way, and takes it back at once", async () => {
   all.clear();
@@ -392,7 +434,8 @@ function onSocket(path: string, method: string, url: string, body?: string): Pro
 
 test("the local status socket serves the pool's state and takes its config, the status as before", async () => {
   all.clear();
-  const pool = station(A, [SUB]);
+  const cloud = Object.create(cloudFor(A), { state: { value: { ...cloudFor(A).state, workspace_name: "Example Team" } } });
+  const pool = station(A, [SUB], () => ({ check: null, quota: { plan: "Pro" } }), { cloud });
   const time = testClock();
   const fibers = new Fibers("pool-status", time.clock);
   const dir = mkdtempSync(join(tmpdir(), "pool-sock-"));
@@ -409,7 +452,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     side = { state: () => pool.sharing.poolState(), put: (c) => pool.sharing.putPoolConfig(c) };
     const none = await onSocket(path, "GET", "/v1/pool/state");
     assert.equal(none.status, 200);
-    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, revision: 0, role: "none", station: A, workspace: POOL, origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null });
+    assert.deepEqual({ ...none.json, accounts: undefined }, { supported: true, consumer_supported: true, workspace_targets_supported: true, profile_mode_supported: true, egress_bind_supported: true, consumer_egress_bind_supported: true, egress_proxy_supported: true, login_env_supported: true, cgroup_egress_supported: process.platform === "linux" && existsSync("/sys/fs/cgroup/cgroup.controllers"), profile_mode: "standard", revision: 0, role: "none", station: A, workspace: POOL, workspace_name: "Example Team", origin: "https://cloud.example", accounts: undefined, trusted_hosts: [], borrowed_leases: [], error: null, login: null, logins: [] });
     assert.equal((await onSocket(path, "PUT", "/v1/pool/config", "{not json")).status, 400);
     const leaky = await onSocket(path, "PUT", "/v1/pool/config", JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, targets: [], access_token: "x" }] }));
     assert.equal(leaky.status, 400);
@@ -417,6 +460,7 @@ test("the local status socket serves the pool's state and takes its config, the 
     const body = JSON.stringify({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, share_id: null, targets: [{ workspace: CUST, station: C }] }] });
     const first = await onSocket(path, "PUT", "/v1/pool/config", body);
     assert.equal(first.status, 200);
+    assert.equal(first.json.accounts[0].plan, "Pro");
     assert.deepEqual(first.json.accounts[0].active_targets, [{ workspace: CUST, station: C, told_version: null }], "not told yet: null");
     const again = await onSocket(path, "PUT", "/v1/pool/config", body);
     assert.deepEqual(again.json, first.json, "idempotent");
@@ -554,11 +598,12 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   assert.deepEqual([renews, claudeAsks], [[], []]);
   await cust.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "consumer", trusted_hosts: [{ station: A, workspace: POOL }] }));
 
-  // A pool with no lease at all: every subscription of its own is kept (paused too), renewed only near its end.
+  // A pool with no lease at all: every enabled, unblocked subscription of its own is kept, renewed only near its end.
+  // Disabled profiles (`enabled: false`) are skipped.
   await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
   for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
   await pool.sharing.keepPoolSignedIn();
-  assert.deepEqual(renews.sort(), ["codex-off", CODEX.id], "each Codex login near its end renewed once");
+  assert.deepEqual(renews, [CODEX.id], "only enabled Codex login near its end renewed; codex-off skipped");
   assert.ok(claudeAsks.includes(SUB.id), "the Claude login is asked for, renewed there when near its end");
   assert.ok(!claudeAsks.includes(KEY.id) && !renews.includes(KEY.id), "a key is nothing to keep");
   renews.length = 0;
@@ -591,6 +636,89 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   const before = renews.length;
   await cust.sharing.keepPoolSignedIn();
   assert.equal(renews.length, before);
+});
+
+test("a pool station skips disabled and terminal signed-out or blocked subscriptions in keepPoolSignedIn and resumes after recovery", async () => {
+  all.clear();
+  const codexAuth = (lasts: number) => JSON.stringify({ tokens: { id_token: jwt(Date.now() + lasts), access_token: jwt(Date.now() + lasts), refresh_token: "rt-codex-made-up", account_id: "acct-made-up" } });
+  const agyAuthJson = (lasts: number) => JSON.stringify({ token: { access_token: "ya29.made-up", token_type: "Bearer", refresh_token: "1//rt-made-up", expiry: new Date(Date.now() + lasts).toISOString() }, auth_method: "consumer", id_token_email: "lin@example.com" });
+
+  const profiles: any[] = [
+    { ...SUB, id: "claude-off", home: "homes/claude-off", enabled: false },
+    { ...CODEX, id: "codex-off", home: "homes/codex-off", enabled: false },
+    { id: "agy-off", name: "Agy Off", runtime: "agy", access: { kind: "subscription" }, home: "homes/agy-off", env: {}, enabled: false },
+    { ...SUB, id: "claude-login", home: "homes/claude-login" },
+    { ...CODEX, id: "codex-revoked", home: "homes/codex-revoked" },
+    { ...SUB, id: "claude-auth-revoked", home: "homes/claude-auth-revoked" },
+    { ...SUB, id: "claude-restricted", home: "homes/claude-restricted" },
+    { ...CODEX, id: "codex-blocked", home: "homes/codex-blocked" },
+    { ...SUB, id: "claude-ok", home: "homes/claude-ok" },
+    { ...CODEX, id: "codex-exhausted", home: "homes/codex-exhausted" },
+    { id: "agy-unknown", name: "Agy Unknown", runtime: "agy", access: { kind: "subscription" }, home: "homes/agy-unknown", env: {} },
+  ];
+
+  const healthMap = new Map<string, { check: any; quota: any; authRevoked?: boolean }>([
+    ["claude-login", { check: { state: "login", detail: "signed out" }, quota: null }],
+    ["codex-revoked", { check: { state: "ok", codexRevoked: true }, quota: null }],
+    ["claude-auth-revoked", { check: { state: "failed", detail: "network" }, quota: null, authRevoked: true }],
+    ["claude-restricted", { check: { state: "ok" }, quota: { state: "blocked", restricted: true } }],
+    ["codex-blocked", { check: { state: "ok" }, quota: { state: "blocked" } }],
+    ["claude-ok", { check: { state: "ok" }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } }],
+    ["codex-exhausted", { check: { state: "ok" }, quota: { state: "ok", windows: [{ usedPercent: 100 }] } }],
+    ["agy-unknown", { check: null, quota: null }],
+  ]);
+
+  const claudeAsks: string[] = [];
+  const codexRenews: string[] = [];
+  const agyRenews: string[] = [];
+  const pool = station(A, profiles, (id) => healthMap.get(id) ?? { check: null, quota: null }, {
+    claudeToken: async (p) => (claudeAsks.push(p.id), { token: `tok-${p.id}`, expiresAt: Date.now() + 8 * 3600_000 }),
+    codexRenewRunning: async (id) => {
+      codexRenews.push(id);
+      return true;
+    },
+    agyRenew: async (home) => {
+      agyRenews.push(home);
+    },
+  });
+
+  // Write near-expiry / expired tokens for all Codex and Agy profiles.
+  for (const id of ["codex-off", "codex-revoked", "codex-blocked", "codex-exhausted"]) {
+    write(join(pool.data, "homes", id, "auth.json"), codexAuth(-60_000));
+  }
+  for (const id of ["agy-off", "agy-unknown"]) {
+    write(agyToken(join(pool.data, "homes", id)), agyAuthJson(10 * 60_000));
+  }
+
+  await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
+  for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+  claudeAsks.length = 0;
+  codexRenews.length = 0;
+  agyRenews.length = 0;
+
+  await pool.sharing.keepPoolSignedIn();
+  assert.deepEqual(claudeAsks, ["claude-ok"], "disabled, login, authRevoked, and restricted Claude profiles skipped");
+  assert.deepEqual(codexRenews, ["codex-exhausted"], "disabled, codexRevoked, and blocked Codex profiles skipped; quota_exhausted still renewed");
+  assert.equal(agyRenews.length, 1);
+  assert.ok(agyRenews[0]!.endsWith("agy-unknown"), "disabled Agy skipped; unknown/null status still renewed");
+
+  // Re-enable disabled profiles and recover login/blocked/revoked profiles: keepPoolSignedIn resumes renewing them.
+  await pool.config.updateDurable((raw: any) => {
+    for (const p of raw.profiles) delete p.enabled;
+  });
+  healthMap.set("claude-login", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("codex-revoked", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("claude-auth-revoked", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("claude-restricted", { check: { state: "ok" }, quota: { state: "ok" } });
+  healthMap.set("codex-blocked", { check: { state: "ok" }, quota: { state: "ok" } });
+
+  claudeAsks.length = 0;
+  codexRenews.length = 0;
+  agyRenews.length = 0;
+  await pool.sharing.keepPoolSignedIn();
+  assert.deepEqual(claudeAsks.sort(), ["claude-auth-revoked", "claude-login", "claude-off", "claude-ok", "claude-restricted"], "recovered and re-enabled Claude profiles resume renewing");
+  assert.deepEqual(codexRenews.sort(), ["codex-blocked", "codex-exhausted", "codex-off", "codex-revoked"], "recovered and re-enabled Codex profiles resume renewing");
+  assert.equal(agyRenews.length, 2, "re-enabled Agy profile resumes renewing");
 });
 
 test("pool ids are taken as the console makes them, and its state says strings within what the console takes", async () => {
@@ -700,6 +828,99 @@ test("one consumer station of two workspaces borrows from one pool for each apar
   } finally {
     delete rosters[CUST2];
   }
+});
+
+test("local settings follow the same pool copy through refresh and clear on replacement, narrowing or revocation", async (t) => {
+  all.clear();
+  const second = "cust-two";
+  rosters[second] = [C];
+  const allowedModels = ["claude-sonnet-4", "claude-opus-4"];
+  const pool = station(A, [{ ...SUB, modelPolicy: "allowlist", allowedModels, contextDefault: 400_000, maxConcurrentSessions: 3 }]);
+  const profileHome = join(pool.data, SUB.home);
+  const accountFile = join(profileHome, ".claude.json");
+  mkdirSync(profileHome, { recursive: true });
+  writeFileSync(accountFile, JSON.stringify({ oauthAccount: { emailAddress: "first@example.com" } }));
+  const cust = station(C);
+  const store = Store.open(":memory:", null);
+  const accounts = new Accounts({
+    data: cust.data, store, config: cust.config, machine: null, checkOnStart: false, quota: null,
+    workspaces: () => [CUST, second],
+    shared: {
+      status: async () => ({ check: null, quota: null }),
+      view: (profile, workspace) => cust.sharing.profileView(profile, workspace),
+    },
+  });
+  t.after(async () => {
+    delete rosters[second];
+    await accounts.close();
+    store.close();
+    await Promise.all([pool, cust].map(async (s) => {
+      await s.sharing.close();
+      rmSync(s.data, { recursive: true, force: true });
+    }));
+  });
+
+  await cust.sharing.putPoolConfig(parsePoolConfig({
+    role: "consumer", revision: 1,
+    trusted_hosts: [{ station: A, workspace: POOL }, { station: A, workspace: POOL, consumer_workspace: second }],
+  }));
+  const target = { workspace: CUST, station: C };
+  const targets = [target, { workspace: second, station: C }];
+  const share = "sh-00112233445566778899";
+  const lease = { profile_id: SUB.id, share_id: share, targets };
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 1, leases: [lease] }));
+  await settle(pool, cust);
+  const copy = borrowedCopy(cust);
+  assert.ok(copy);
+  assert.deepEqual(copy.share.workspaces, [CUST, second]);
+  assert.equal(copy.share.email, "first@example.com");
+  assert.deepEqual(copy.allowedModels, allowedModels);
+  const owner = { sub: "owner", email: "owner@example.com", name: "", role: "owner", workspace: CUST, device: "owner-device", home: true };
+  store.setProfileCheck(copy.id, { state: "ok", detail: "ok", models: allowedModels, checkedAt: 1000 });
+  await accounts.putProfile(copy.id, {
+    expectedPolicy: "allowlist", disableModels: ["claude-sonnet-4"],
+    maxConcurrentSessions: 2, contextDefault: 200_000,
+  }, owner, "en");
+  const exported = portable(borrowedCopy(cust));
+  assert.equal(exported.share, undefined);
+  assert.equal(exported.poolLocal, undefined);
+  assert.deepEqual(exported.allowedModels, allowedModels);
+
+  const profile = accounts.profiles().find((p) => p.id === copy.id)!;
+  assert.deepEqual(profile.allowedModels, ["claude-opus-4"]);
+  assert.deepEqual(profile.upstreamAllowedModels, allowedModels);
+  assert.equal((await cust.sharing.claimBorrowedSlot(profile, "sess-1", false, CUST)).ok, true);
+  assert.equal((await cust.sharing.lendClaude(profile)).token, "token-of-claude-sub-1");
+  cust.sharing.releaseBorrowedSlot("sess-1");
+
+  await pool.config.updateDurable((raw) => { raw.profiles[0].contextDefault = 300_000; });
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust).contextDefault, 300_000);
+  assert.deepEqual(borrowedCopy(cust).share.poolLocal, {
+    disabledModels: ["claude-sonnet-4"], maxConcurrentSessions: 2, contextDefault: 200_000,
+  });
+
+  writeFileSync(accountFile, JSON.stringify({ oauthAccount: { emailAddress: "second@example.com" } }));
+  await pool.config.updateDurable((raw) => { raw.profiles[0].name = "Updated account"; });
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust).share.email, "second@example.com");
+  assert.equal(borrowedCopy(cust).share.poolLocal, undefined);
+  await accounts.putProfile(copy.id, { maxConcurrentSessions: 2 }, owner, "en");
+
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 2, leases: [{ ...lease, targets: [target] }] }));
+  await settle(pool, cust);
+  assert.deepEqual(borrowedCopy(cust).share.workspaces, [CUST]);
+  assert.equal(borrowedCopy(cust).share.poolLocal, undefined);
+  await accounts.putProfile(copy.id, { maxConcurrentSessions: 1 }, owner, "en");
+  assert.equal(borrowedCopy(cust).share.poolLocal.maxConcurrentSessions, 1);
+
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 3, leases: [] }));
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust), undefined);
+  await pool.sharing.putPoolConfig(parsePoolConfig({ role: "pool", revision: 4, leases: [{ ...lease, targets: [target] }] }));
+  await settle(pool, cust);
+  assert.equal(borrowedCopy(cust)?.share.id, share);
+  assert.equal(borrowedCopy(cust).share.poolLocal, undefined);
 });
 
 test("a pool's share never takes the place of a profile of the consumer's own going by the same share", async () => {
@@ -1463,10 +1684,14 @@ test("the pool's state keeps within its budget whatever its accounts say, every 
   const han = (n: number) => "汉".repeat(n);
   // 512 accounts, each with a long name and a long check said.
   const many = Array.from({ length: 512 }, (_, i) => ({ ...SUB, id: `claude-sub-${i}`, name: han(160), home: `homes/claude-sub-${i}` }));
-  const pool = station(A, many, () => ({ check: { state: "failed", detail: han(180), models: null, checkedAt: 1 }, quota: null }));
+  const cloud = Object.create(cloudFor(A), { state: { value: { ...cloudFor(A).state!, workspace_name: han(180), name: han(180) } } });
+  const pool = station(A, many, () => ({ check: { state: "failed", plan: han(64), detail: han(180), models: null, checkedAt: 1 }, quota: null }), { cloud });
   await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [] }));
   const state = await pool.sharing.poolState();
   assert.equal(state.accounts.length, 512, "every account");
+  assert.ok(state.accounts.every((a: any) => !("plan" in a)));
+  assert.ok(!("workspace_name" in state));
+  assert.ok(!("station_name" in state));
   assert.ok(Buffer.byteLength(JSON.stringify(state)) <= POOL_STATE_BUDGET, `within: ${Buffer.byteLength(JSON.stringify(state))}`);
   // 21 accounts lent to 220 named stations each and a whole workspace.
   all.clear();
@@ -1903,4 +2128,171 @@ test("a pool.json's managers' hosts from before records outlive a config written
   made.push(seventh);
   assert.deepEqual((seventh as any).pool.records[CUST].member.hosts.map((h: any) => h.station), [A], "the one of a known workspace made a record");
   assert.deepEqual((seventh as any).pool.legacyHosts.map((h: any) => h.station), [E], "the one of no workspace known kept aside");
+});
+
+test("poolGone waits for profileGone retirement after writing config.json before confirming heard", async () => {
+  all.clear();
+  const pool = station(A, [SUB]);
+  const calls: { id: string; workspaces?: readonly string[]; stillInConfig: boolean }[] = [];
+  let releaseRetire!: () => void;
+  const retireGate = new Promise<void>((r) => { releaseRetire = r; });
+  let entered!: () => void;
+  const profileGoneEntered = new Promise<void>((r) => { entered = r; });
+  let consumer!: Station;
+  consumer = station(C, [], undefined, {
+    profileGone: async (id, workspaces) => {
+      const stillInConfig = (consumer.config.raw()?.profiles ?? []).some((p: any) => p.id === id);
+      calls.push({ id, workspaces, stillInConfig });
+      entered();
+      await retireGate;
+    },
+  });
+  await consumer.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "consumer", trusted_hosts: [{ station: A, workspace: POOL, name: "Pool" }] }));
+  await pool.sharing.putPoolConfig(parsePoolConfig({ revision: 1, role: "pool", leases: [{ profile_id: SUB.id, share_id: "sh-retire000001", targets: [{ workspace: CUST, station: C }] }] }));
+  await settle(pool, consumer);
+  assert.equal((consumer.config.raw()?.profiles ?? []).length, 1, "borrowed copy placed");
+
+  // Send poolGone directly and verify it waits on profileGone before resolving { heard: true }.
+  let answered = false;
+  const goneP = consumer.sharing.handleOutside(A, { method: "share.changed", id: "sh-retire000001", gone: true, from: POOL, pool: true }, CUST).then((res) => {
+    answered = true;
+    return res;
+  });
+  await profileGoneEntered;
+  // One more turn of the event loop: poolGone, were it not waiting on retirement, would have answered by now.
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(calls.length, 1, "profileGone invoked");
+  assert.equal(calls[0]!.stillInConfig, false, "config.json already updated before retirement");
+  assert.equal(answered, false, "poolGone does not confirm heard before retirement completes");
+  releaseRetire();
+  const res = await goneP;
+  assert.deepEqual(res, { heard: true });
+});
+
+test("poolState reports sorted deduped pending_revocations even when role is none, omits when empty, and trims display fields first", async () => {
+  all.clear();
+  const pool = station(A, [SUB]);
+  const s0 = await pool.sharing.poolState();
+  assert.equal("pending_revocations" in s0, false, "omitted when empty");
+
+  // Populate owed directly while role is "none".
+  (pool.sharing as any).pool.role = "none";
+  (pool.sharing as any).pool.owed = {
+    "sh-bbbbbbbbbbbb": [`${OTHER}/${D}`, `${CUST}/${C}`, `${CUST}/${C}`],
+    "sh-aaaaaaaaaaaa": [`${OTHER}/${D}`, `${CUST}/${C}`],
+  };
+  const s1 = await pool.sharing.poolState();
+  assert.deepEqual(s1.pending_revocations, [
+    { share_id: "sh-aaaaaaaaaaaa", workspace: CUST, station: C },
+    { share_id: "sh-aaaaaaaaaaaa", workspace: OTHER, station: D },
+    { share_id: "sh-bbbbbbbbbbbb", workspace: CUST, station: C },
+    { share_id: "sh-bbbbbbbbbbbb", workspace: OTHER, station: D },
+  ]);
+
+  // Budget enforcement: trims display fields (check_text) before pending_revocations.
+  const acct = { label: "x", check_text: "y".repeat(500_000), active_targets: [] };
+  const out: any = { role: "pool", accounts: [acct], borrowed_leases: [], pending_revocations: [...s1.pending_revocations] };
+  poolStateWithin(out, new Map());
+  assert.ok(Buffer.byteLength(JSON.stringify(out)) <= POOL_STATE_BUDGET);
+  assert.equal(acct.check_text, null, "display field trimmed first");
+  assert.equal(out.pending_revocations.length, 4, "pending_revocations preserved over display fields");
+});
+
+// A pool config not written leaves only what both configs allow (share/index.ts `poolMeet`): found by key, it keeps
+// what a walk of the old config for each lease, target, console host and machine host kept, in `next`'s order.
+
+/// What it kept by walks (before it looked by key).
+function walked(before: PoolKept, next: PoolKept) {
+  const leases = next.role !== "pool" || before.role !== "pool" ? [] : next.leases.flatMap((l) => {
+    const had = before.leases.find((b) => b.share_id === l.share_id && b.profile_id === l.profile_id);
+    if (had === undefined) return [];
+    return [{ ...l, targets: l.targets.filter((t) => had.targets.some((x) => x.workspace === t.workspace && x.station === t.station && x.scope === t.scope)) }];
+  });
+  const consoles: Record<string, Record<string, string[]>> = {};
+  for (const [ws, by] of Object.entries(next.records)) {
+    for (const [owner, r] of Object.entries(by.consoles ?? {})) {
+      const was = before.records[ws]?.consoles?.[owner]?.hosts ?? [];
+      (consoles[ws] ??= {})[owner] = r.hosts.filter((h) => was.some((b) => b.station === h.station && b.workspace === h.workspace)).map((h) => h.name);
+    }
+  }
+  const local = next.local.filter((h) => before.local.some((b) => b.station === h.station && b.workspace === h.workspace && (b.consumerWorkspace ?? null) === (h.consumerWorkspace ?? null)));
+  return { leases, consoles, local };
+}
+
+test("poolMeet keeps what both configs allow, as walking the old config for each did", () => {
+  let seed = 3;
+  const rand = (n: number) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % n;
+  };
+  const pick = <T>(xs: T[]): T => xs[rand(xs.length)]!;
+  const scopes = [undefined, "all", "whitelist"] as const;
+  const target = () => ({ workspace: pick(["w1", "w2"]), station: pick(["s1", "s2", "*"]), ...(rand(2) ? { scope: pick([...scopes]) } : {}) }) as PoolKept["leases"][number]["targets"][number];
+  const lease = () => ({ share_id: pick(["a", "b", "c"]), profile_id: pick(["p", "q"]), targets: Array.from({ length: rand(6) }, target) });
+  const host = (i: number): PoolHost => ({ station: pick(["s1", "s2", "s3"]), workspace: pick(["w1", "w2"]), name: `h${i}`, source: "local", ...(rand(3) === 0 ? { consumerWorkspace: pick(["c1", "c2"]) } : {}) });
+  const record = (n: number): PoolHostRecord => ({ at: 1, station: "s", hosts: Array.from({ length: n }, (_, i) => ({ station: pick(["s1", "s2", "s3"]), workspace: pick(["w1", "w2"]), name: `r${i}` })), sig: "x" });
+  const config = (): PoolKept => ({
+    ...emptyPool(),
+    role: rand(5) === 0 ? "none" : "pool",
+    leases: Array.from({ length: rand(8) }, lease),
+    records: { w1: { consoles: { o1: record(rand(6)), ...(rand(2) ? { o2: record(rand(6)) } : {}) } } },
+    local: Array.from({ length: rand(6) }, (_, i) => host(i)),
+  });
+  for (let round = 0; round < 300; round++) {
+    const before = config();
+    const next = config();
+    const nextCopy = structuredClone(next);
+    const met = poolMeet(before, next, null, (_ws, _owner, r) => ({ ...r, sig: "again" }));
+    const want = walked(before, next);
+    assert.deepEqual(met.leases, want.leases, `round ${round} leases`);
+    assert.deepEqual(met.local, want.local, `round ${round} local`);
+    for (const [ws, owners] of Object.entries(want.consoles)) {
+      for (const [owner, names] of Object.entries(owners)) {
+        const r = met.records[ws]!.consoles![owner]!;
+        assert.deepEqual(r.hosts.map((h) => h.name), names, `round ${round} ${ws}/${owner}`);
+        // (narrowed: signed anew; else as `next` had it)
+        assert.equal(r.sig, names.length < next.records[ws]!.consoles![owner]!.hosts.length ? "again" : "x");
+      }
+    }
+    assert.deepEqual(next, nextCopy, "next left as it was");
+    assert.equal(met.revision, before.revision);
+  }
+});
+
+test("corrupted pool.json stays fail-closed across heardPoolHosts, putPoolHost, and deletePoolHost without overwriting disk", async () => {
+  const peer = station(D);
+  const corruptDir = mkdtempSync(join(tmpdir(), "share-pool-corrupt-"));
+  const poolPath = join(corruptDir, "share", "pool.json");
+  const corruptRaw = "{corrupt-pool-json";
+  mkdirSync(dirname(poolPath), { recursive: true });
+  writeFileSync(join(corruptDir, "config.json"), JSON.stringify({ profiles: [] }));
+  writeFileSync(poolPath, corruptRaw, "utf8");
+  const corruptConfig = new ConfigFile(corruptDir);
+  corruptConfig.check = checkConfig;
+  const corrupt = station(C, [], undefined, { data: corruptDir, config: corruptConfig });
+  await corrupt.sharing.start();
+  await peer.sharing.start();
+  readPoolEgressFrom(() => corrupt.sharing.poolEgressConfig(), corruptDir);
+  try {
+    assert.equal(corrupt.sharing.poolEgressConfig()?.egress_strict, true);
+    assert.ok(corrupt.sharing.poolEgressConfig()?.corrupt_reason);
+    assert.equal(resolvePoolEgress("any-profile").kind, "refused");
+
+    // putPoolHost and deletePoolHost must refuse without overwriting disk or clearing poolReadError.
+    await assert.rejects(() => corrupt.sharing.putPoolHost(CUST, { station: A, workspace: POOL, name: "p" }), PoolNotKept);
+    await assert.rejects(() => corrupt.sharing.deletePoolHost(CUST, A), PoolNotKept);
+
+    // heardPoolHosts from a valid same-workspace peer must not overwrite disk or clear poolReadError.
+    const hosts = [{ station: A, workspace: POOL, name: "p" }];
+    const at = Date.now();
+    const rec: PoolHostRecord = { at, station: D, hosts, sig: signs.get(D)!(hostRecordMessage(CUST, "member", "", { at, station: D, hosts })) };
+    await corrupt.sharing.handle(D, { method: "share.poolHosts", records: { member: rec } }, CUST);
+
+    assert.equal(readFileSync(poolPath, "utf8"), corruptRaw);
+    assert.equal(corrupt.sharing.poolEgressConfig()?.egress_strict, true);
+    assert.ok(corrupt.sharing.poolEgressConfig()?.corrupt_reason);
+    assert.equal(resolvePoolEgress("any-profile").kind, "refused");
+  } finally {
+    readPoolEgressFrom(() => null, null);
+  }
 });

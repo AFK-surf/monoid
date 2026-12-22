@@ -11,7 +11,7 @@ import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import test, { describe } from "node:test";
+import test, { after, before, describe } from "node:test";
 
 const exec = promisify(execFile);
 const binary = resolve(process.argv[2]);
@@ -27,8 +27,12 @@ const zsh = ["/bin/zsh","/usr/bin/zsh"].find((p) => existsSync(p)) ?? "";
 // Never execFile's `timeout`: as its deadline passes it destroys the output streams before reading what is left in
 // them, so a run that exited 0 as the deadline fell due (the event loop held meanwhile, by a key generated beside it)
 // is answered as a success with its last output gone.
+let templateDb = "";
 const runBinary = (args, env, timeout) => new Promise((resolve, reject) => {
-  const child = spawn(binary, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const fullEnv = templateDb && env.STILLFAIL_CONTRACT_TEMPLATE_DB === undefined
+    ? { ...env, STILLFAIL_CONTRACT_TEMPLATE_DB: templateDb }
+    : env;
+  const child = spawn(binary, args, { env: fullEnv, stdio: ["ignore", "pipe", "pipe"] });
   const out = [], err = [];
   child.stdout.on("data", (chunk) => out.push(chunk));
   child.stderr.on("data", (chunk) => err.push(chunk));
@@ -44,11 +48,65 @@ const runBinary = (args, env, timeout) => new Promise((resolve, reject) => {
 });
 const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 60000);
 
-describe("host_upkeep integration", { concurrency: 3 }, () => {
+// (four at a time: most of a case's time is its binary's disk and child-process waits, not CPU: 20% less wall than
+// three on Linux's 4-vCPU runners, and on macOS's 3-vCPU ones the cases left after the other phase-2 suites end kept
+// their cores idle at three)
+describe("host_upkeep integration", { concurrency: process.platform === "darwin" ? 4 : 6 }, () => {
 
-test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
+let templateDir = "";
+before(async () => {
+  templateDir = await mkdtemp(join(tmpdir(), "host-upkeep-tpl-"));
+  await runBinary(["init", templateDir], { ...process.env, TMPDIR: templateDir, STILLFAIL_CONTRACT_TEMPLATE_DB: "" }, 60000);
+  templateDb = join(templateDir, "stillfail.db");
+});
+after(async () => {
+  templateDb = "";
+  if (templateDir) await rm(templateDir, { recursive: true, force: true });
+});
+
+// Schedule the longest / real-timer-bound suites first (LPT) so timer waits overlap with CPU/IO work and never tail-drag.
+test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {
   const root = await sandbox(t);
-  await run(root, "copies", root);
+  await run(root, "log-export-shutdown", root);
+});
+
+test("handover-wave7: 30 vs 300 bounded A->B->A", async (t) => {
+  // Each handover needs the process-wide shell. Give each size its own process and directories.
+  const [few, many] = await Promise.all([30, 300].map(async (n) => {
+    const { stdout } = await runBinary([`w7-handover-bounded-${n}`, await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+    const stats = JSON.parse(stdout);
+    for (const key of ["outs", "ins", "start_dir_scans", "start_in_reads", "trip_dir_scans", "trip_in_reads",
+      "there_rpcs", "back_rpcs", "job_trip_bytes", "idle_trip_bytes", "lone_job_bytes", "plan_job_count"]) {
+      assert.ok(Number.isSafeInteger(stats[key]), `${n} records: invalid ${key}`);
+    }
+    return stats;
+  }));
+
+  // Keep these checks in step with the serial w7_handover_bounded_case.
+  assert.ok(many.outs >= 300 && many.ins >= 300, "300+ kept records seeded");
+  assert.ok(few.start_dir_scans === 1 && many.start_dir_scans === 1, "startup scans /in exactly once");
+  assert.ok(few.start_in_reads === few.ins && many.start_in_reads === many.ins, "startup reads each /in record once");
+  assert.ok(few.trip_dir_scans === 0 && many.trip_dir_scans === 0, "no /in scans during the round trip");
+  assert.ok(few.trip_in_reads === many.trip_in_reads && few.trip_in_reads <= 1, "constant /in reads on return");
+  assert.ok(few.there_rpcs > 0 && few.back_rpcs > 0, "round-trip RPCs counted");
+  assert.equal(many.there_rpcs, few.there_rpcs, "constant outbound handover RPCs across 30 vs 300");
+  assert.equal(many.back_rpcs, few.back_rpcs, "constant return handover RPCs across 30 vs 300");
+  assert.ok(few.job_trip_bytes > 0 && many.job_trip_bytes === few.job_trip_bytes, "constant jobs.log append");
+  assert.ok(few.idle_trip_bytes === 0 && many.idle_trip_bytes === 0, "idle chat writes 0 bytes to jobs.log");
+  assert.ok(few.lone_job_bytes > 0 && many.lone_job_bytes === few.lone_job_bytes, "constant lone job move bytes");
+  assert.ok(few.plan_job_count === 1 && many.plan_job_count === 1, "lone job recorded in move/jobs.log");
+});
+
+test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding", async (t) => {
+  await Promise.all(["w7-handover-usage-sync-14", "w7-handover-usage-sync-23"].map(async (cmd) => {
+    await runBinary([cmd, await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+  }));
+});
+
+test("handover-wave7: usage sync regressions (session_usage-only, dropped show(done), mid-sync reset, counts rollback)", async (t) => {
+  await Promise.all(["w7-handover-usage-reg-3", "w7-handover-usage-reg-4", "w7-handover-usage-reg-5"].map(async (cmd) => {
+    await runBinary([cmd, await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+  }));
 });
 
 test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
@@ -57,12 +115,182 @@ test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline
   assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
 });
 
+test("live CopiesHandle actor: close handover deletes removed chat and exclusive attachments across keeper retirement", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await runBinary(["copies-live-close-delete", root], { ...process.env, TMPDIR: root }, 90000);
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("live CopiesHandle actor: close handover with key reuse keeps fresh chat and drops old exclusive attachments across keeper retirement", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await runBinary(["copies-live-close-reuse", root], { ...process.env, TMPDIR: root }, 90000);
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+test("stdio managed MCP server reaps exit code and stderr on EPIPE instead of reporting cannot write", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-stdio-epipe", root);
+});
+
+test("S3 multipart upload, abort on part failure, and Pace streaming rate limit over local HTTP", async (t) => {
+  const root = await sandbox(t);
+  const { createServer } = await import("node:http");
+  let nextUploadId = 0;
+  const uploads = new Map();
+  const objects = new Map();
+  const completedUploads = [];
+  const abortedUploads = [];
+  const pacedReqs = new Map();
+
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (d) => chunks.push(d));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      const u = new URL(req.url, "http://127.0.0.1");
+      const key = u.pathname.replace(/^\/bkt\//, "");
+      if (req.method === "POST" && u.searchParams.has("uploads")) {
+        const uid = `up-${++nextUploadId}`;
+        uploads.set(uid, { key, parts: new Map() });
+        res.writeHead(200, { "content-type": "application/xml" });
+        res.end(`<InitiateMultipartUploadResult><UploadId>${uid}</UploadId></InitiateMultipartUploadResult>`);
+        return;
+      }
+      if (req.method === "PUT" && u.searchParams.has("uploadId") && u.searchParams.has("partNumber")) {
+        const uid = u.searchParams.get("uploadId");
+        const pn = Number(u.searchParams.get("partNumber"));
+        if (key === "p/fail.bin" && pn === 2) {
+          res.writeHead(500, { "content-type": "application/xml" });
+          res.end("<Error><Code>InternalError</Code><Message>part 2 injected failure</Message></Error>");
+          return;
+        }
+        const st = uploads.get(uid);
+        if (!st) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const etag = `"etag-${pn}"`;
+        st.parts.set(pn, { etag, body });
+        res.writeHead(200, { etag });
+        res.end();
+        return;
+      }
+      if (req.method === "POST" && u.searchParams.has("uploadId")) {
+        const uid = u.searchParams.get("uploadId");
+        const st = uploads.get(uid);
+        if (!st) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const xml = body.toString("utf8");
+        const ordered = [];
+        for (const m of xml.matchAll(/<Part><PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag><\/Part>/g)) {
+          const pn = Number(m[1]);
+          const etag = m[2];
+          const p = st.parts.get(pn);
+          if (!p || p.etag !== etag) {
+            res.writeHead(400);
+            res.end("<Error><Code>InvalidPart</Code></Error>");
+            return;
+          }
+          ordered.push(p.body);
+        }
+        objects.set(st.key, Buffer.concat(ordered));
+        uploads.delete(uid);
+        completedUploads.push(uid);
+        res.writeHead(200, { "content-type": "application/xml" });
+        res.end("<CompleteMultipartUploadResult/>");
+        return;
+      }
+      if (req.method === "DELETE" && u.searchParams.has("uploadId")) {
+        const uid = u.searchParams.get("uploadId");
+        uploads.delete(uid);
+        abortedUploads.push(uid);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === "PUT") {
+        if (key.startsWith("p/paced")) {
+          pacedReqs.set(key, {
+            contentLength: req.headers["content-length"],
+            transferEncoding: req.headers["transfer-encoding"],
+            bytes: body,
+          });
+        }
+        objects.set(key, body);
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(() => server.close());
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+
+  await run(root, "s3-multipart-pace", endpoint);
+
+  assert.equal(completedUploads.length, 1, "exactly 1 multipart upload completed");
+  assert.equal(abortedUploads.length, 2, "both failed and cancelled multipart uploads triggered AbortMultipartUpload");
+  assert.equal(uploads.size, 0, "no orphan in-flight multipart uploads left");
+  const expectedBig = Buffer.alloc(2300);
+  for (let i = 0; i < 2300; i++) expectedBig[i] = (i * 17 + 3) & 0xff;
+  assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
+  assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
+  assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
+  const pacedReqMeta = pacedReqs.get("p/paced.bin") ?? null;
+  assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
+  assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
+  assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
+  assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
+  const ledbatBase = pacedReqs.get("p/paced-ledbat-base.bin") ?? null;
+  assert.ok(ledbatBase !== null, "LEDBAT baseline PUT reached local HTTP server");
+  assert.equal(ledbatBase.contentLength, String(65536 * 5 + 7), "LEDBAT baseline PUT sent exact Content-Length");
+  assert.equal(ledbatBase.transferEncoding, undefined, "LEDBAT baseline PUT was not chunked");
+  assert.deepEqual(ledbatBase.bytes, Buffer.alloc(65536 * 5 + 7, 7), "LEDBAT baseline PUT bytes intact");
+  const ledbatHigh = pacedReqs.get("p/paced-ledbat-high.bin") ?? null;
+  assert.ok(ledbatHigh !== null, "LEDBAT high-RTT PUT reached local HTTP server");
+  assert.equal(ledbatHigh.contentLength, String(65536 * 3 + 7), "LEDBAT high-RTT PUT sent exact Content-Length");
+  assert.equal(ledbatHigh.transferEncoding, undefined, "LEDBAT high-RTT PUT was not chunked");
+  assert.deepEqual(ledbatHigh.bytes, Buffer.alloc(65536 * 3 + 7, 9), "LEDBAT high-RTT PUT bytes intact");
+});
+
 // (station/test/chat-handover-let-be.test.ts's cases: a chat's letting be of its restart cut-off goes with it)
 test("handover: a chat let be as a restart cut it off is let be there, of the same turn; a hand-over cut before it was counted takes it out there, or puts back the one there before", async (t) => {
-  for (const name of ["let-be", "let-be-cut", "let-be-cut-before"]) {
+  await Promise.all(["let-be", "let-be-cut", "let-be-cut-before"].map(async (name) => {
     const root = await sandbox(t);
     await run(root, "handover", root, name);
-  }
+  }));
+});
+
+test("patrol workers open their databases together and report startup errors", async (t) => {
+  const root = await sandbox(t);
+  await runBinary(["patrol-start", root], { ...process.env, TMPDIR: root }, 10000);
+});
+
+test("concurrent runtime checks share one shell PATH probe per mode, including failures", async (t) => {
+  await Promise.all([false, true].map(async (fail) => {
+    const root = await sandbox(t);
+    const shell = join(root, "shell");
+    await writeFile(join(root, "flight-cli"), "", { mode: 0o755 });
+    await writeFile(shell, `#!/bin/sh
+echo "$2" >> "$HOME/calls"
+${fail ? "exit 1" : 'echo "$STILLFAIL_SHELL_MARK$HOME"'}
+`, { mode: 0o755 });
+    const env = { ...process.env, HOME: root, TMPDIR: root, SHELL: shell, PATH: "/usr/bin:/bin" };
+    await runBinary(["shell-flight", fail ? env.PATH : root + ":" + env.PATH], env, 10000);
+    assert.deepEqual((await readFile(join(root, "calls"), "utf8")).trim().split("\n"), fail ? ["-c", "-l"] : ["-c"]);
+  }));
+});
+
+test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "copies", root);
 });
 
 test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
@@ -78,6 +306,14 @@ test("a move's repositories, settings and sizes as the station taking them answe
 test("a copy's chat read for another station's handoff: one reading at a time, three at most, one asked again sharing it, the last four kept", async (t) => {
   const root = await sandbox(t);
   await runBinary(["copies-chat", root], { ...process.env, TMPDIR: root, STILLFAIL_PION_READER: join(root, "reader.sh") }, 60000);
+});
+
+// The one case calling the host-wide sync(): kept out of the opening wave, where the heaviest fsync-bound cases start together.
+test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
+  await Promise.all(["w7b-handover-flush-30", "w7b-handover-flush-60", "w7b-handover-flush-fail", "w7b-handover-flush-reboot"].map(async (sub) => {
+    const data = await realpath(await sandbox(t));
+    await run(data, "handover", data, sub);
+  }));
 });
 
 test("delivery journal, pressure gate and cancellable retry", async (t) => {
@@ -248,6 +484,9 @@ test("sixteen concurrent handoffs change one row and restart recovers it", async
 // mesh admitted (host_upkeep handover_in.pion `answer_from`): shown there whole and once; cut in the middle or refused
 // there for want of a writable inbox, nothing of it kept there and the chat in sight here; forged requests refused.
 for (const [name, what] of [
+  ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
+  ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],
+  ["machine-login-zsh", "a chat on this machine's own login goes on where zsh's PATH, not split on IFS, is a link gone once it ends"],
   ["ok", "a chat handed over is shown there once, its files there, said gone and out of sight here"],
   ["replay", "a rows page asked again after its answer was lost is not put in twice"],
   ["rows-cut", "a hand-over cut while its rows go leaves nothing there and the chat here"],
@@ -275,9 +514,9 @@ for (const [name, what] of [
   ["lend-checked-first", "a chat of another workspace, handed away, or on a login withheld there is refused before anything is lent"],
   ["lend-back", "a login lent is taken back only once nothing there runs on it, at once where first lent for what did not go"],
   ["lend-one-station", "a login lent to one station for a move is not lent to a second"],
-  ["connect-move", "a connect moved goes with the threads of chats moved with it as the taker's own, gone here once taken there, the other stations told"],
-  ["connect-elsewhere", "a connect with a thread on a third station, a Comma one or one whose chats are on their way is not taken; nor moved anew while a move is unsettled"],
-  ["connect-stale-there", "a connect refused the first time for another of its id there stays here; that one is never taken as holding it, nor one not stopped first"],
+  ["connect-move", "a connect moved leaves here once taken there with its moved chat's thread as the taker's own, the other stations told, and is not taken twice"],
+  ["connect-elsewhere", "a connect with threads elsewhere moves and persists remote routes while skipping the taker's own; a Comma connect or single-session connect without awaiting is accepted without awaiting.json, awaited chats are kept in Node's awaiting.json, and a new move is refused while another is unsettled"],
+  ["connect-stale-there", "a connect refused the first time for another of its id there stays here; that one is never taken as holding it, one changed or unstopped is not moved, and an undrained connect is accepted"],
   ["connect-refused", "a connect whose move is refused there stays here, nothing of the move kept"],
   ["connect-unanswered", "a connect's move whose answer was lost is settled by asking whether the other holds it"],
   ["connect-directory", "the connect directory: Node's claim vectors; each add, edit, delete and add again a term past all seen; a move answered lost and moved on is not run again where it began; a takeover refused while its holder holds it, for another bot unless confirmed and where the directory changed meanwhile, a config.json not written leaving the directory as it was, its old holder yielding; nothing a task-only station holds or another pushes as its own merged; threads said of the workspace asked alone; directory and threads a page at a time"],
@@ -285,9 +524,6 @@ for (const [name, what] of [
   ["connect-plugin-hand", "a connect plugin's connect given to another station or taken over: one station holds it at most at every step, and a holder that answers keeps it"],
   ["connect-feishu-threads", "a Feishu connect moved takes where its chats' words go with it, gone here once taken there, one term on each move; an unreadable file on either side or a login it lacks refuses it, never written over; one from before (or proving the hand-over without saying it takes the part) leaves it here"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
-  ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
-  ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],
-  ["machine-login-zsh", "a chat on this machine's own login goes on where zsh's PATH, not split on IFS, is a link gone once it ends"],
   ["move-accounts-machines", "a plan asking after both of this machine's logins is answered from one reading of both"],
   ["machine-logins-start", "the station's own reading of its logins is made at once, and a question before it ends waits for it"],
   ["machine-logins-parallel", "this machine's Claude Code and Codex are read at once, and their reading kept"],
@@ -363,19 +599,19 @@ for (const [name, what] of [
   });
 }
 
+// Start the two-second dial race while the remaining handovers can still overlap it.
+test("a cloud entry dialed a second after the direct route, or at once when it fails, the request sent once", cloudEntry);
+
 test("handover: history=without skips transcripts on both move and move.back while history=with carries them", async (t) => {
-  const data = await realpath(await sandbox(t));
-  await run(data, "handover", data, "w7b-handover-history");
+  await Promise.all(["w7b-handover-history-1", "w7b-handover-history-2"].map(async (sub) => {
+    const data = await realpath(await sandbox(t));
+    await run(data, "handover", data, sub);
+  }));
 });
 
 test("handover: two-agent conversation moves together A -> B -> A preserving conv anchor and members_of", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w7b-handover-conversation");
-});
-
-test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
-  const data = await realpath(await sandbox(t));
-  await run(data, "handover", data, "w7b-handover-flush");
 });
 
 test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
@@ -384,8 +620,10 @@ test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal,
 });
 
 test("handover: keptSends transfer, move_on=false refusal, handed-copy return, git:true, unflushed settle drop, and #mend/dropOwed", async (t) => {
-  const data = await realpath(await sandbox(t));
-  await run(data, "handover", data, "w18-handover-told-back-flush");
+  await Promise.all(["w18-handover-p1", "w18-handover-p2", "w18-handover-p3"].map(async (sub) => {
+    const data = await realpath(await sandbox(t));
+    await run(data, "handover", data, sub);
+  }));
 });
 
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
@@ -461,9 +699,9 @@ test("native builder searches durable jobs only in the admitted workspace", asyn
   const room=join(data,"sessions","chat","local","workspace");
   await mkdir(room,{recursive:true});
   const sql=(stmt)=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
-  for(const [key,ws,path,archived] of [["first","home",room,"NULL"],["second","other","/external", "NULL"],["third","home","/external","10"]]) {
-    await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES ('${key}','chat','chat','codex','profile','${path}','${key}',1,1,'${ws}',${archived}); INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES ('job-${key}','${key}','sample task ${key}','true','${path}','job-${key}','exited',1,'')`);
-  }
+  await sql("BEGIN;\n" + [["first","home",room,"NULL"],["second","other","/external", "NULL"],["third","home","/external","10"]].map(([key,ws,path,archived]) =>
+    `INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at) VALUES ('${key}','chat','chat','codex','profile','${path}','${key}',1,1,'${ws}',${archived}); INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES ('job-${key}','${key}','sample task ${key}','true','${path}','job-${key}','exited',1,'');`
+  ).join("\n") + "\nCOMMIT;");
   const preview=JSON.parse((await run(data,"retire",data,"home")).stdout);
   assert.deepEqual([preview.chats,preview.archived,preview.outside],[1,1,1]);
   const read=async(ws)=>JSON.parse((await run(data,"search",data,ws,"sample")).stdout);
@@ -495,7 +733,7 @@ test("login creation reserves a private home before contacting the registered is
   assert.deepEqual(requests,[["POST","/device","client_id=integration"]]);
 });
 
-test("archive cadence survives restart and orphan reclaim honors incoming transfers and jobs", async (t)=>{
+test("archive cadence survives restart and orphan rooms honor incoming transfers and jobs", async (t)=>{
   const data=await sandbox(t);
   await run(data,"init",data);
   const sql=stmt=>exec("sqlite3",[join(data,"stillfail.db"),stmt]);
@@ -506,14 +744,11 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
     await writeFile(join(work(key),"node_modules","pkg","cache"),"build output");
     await writeFile(join(work(key),"source"),key);
   }
-  for(const [key,at,running] of [["archived","1",0],["running","1",1],["idle","NULL",0]]) {
-    await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,running) VALUES('${key}','chat','chat','codex','p','${work(key)}','${key}',1,1,${at},${running})`);
-  }
-  await sql(`INSERT INTO jobs(id,session_key,name,command,cwd,token,state,port,started_at,log) VALUES('svc','running','service','true','${work("active-job")}','token','exited',1234,1,'')`);
-  // A station-owned room with a missing workspace fails its idle measurement first.
   const missing = work("broken-idle");
   await mkdir(join(missing,".."), { recursive:true });
-  await sql(`INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('broken-idle','chat','chat','codex','p','${missing}','broken-idle',0,0)`);
+  await sql("BEGIN;\n" + [["archived","1",0],["running","1",1],["idle","NULL",0]].map(([key,at,running]) =>
+    `INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at,running) VALUES('${key}','chat','chat','codex','p','${work(key)}','${key}',1,1,${at},${running});`
+  ).join("\n") + `\nINSERT INTO jobs(id,session_key,name,command,cwd,token,state,port,started_at,log) VALUES('svc','running','service','true','${work("active-job")}','token','exited',1234,1,'');\nINSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('broken-idle','chat','chat','codex','p','${missing}','broken-idle',0,0);\nCOMMIT;`);
   await writeFile(join(data,"upkeep-state.json"),'{"other":"kept"}');
   assert.equal((await run(data,"round",data,"5000")).stdout.trim(),"0");
   const now=Date.now()+2*86400000;
@@ -539,8 +774,8 @@ test("archive cadence survives restart and orphan reclaim honors incoming transf
   assert.equal(reclaimed.stdout.trim(),"1");
   assert.match(reclaimed.stderr,/leased-orphan.*UNIQUE constraint/i);
   assert.equal(await exists(join(work("leased-orphan"),"node_modules")),true);
-  assert.equal(await exists(join(work("orphan"),"node_modules")),false);
-  assert.equal(await readFile(join(work("orphan"),"source"),"utf8"),"orphan");
+  // (a day-old room no session or job names goes whole, as Node's pruneOrphanRooms lets it go)
+  assert.equal(await exists(join(work("orphan"),"..")),false);
   assert.equal(await exists(join(work("active-job"),"node_modules")),true);
 });
 
@@ -611,76 +846,81 @@ test("chat usage import rolls back every page and retry counts each call once", 
 
 // A cloud entry raced as station/src/cloud/transport.ts dials one (download.c `upkeep_cloud_perform`): the direct route
 // first, the entry a second later or at once when the direct one fails, the request sent once over the first TLS up.
-// The servers' certificate is for localhost, issued by a test CA trusted through SSL_CERT_FILE.
+// The servers' certificate is for localhost and 127.0.0.1, issued by a test CA trusted through SSL_CERT_FILE; both
+// routes dial 127.0.0.1, so neither waits on name resolution or tries ::1, where the servers do not listen.
 const TEST_CA = `-----BEGIN CERTIFICATE-----
-MIIBqzCCAVGgAwIBAgIUEfcXGC5BQ2SQUNWOzL6+N3T8gIQwCgYIKoZIzj0EAwIw
-IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjAzMTY0
-MTI3WhgPMjEyNjExMDkxNjQxMjdaMCIxIDAeBgNVBAMMF3N0aWxsZmFpbCB0ZXN0
-IGNsb3VkIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEZE1l2y2V8WMdijgH
-7eRRGmzSvOQ4diLa/008IJkqXkCNOVUojv66ivIX12HO6UFgdop1S9EWQapFPx1U
-r+GxRKNjMGEwHQYDVR0OBBYEFOObGN73d581iGEmEBu2N8MhwHNGMB8GA1UdIwQY
-MBaAFOObGN73d581iGEmEBu2N8MhwHNGMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0P
-AQH/BAQDAgIEMAoGCCqGSM49BAMCA0gAMEUCIQC3Aj7ILUT5mF98jMbyBY/IsIaQ
-ghrWT/yUFhdRyyVqUwIgGBYTF/5cv+FdZqxQ81pQDhM5QGlS8EfzgBjB9GKc6uA=
+MIIBiTCCATCgAwIBAgIUMjl+0B8/999gyhEnrXdpzaE7ZT0wCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjEzMTIz
+MzM3WhgPMjEyNjExMTkxMjMzMzdaMCIxIDAeBgNVBAMMF3N0aWxsZmFpbCB0ZXN0
+IGNsb3VkIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwYnasKlx2NHIibbP
+gryU4z1fS6N/UnQm3Y2Z5nJepgiAgT2V6b4IFJkoKH1qo8YudwG2lvEnpC7FOV8B
+tV1WcaNCMEAwHQYDVR0OBBYEFLIrTGtvdJ6wiN+HIGnR9IdUebiGMA8GA1UdEwEB
+/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0cAMEQCIGXCIuD2
+oGJkkdiOvxzeLzIHjkG/3ioeu6oKvFeLjIVmAiApkmWh/mdu3nmX2jRNZTkHXiGV
++fWV16HwrTsW5xSaBw==
 -----END CERTIFICATE-----`;
 const TEST_LEAF = `-----BEGIN CERTIFICATE-----
-MIIBszCCAVigAwIBAgIUBKrOw9bpCkTDQmjxTlK5cBKDXdcwCgYIKoZIzj0EAwIw
-IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjAzMTY0
-MTI3WhgPMjEyNjExMDkxNjQxMjdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMG
-ByqGSM49AgEGCCqGSM49AwEHA0IABHY3efzXkwOfJELoz+D5DYqHo72gYBDDEDKg
-VTsjYEnUNK+swKLfudyNS+7JgkcDPr3FRcVr/STB2f0M3C+BhY6jeDB2MBQGA1Ud
-EQQNMAuCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMB
-MB0GA1UdDgQWBBRNrDtqzM3gAukKeDxiXYq3zPPTWTAfBgNVHSMEGDAWgBTjmxje
-93efNYhhJhAbtjfDIcBzRjAKBggqhkjOPQQDAgNJADBGAiEAkhczBe9dCDKbXtWm
-2o5fF1Xuz2+/2GZfSXqL2EbFREYCIQC+WuOmY+zp8mVFdNl7EJ6Qv5OABGyVGM+/
-zuYQLUX3Qg==
+MIIBuTCCAV6gAwIBAgIUftU4i3+1oLPTg4UPF0eQH+H+ikUwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXc3RpbGxmYWlsIHRlc3QgY2xvdWQgQ0EwIBcNMjYxMjEzMTIz
+MzM3WhgPMjEyNjExMTkxMjMzMzdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABFgQU3KsjI1W5pRtSCyTIB8tv3Lk8p3K6muD
+yQpedRge2K5t/E7S8t7/g1Fp5Dn8xP6qH1DY5wzyD/1qSaAWRyejfjB8MBoGA1Ud
+EQQTMBGCCWxvY2FsaG9zdIcEfwAAATAJBgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsG
+AQUFBwMBMB0GA1UdDgQWBBSTGLPmXtKOegZj9izP/BDR+0+wzzAfBgNVHSMEGDAW
+gBSyK0xrb3SesIjfhyBp0fSHVHm4hjAKBggqhkjOPQQDAgNJADBGAiEA8s6DTfgc
+KAPQMCOHPuDcg0JQuR2nCSFoAbgorJiVis4CIQCM6JQhBKMyzADOUViNfj9yzBhp
+HxiVu27ntQHutrZvoQ==
 -----END CERTIFICATE-----`;
 const TEST_KEY = `-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg9JsUNcVKaHlhMubq
-zerIs25CcKQg4NStzNdZHpnWcnKhRANCAAR2N3n815MDnyRC6M/g+Q2Kh6O9oGAQ
-wxAyoFU7I2BJ1DSvrMCi37ncjUvuyYJHAz69xUXFa/0kwdn9DNwvgYWO
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgCxEf30b4LdeJvgxH
+CbE2wrYRHdZu/oArZFi3DZ1MEZChRANCAARYEFNyrIyNVuaUbUgskyAfLb9y5PKd
+yuprg8kKXnUYHtiubfxO0vLe/4NRaeQ5/MT+qh9Q2OcM8g/9akmgFkcn
 -----END PRIVATE KEY-----`;
-test("a cloud entry dialed a second after the direct route, or at once when it fails, the request sent once", async (t) => {
+async function cloudEntry(t) {
   const root = await sandbox(t);
   const ca = join(root, "ca.pem");
   await writeFile(ca, TEST_CA + "\n");
-  const heard = [];
-  const tls = (name) => httpsServer({ cert: TEST_LEAF, key: TEST_KEY }, (req, res) => {
-    heard.push(name);
-    res.end(name);
-  });
-  // (one that takes the connection and never answers its handshake)
-  const hang = tcpServer((socket) => { heard.push("hang"); t.after(() => socket.destroy()); });
-  const servers = { direct: tls("direct"), entry: tls("entry"), slowTls: tls("slow"), hang };
-  const port = {};
-  for (const [name, s] of Object.entries(servers)) {
-    await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
-    port[name] = s.address().port;
-    t.after(() => s.close());
-  }
-  // (a direct route whose connection is taken 1.5 s late: its bytes held, then carried to a TLS server as they come)
-  const slow = tcpServer((socket) => {
-    socket.pause();
-    const held = setTimeout(() => {
-      const up = tcpConnect(port.slowTls, "127.0.0.1");
-      socket.pipe(up);
-      up.pipe(socket);
-      socket.resume();
-      up.on("error", () => socket.destroy());
-      socket.on("error", () => up.destroy());
-    }, 1500);
-    socket.on("close", () => clearTimeout(held));
-  });
-  await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
-  port.slow = slow.address().port;
-  t.after(() => slow.close());
   // Reserved privileged port 1 on 127.0.0.1 always refuses without TOCTOU ephemeral-port reuse under concurrent tests.
   const closed = 1;
-  const fetch = async (direct, entry, ms = 5000) => {
-    heard.length = 0;
-    const url = `https://localhost:${direct}/releases/station.json`;
-    const to = entry === null ? "" : `localhost:${direct}:127.0.0.1:${entry}`;
-    const file = join(root, `got-${direct}-${entry}`);
+  const startServer = async (s) => {
+    await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
+    t.after(() => s.close());
+    return s.address().port;
+  };
+  const runCase = async (tag, directSpec, entrySpec, ms = 5000) => {
+    const heard = [];
+    const makeEndpoint = async (spec) => {
+      if (spec === null || spec === "closed") return spec === null ? null : closed;
+      if (spec === "hang") {
+        return startServer(tcpServer((socket) => { heard.push("hang"); t.after(() => socket.destroy()); }));
+      }
+      if (spec === "slow") {
+        const slowTlsPort = await startServer(httpsServer({ cert: TEST_LEAF, key: TEST_KEY }, (_req, res) => {
+          heard.push("slow");
+          res.end("slow");
+        }));
+        return startServer(tcpServer((socket) => {
+          socket.pause();
+          const held = setTimeout(() => {
+            const up = tcpConnect(slowTlsPort, "127.0.0.1");
+            socket.pipe(up);
+            up.pipe(socket);
+            socket.resume();
+            up.on("error", () => socket.destroy());
+            socket.on("error", () => up.destroy());
+          }, 1500);
+          socket.on("close", () => clearTimeout(held));
+        }));
+      }
+      return startServer(httpsServer({ cert: TEST_LEAF, key: TEST_KEY }, (_req, res) => {
+        heard.push(spec);
+        res.end(spec);
+      }));
+    };
+    const [direct, entry] = await Promise.all([makeEndpoint(directSpec), makeEndpoint(entrySpec)]);
+    const url = `https://127.0.0.1:${direct}/releases/station.json`;
+    const to = entry === null ? "" : `127.0.0.1:${direct}:127.0.0.1:${entry}`;
+    const file = join(root, `got-${tag}`);
     try {
       const { stdout } = await runBinary(["cloud-fetch", url, to, file, String(ms)], { ...process.env, SSL_CERT_FILE: ca }, 20000);
       return { body: await readFile(file, "utf8"), ms: Number(stdout.trim()), heard: [...heard] };
@@ -688,177 +928,46 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
       return { body: null, error: String(e.stderr ?? e.message), heard: [...heard] };
     }
   };
-  let got = await fetch(port.direct, port.entry);
-  assert.equal(got.body, "direct");
-  assert.deepEqual(got.heard, ["direct"], "the entry is not dialed while the direct route comes up within its second");
-  got = await fetch(port.hang, port.entry);
-  assert.equal(got.body, "entry");
-  assert.ok(got.ms >= 900, `the entry dialed a second after the direct route: ${got.ms} ms`);
-  got = await fetch(closed, port.entry);
-  assert.equal(got.body, "entry");
-  assert.ok(got.ms < 900, `a refused direct route dials the entry at once: ${got.ms} ms`);
-  got = await fetch(port.slow, port.hang);
-  assert.equal(got.body, "slow", "an entry that never answers leaves the direct route to carry the request");
-  assert.ok(got.heard.includes("hang"), `the entry dialed a second in while the direct route was slow: ${got.heard}`);
-  assert.deepEqual(got.heard.filter((h) => h !== "hang"), ["slow"], "the request sent once");
-  assert.ok(got.ms >= 1400, `carried once the direct route came up: ${got.ms} ms`);
-  got = await fetch(port.slow, closed);
-  assert.equal(got.body, "slow", "an entry refused leaves the direct route to carry the request");
-  assert.deepEqual(got.heard, ["slow"], "the request sent once");
-  assert.ok(got.ms >= 1400, `carried once the direct route came up: ${got.ms} ms`);
-  got = await fetch(port.hang, port.hang, 2000);
-  assert.equal(got.body, null, "neither route answering fails, within its budget");
-  assert.match(got.error, /release download failed/);
-  got = await fetch(port.direct, null);
-  assert.equal(got.body, "direct", "no entry: the direct route alone");
-});
-
-test("stdio managed MCP server reaps exit code and stderr on EPIPE instead of reporting cannot write", async (t) => {
-  const root = await sandbox(t);
-  await run(root, "mcp-stdio-epipe", root);
-});
+  const cClosedEntry = await runCase("closed-entry", "closed", "entry");
+  const [cDirect, cHangEntry, cSlowHang, cSlowClosed, cHangHang, cDirectOnly] = await Promise.all([
+    runCase("direct-entry", "direct", "entry"),
+    runCase("hang-entry", "hang", "entry"),
+    runCase("slow-hang", "slow", "hang"),
+    runCase("slow-closed", "slow", "closed"),
+    runCase("hang-hang", "hang", "hang", 2000),
+    runCase("direct-only", "direct", null),
+  ]);
+  assert.equal(cDirect.body, "direct");
+  assert.deepEqual(cDirect.heard, ["direct"], "the entry is not dialed while the direct route comes up within its second");
+  assert.equal(cHangEntry.body, "entry");
+  assert.ok(cHangEntry.ms >= 900, `the entry dialed a second after the direct route: ${cHangEntry.ms} ms`);
+  assert.equal(cClosedEntry.body, "entry");
+  assert.ok(cClosedEntry.ms < 900, `a refused direct route dials the entry at once: ${cClosedEntry.ms} ms`);
+  assert.equal(cSlowHang.body, "slow", "an entry that never answers leaves the direct route to carry the request");
+  assert.ok(cSlowHang.heard.includes("hang"), `the entry dialed a second in while the direct route was slow: ${cSlowHang.heard}`);
+  assert.deepEqual(cSlowHang.heard.filter((h) => h !== "hang"), ["slow"], "the request sent once");
+  assert.ok(cSlowHang.ms >= 1400, `carried once the direct route came up: ${cSlowHang.ms} ms`);
+  assert.equal(cSlowClosed.body, "slow", "an entry refused leaves the direct route to carry the request");
+  assert.deepEqual(cSlowClosed.heard, ["slow"], "the request sent once");
+  assert.ok(cSlowClosed.ms >= 1400, `carried once the direct route came up: ${cSlowClosed.ms} ms`);
+  assert.equal(cHangHang.body, null, "neither route answering fails, within its budget");
+  assert.match(cHangHang.error, /release download failed/);
+  assert.equal(cDirectOnly.body, "direct", "no entry: the direct route alone");
+}
 
 test("legacy HTTP+SSE managed MCP server handshake, tool calls, header refresh, errors, and drop", async (t) => {
   const root = await sandbox(t);
   await run(root, "mcp-sse", root);
 });
 
+test("ManagedMcp real-World reconcile/view/reload guards static servers and catalog against unreadable or corrupt config.json", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-config-guard", root);
+});
+
 test("update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json", async (t) => {
   const root = await sandbox(t);
   await run(root, "config-durable", root);
-});
-
-test("S3 multipart upload, abort on part failure, and Pace streaming rate limit over local HTTP", async (t) => {
-  const root = await sandbox(t);
-  const { createServer } = await import("node:http");
-  let nextUploadId = 0;
-  const uploads = new Map();
-  const objects = new Map();
-  const completedUploads = [];
-  const abortedUploads = [];
-  const pacedReqs = new Map();
-
-  const server = createServer((req, res) => {
-    const chunks = [];
-    req.on("data", (d) => chunks.push(d));
-    req.on("end", () => {
-      const body = Buffer.concat(chunks);
-      const u = new URL(req.url, "http://127.0.0.1");
-      const key = u.pathname.replace(/^\/bkt\//, "");
-      if (req.method === "POST" && u.searchParams.has("uploads")) {
-        const uid = `up-${++nextUploadId}`;
-        uploads.set(uid, { key, parts: new Map() });
-        res.writeHead(200, { "content-type": "application/xml" });
-        res.end(`<InitiateMultipartUploadResult><UploadId>${uid}</UploadId></InitiateMultipartUploadResult>`);
-        return;
-      }
-      if (req.method === "PUT" && u.searchParams.has("uploadId") && u.searchParams.has("partNumber")) {
-        const uid = u.searchParams.get("uploadId");
-        const pn = Number(u.searchParams.get("partNumber"));
-        if (key === "p/fail.bin" && pn === 2) {
-          res.writeHead(500, { "content-type": "application/xml" });
-          res.end("<Error><Code>InternalError</Code><Message>part 2 injected failure</Message></Error>");
-          return;
-        }
-        const st = uploads.get(uid);
-        if (!st) {
-          res.writeHead(404);
-          res.end();
-          return;
-        }
-        const etag = `"etag-${pn}"`;
-        st.parts.set(pn, { etag, body });
-        res.writeHead(200, { etag });
-        res.end();
-        return;
-      }
-      if (req.method === "POST" && u.searchParams.has("uploadId")) {
-        const uid = u.searchParams.get("uploadId");
-        const st = uploads.get(uid);
-        if (!st) {
-          res.writeHead(404);
-          res.end();
-          return;
-        }
-        const xml = body.toString("utf8");
-        const ordered = [];
-        for (const m of xml.matchAll(/<Part><PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag><\/Part>/g)) {
-          const pn = Number(m[1]);
-          const etag = m[2];
-          const p = st.parts.get(pn);
-          if (!p || p.etag !== etag) {
-            res.writeHead(400);
-            res.end("<Error><Code>InvalidPart</Code></Error>");
-            return;
-          }
-          ordered.push(p.body);
-        }
-        objects.set(st.key, Buffer.concat(ordered));
-        uploads.delete(uid);
-        completedUploads.push(uid);
-        res.writeHead(200, { "content-type": "application/xml" });
-        res.end("<CompleteMultipartUploadResult/>");
-        return;
-      }
-      if (req.method === "DELETE" && u.searchParams.has("uploadId")) {
-        const uid = u.searchParams.get("uploadId");
-        uploads.delete(uid);
-        abortedUploads.push(uid);
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-      if (req.method === "PUT") {
-        if (key.startsWith("p/paced")) {
-          pacedReqs.set(key, {
-            contentLength: req.headers["content-length"],
-            transferEncoding: req.headers["transfer-encoding"],
-            bytes: body,
-          });
-        }
-        objects.set(key, body);
-        res.writeHead(200);
-        res.end();
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-  });
-  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
-  t.after(() => server.close());
-  const endpoint = `http://127.0.0.1:${server.address().port}`;
-
-  await run(root, "s3-multipart-pace", endpoint);
-
-  assert.equal(completedUploads.length, 1, "exactly 1 multipart upload completed");
-  assert.equal(abortedUploads.length, 2, "both failed and cancelled multipart uploads triggered AbortMultipartUpload");
-  assert.equal(uploads.size, 0, "no orphan in-flight multipart uploads left");
-  const expectedBig = Buffer.alloc(2300);
-  for (let i = 0; i < 2300; i++) expectedBig[i] = (i * 17 + 3) & 0xff;
-  assert.deepEqual(objects.get("p/big.bin"), expectedBig, "reassembled multipart bytes match");
-  assert.equal(objects.has("p/fail.bin"), false, "aborted multipart object was not committed");
-  assert.equal(objects.has("p/cancel.bin"), false, "cancelled multipart object was not committed");
-  const pacedReqMeta = pacedReqs.get("p/paced.bin") ?? null;
-  assert.ok(pacedReqMeta !== null, "paced PUT reached local HTTP server");
-  assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
-  assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
-  assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
-  const ledbatBase = pacedReqs.get("p/paced-ledbat-base.bin") ?? null;
-  assert.ok(ledbatBase !== null, "LEDBAT baseline PUT reached local HTTP server");
-  assert.equal(ledbatBase.contentLength, String(65536 * 5 + 7), "LEDBAT baseline PUT sent exact Content-Length");
-  assert.equal(ledbatBase.transferEncoding, undefined, "LEDBAT baseline PUT was not chunked");
-  assert.deepEqual(ledbatBase.bytes, Buffer.alloc(65536 * 5 + 7, 7), "LEDBAT baseline PUT bytes intact");
-  const ledbatHigh = pacedReqs.get("p/paced-ledbat-high.bin") ?? null;
-  assert.ok(ledbatHigh !== null, "LEDBAT high-RTT PUT reached local HTTP server");
-  assert.equal(ledbatHigh.contentLength, String(65536 * 3 + 7), "LEDBAT high-RTT PUT sent exact Content-Length");
-  assert.equal(ledbatHigh.transferEncoding, undefined, "LEDBAT high-RTT PUT was not chunked");
-  assert.deepEqual(ledbatHigh.bytes, Buffer.alloc(65536 * 3 + 7, 9), "LEDBAT high-RTT PUT bytes intact");
-});
-
-test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {
-  const root = await sandbox(t);
-  await run(root, "log-export-shutdown", root);
 });
 
 test("start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners", async (t) => {
@@ -869,10 +978,5 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
 test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
-});
-
-test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
-  await runBinary(["w7-handover-usage", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
-  await runBinary(["w7-handover-bounded", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
 });
 });

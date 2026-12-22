@@ -10,7 +10,7 @@ import "station_sys"
 // Parity tests for:
 // 1. Recipes (Portato, Ollama, llama.cpp, LM Studio, Splash) & noModelsKey 5-language i18n
 // 2. Runner isolation (`model-runners` vs `runners`), port-before-spawn fail-closed, `port_of_runner`, `pruned_runner_ports`
-// 3. `same_start` and `supervise_end_protocol` (TERM/KILL guards, Unknown refusal, stuck stop)
+// 3. `same_start` and the supervised end (`SupHandle::end`: TERM/KILL guards, Unknown refusal, stuck stop)
 // 4. Served profile creation/check/view (`prepare_served_profile_create_with`, `check_api_provider_core`, `profile_view_with`)
 // 5. Claude Portato routing (`station/test/claude.test.ts:206-222` + `model-servers.test.ts:1341-1496`)
 
@@ -26,7 +26,8 @@ fn rt_run_ext(r : ModelServerRecipe) -> Option[Int] {
   match r.external { Some(f) => f(); None => None }
 }
 
-test "parity(model-servers): recipes for Portato, Ollama, llama.cpp, LM Studio, Splash and 5-language noModelsKey" {
+test "parity(model-servers): recipes for Portato, Ollama, llama.cpp, LM Studio, Splash and 5-language noModelsKey" (w : World) {
+  station_sys::set_world(w)
   // Portato recipe
   let dir = lrm_tmp_dir("ms-recipes")
   let app = dir + "/Portato.app"
@@ -144,7 +145,8 @@ test "parity(model-servers): recipes for Portato, Ollama, llama.cpp, LM Studio, 
   lrm_rm_dir(dir)
 }
 
-test "parity(model-servers): model-runners dir isolation, port-before-spawn fail-closed, port_of_runner, same_start, and supervise_end_protocol" {
+test "parity(model-servers): model-runners dir isolation, port-before-spawn fail-closed, port_of_runner, same_start, and supervise_end_protocol" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("ms-runners")
   let mdir = model_runners_dir(dir)
   let adir = station_drivers::runners_dir(dir, "/")
@@ -202,44 +204,29 @@ test "parity(model-servers): model-runners dir isolation, port-before-spawn fail
   debug_assert(same_start(Some(at), None) is ProcessAlive::Unknown, "None recorded -> Unknown")
   debug_assert(same_start(Some(at + 30000L), Some(at)) is ProcessAlive::No, "+30s -> No")
 
-  // supervise_end_protocol:
+  // SupHandle::end:
   // 1) Known process group dies on TERM -> Ok, kills == ["TERM"], done called.
-  let dummy_link = fn(done_flag : Array[Bool]) -> RunnerLinkHandle {
-    RunnerLinkHandle::{
-      opened: fn() -> Bool { true },
-      wait_event: fn() -> Bool { false },
-      signal: fn(_s : String) -> Unit { () },
-      done: fn() -> Unit { done_flag[0] = true },
-      detach: fn() -> Unit { () },
-    }
-  }
-  let done1 = [false]
-  let kills1 : Array[String] = []
-  let alive1 = [ProcessAlive::Yes]
-  let st1 = Mutex::new(SuperviseState::{ left: false, is_gone: false, link: dummy_link(done1), exit_callbacks: [], exit_tok: host_runtime::CancelToken::new() })
-  let res1 = supervise_end_protocol(st1, fn() -> ProcessAlive { alive1[0] }, fn(sig : String) -> Unit {
-    kills1.push(sig)
-    if sig == "TERM" { alive1[0] = ProcessAlive::No }
-  }, fn(_ms : Int64) -> Bool { false })
-  debug_assert(res1.is_ok() && kills1 == ["TERM"] && done1[0], "known group killed by TERM and done()")
+  let sc1 = SupScript::new([], gone_on="TERM")
+  let res1 = SupHandle::new(SupDeps::Script(sc1)).end(None)
+  let kills1 = sc1.kills.with_lock(fn(k) { let v = k.to_imm(); v })
+  debug_assert(res1.is_ok() && kills1 == ["TERM"] && sc1.done.load() == 1, "known group killed by TERM and done()")
 
   // 2) Unknown process group -> Err, 0 signals sent!
-  let done2 = [false]
-  let kills2 : Array[String] = []
-  let st2 = Mutex::new(SuperviseState::{ left: false, is_gone: false, link: dummy_link(done2), exit_callbacks: [], exit_tok: host_runtime::CancelToken::new() })
-  let res2 = supervise_end_protocol(st2, fn() -> ProcessAlive { ProcessAlive::Unknown }, fn(sig : String) -> Unit { kills2.push(sig) }, fn(_ms : Int64) -> Bool { false })
-  debug_assert(res2.is_err() && kills2.length() == 0 && !done2[0], "Unknown process group never signalled")
+  let sc2 = SupScript::new([], unknown=true)
+  let res2 = SupHandle::new(SupDeps::Script(sc2)).end(None)
+  let kills2 = sc2.kills.with_lock(fn(k) { let n = k.length(); n })
+  debug_assert(res2.is_err() && kills2 == 0 && sc2.done.load() == 0, "Unknown process group never signalled")
 
   // 3) Stuck process -> sends TERM then KILL, then returns Err without calling done().
-  let done3 = [false]
-  let kills3 : Array[String] = []
-  let st3 = Mutex::new(SuperviseState::{ left: false, is_gone: false, link: dummy_link(done3), exit_callbacks: [], exit_tok: host_runtime::CancelToken::new() })
-  let res3 = supervise_end_protocol(st3, fn() -> ProcessAlive { ProcessAlive::Yes }, fn(sig : String) -> Unit { kills3.push(sig) }, fn(_ms : Int64) -> Bool { false })
-  debug_assert(res3.is_err() && kills3 == ["TERM", "KILL"] && !done3[0], "stuck process escalates TERM->KILL then fails")
+  let sc3 = SupScript::new([])
+  let res3 = SupHandle::new(SupDeps::Script(sc3)).end(None)
+  let kills3 = sc3.kills.with_lock(fn(k) { let v = k.to_imm(); v })
+  debug_assert(res3.is_err() && kills3 == ["TERM", "KILL"] && sc3.done.load() == 0, "stuck process escalates TERM->KILL then fails")
   lrm_rm_dir(dir)
 }
 
-test "parity(claude & model-servers): Portato profile create/check/view, Claude build_planned_launch_spec routing, and TurnOwner hub state" {
+test "parity(claude & model-servers): Portato profile create/check/view, Claude build_planned_launch_spec routing, and TurnOwner hub state" (w : World) {
+  station_sys::set_world(w)
   // 1. Served profile creation preflight: missing -> Err, 500 -> listFailed, empty -> noModels, ok -> strips endpoint/key & keeps models + default model.
   let raw_access = base_codec::json_obj([
     ("kind", base_codec::json_str("api-provider")),
@@ -346,10 +333,10 @@ test "parity(claude & model-servers): Portato profile create/check/view, Claude 
     if spec.args[i] == "--model" && i + 1 < spec.args.length() { model_flag = spec.args[i + 1] }
   }
   debug_assert(model_flag == "qwen-local", "Claude receives --model qwen-local when chat names no model, got: " + model_flag)
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_BASE_URL") == Some("http://127.0.0.1:41000"), "Claude ANTHROPIC_BASE_URL routed to Portato server")
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_AUTH_TOKEN") == Some("none"), "Claude ANTHROPIC_AUTH_TOKEN=none")
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_DEFAULT_HAIKU_MODEL") == Some("qwen-local"), "Claude HAIKU model")
-  debug_assert(station_drivers::env_get(spec.env, "ANTHROPIC_SMALL_FAST_MODEL") == Some("qwen-local"), "Claude SMALL_FAST model")
+  debug_assert(spec.env_var("ANTHROPIC_BASE_URL") == Some("http://127.0.0.1:41000"), "Claude ANTHROPIC_BASE_URL routed to Portato server")
+  debug_assert(spec.env_var("ANTHROPIC_AUTH_TOKEN") == Some("none"), "Claude ANTHROPIC_AUTH_TOKEN=none")
+  debug_assert(spec.env_var("ANTHROPIC_DEFAULT_HAIKU_MODEL") == Some("qwen-local"), "Claude HAIKU model")
+  debug_assert(spec.env_var("ANTHROPIC_SMALL_FAST_MODEL") == Some("qwen-local"), "Claude SMALL_FAST model")
 
   // 4. TurnOwner derived `model_server_users_of`, `handle_model_server_moved`, and `profile_view_with` `serving` field.
   let owner = wt_test_owner(dir)

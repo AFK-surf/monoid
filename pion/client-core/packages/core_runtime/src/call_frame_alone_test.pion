@@ -1,0 +1,129 @@
+// marks_scene uses refresh_scene's real SQLite account. Observe requests as
+// they enter the transport, before the station gets a chance to answer.
+import "effect"
+import "sql"
+import "store"
+import "sync"
+
+fn frame_transport(station : RlhStation, requests : Array[(String, String, String)]) -> sync::StationTransport {
+  let transport = station.transport()
+  let request = transport.request_k
+  sync::StationTransport::{
+    request_k: fn(method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      requests.push((method, path, bytes_to_str(body)))
+      request(method, path, headers, body, k)
+    },
+    stream_k: transport.stream_k,
+  }
+}
+
+fn frame_notice(session : String) -> String {
+  "{\"id\":70,\"call\":\"notice.bring\",\"params\":{\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"session\":\"" + session + "\",\"seq\":3}}"
+}
+
+fn frame_ok_null() -> Unit {
+  must_hold(fus_lines(70L).length() == 1 && fus_lines(70L)[0].contains("\"ok\":null"), emitted_text())
+}
+
+test "notice.bring: only the wake starts the missing session read" {
+  let requests : Array[(String, String, String)] = []
+  let (sess, station, _) = marks_scene("notice.bring", requests=requests)
+  let start = requests.length()
+  pf_send(frame_notice("profile:p1"))
+  frame_ok_null()
+  must_hold(requests.length() == start, "profile made a request")
+  pion_rt_test_emitted_clear()
+  pf_send(frame_notice("s-9"))
+  must_hold(requests.length() == start && fus_lines(70L).length() == 0, "read or answered inside notice.bring")
+  fsl_wakes(sess)
+  let path = "/sessions/s-9?turns=0&jobs=now"
+  must_hold(station.count(path) == 1 && requests[start].0 == "GET" && requests[start].1 == path, "missing session GET")
+  station.answer(path, 200, "{\"session\":{\"key\":\"s-9\"},\"threads\":[]}")
+  fsl_wakes(sess)
+  frame_ok_null()
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+// A visible runtime reader clears unseen_change immediately before evaluation,
+// even when the resulting value is identical and the wire says nothing.
+fn frame_other(sess : RuntimeSession) -> RuntimeSub {
+  let st = IT_WS1 + "/" + IT_ST1
+  refresh_open(66, "chat", st, "\"thread\":42")
+  fsl_wakes(sess)
+  must_hold(sess.core.attend_shown() && sess.core.chat_sub_resolved_target(66L) == Some((st, Some(42))), "second chat")
+  let other = match sess.runtime_subs.get(66L) { Some(sub) => sub; None => panic("chat 42") }
+  pion_rt_test_emitted_clear()
+  other.unseen_change = true
+  other
+}
+
+fn frame_send(cc : Bool, count : Bool) -> Unit {
+  let requests : Array[(String, String, String)] = []
+  let (sess, station, key) = marks_scene("chat.send", kept=true, requests=requests)
+  let st = IT_WS1 + "/" + IT_ST1
+  if cc {
+    pf_send("{\"id\":67,\"call\":\"chat.cc\",\"params\":{\"station\":\"" + st + "\",\"thread\":43,\"to\":42,\"on\":true}}")
+    fsl_wakes(sess)
+    must_hold(fus_lines(67L).length() == 1 && fus_lines(67L)[0].contains("\"ok\":null"), emitted_text())
+  }
+  let other = frame_other(sess)
+  let counts : Map[Int64, Int] = Map::new()
+  if count { frd_install_counter(sess, counts, []) }
+  let path = "/threads/43/messages"
+  let start = requests.length()
+  pf_send("{\"id\":64,\"call\":\"chat.send\",\"params\":" + marks_params("chat.send", false, key) + "}")
+  must_hold(fus_lines(64L).length() == 1 && fus_lines(64L)[0].contains("\"ok\":"), emitted_text())
+  must_hold(fus_lines(62L).join("").contains("frame message"), "optimistic chat " + emitted_text())
+  if !cc { must_hold(other.unseen_change && fus_lines(66L).length() == 0, "unrelated chat evaluated") }
+  other.unseen_change = false
+  must_hold(station.count(path) == 0, "sent in call")
+  if count {
+    must_hold(frd_count(counts, 63L) <= 1, "duplicate marks")
+  }
+  fsl_wakes(sess)
+  must_hold(station.count(path) == 1, "wake sends once")
+  for i in start..<requests.length() {
+    let (method, at, body) = requests[i]
+    if at == path {
+      must_hold(method == "POST" && body.contains("\"cc\":[42]") == cc, body)
+    }
+  }
+  station.answer(path, 200, "{\"n\":2,\"clientKey\":\"m43\"}")
+  fsl_wakes(sess)
+  let row = match store::get_outbox(sess.db, st, 43) {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => panic("missing acknowledged message")
+  }
+  must_hold(row.contains("\"state\":\"sent\"") && row.contains("\"seq\":2") && sess.core.local_outbox.pending_message_count() == 0, row)
+  if !count {
+    pion_rt_test_emitted_clear()
+    sess.core.workspace_marks_changed(st, ["c-43"])
+    for topic in ["chat", "chats", "workspaceMarks"] { emit_topic_refresh(sess, topic) }
+    must_hold(emitted_text() == "", "full refresh " + emitted_text())
+  }
+  stop_runtime_session(sess)
+  set_current_session(None)
+}
+
+test "chat.send: optimistic chat now, delivery on wake, including copies" {
+  frame_send(false, true)
+  frame_send(false, false)
+  frame_send(true, false)
+}
+
+test "chat.send: missing text skips refresh and empty text sends nothing" {
+  let (sess, station, _) = marks_scene("chat.send", kept=true)
+  let other = frame_other(sess)
+  let prefix = "{\"id\":68,\"call\":\"chat.send\",\"params\":{\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"thread\":43"
+  pf_send(prefix + "}}")
+  must_hold(emitted_text().contains("bad_params") && other.unseen_change, emitted_text())
+  other.unseen_change = false
+  pion_rt_test_emitted_clear()
+  pf_send(prefix + ",\"text\":\"\"}}")
+  fsl_wakes(sess)
+  must_hold(emitted_text().contains("invalid_params") && fus_lines(66L).length() == 0 && fus_lines(62L).length() == 0, emitted_text())
+  must_hold(station.count("/threads/43/messages") == 0, "refused message sent")
+  stop_runtime_session(sess)
+  set_current_session(None)
+}

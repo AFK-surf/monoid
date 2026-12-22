@@ -1,0 +1,312 @@
+// The tree-top paper star with its halo and twinkles (`yu`, `O2`), and the full-window
+// snowfall drawn over the finished frame (`Au` simulation, `Y2` flake atlas, `Lu`).
+
+import "threep"
+
+///| `O2(parent, uniforms)`: little four-point twinkles round the topper.
+fn twinkles(i : threep::Object3D, e : Map[String, threep::Uniform]) -> Unit {
+  let t = pa(i=4, e=0.269, t=0.147, n=0.35)
+  let n : Array[Double] = []
+  let s : Array[Int] = []
+  let r : Array[Double] = []
+  for l in 0..<15 {
+    let ld = l.to_double()
+    let c = je * (ld + 0.044 * (ld * 17.9).sin()) / 15.0
+    let h = 1.755 + 0.156 * (ld * 3.52).cos()
+    let u = c.sin() * h * 1.106
+    let d = c.cos() * h
+    if d < -1.179 {
+      continue
+    }
+    let p = fn(b : Double, g : Double) {
+      n.push(u)
+      n.push(d)
+      n.push(-0.108)
+      r.push(b)
+      r.push(g)
+      r.push(ld * 2.613)
+      r.push(0.096 + 0.054 * (ld * 4.13).sin())
+    }
+    let f = n.length() / 3
+    p(0.0, 0.0)
+    for b in 0..<t.length() {
+      p(t[b].0, t[b].1)
+      s.push(f)
+      s.push(f + (b + 1) % t.length() + 1)
+      s.push(f + b + 1)
+    }
+  }
+  let a = sn(n, Some(s), None, normals=false)
+  qt(a, "detail", r, 4)
+  let o = gt(i, a, shader(TWINKLE_VS, TWINKLE_FS, e, double_side=true, transparent=true, depth_write=false, additive=true))
+  o.render_order = 7
+}
+
+///| `yu`'s pieces.
+struct Topper {
+  root : threep::Object3D
+  star : threep::Object3D
+  glow : threep::Uniform
+  flash : threep::Uniform
+}
+
+///| `yu(scene, uniforms)`.
+fn topper(i : threep::Object3D, e : Map[String, threep::Uniform]) -> Topper {
+  let t = dn_group(i)
+  let n = ue_f(0.0)
+  let s = ue_f(0.0)
+  let r = threep::share_uniforms(e, [("glow", n), ("flash", s)])
+  let a = gt(t, wc(), shader(TOPPER_VS, TOPPER_FS, r, double_side=true))
+  let o = gt(t, threep::PlaneGeometry::new(width=2.0, height=2.0), shader(HALO_VS, HALO_FS, r, transparent=true, additive=true, depth_write=false))
+  o.render_order = 6
+  twinkles(t, r)
+  Topper::{ root: t, star: a, glow: n, flash: s }
+}
+
+///| `yu`'s frame update `(t, cover, wind time, wind blend)`.
+fn Topper::update(self : Topper, e : Map[String, threep::Uniform], c : Double, h : Bool, u : Double, d : Double) -> Unit {
+  let f = uf(uni(e, "uBell"))
+  let p = f.max(0.0)
+  let sw = uv3(uni(e, "uSwing"))
+  let motion = uf(uni(e, "uMotion"))
+  self.root.set_position(sw.x, ri - 0.075 + 0.069 * kk(-0.09, 0.21, f), sw.z + 0.479)
+  set_rot_y(self.root, uf(uni(e, "uAngle")))
+  let b = if h { uf(uni(e, "uYearView")) } else { kk(0.0, 0.102, f) }
+  let g = if h { 0.0 } else { (-p * 3.43).exp() * (11.78 * p).sin() * motion }
+  set_rot_z(self.star, 0.042 * ((1.0 - d) * (u * 1.376).sin() + d * (c * 1.376).sin()) * motion + 0.093 * g)
+  set_scalar(self.star, 1.024 + 0.393 * b + 0.199 * g)
+  set_f(self.glow, b)
+  set_f(self.flash, uf(uni(e, "uFlash")))
+}
+
+struct Flake {
+  mut x : Double
+  mut y : Double
+  mut vx : Double
+  mut vy : Double
+  phase : Double
+  depth : Double
+  perspective : Double
+  responds : Double
+  fall : Double
+  flutter : Double
+  sail : Double
+}
+
+///| `Au(origin, seed, axis)`: the flakes' wind simulation at a fixed 60 Hz step.
+struct SnowSim {
+  i : Array[Double]
+  e : Array[Double]
+  t : Array[Double]
+  mut s : Int
+  mut r : Double
+  mut a : Int
+  mut o : Array[Flake]
+}
+
+let snow_dt : Double = 0.016666666666666666
+
+fn SnowSim::reset(self : SnowSim, h : Double, u : Int) -> Unit {
+  self.r = h
+  self.a = u
+  self.s = -78
+  let o : Array[Flake] = []
+  for f in 0..<u {
+    let p = f * 4
+    let b = self.i[p + 2]
+    let g = self.i[p + 3]
+    let m = 0.084 + 0.116 * self.e[p + 2] + 0.077 * g
+    o.push(Flake::{
+      x: self.i[p] * (h + 0.18) - 0.09,
+      y: self.i[p + 1] * 1.18 - 0.09,
+      vx: 0.0,
+      vy: 0.0,
+      phase: 6.2831853 * self.t[p],
+      depth: b,
+      perspective: 0.295 + 0.457 * b + 0.424 * b * b,
+      responds: 1.0 - (-snow_dt / m).exp(),
+      fall: 0.114 + 0.081 * self.t[p + 2] + 0.023 * g,
+      flutter: 1.617 + 2.417 * self.e[p],
+      sail: 0.912 + 0.174 * self.e[p + 1],
+    })
+  }
+  self.o = o
+}
+
+fn SnowSim::step(self : SnowSim, h : Double) -> Unit {
+  let r = self.r
+  let u = (r * 1.45).sqrt().min(1.0)
+  for d in self.o {
+    let f = d.x
+    let p = d.y
+    let b = d.depth
+    let g = d.phase
+    let m = d.perspective
+    let pp = d.responds
+    let a = h + 0.851 * (f / r - 0.5) + 0.414 * (p - 0.54) - 0.268 * b
+    let mm = ga(a)
+    let s = 6.34 * f + 3.27 * p + 1.494 * h + b * 2.6
+    let l = 4.1 * f - 6.4 * p + 1.086 * h - 0.64 * b
+    let t = d.flutter * h + g
+    let x = -0.049 - 1.122 * mm - 0.081 * l.sin() + 0.063 * s.cos() + 0.069 * t.sin()
+    let dd = mm * (0.322 + 0.211 * (l + 0.936 * h).cos()) + 0.081 * s.cos() + 0.061 * (l + 0.42).sin() + 0.043 * (t * 1.12).cos()
+    d.vx = d.vx + (u * m * d.sail * x - d.vx) * pp
+    d.vy = d.vy + (m * (dd - d.fall) - d.vy) * pp
+    d.x = d.x + d.vx * snow_dt
+    d.y = d.y + d.vy * snow_dt
+    if d.x < -0.09 {
+      d.x = d.x + (r + 0.18)
+    } else if d.x > r + 0.09 {
+      d.x = d.x - (r + 0.18)
+    }
+    if d.y < -0.09 {
+      d.y = d.y + 1.18
+    } else if d.y > 1.09 {
+      d.y = d.y - 1.18
+    }
+  }
+}
+
+///| `(t, aspect, count, out)`: the flakes at `t` into `out` (x, y, vx, vy each).
+fn SnowSim::at(self : SnowSim, u : Double, d : Double, f : Int, p : threep::BufferAttribute) -> Unit {
+  let b = (u / snow_dt).floor().to_int()
+  if self.r != d || f != self.a || b < self.s {
+    self.reset(d, f)
+  }
+  if self.s < b - 1200 {
+    self.s = b - 1200
+  }
+  while self.s < b {
+    self.s += 1
+    self.step(self.s.to_double() * snow_dt)
+  }
+  let g = u - b.to_double() * snow_dt
+  for m in 0..<self.a {
+    let pp = self.o[m]
+    p.set(m, 0, (pp.x + pp.vx * g) / self.r)
+    p.set(m, 1, pp.y + pp.vy * g)
+    p.set(m, 2, pp.vx)
+    p.set(m, 3, pp.vy)
+  }
+}
+
+///| `Y2()`: 64 painted flakes in an 8 x 8 atlas (red channel).
+fn flake_atlas() -> threep::Texture {
+  let n = Bytes::new(262144)
+  let s = ft(50821)
+  for a in 0..<64 {
+    let o = a % 8 * 64
+    let l = a / 8 * 64
+    let c = FixedArray::make(4096, (0.0).to_float())
+    let h = fn(p : Double, b : Double, g : Double, m : Double, pp : Double, aa : Double) {
+      let mm = pp.cos()
+      let ss = pp.sin()
+      let ll = (2.3 * g.max(m)).ceil()
+      let mut t = 1.0.max((b - ll).floor())
+      while t <= 62.0.min(b + ll) {
+        let mut x = 1.0.max((p - ll).floor())
+        while x <= 62.0.min(p + ll) {
+          let dx = x - p
+          let cy = t - b
+          let ee = (dx * mm + cy * ss) / g
+          let rr = (dx * ss - cy * mm) / m
+          let k = t.to_int() * 64 + x.to_int()
+          c[k] = (c[k].to_double() + aa * (-(ee * ee + rr * rr)).exp()).to_float()
+          x += 1.0
+        }
+        t += 1.0
+      }
+    }
+    let u = s.next(lo=0.71, hi=1.12)
+    let d = s.next(lo=-0.17, hi=0.17)
+    h(31.5, 31.5, 10.1, 7.6 * u, d, 0.96)
+    let f = s.next(lo=5.0, hi=12.0).floor().to_int()
+    for p in 0..<f {
+      let b = je * (p.to_double() + s.next(lo=-0.32, hi=0.32)) / f.to_double()
+      let g = s.next(lo=5.6, hi=14.4)
+      let m = 31.5 + g * b.cos()
+      let pp = 31.5 + u * g * b.sin()
+      let a1 = s.next(lo=3.4, hi=7.65)
+      let a2 = s.next(lo=2.83, hi=5.92)
+      let a3 = s.next(lo=0.37, hi=1.02)
+      h(m, pp, a1, a2, b, a3)
+      for _a in 0..<17 {
+        let mm = b + s.next(lo=-1.9, hi=1.91)
+        let ss = s.next(lo=0.5, hi=7.53)
+        let b1 = s.next(lo=1.73, hi=4.79)
+        let b2_ = s.next(lo=0.95, hi=2.43)
+        let b3 = s.next(lo=0.0, hi=je)
+        let b4 = s.next(lo=0.13, hi=0.53)
+        h(m + mm.cos() * ss, pp + mm.sin() * ss, b1, b2_, b3, b4)
+      }
+    }
+    for p in 0..<64 {
+      for b in 0..<64 {
+        let g = c[p * 64 + b].to_double()
+        n[(p + l) * 512 + b + o] = js_round(255.0 * (1.0 - (-g.pow(1.17)).exp())).to_int().to_byte()
+      }
+    }
+  }
+  let r = threep::DataTexture::new(n, 512, 512, format=threep::TextureFormat::of(.RedFormat, .UnsignedByteType))
+  r.mag_filter = .Linear
+  r.min_filter = .LinearMipmapLinear
+  r.generate_mipmaps = true
+  r.needs_update()
+  r
+}
+
+///| `Lu`'s pieces.
+struct Snow {
+  mesh : threep::Object3D
+  geo : threep::BufferGeometry
+  traj : threep::BufferAttribute
+  sim : SnowSim
+}
+
+///| `Lu(scene, uniforms, scene matte)`.
+fn snow(i : threep::Object3D, e : Map[String, threep::Uniform], t : threep::Texture) -> Snow {
+  let n = ft(289017)
+  let s = 1920
+  let r = threep::InstancedBufferGeometry::new()
+  r.copy(threep::PlaneGeometry::new(width=2.0, height=2.0)) |> ignore
+  r.is_instanced = true
+  let a : Array[Double] = []
+  let o : Array[Double] = []
+  let l : Array[Double] = []
+  for _f in 0..<s {
+    let p = n.next()
+    let b = if p < 0.47 { n.next(lo=0.025, hi=0.344) } else if p < 0.93 { n.next(lo=0.327, hi=0.802) } else { n.next(lo=0.779, hi=1.0) }
+    let g = n.next(lo=0.48, hi=1.43)
+    a.push(n.next())
+    a.push(n.next())
+    a.push(b)
+    a.push(g)
+    for _k in 0..<4 {
+      o.push(n.next())
+    }
+    for _k in 0..<3 {
+      l.push(n.next())
+    }
+    l.push(n.next(lo=0.0, hi=64.0).floor())
+  }
+  r.set_attribute("origin", threep::InstancedBufferAttribute::new(a, 4))
+  r.set_attribute("seed", threep::InstancedBufferAttribute::new(o, 4))
+  r.set_attribute("axis", threep::InstancedBufferAttribute::new(l, 4))
+  let c = threep::InstancedBufferAttribute::new(Array::make(s * 4, 0.0), 4)
+  r.set_attribute("trajectory", c)
+  let sim = SnowSim::{ i: a, e: o, t: l, s: 0, r: 0.0, a: 0, o: [] }
+  let u = threep::share_uniforms(e, [("shape", ue_tex(flake_atlas())), ("sceneMatte", ue_tex(t))])
+  let d = gt(i, r, shader(SNOW_VS, SNOW_FS, u, depth_write=false, depth_test=false, transparent=true))
+  d.render_order = 21
+  d.frustum_culled = false
+  Snow::{ mesh: d, geo: r, traj: c, sim }
+}
+
+fn Snow::update(self : Snow, e : Map[String, threep::Uniform]) -> Unit {
+  let v = uv2(uni(e, "uView"))
+  let n = 1920.min((149.0 * (v.x / v.y).pow(0.667)).ceil().to_int())
+  self.geo.instance_count = Some(n)
+  self.sim.at(uf(uni(e, "uClock")) * (0.071 + 0.929 * uf(uni(e, "uMotion"))), v.x / v.y, n, self.traj)
+  self.traj.needs_update()
+  self.mesh.visible = uf(uni(e, "uOpacity")) > 0.0 || uf(uni(e, "uCover")) > 0.0
+}

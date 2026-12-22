@@ -209,7 +209,7 @@ pub fn classify_error(info : Option[js_json::JValue], message : String) -> Strin
   reason
 }
 
-let tool_servers : Array[String] = ["stillfail"]
+let tool_servers : ImmArray[String] = ["stillfail"]
 
 /// What a notification says of the station's tools being out of reach (codex.ts `codexToolsLost`).
 pub fn tools_lost(method : String, params : js_json::JValue) -> Option[Array[Int]] {
@@ -285,6 +285,31 @@ pub fn events_with(
   }
   if compacted(method, params) {
     out.push(live_wire::obj([("type", live_wire::jstr("compacted"))]))
+  }
+  if method == "item/completed" {
+    let item = live_wire::field(Some(params), "item")
+    if live_wire::is_str(live_wire::field(item, "type"), "userMessage") {
+      match (
+        live_wire::str_u16(live_wire::field(Some(params), "turnId")),
+        live_wire::field(item, "content"),
+      ) {
+        (Some(tid), Some(js_json::JValue::Arr(parts))) if tid.length() > 0 && parts.length() == 1 => {
+          match live_wire::str_u16(live_wire::field(Some(parts[0]), "text")) {
+            Some(txt) if txt.length() > 0 => {
+              out.push(
+                live_wire::obj([
+                  ("type", live_wire::jstr("userMessage")),
+                  ("turnId", live_wire::jstr_u16(tid)),
+                  ("text", live_wire::jstr_u16(txt)),
+                ]),
+              )
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
   }
   if method == "turn/started" {
     let fields : Array[(String, js_json::JValue)] = [("type", live_wire::jstr("turnStarted"))]

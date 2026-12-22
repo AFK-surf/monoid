@@ -1,0 +1,242 @@
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+fn activity_test_jobs(dir : String) -> station_jobs::JobManager {
+  let backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ : Int64, _ : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { panic("no spawn") },
+    kill_handle: fn(_ : station_sys::ChildProcess, _ : Int, _ : Bool) -> Int { panic("no handle") },
+    close_handle: fn(_ : station_sys::ChildProcess) -> Bool { panic("no handle") },
+    kill_pid: fn(_ : Int, _ : Int, _ : Bool) -> Int { panic("no signals") },
+    proc_start_time_ms: fn(_ : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Err("unused") },
+  }
+  station_jobs::JobManager::new(dir, station_jobs::sys_fs(), backend, "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+}
+
+test "job activity: rig checks one owner per pass, newest first, across synchronous stops and replacement" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-rig-index")
+  let jobs = activity_test_jobs(dir)
+  let add = fn(id : String, session : String, state : station_jobs::JobState) -> Unit {
+    debug_assert(jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), session, state }), "register")
+  }
+  let running = station_jobs::JobState::Running
+  let owner = "remote:w:p:s:one"
+  add("remote_local", "local", running)
+  add("stopping", owner, station_jobs::JobState::Stopping)
+  debug_assert(!jobs.has_active_remote_jobs() && running_jobs(jobs) == 2, "awake includes stopping and local")
+  add("old", owner, running)
+  add("other-workspace", "remote:v:p:s:one", running)
+  add("other-peer", "remote:w:q:s:one", running)
+  add("ends", "remote:w:p:ends", running)
+  add("reuse", "remote:w:p:reuse", running)
+  add("bad", "remote:", running)
+  add("new", owner, station_jobs::JobState::Queued)
+  debug_assert(jobs.active_remote_jobs().length() == 7 && running_jobs(jobs) == 9, "prefix even if malformed")
+  let checks : Array[String] = []
+  let stops : Array[String] = []
+  let allowed = fn(ws : String, peer : String, session : String) -> Bool {
+    checks.push(ws + ":" + peer + ":" + session)
+    ws != "w" || peer != "p"
+  }
+  reconcile_rig_jobs(jobs, allowed, fn(id : String) -> Unit {
+    stops.push(id)
+    let _ = jobs.stop(id, 10L)
+    if id == "new" {
+      let _ = jobs.stop("ends", 10L)
+      jobs.forget(["reuse"])
+      add("reuse", "remote:w:p:replacement", running)
+    }
+  })
+  debug_assert(checks == ["w:p:s:one", "w:q:s:one", "v:p:s:one"], "one check per exact owner")
+  debug_assert(stops == ["new", "old"] && running_jobs(jobs) == 6, "skip ended and replacement")
+  checks.clear()
+  reconcile_rig_jobs(jobs, allowed, fn(id : String) -> Unit { stops.push(id) })
+  debug_assert(checks == ["w:p:replacement", "w:q:s:one", "v:p:s:one"], "fresh checks on next pass")
+  debug_assert(stops == ["new", "old", "reuse"], "replacement checked separately")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "job activity: rig_ grants distinguish sessions of one peer and the next pass sees a changed role" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-rig-role")
+  let jobs = activity_test_jobs(dir)
+  let path = dir + "/mesh/cloud.json"
+  ds_write(path, "{\"workspace\":\"w\",\"station\":\"here\",\"rig\":{\"owner\":\"owner\",\"person\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}")
+  for id in ["old", "keep", "new"] {
+    let session = if id == "keep" { "remote:w:p:s:keep" } else { "remote:w:p:s:deny" }
+    debug_assert(jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), session, state: station_jobs::JobState::Queued }), "register")
+  }
+  let grants : Array[String] = []
+  let stops : Array[String] = []
+  let pass = fn() -> Unit {
+    reconcile_rig_jobs(jobs, fn(ws : String, peer : String, session : String) -> Bool {
+      match rig_workspace_role(dir, ws) {
+        WorkspaceRole::Full(_) => true
+        WorkspaceRole::OrgOneway(_, _) => true
+        WorkspaceRole::Unknown(_) => false
+        WorkspaceRole::Rig(station) => {
+          grants.push(station + ":" + peer + ":" + session)
+          session == "s:keep"
+        }
+      }
+    }, fn(id : String) -> Unit { stops.push(id) })
+  }
+  pass()
+  debug_assert(grants == ["here:p:s:deny", "here:p:s:keep"] && stops == ["new", "old"], "one grant per complete owner")
+  stops.clear()
+  grants.clear()
+  ds_write(path, "{\"workspace\":\"w\",\"station\":\"here\"}")
+  pass()
+  debug_assert(grants.length() == 0 && stops.length() == 0, "full on the next pass")
+  ds_write(path, "{}")
+  pass()
+  debug_assert(grants.length() == 0 && stops == ["new", "keep", "old"], "missing workspace fails closed")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "job activity: jobByToken and jobEnded use registered records across duplicate tokens and forget" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-token")
+  let jobs = activity_test_jobs(dir)
+  let db = su_open_db(":memory:")
+  let dispatch = fn(op : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    match jobs_store_dispatch_op(op, db, jobs, Map::new(), args) {
+      Some(Ok(row)) => row
+      _ => panic(op)
+    }
+  }
+  let find = fn(token : String) -> base_codec::Json { dispatch("jobByToken", [base_codec::json_str(token)]) }
+  for id in ["a", "b", "c"] {
+    let j = station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), session: "remote:w:p:s", token: "same" }
+    debug_assert(jobs.load_from_store(j) && !jobs.load_from_store(j), "register once")
+    debug_assert(field(find("same"), "id") == id, "last registered wins")
+  }
+  debug_assert(jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record("empty", None, false), token: "" }), "empty token")
+  debug_assert(find("") is Null && find("missing") is Null && dispatch("jobByToken", []) is Null, "empty or missing")
+  jobs.forget(["b"])
+  debug_assert(field(find("same"), "id") == "c", "forgetting older leaves newest")
+  let _ = dispatch("jobEnded", [base_codec::json_str("c"), base_codec::json_str("exited")])
+  debug_assert(field(find("same"), "state") == "exited" && running_jobs(jobs) == 2 && jobs.active_remote_jobs().length() == 1, "end before callback")
+  jobs.forget(["c"])
+  debug_assert(field(find("same"), "id") == "a", "restore next surviving duplicate")
+  jobs.forget(["a", "empty"])
+  debug_assert(find("same") is Null && !jobs.has_active_remote_jobs() && running_jobs(jobs) == 0, "no stale job")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "job catalog RPC keeps strict running thresholds and port replies across jobEnded" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("job-catalog")
+  let jobs = activity_test_jobs(dir)
+  let db = su_open_db(":memory:")
+  let dispatch = fn(op : String, args : Array[base_codec::Json]) -> base_codec::Json {
+    match jobs_store_dispatch_op(op, db, jobs, Map::new(), args) {
+      Some(Ok(row)) => row
+      _ => panic(op)
+    }
+  }
+  let at = fn(p : Int) -> base_codec::Json { dispatch("jobAtPort", [base_codec::json_int(p)]) }
+  let enough = fn(s : String, n : Int) -> Bool {
+    match dispatch("runningJobsAtLeast", [base_codec::json_str(s), base_codec::json_int(n)]) {
+      Bool(ok) => ok
+      _ => panic("threshold reply")
+    }
+  }
+  debug_assert(at(80) is Null && enough("", 0) && enough("missing", -1), "empty catalog")
+  let a = station_jobs::JobRecord::{ ..d8p_job_record("a", Some(80), false), session: "", queued: true }
+  let b = station_jobs::JobRecord::{ ..d8p_job_record("b", Some(80), false), session: "b" }
+  for j in [a, b] { debug_assert(jobs.load_from_store(j), "register") }
+  debug_assert(enough("", 2) && enough("b", 1) && !enough("b", 2), "empty scope means global")
+  debug_assert(base_codec::json_stringify(at(80)) == base_codec::json_stringify(job_row(b)), "newer wins tie")
+  jobs.set_started_at(a, b.started_at + 1L)
+  debug_assert(field(at(80), "id") == "a", "queued start refresh")
+  let _ = dispatch("jobEnded", [base_codec::json_str("a"), base_codec::json_str("exited")])
+  debug_assert(!enough("", 2) && field(at(80), "state") == "exited", "exited service retained")
+  jobs.set_state(b, station_jobs::JobState::Stopping)
+  debug_assert(!enough("", 1) && running_jobs(jobs) == 1, "stopping counts only for awake")
+  jobs.forget(["a"])
+  debug_assert(at(80) is Null, "no port candidate")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a compute node runs a workspace's secrets as a rig: checked against vault_allow again as each starts" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("org-vault")
+  let path = dir + "/mesh/cloud.json"
+  let update = fn(mode : String, vault_allow : Bool) -> Unit {
+    let vault = if vault_allow { ",\"vault_allow\":true" } else { "" }
+    ds_write(path, "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"id\":\"o\",\"managed\":true,\"mode\":\"" + mode + "\",\"workspaces\":[\"w\"]},\"workspace\":\"w\",\"access\":\"oneway\"" + vault + "}")
+  }
+  update("compute", true)
+  let (rig, authorize) = match incoming_vault_authority(dir, None, "w", "peer") { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(rig && authorize is GrantAuthority::Rig(_, _, _, _), "a compute node's secrets run as a rig's")
+  let sent : Mutex[Map[String,Sent]] = Mutex::new(Map::new())
+  let queued : Array[IncomingGrant] = []
+  let request = base_codec::json_obj([("method", base_codec::json_str("vault.capture")), ("id", base_codec::json_str("x_0123456789ABCDEFGHIJKLMNOP")), ("session", base_codec::json_str("s1")), ("command", base_codec::json_str("make deploy"))])
+  let answer = receive_incoming_vault(w, sent, "peer", "w", request, fn(_ : String) -> String { dir }, fn(job : IncomingGrant) -> Bool { queued.push(job); true }, rig=rig, authorize=authorize)
+  debug_assert(answer is Ok(_) && queued.length() == 1, "queued")
+  let caps = receive_incoming_vault(w, sent, "peer", "w", base_codec::json_obj([("method", base_codec::json_str("vault.capabilities"))]), fn(_ : String) -> String { dir }, fn(_ : IncomingGrant) -> Bool { true }, rig=rig, authorize=authorize)
+  debug_assert(match caps { Ok(c) => base_codec::json_get(c, "proxy") is Some(base_codec::Json::Bool(false)) && base_codec::json_get(c, "ssh") is Some(base_codec::Json::Bool(false)); _ => false }, "a rig's capabilities")
+  let raw = match base_codec::json_parse(queued[0].raw) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("raw") }
+  debug_assert(queued[0].authorize.allows(raw), "runs while allowed")
+  // Taken back after it was queued: refused as it starts.
+  update("compute", false)
+  debug_assert(!queued[0].authorize.allows(raw), "refused once vault_allow is taken back")
+  update("agent", true)
+  debug_assert(!queued[0].authorize.allows(raw) && incoming_vault_authority(dir, None, "w", "peer") is Err(_), "no role an agent station serves one way")
+  ds_write(path, "{\"workspace\":\"w\",\"station\":\"here\"}")
+  debug_assert(match incoming_vault_authority(dir, None, "w", "peer") { Ok((false, GrantAuthority::Any)) => true; _ => false }, "a whole station's")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "organization grants work without personal approval and stop remote jobs on withdrawal" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("org-grant")
+  let jobs = activity_test_jobs(dir)
+  let path = dir + "/mesh/cloud.json"
+  let update = fn(mode : String, vault_allow : Bool) -> Unit {
+    let vault = if vault_allow { ",\"vault_allow\":true" } else { "" }
+    ds_write(path, "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"mode\":\"" + mode + "\",\"workspaces\":[\"w\"]},\"workspace\":\"w\",\"access\":\"oneway\"" + vault + "}")
+  }
+  let ask = fn(method : String) -> Result[Bool, String] {
+    check_rig_peer_gate(dir, None, "w", "peer", base_codec::json_obj([("method", base_codec::json_str(method))]))
+  }
+  let secrets = ["vault.run", "vault.capture", "vault.capabilities", "vault.revoke"]
+  let back = ["vault.used", "vault.done", "file.delete", "lock.get", "marks.sync", "memory.get", "skills.list", "ways.get"]
+  update("compute", false)
+  for method in ["task.prepare", "task.run", "file.get", "file.put", "sync.put", "rig.describe", "rig.device", "describe"] {
+    debug_assert(ask(method) is Ok(true), method)
+  }
+  for method in secrets { debug_assert(ask(method) is Err(_), method + " without vault_allow") }
+  for method in back { debug_assert(ask(method) is Err(_), method) }
+  // What a station sent to run with the workspace's secrets (vault_incoming's `GrantAuthority::Rig`) goes by the same gate.
+  for method in secrets {
+    debug_assert(!rig_vault_authorization(dir, None, "w", "peer").allows(base_codec::json_obj([("method", base_codec::json_str(method))])), method + " refused to run")
+  }
+  update("compute", true)
+  for method in secrets {
+    debug_assert(ask(method) is Ok(true), method + " with vault_allow")
+    debug_assert(rig_vault_authorization(dir, None, "w", "peer").allows(base_codec::json_obj([("method", base_codec::json_str(method))])), method + " runs")
+  }
+  for method in back { debug_assert(ask(method) is Err(_), method + " with vault_allow") }
+  debug_assert(jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record("job", None, false), session: "remote:w:peer:chat", state: station_jobs::JobState::Queued }), "queued")
+  let stops : Array[String] = []
+  let check = fn() -> Unit {
+    reconcile_rig_jobs(jobs, fn(_ : String, _ : String, _ : String) -> Bool { ask("task.run") is Ok(true) }, fn(id : String) -> Unit { stops.push(id) })
+  }
+  check()
+  debug_assert(stops.length() == 0, "allowed")
+  // An agent station serves no workspace one way: whatever it is told, the binding is withdrawn.
+  update("agent", true)
+  check()
+  debug_assert(stops == ["job"] && ask("rig.describe") is Err(_) && ask("vault.run") is Err(_), "agent station refuses one-way requests")
+  ds_write(path, "{}")
+  check()
+  debug_assert(stops.length() == 2 && ask("rig.describe") is Err(_), "workspace removed")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -49,6 +49,8 @@ fn inbound_via(surface : String) -> String {
     "group"
   } else if surface.starts_with("weixin:") {
     "weixin"
+  } else if surface.starts_with("telegram:") {
+    "telegram"
   } else {
     "slack"
   }

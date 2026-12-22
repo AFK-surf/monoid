@@ -22,7 +22,7 @@ const timers: Timers = {
   },
 };
 
-test("a real editor: its tree, a line set into its text by ref, read back from the tree the action answers with", { skip: !live && "STILLFAIL_UI_LIVE=1 and STILLFAIL_AGENT_DESKTOP are not set" }, async () => {
+test("a real editor: its tree, a line set into its text by ref, read back from the tree the action answers with", { skip: !live && "STILLFAIL_UI_LIVE=1 and STILLFAIL_AGENT_DESKTOP are not set" }, async () => { // opt-in: a real desktop editor, run by hand
   const ui = processUi(binary!);
   const desktop: ScreenSource = { id: "desktop", kind: "desktop", title: () => "desktop", size: () => ({ width: 0, height: 0 }), open: () => Promise.reject(new Error("no pictures here")), ui };
   const hub = new ScreenHub();

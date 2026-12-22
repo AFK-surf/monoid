@@ -28,7 +28,12 @@ test "an unrelated patch leaves clean accounts asleep and keeps earlier dirty wo
   or_patch(core, [("sharing", base_codec::json_bool(true))])
   pcs_must(core.pc.scheduled.contains(OPS_WS) && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "account edit schedules settle")
   pcs_turns(rt)
-  pcs_must(pcs_asked(s, before, s.ran.length(), slice) == 1, "one changed station read")
+  pcs_must(pcs_asked(s, before, s.ran.length(), slice) == 0, "the patch supplied the warm overview")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "sharing settled")
+  match store::pc_head_of(core.db, DL_ST) {
+    sql::SqlResult::Ok(Some(head)) => pcs_must(head.contains("\"sharing\":true"), "sharing kept")
+    _ => panic("missing sharing head")
+  }
   let again = s.ran.length()
   pcs_write(core, 1, pcs_overview(pcs_profiles(1), 3))
   or_patch(core, [("processesText", base_codec::json_str("still working"))])
@@ -182,7 +187,7 @@ test "lock brands share the brief read and track origin changes, missing parts a
   raw(monoid)
   let _ = core.db.run("DELETE FROM station_part WHERE address=?", params=[base_codec::json_str(DL_ST)])
   let missing = s.ran.length()
-  pcs_must(hint() && s.ran.length() == missing + 1, "a missing projection falls back within the batch")
+  pcs_must(hint() && s.ran.length() == missing + 2 && s.ran[missing + 1].contains("FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value"), "only missing origins need a second read")
   core.db.set_read_only(true)
   pcs_must(core.station_origin(DL_ST) == Some(monoid), "read-only document fallback")
   core.db.set_read_only(false)

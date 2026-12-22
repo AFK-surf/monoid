@@ -1,0 +1,376 @@
+// Typed parameters and rows read where they stand: `Sql::query_each` hands each row to its reader as it steps, its
+// columns read one at a time (`SqlRow::col_*`), with no JSON made of it on a host's own SQLite (driver.pion), and
+// over the JSON rows the shell answered elsewhere. Each reader answers exactly what the `col_*` of the same column
+// of `Sql::all`'s row answers, on either.
+
+import "base_codec"
+import "shell"
+
+/// A statement's parameter, bound as it says: `Double` as the shell binds a JSON number (a whole one as an integer).
+pub enum SqlParam {
+  Null
+  Int(Int)
+  Int64(Int64)
+  Double(Double)
+  Text(String)
+  Blob(Bytes)
+}
+
+/// The parameter as JSON, for a shell asked.
+pub fn SqlParam::json(self : SqlParam) -> base_codec::Json {
+  match self {
+    SqlParam::Null => base_codec::json_null()
+    SqlParam::Int(n) => base_codec::json_int(n)
+    SqlParam::Int64(n) => base_codec::json_int64(n)
+    SqlParam::Double(d) => base_codec::json_num(d)
+    SqlParam::Text(s) => base_codec::json_str(s)
+    SqlParam::Blob(b) => {
+      let items : Array[base_codec::Json] = Array::with_capacity(b.length())
+      for i in 0..<b.length() {
+        items.push(base_codec::json_int(b[i].to_int() & 0xFF))
+      }
+      base_codec::json_arr(items)
+    }
+  }
+}
+
+fn params_json(params : Array[SqlParam]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(params.length())
+  for p in params {
+    out.push(p.json())
+  }
+  out
+}
+
+/// A column's kind as a row read where it stands says it (SQLite's own numbering; a real that is not finite reads as
+/// null, as the shell's rows say it).
+pub let COL_INTEGER : Int = 1
+pub let COL_FLOAT : Int = 2
+pub let COL_TEXT : Int = 3
+pub let COL_BLOB : Int = 4
+pub let COL_NULL : Int = 5
+
+/// How a driver reads the row its statement `stmt` stands on: its columns, a column's kind and value (text already
+/// made valid UTF-8, as the shell makes it).
+pub struct SqlCols {
+  pub count : (Int64) -> Int
+  pub kind : (Int64, Int) -> Int
+  pub int64 : (Int64, Int) -> Int64
+  pub double : (Int64, Int) -> Double
+  pub text : (Int64, Int) -> String
+}
+
+/// A row as `Sql::query_each` hands it: read where it stands (`cols`, the statement's), or one the shell answered.
+/// Good only inside the call it was handed to; a driver may hand the same one for each row its statement steps to (its
+/// columns are the statement's, the same on every row).
+pub struct SqlRow {
+  stmt : Int64
+  cols : Option[SqlCols]
+  json : Array[base_codec::Json]
+  /// Its columns, asked of the driver once as it is made, not again for each column read.
+  ncols : Int
+}
+
+/// The row statement `stmt` stands on, read by `cols` (a driver's).
+pub fn SqlRow::standing(stmt : Int64, cols : SqlCols) -> SqlRow {
+  let f = cols.count
+  SqlRow::{ stmt, cols: Some(cols), json: [], ncols: f(stmt) }
+}
+
+/// A row the shell answered.
+pub fn SqlRow::of_json(row : Array[base_codec::Json]) -> SqlRow {
+  SqlRow::{ stmt: 0L, cols: None, json: row, ncols: row.length() }
+}
+
+pub fn SqlRow::col_count(self : SqlRow) -> Int {
+  self.ncols
+}
+
+/// Column `i`'s kind (`COL_*`), `COL_NULL` past the row's end.
+fn SqlRow::kind(self : SqlRow, c : SqlCols, i : Int) -> Int {
+  if i < 0 || i >= self.ncols { return COL_NULL }
+  let k = c.kind
+  k(self.stmt, i)
+}
+
+pub fn SqlRow::col_is_null(self : SqlRow, i : Int) -> Bool {
+  match self.cols {
+    Some(c) => self.kind(c, i) == COL_NULL
+    None => i < 0 || i >= self.json.length() || self.json[i] is base_codec::Json::Null
+  }
+}
+
+/// As `col_int`: a number's whole part (as JSON holds it, a double).
+pub fn SqlRow::col_int(self : SqlRow, i : Int) -> Int {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_INTEGER {
+        let f = c.int64
+        f(self.stmt, i).to_double().to_int()
+      } else if k == COL_FLOAT {
+        let f = c.double
+        f(self.stmt, i).to_int()
+      } else {
+        0
+      }
+    }
+    None => col_int(self.json, i)
+  }
+}
+
+pub fn SqlRow::col_opt_int(self : SqlRow, i : Int) -> Option[Int] {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_INTEGER {
+        let f = c.int64
+        Some(f(self.stmt, i).to_double().to_int())
+      } else if k == COL_FLOAT {
+        let f = c.double
+        Some(f(self.stmt, i).to_int())
+      } else {
+        None
+      }
+    }
+    None =>
+    if i >= 0 && i < self.json.length() && self.json[i] is base_codec::Json::Num(_, _) {
+      Some(col_int(self.json, i))
+    } else {
+      None
+    }
+  }
+}
+
+pub fn SqlRow::col_int64(self : SqlRow, i : Int) -> Int64 {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_INTEGER {
+        let f = c.int64
+        f(self.stmt, i)
+      } else if k == COL_FLOAT {
+        let f = c.double
+        f(self.stmt, i).to_int64()
+      } else {
+        0L
+      }
+    }
+    None => col_int64(self.json, i)
+  }
+}
+
+pub fn SqlRow::col_opt_int64(self : SqlRow, i : Int) -> Option[Int64] {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_INTEGER {
+        let f = c.int64
+        Some(f(self.stmt, i))
+      } else if k == COL_FLOAT {
+        let f = c.double
+        Some(f(self.stmt, i).to_int64())
+      } else {
+        None
+      }
+    }
+    None => col_opt_int64(self.json, i)
+  }
+}
+
+pub fn SqlRow::col_double(self : SqlRow, i : Int) -> Double {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_INTEGER {
+        let f = c.int64
+        f(self.stmt, i).to_double()
+      } else if k == COL_FLOAT {
+        let f = c.double
+        f(self.stmt, i)
+      } else {
+        0.0
+      }
+    }
+    None => col_double(self.json, i)
+  }
+}
+
+/// As `col_text`: text, a number as JSON writes it, "" else.
+pub fn SqlRow::col_text(self : SqlRow, i : Int) -> String {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_TEXT {
+        let f = c.text
+        f(self.stmt, i)
+      } else if k == COL_INTEGER {
+        let f = c.int64
+        f(self.stmt, i).to_string()
+      } else if k == COL_FLOAT {
+        let f = c.double
+        let n = f(self.stmt, i)
+        let iv = n.to_int64()
+        if iv.to_double() == n { iv.to_string() } else { n.to_string() }
+      } else {
+        ""
+      }
+    }
+    None => col_text(self.json, i)
+  }
+}
+
+pub fn SqlRow::col_opt_text(self : SqlRow, i : Int) -> Option[String] {
+  match self.cols {
+    Some(c) =>
+    if self.kind(c, i) == COL_TEXT {
+      let f = c.text
+      Some(f(self.stmt, i))
+    } else {
+      None
+    }
+    None => col_opt_text(self.json, i)
+  }
+}
+
+pub fn SqlRow::col_bool(self : SqlRow, i : Int) -> Bool {
+  match self.cols {
+    Some(c) => {
+      let k = self.kind(c, i)
+      if k == COL_INTEGER {
+        let f = c.int64
+        f(self.stmt, i) != 0L
+      } else if k == COL_FLOAT {
+        let f = c.double
+        f(self.stmt, i) != 0.0
+      } else {
+        false
+      }
+    }
+    None => col_bool(self.json, i)
+  }
+}
+
+/// Each row of `sql` handed to `on_row` as it is read (`false` from it: no more), with no row kept: the rows `all`
+/// answers, its trace and its indexes not yet made (`as_built`) the same.
+pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
+  if !self.use_native {
+    return match self.all(sql, params=params_json(params)) {
+      SqlResult::Err(e) => SqlResult::Err(e)
+      SqlResult::Ok(rows) => {
+        for r in rows {
+          if !on_row(SqlRow::of_json(r)) { break }
+        }
+        SqlResult::Ok(())
+      }
+    }
+  }
+  match self.trace_reads { Some(trace) => trace(sql); None => () }
+  let f = the_driver().query_each
+  let q = self.as_built(sql)
+  let r = self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
+    f(self.id, q, params, on_row)
+  })
+  match r {
+    Ok(_) => SqlResult::Ok(())
+    Err(e) => self.failed(e)
+  }
+}
+
+/// `run` with typed parameters.
+/// `on_run`, when given, fires immediately after the statement itself returns `Ok(n)` — before any automatic
+/// `flush_soon()` commit — so statement-level accounting matches `sql_native` even if the outer commit fails.
+pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], on_run : Option[(Int) -> Unit] = None) -> SqlResult[Int] {
+  if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
+    return match self.run_typed_now(sql, params) {
+      SqlResult::Ok(n) => {
+        if let Some(cb) = on_run { cb(n) }
+        SqlResult::Ok(n)
+      }
+      SqlResult::Err(e) => SqlResult::Err(e)
+    }
+  }
+  match self.run_typed_now(sql, params) {
+    SqlResult::Ok(n) => {
+      if let Some(cb) = on_run { cb(n) }
+      match self.flush_soon() {
+        SqlResult::Ok(_) => SqlResult::Ok(n)
+        SqlResult::Err(e) => SqlResult::Err(e)
+      }
+    }
+    SqlResult::Err(e) => {
+      if self.soon_open { self.rollback_soon() }
+      SqlResult::Err(e)
+    }
+  }
+}
+
+fn Sql::run_typed_now(self : Sql, sql : String, params : Array[SqlParam]) -> SqlResult[Int] {
+  if self.use_native {
+    self.run_ask(sql, [], Some(params))
+  } else {
+    self.run_ask(sql, params_json(params), None)
+  }
+}
+
+/// `Burst::run` with typed parameters.
+pub fn Burst::run_typed(self : Burst, sql : String, params : Array[SqlParam] = []) -> SqlResult[Int] {
+  match self.begin() {
+    SqlResult::Err(e) => SqlResult::Err(e)
+    SqlResult::Ok(_) if self.db.soon_open => self.db.run_typed_now(sql, params)
+    SqlResult::Ok(_) => self.db.run_typed(sql, params=params)
+  }
+}
+
+/// `Burst::all` read a row at a time (`Sql::query_each`): a read takes no write lock, and inside a burst begun it reads
+/// what the burst wrote.
+pub fn Burst::query_each(self : Burst, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
+  self.db.query_each(sql, params, on_row)
+}
+
+/// `query_in_chunks` with typed parameters, each row handed to `decode` where it stands (`query_each`).
+pub fn query_in_chunks_typed[T](
+  db : Sql,
+  keys : Array[String],
+  make_sql : (String) -> String,
+  decode : (SqlRow) -> Option[T],
+  chunk_size : Int = 200,
+  extra_params : Array[SqlParam] = [],
+) -> SqlResult[Array[T]] {
+  let out : Array[T] = []
+  if keys.length() == 0 {
+    return SqlResult::Ok(out)
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let unique : Array[String] = []
+  for k in keys {
+    if seen.get(k).is_none() {
+      seen.set(k, true)
+      unique.push(k)
+    }
+  }
+  let size = if chunk_size < 1 { 1 } else { chunk_size }
+  let mut at = 0
+  while at < unique.length() {
+    let end = if at + size < unique.length() { at + size } else { unique.length() }
+    let params : Array[SqlParam] = []
+    for p in extra_params {
+      params.push(p)
+    }
+    for i in at..<end {
+      params.push(SqlParam::Text(unique[i]))
+    }
+    match db.query_each(make_sql(placeholders(end - at)), params, fn(r : SqlRow) -> Bool {
+      match decode(r) {
+        Some(v) => out.push(v)
+        None => ()
+      }
+      true
+    }) {
+      SqlResult::Err(e) => return SqlResult::Err(e)
+      SqlResult::Ok(_) => ()
+    }
+    at = end
+  }
+  SqlResult::Ok(out)
+}

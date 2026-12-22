@@ -1,11 +1,13 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "host_native"
 import "host_upkeep"
 import "jscase"
 import "sql_db"
 import "station_drivers"
 import "station_replica"
+import "station_sys"
 
 // The station's settings as members change them over the mesh (api/routes/workspace-settings.ts, progress.ts,
 // network.ts, agent-env.ts, context.ts, diagnostics.ts, search.ts, tools.ts): kept where Node keeps them (the store's
@@ -63,7 +65,7 @@ fn fields_drop(fields : Array[(String,base_codec::Json)], key : String) -> Unit 
   for kv in kept { fields.push(kv) }
 }
 
-// An object of config.json's to change (`{...raw.x}`): its fields, none where it is not an object.
+// An object of config.json's to change (`{..raw.x}`): its fields, none where it is not an object.
 fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
   let out : Array[(String,base_codec::Json)] = []
   match j { Some(Obj(f)) => { for kv in f { out.push(kv) } }; _ => () }
@@ -71,6 +73,16 @@ fn fields_of(j : Option[base_codec::Json]) -> Array[(String,base_codec::Json)] {
 }
 
 fn config_now(w : World, data : String) -> base_codec::Json { disk_json(w,data + "/config.json").unwrap_or(base_codec::json_obj([])) }
+
+// config.json as a decision that changes something must read it: none where it cannot be read or is not a JSON object
+// (that turn decides nothing, as Node keeps the config it last read), `{}` only where there is none, its defaults.
+fn config_strict(data : String) -> Option[base_codec::Json] {
+  match host_native::config_snapshot(data) {
+    Ok(s) => match base_codec::json_parse(s.raw) { Ok(j) if j is Obj(_) => Some(j); _ => None }
+    Err(station_sys::StrictReadErr::NotFound) => Some(base_codec::json_obj([]))
+    Err(_) => None
+  }
+}
 
 // config.json changed: the overview told again (`events.overviewChanged`).
 fn overview_changed(owner : TurnOwner) -> Unit {
@@ -83,6 +95,7 @@ fn Remoting::settings_route(self : Remoting, w : World, owner : TurnOwner, pool 
   match (ask.method,path) {
     ("GET","/workspace-settings") | ("PUT","/workspace-settings") => SettingsAnswered(workspace_settings(self.db,self.events,a))
     ("GET","/progress") | ("PUT","/progress") => SettingsAnswered(progress_prefs(self.db,self.events,a))
+    ("GET","/inbox-state") | ("PUT","/inbox-state") => SettingsAnswered(inbox_state_route(self.db,self.events,a,owner.wall_ms(w),aside=fn(session : String) { cloud_notify_chat_seen(w,self.db,owner,session,0L,a.viewer.email) },self_station=fn() { self_station_id(w,owner.data) }))
     ("PUT","/network/settings") => SettingsAnswered(network_settings(w,owner,self.plane,a))
     ("PUT","/agent-env") => SettingsAnswered(agent_env_put(w,owner,a))
     ("PUT","/context/settings") => SettingsAnswered(context_settings(w,owner,a))
@@ -194,7 +207,10 @@ fn save_config(w : World, owner : TurnOwner, change : (Array[(String,base_codec:
 
 // The congestion controller (network.ts): saved, and set on the running endpoint for its connections from now on.
 fn network_settings(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ask : SettingsAsk) -> host_http::Reply {
-  if !ask.viewer.manages() { return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[])) }
+  if !ask.viewer.manages_station() {
+    if ask.viewer.managed_by_org { return coded(403, ORG_MANAGE_IN_CONSOLE, ORG_MANAGED_STATION) }
+    return said(403,ask_words(w,owner.data,ask).tr("station.network.managersOnly",[]))
+  }
   let body = match body_of(ask,false) { Some(b) => b; None => return generic(400,"invalid JSON") }
   let congestion = match body {
     Obj(_) => match base_codec::json_get(body,"congestion") {
@@ -237,7 +253,7 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
       let env : Array[(String,String)] = []
       for kv in before { env.push(kv) }
       for kv in patch {
-        if !env_name_ok(kv.0) { return said(400,"invalid environment variable name " + kv.0) }
+        if !env_name_ok(kv.0) { return coded(400,"invalid environment variable name " + kv.0,"station.refused.env.badName",args=[("name",base_codec::json_str(station_ops::notice_quote(kv.0)))]) }
         match kv.1 {
           Null => env_drop(env,kv.0)
           Str(value) => env_put(env,kv.0,value)
@@ -248,7 +264,12 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
     }
     _ => return said(400,"text: the variables as NAME=value lines; or env: a map of variables to a value, or null to remove one")
   }
-  match check_agent_env(next) { Some(e) => return said(400,e); None => () }
+  match check_agent_env_coded(next) {
+    Some((words,"station.refused.env.tooMany",_)) => return coded(400,words,"station.refused.env.tooMany",args=[("limit",base_codec::json_int(AGENT_ENV_MOST_VARS))])
+    Some((words,"station.refused.env.valueTooLong",name)) => return coded(400,words,"station.refused.env.valueTooLong",args=[("name",base_codec::json_str(station_ops::notice_quote(name))),("limit",base_codec::json_int(AGENT_ENV_MOST_VALUE))])
+    Some((words,_,_)) => return said(400,words)
+    None => ()
+  }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     if next.length() > 0 { base_codec::json_obj_set(fields,"agentEnv",env_json(next)) } else { fields_drop(fields,"agentEnv") }
   }) { Err(e) => return said(400,e); Ok(_) => () }
@@ -259,6 +280,17 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))
 }
 
+// Compactions after which a session goes on afresh at its next idle turn where config.json says none: 0, off; a positive
+// count there turns it on (cache-policy.ts `DEFAULT_AFRESH_AFTER_COMPACTIONS`).
+let DEFAULT_AFRESH_AFTER_COMPACTIONS : Int = 0
+
+fn afresh_after_compactions_of(v : base_codec::Json) -> Int {
+  match v {
+    Num(n,_) if n >= 0.0 && n <= 2147483647.0 && n.to_int64().to_double() == n => n.to_int()
+    _ => DEFAULT_AFRESH_AFTER_COMPACTIONS
+  }
+}
+
 // How a session goes on once its prompt cache is over, and whether a turn a crash cut off is taken up again by
 // itself, once (context.ts).
 fn context_view(cfg : base_codec::Json) -> base_codec::Json {
@@ -267,6 +299,7 @@ fn context_view(cfg : base_codec::Json) -> base_codec::Json {
     ("afreshAbove",match prop(cfg,"afreshAbove") { Num(n,r) if n >= 0.0 && n == n && n - n == 0.0 => base_codec::Json::Num(n,r); _ => base_codec::json_int(1) }),
     ("agyColdAfterHour",base_codec::json_bool(prop(cfg,"agyColdAfterHour") is Bool(true))),
     ("resumeAfterCrash",base_codec::json_bool(prop(cfg,"resumeAfterCrash") is Bool(true))),
+    ("afreshAfterCompactions",base_codec::json_int(afresh_after_compactions_of(prop(cfg,"afreshAfterCompactions")))),
   ])
 }
 
@@ -278,16 +311,19 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
   let above = base_codec::json_get(body,"afreshAbove")
   let agy = base_codec::json_get(body,"agyColdAfterHour")
   let resume = base_codec::json_get(body,"resumeAfterCrash")
-  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() { return said(400,"no context setting given") }
+  let after_compactions = base_codec::json_get(body,"afreshAfterCompactions")
+  if on.is_none() && above.is_none() && agy.is_none() && resume.is_none() && after_compactions.is_none() { return said(400,"no context setting given") }
   match on { Some(Bool(_)) | None => (); _ => return said(400,"afreshWhenCold is true or false") }
   match agy { Some(Bool(_)) | None => (); _ => return said(400,"agyColdAfterHour is true or false") }
   match resume { Some(Bool(_)) | None => (); _ => return said(400,"resumeAfterCrash is true or false") }
   match above { Some(Num(n,_)) if n >= 0.0 && n - n == 0.0 => (); None => (); _ => return said(400,"afreshAbove is a nonnegative amount in USD") }
+  match after_compactions { Some(Num(n,_)) if n >= 0.0 && n <= 2147483647.0 && n.to_int64().to_double() == n => (); None => (); _ => return said(400,"afreshAfterCompactions is a nonnegative integer") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {
     match on { Some(Bool(true)) => base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"afreshWhenCold"); None => () }
     match above { Some(Num(n,r)) => if n == 1.0 { fields_drop(fields,"afreshAbove") } else { base_codec::json_obj_set(fields,"afreshAbove",base_codec::Json::Num(n,r)) }; _ => () }
     match agy { Some(Bool(true)) => base_codec::json_obj_set(fields,"agyColdAfterHour",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"agyColdAfterHour"); None => () }
     match resume { Some(Bool(true)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
+    match after_compactions { Some(Num(n,_)) => if n == DEFAULT_AFRESH_AFTER_COMPACTIONS.to_double() { fields_drop(fields,"afreshAfterCompactions") } else { base_codec::json_obj_set(fields,"afreshAfterCompactions",base_codec::json_int(n.to_int())) }; _ => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)
   reply(200,base_codec::json_stringify(context_view(config_now(w,owner.data))))
@@ -362,7 +398,7 @@ fn tools_access(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::R
     let access = match field(prop(config_now(w,owner.data),"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
     return reply(200,base_codec::json_stringify(tools_view(access)))
   }
-  if !ask.viewer.manages() { return said(403,"only the workspace's owners and admins set the device tools' access") }
+  if !ask.viewer.manages() { return coded(403,"only the workspace's owners and admins set the device tools' access","station.refused.tool.managersOnly") }
   let body = match body_of(ask,true) { Some(b) => b; None => return generic(400,"invalid JSON") }
   let access = match base_codec::json_get(body,"access") { Some(Str(a)) if is_obj(body) && (a == "off" || a == "read" || a == "full") => a; _ => return said(400,"access is one of off, read, full") }
   match save_config(w,owner,fn(fields : Array[(String,base_codec::Json)]) -> Unit {

@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -223,7 +224,8 @@ test "usage-files-session-bounded: every SQLite write form keeps both lookup tab
   db.close()
 }
 
-test "usage-files-session-bounded: usage_maintenance_loop yields under handover lock and completes 64-row backfill after release" {
+test "usage-files-session-bounded: usage_maintenance_loop yields under handover lock and completes 64-row backfill after release" (w : World) {
+  station_sys::set_world(w)
   let dir = uc_tmp_dir("usage-files-session-maint")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

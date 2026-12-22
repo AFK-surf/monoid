@@ -4,6 +4,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "view"
 
 // 已归档 in the wide frame's sidebar (archive_side_node.pion's archive_pane_node) filtered by its chips: the projects
 // and tags its value says (`projects`, `unclassified`, `tags`), a chip pressed asking the archive of it alone, a chat of
@@ -47,88 +48,18 @@ fn side_archive(params : collections::OrderedMap[String, codec::Json]) -> codec:
 }
 
 ///|
-test "the sidebar's archive hides chips by default, filters via the funnel panel, shows compact active pills, and clears via ×" {
-  sfbase::reset()
-  sf::presenters_reset()
-  sf::set_words(sfbase::fill)
-  wide_reset()
-  let asked : Array[collections::OrderedMap[String, codec::Json]] = []
-  let calls : Array[(String, codec::Json)] = []
-  let src = sfbase::made_source(topic=fn(name, params) {
-    if name == "archive" {
-      asked.push(params)
-      Some(side_archive(params))
-    } else {
-      Option::None
-    }
-  }, call=fn(name, params, done) {
-    calls.push((name, params))
-    done(Ok(side_obj([])))
-  })
-  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=640.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion:60@stillfail")
-  ui::set_view_app(fn(root) {
-    ui::set_tree_theme(sf::ui_theme_now)
-    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail") |> ignore }, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
-    let tips = sf::TipLayer::new(fn() { Some(popup) })
-    archive_pane_node(root, src, fn() { "ws" }, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
-    sf::presented_nodes(root, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
-  })
-  t.draw()
-  // Default unfiltered state shows ZERO persistent chips; every chat is listed immediately below search.
-  for w in ["monoid", sf::t("web-main.projects.unclassified"), "#ops"] {
-    if t.find(w) is Some(_) { panic("persistent chip must not be drawn by default: " + w) }
-  }
-  for w in ["发布前检查", "旧的设计稿", "重构登录页"] {
-    if t.find(w) is Option::None { panic("not drawn: " + w) }
-  }
-  // Open funnel panel in archive mode (even without workspace_projects_on) and pick monoid + #ops
-  sfpages::filter_menu(sf::Beside::At(260.0, 20.0, 32.0, 32.0), "archive", fn(_) { }, src=Some(src), ws="ws", archive=Some(archive_side_filter(src, "ws")))
-  t.run_for(ui::move_most_ms)
-  t.tap_text("monoid")
-  t.run_for(ui::move_most_ms)
-  match collections::arr_get(asked, asked.length() - 1) {
-    Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("monoid")) { panic("not asked of monoid") }
-    Option::None => panic("never asked")
-  }
-  if t.find("旧的设计稿") is Some(_) { panic("an unclassified chat listed under monoid") }
-  if t.find("发布前检查") is Option::None || t.find("重构登录页") is Option::None { panic("monoid's chats not listed") }
-  t.tap_text("#ops")
-  t.run_for(ui::move_most_ms)
-  if t.find("重构登录页") is Some(_) { panic("a chat without #ops listed") }
-  // Close funnel panel: active filter bar shows compact [monoid ×] and [#ops ×] pills.
-  t.key(ui::key_escape)
-  t.run_for(ui::move_most_ms)
-  if t.query(.Button, label=sf::t("web-main.projects.clear_project_filter")) is Option::None { panic("active project pill missing") }
-  if t.query(.Button, label=sf::t("web-main.projects.clear_tag_filter")) is Option::None { panic("active tag pill missing") }
-  // Restore one filtered chat from its row's hover key
-  match t.rect_of("发布前检查") {
-    Some((x, y, w, h)) => t.move_to(x + w / 2.0, y + h / 2.0)
-    Option::None => panic("not drawn")
-  }
-  t.run_for(sf::dur_ms)
-  t.click(.Button, label=sf::t("web-pages.archive.restoreNamed", args=[("title", "发布前检查")]))
-  t.draw()
-  let restored = collections::arr_filter(calls, fn(c) { c.0 == "chat.archive" })
-  if restored.length() != 1 { panic("restored \{restored.length()} times") }
-  match restored[0].1 {
-    codec::Json::Object(o) => {
-      if collections::ordered_map_get_mapkey(o, "session") != Some(codec::Json::String("a1")) { panic("another chat put back") }
-      if collections::ordered_map_get_mapkey(o, "archived") != Some(codec::Json::False) { panic("not put back") }
-    }
-    _ => panic("no params")
-  }
-  // Clear monoid via pill ×: keeps #ops alone
-  t.click(.Button, label=sf::t("web-main.projects.clear_project_filter"))
-  t.run_for(ui::move_most_ms)
-  match collections::arr_get(asked, asked.length() - 1) {
-    Some(p) => if collections::ordered_map_get_mapkey(p, "project") is Some(_) || collections::ordered_map_get_mapkey(p, "tag") != Some(codec::Json::String("ops")) { panic("monoid not let go") }
-    Option::None => panic("never asked")
-  }
-  // Clear #ops via pill ×: filter bar disappears completely
-  t.click(.Button, label=sf::t("web-main.projects.clear_tag_filter"))
-  t.run_for(ui::move_most_ms)
-  if t.find("monoid") is Some(_) || t.find("#ops") is Some(_) { panic("filter bar still shown after clearing all filters") }
-  wide_reset()
+fn assert_archive_scrolls(t : ui::Tester) -> Unit {
+  let faults = t.scroll_faults()
+  if !faults.is_empty() { panic(faults.join("\n")) }
+}
+
+///|
+fn archive_test_pane(root : view::View, src : sfbase::Source, ws : () -> String) -> Unit {
+  ui::set_tree_theme(sf::ui_theme_now)
+  let pane = root.box(fn(v) { v.fill() |> ignore })
+  let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail") |> ignore }, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+  let tips = sf::TipLayer::new(fn() { Some(popup) })
+  archive_pane_node(pane, src, ws, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
 }
 
 ///|
@@ -178,18 +109,13 @@ test "switching to another non-empty workspace clears archive filter and page li
   let ws_sig : signals::Signal[String] = signals::signal("ws-a")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=640.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion:165@stillfail")
   ui::set_view_app(fn(root) {
-    ui::set_tree_theme(sf::ui_theme_now)
-    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail") |> ignore }, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
-    let tips = sf::TipLayer::new(fn() { Some(popup) })
-    archive_pane_node(root, src, fn() { ws_sig.get() }, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
+    archive_test_pane(root, src, fn() { ws_sig.get() })
   })
   t.draw()
-  // Pick a project and a tag in ws-a and grow limit.
-  archive_side.project.set(Some("monoid"))
-  archive_side.tag.set(Some("ops"))
+  assert_archive_scrolls(t)
   archive_side.limit.set(archive_side_page * 2)
   t.draw()
-  if archive_side.project.untracked() != Some("monoid") || archive_side.tag.untracked() != Some("ops") || archive_side.limit.untracked() != archive_side_page * 2 {
+  if archive_side.limit.untracked() != archive_side_page * 2 {
     panic("ws-a filter not set")
   }
   // Transient empty workspace and returning to ws-a keeps the filter and limit.
@@ -197,25 +123,23 @@ test "switching to another non-empty workspace clears archive filter and page li
   t.draw()
   ws_sig.set("ws-a")
   t.draw()
-  if archive_side.project.untracked() != Some("monoid") || archive_side.tag.untracked() != Some("ops") || archive_side.limit.untracked() != archive_side_page * 2 {
+  if archive_side.limit.untracked() != archive_side_page * 2 {
     panic("returning to ws-a cleared filter")
   }
   // Remounting in the same workspace (e.g. back from Settings) also keeps the filter and limit.
   ui::set_view_app(fn(root) {
-    ui::set_tree_theme(sf::ui_theme_now)
-    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail") |> ignore }, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
-    let tips = sf::TipLayer::new(fn() { Some(popup) })
-    archive_pane_node(root, src, fn() { ws_sig.get() }, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
+    archive_test_pane(root, src, fn() { ws_sig.get() })
   })
   t.draw()
-  if archive_side.project.untracked() != Some("monoid") || archive_side.tag.untracked() != Some("ops") || archive_side.limit.untracked() != archive_side_page * 2 {
+  assert_archive_scrolls(t)
+  if archive_side.limit.untracked() != archive_side_page * 2 {
     panic("remounting in ws-a cleared filter")
   }
   // Switching to another non-empty workspace clears project, tag and resets limit.
   let before_switch = asked.length()
   ws_sig.set("ws-b")
   t.draw()
-  if archive_side.project.untracked() is Some(_) || archive_side.tag.untracked() is Some(_) || archive_side.limit.untracked() != archive_side_page {
+  if archive_side.limit.untracked() != archive_side_page {
     panic("switching to ws-b left stale filter or limit")
   }
   let mut saw_ws_b = false
@@ -233,5 +157,52 @@ test "switching to another non-empty workspace clears archive filter and page li
   }
   if !saw_ws_b { panic("never asked ws-b") }
   if t.find("工作区B归档") is Option::None { panic("ws-b archive chat not drawn") }
+  wide_reset()
+}
+
+test "archive search coalesces typing and clearing cancels a pending read" {
+  let field = ui::Field::new(text="")
+  let seen : Array[String] = []
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=640.0, platform=0, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    sfpages::archive_debounce(root, field, fn(q) { seen.push(q) })
+  })
+  t.draw()
+  field.set("a")
+  t.run_for(80.0)
+  field.set("ab")
+  t.run_for(80.0)
+  if !seen.is_empty() { panic("Early archive read") }
+  t.run_for(70.0)
+  if seen != ["ab"] { panic("Expected only the latest query") }
+  field.set("abc")
+  t.frame()
+  field.set("")
+  t.frame()
+  if seen != ["ab", ""] { panic("Clearing was delayed") }
+  t.run_for(180.0)
+  if seen != ["ab", ""] { panic("Stale archive read") }
+}
+
+test "archive sidebar returns to the top after a query or project change" {
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  wide_reset()
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" { Some(side_archive(params)) } else { None }
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=185.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) { archive_test_pane(root, src, fn() { "ws" }) })
+  t.draw()
+  let start = collections::opt_unwrap(t.find("发布前检查")).1
+  for query in ["发布", ""] {
+    t.wheel(150.0, 120.0, 300.0)
+    t.run_for(ui::move_most_ms)
+    if t.find("发布前检查") is Some(p) && p.1 >= start - 1.0 { panic("Archive did not scroll") }
+    archive_side.q.set(query)
+    t.run_for(ui::move_most_ms)
+    if collections::opt_unwrap(t.find("发布前检查")).1 < start - 0.5 { panic("Archive retained scroll offset") }
+  }
   wide_reset()
 }

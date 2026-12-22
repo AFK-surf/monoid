@@ -1,0 +1,139 @@
+import "base64"
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "host_upkeep"
+import "station_cli"
+import "station_sys"
+
+fn test_signed_release_feed(version : String, build : Int64, commit : String, seed : Bytes) -> (String, String, String) {
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(k) => k
+    Err(_) => panic("ed25519_public_key failed")
+  }
+  let pk_b64 = base64::encode(pk)
+  let key_id = crypto::sha256_hex(pk).slice(0, 16)
+  let build_entry = base_codec::json_obj([
+    ("sha256", base_codec::json_str("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+    ("size", base_codec::json_int64(1000L)),
+    ("nodeSha256", base_codec::json_str("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")),
+  ])
+  let inner = base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-station-release")),
+    ("version", base_codec::json_str(version)),
+    ("build", base_codec::json_int64(build)),
+    ("commit", base_codec::json_str(commit)),
+    ("node", base_codec::json_str("24.21.0")),
+    ("builds", base_codec::json_obj([("linux-x64", build_entry), ("darwin-arm64", build_entry)])),
+  ])
+  let inner_bytes = base_codec::json_stringify(inner).to_bytes()
+  let sig = match crypto::ed25519_sign(seed, inner_bytes) {
+    Ok(s) => s
+    Err(_) => panic("ed25519_sign failed")
+  }
+  let feed = base_codec::json_obj([
+    ("version", base_codec::json_str(version)),
+    ("build", base_codec::json_int64(build)),
+    ("commit", base_codec::json_str(commit)),
+    ("release", base_codec::json_str(base64::encode(inner_bytes))),
+    ("signature", base_codec::json_str(base64::encode(sig))),
+    ("key", base_codec::json_str(key_id)),
+  ])
+  (key_id, pk_b64, base_codec::json_stringify(feed))
+}
+
+test "station_only Updates keeps only station kind and runs 6h periodic station-only checks" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-rig-updates-only-" + station_sys::random_hex(4).unwrap_or("0000")
+  let app = root + "/app"
+  debug_assert(station_sys::mkdir_p(app), "mkdir app")
+  debug_assert(station_sys::write_file_atomic(app + "/BUILD", "9700\n".to_bytes()), "write BUILD")
+  let door = host_upkeep::UpdatesDoor::new()
+  let stop = host_runtime::CancelToken::new()
+  let u = Updates::new(w, root, app, door, stop, host_upkeep::MachineLogins::new(), station_only=true)
+
+  debug_assert(u.station_only, "station_only flag is true")
+  debug_assert(u.kinds.length() == 1 && u.kinds[0] == "station", "station_only kinds contains only station")
+  debug_assert(u.items.get("station") is Some(_), "station item exists")
+  debug_assert(u.items.get("codex") is None && u.items.get("claude") is None, "no runtime items created")
+
+  // Startup and 6-hour periodic checks read only the station feed (never runtimes).
+  let mut now = 5000000L
+  debug_assert(u.due_look(now) == Some((true, false)), "startup look reads station feed without runtimes")
+  debug_assert(u.begin_check(true, false) is Started && !u.checking_runtimes, "station-only check started")
+  debug_assert(u.end_check(now) is None, "no queued check")
+  debug_assert(u.last_check == Some(now) && u.checked_at == Some(now), "station-only check advances timestamps")
+  u.schedule_at(now)
+  debug_assert(u.next_look == now + EVERY_MS, "next periodic check scheduled 6h later")
+
+  // Early look with known channel skips.
+  u.items["station"].channel = Some("stable")
+  let early = now + 60000L
+  u.next_look = early
+  debug_assert(u.due_look(early) is None, "early look skips when channel is known")
+  debug_assert(u.next_look == now + EVERY_MS, "periodic schedule preserved")
+
+  // 6h periodic check re-fetches station feed without runtimes (matches #13765 contract).
+  now = u.next_look
+  debug_assert(u.due_look(now) == Some((true, false)), "6h periodic check reads station feed without runtimes")
+  debug_assert(u.begin_check(true, false) is Started, "periodic check starts")
+  let _ = u.end_check(now)
+  u.schedule_at(now)
+  debug_assert(u.last_check == Some(now) && u.checked_at == Some(now), "periodic check advances both timestamps")
+  debug_assert(u.next_look == now + EVERY_MS, "next periodic check is 6h ahead")
+
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "apply_station_read persists verified latest-release.json and gates auto-update on autoUpdate setting" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-rig-updates-feed-" + station_sys::random_hex(4).unwrap_or("0000")
+  let app = root + "/app"
+  let mesh = root + "/mesh"
+  debug_assert(station_sys::mkdir_p(app), "mkdir app")
+  debug_assert(station_sys::mkdir_p(mesh), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(app + "/BUILD", "9700\n".to_bytes()), "write BUILD")
+  debug_assert(station_sys::write_file_atomic(mesh + "/cloud.json", "{\"origin\":\"https://still.fail\"}".to_bytes()), "write cloud.json")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"updateChannel\":\"stable\"}".to_bytes()), "write config without autoUpdate")
+
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = ((i * 13 + 5) & 0xFF) as Byte }
+  let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let (key_id, pk_b64, feed_json) = test_signed_release_feed("0.1.9801", 9801L, commit, seed)
+
+  let door = host_upkeep::UpdatesDoor::new()
+  let stop = host_runtime::CancelToken::new()
+  let u = Updates::new(w, root, app, door, stop, host_upkeep::MachineLogins::new(), station_only=true)
+  u.trusted.set(key_id, pk_b64)
+
+  // Invalid feed must not write run/latest-release.json.
+  u.apply_station_read(w, StationSeen::{ version: Some("0.1.9700"), note: None, channel: "stable", feed: StationFeed::Text("{}"), included: None })
+  debug_assert(station_sys::read_file_strict(root + "/run/latest-release.json").is_err(), "unverified feed does not write latest-release.json")
+
+  // Verified signed feed writes run/latest-release.json atomically with all required fields.
+  u.apply_station_read(w, StationSeen::{ version: Some("0.1.9700"), note: None, channel: "stable", feed: StationFeed::Text(feed_json), included: None })
+  let raw = match station_sys::read_file_strict(root + "/run/latest-release.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("expected run/latest-release.json to be written")
+  }
+  let doc = match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => panic("latest-release.json must be valid JSON")
+  }
+  debug_assert(match base_codec::json_get(doc, "channel") { Some(Str(s)) => s == "stable"; _ => false }, "channel matches")
+  debug_assert(match base_codec::json_get(doc, "version") { Some(Str(s)) => s == "0.1.9801"; _ => false }, "version matches")
+  debug_assert(match base_codec::json_get(doc, "build") { Some(Num(n, _)) => n.to_int64() == 9801L; _ => false }, "build matches")
+  debug_assert(match base_codec::json_get(doc, "commit") { Some(Str(s)) => s == commit; _ => false }, "commit matches")
+  debug_assert(match base_codec::json_get(doc, "fetchedAt") { Some(Num(n, _)) => n.to_int64() > 0L; _ => false }, "fetchedAt > 0")
+
+  // Without autoUpdate: true, to_update_to does NOT trigger self-update.
+  debug_assert(u.to_update_to(w) is None, "autoUpdate off must not trigger auto-update")
+
+  // With autoUpdate: true, to_update_to triggers self-update to 0.1.9801.
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"updateChannel\":\"stable\",\"autoUpdate\":true}".to_bytes()), "enable autoUpdate")
+  debug_assert(u.to_update_to(w) == Some("0.1.9801"), "autoUpdate true triggers self-update to verified release")
+
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

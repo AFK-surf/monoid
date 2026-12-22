@@ -6,6 +6,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 import "utf16"
@@ -14,37 +15,38 @@ import "utf16"
 // over the whole app and the settings' fixture (a profile's own page: src/sfpages accounts_wbtest.mbt).
 
 ///|
-test "wide: an account's card says its name and its tightest window on one line, its plan in the card over it" {
-  // (the plan, the station and every window off the card, into the card over it)
+test "wide: the profile list's rows say an account's name, its plan and its allowance; the plan leaves before the name is cut" {
+  // (its plan right after its name, 8 apart, on its line; the plan the first to leave where the sidebar has not the room
+  // for both, the name never cut short for it: the user, 2026-11-14 and 2026-11-17 「侧栏加回套餐，窄了先收起」; where
+  // it can be used and who uses it are the account's page's)
   let t = wide_tester([], mode="settings", w=1440.0)
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-  let said = repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))
   let names = collections::arr_filter(side, fn(r) { r.text == "Claude 主账号" })
-  if !(names.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:15: \{said}") }
-  if collections::arr_iter(side).any(fn(r) { r.text == "Ultra" }) { panic("assertion failed at desk_profile_wbtest.mbt:16: the plan on the card: \{said}") }
-  let name = names[0]
-  let bar = collections::arr_filter(side, fn(r) { r.text.ends_with("%") && r.top < name.bottom && r.bottom > name.top })
-  if !(bar.length() == 1 && bar[0].x0 > name.x1) { panic("assertion failed at desk_profile_wbtest.mbt:19: on the name's line: \{invar_dbg_text_run(name)}, \{said}") }
-  if !(collections::arr_iter(side).all(fn(r) { !r.text.contains("可用") })) { panic("assertion failed at desk_profile_wbtest.mbt:20: \{said}") }
-  // (a station's own login offered under them: its plan after its runtime)
+  let plans = collections::arr_filter(side, fn(r) { r.text == "Ultra" })
+  if !(names.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:15: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(plans.length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:16: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  let (name, plan) = (names[0], plans[0])
+  if !(plan.x0 > name.x1 && plan.x0 - name.x1 < 12.0) { panic("assertion failed at desk_profile_wbtest.mbt:18: name \{invar_dbg_text_run(name)}, plan \{invar_dbg_text_run(plan)}") }
+  if !(plan.top < name.bottom && plan.bottom > name.top) { panic("assertion failed at desk_profile_wbtest.mbt:19: on the name's line: \{invar_dbg_text_run(name)}, \{invar_dbg_text_run(plan)}") }
+  if !(collections::arr_iter(side).all(fn(r) { !r.text.contains("可用") })) { panic("assertion failed at desk_profile_wbtest.mbt:20: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  // (a station's own login offered under them: its plan after its runtime the same way)
   let codex = collections::arr_filter(side, fn(r) { r.text == "Codex" })
   let plus = collections::arr_filter(side, fn(r) { r.text == "Plus" })
-  if !(codex.length() == 1 && plus.length() == 1) { panic("assertion failed at desk_profile_wbtest.mbt:24: \{said}") }
+  if !(codex.length() == 1 && plus.length() == 1) { panic("assertion failed at desk_profile_wbtest.mbt:24: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
   if !(plus[0].x0 > codex[0].x1 && plus[0].x0 - codex[0].x1 < 12.0) { panic("assertion failed at desk_profile_wbtest.mbt:25: \{repr_array(collections::arr_map(codex, fn(x) { invar_dbg_text_run(x) }))}, \{repr_array(collections::arr_map(plus, fn(x) { invar_dbg_text_run(x) }))}") }
-  // (the pointer resting on it: the card over it says its plan)
-  t.move_to((name.x0 + name.x1) / 2.0, (name.top + name.bottom) / 2.0)
-  t.run_for(1500.0)
-  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.starts_with("Ultra") })) { panic("assertion failed at desk_profile_wbtest.mbt:32: no plan in the card over it: \{repr_array(collections::arr_map(t.text_runs(), fn(r) { utf16::debug_quote(r.text) }))}") }
-  let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Claude 主账号") })
+  // (what the rules find of its name and its plan: none)
+  let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Ultra") || f.contains("Claude 主账号") })
   if !(faults.is_empty()) { panic("assertion failed at desk_profile_wbtest.mbt:28: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
+  // A profile row in the sidebar names no station: which one an account runs on is its page's to say.
+  if !(collections::arr_iter(side).all(fn(r) { r.text != "Willow" })) { panic("assertion failed at desk_profile_wbtest.mbt:30: sidebar shows no profile station: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|
-test "wide: an account's long name keeps the room its card has, no plan beside it" {
-  // (a name as long as an account's email in a sidebar with not the room for it: the plan is in the card over it, the
-  // name keeps what room there is)
+test "wide: an account's plan leaves the sidebar's row before its name is cut short" {
+  // (a name as long as an account's email in a sidebar with not the room for it and its plan: the plan goes, the name
+  // keeps what room there is)
   let t = wide_tester([], mode="settings", w=1440.0, before=fn(_) {
     settings::fixture_page("settings-profiles-long-name") |> ignore
   })
@@ -158,6 +160,84 @@ test "deleting a profile or removing a station in its place stays in the place i
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.pages() == [.Place("stations")]) { panic("assertion failed at desk_profile_wbtest.mbt:160: stayed in Place(stations), depth=\{sfbase::app.nav.depth()}") }
   if !(collections::arr_filter(calls, fn(c) { c.0 == "workspace.removeStation" }).length() == 1) { panic("assert_eq failed at desk_profile_wbtest.mbt:164") }
+}
+
+///|
+/// `v` (a profiles' list, a station's page or its overview) without the profiles `gone` names, as the core shows those
+/// it was asked to delete.
+fn dp_without(v : codec::Json, gone : Array[String]) -> codec::Json {
+  let keep = fn(ps : Array[codec::Json], of_row : Bool) -> codec::Json {
+    codec::Json::Array(collections::arr_filter(ps, fn(e) { !gone.contains(settings::text(if of_row { settings::field(Some(e), "profile") } else { Some(e) }, "id")) }))
+  }
+  match v {
+    codec::Json::Object(o) if !gone.is_empty() => {
+      let copy = o.copy()
+      if collections::ordered_map_get_mapkey(copy, "items") is Some(codec::Json::Array(xs)) { copy.set("items", keep(xs, true)) }
+      if collections::ordered_map_get_mapkey(copy, "profiles") is Some(codec::Json::Array(ps)) { copy.set("profiles", keep(ps, false)) }
+      if collections::ordered_map_get_mapkey(copy, "overview") is Some(codec::Json::Object(oo)) {
+        let ocopy = oo.copy()
+        if collections::ordered_map_get_mapkey(ocopy, "profiles") is Some(codec::Json::Array(ps)) { ocopy.set("profiles", keep(ps, false)) }
+        copy.set("overview", codec::Json::Object(ocopy))
+      }
+      codec::Json::Object(copy)
+    }
+    _ => v
+  }
+}
+
+///|
+test "a profile deleted in its place is gone from it as pressed, the place on the one left, before its station answers; refused, it is back and said so" {
+  // (the core shows it gone as asked and answers late: `profile.delete` is shown at once, never on `doing`)
+  new_run()
+  let gone : signals::Signal[Array[String]] = signals::signal([])
+  let calls : Array[(String, codec::Json)] = []
+  let answer : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let r = base.topic(name, params).get().snapshot()
+    if name == "profiles" || name == "station" {
+      sfbase::Topic::{ ..r, value: collections::opt_map(r.value, fn(v) { dp_without(v, gone.get()) }) }
+    } else {
+      r
+    }
+  }, call: fn(name, params, done) {
+    calls.push((name, params))
+    if name == "profile.delete" {
+      gone.set([settings::text(Some(params), "id")])
+      answer.push(done)
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/desk_profile_wbtest.pion:0:0-0:0@stillfail")
+  sfbase::go_place("profiles") |> ignore
+  t.run_for(ui::move_most_ms)
+  t.tap_text("ChatGPT 团队")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="更多")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("删除 Profile")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="删除 Profile")
+  t.run_for(ui::move_most_ms)
+  // (asked once, its station not answered yet: gone from the sidebar, the place's right pane on the remaining profile, nothing said)
+  if !(answer.length() == 1 && collections::arr_filter(calls, fn(c) { c.0 == "profile.delete" && settings::text(Some(c.1), "id") == "cx" }).length() == 1) { panic("asked once: \{calls.length()}") }
+  if !(sfbase::app.nav.pages() == [.Place("profiles")]) { panic("stayed in Place(profiles) before its answer, depth=\{sfbase::app.nav.depth()}") }
+  if t.find("ChatGPT 团队") is Some(_) { panic("gone as pressed, before its station answers") }
+  let detail_pane = fn() { collections::arr_map(collections::arr_filter(t.text_runs(), fn(r) { r.x0 >= 300.0 }), fn(r) { r.text }) }
+  let pane_after = detail_pane()
+  if !pane_after.contains("概览") || !pane_after.contains("额度与恢复") {
+    panic("the right pane fell back to the profiles overview before its station answers: \{repr_array(collections::arr_map(pane_after, fn(x) { utf16::debug_quote(x) }))}")
+  }
+  if t.find("已删除") is Some(_) { panic("nothing said done before its station answers") }
+  // (refused: the core shows it again and answers so; it is back, its page the place's again, and why is said)
+  gone.set([])
+  (answer[0])(Err(settings::obj([("code", codec::Json::String("conflict")), ("message", codec::Json::String("still used by a chat"))])))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("ChatGPT 团队") is Some(_)) { panic("back as its station refused") }
+  if !detail_pane().contains("ChatGPT 团队") { panic("its detail page back in the right pane after refusal") }
+  if !(t.find("无法删除 Profile：still used by a chat") is Some(_)) { panic("the refusal said: \{repr_array(collections::arr_map(t.text_runs(), fn(r) { utf16::debug_quote(r.text) }))}") }
+  if !(sfbase::app.nav.pages() == [.Place("profiles")]) { panic("still in Place(profiles), depth=\{sfbase::app.nav.depth()}") }
 }
 
 ///|
@@ -389,17 +469,15 @@ test "wide: the Station place with none in the workspace is the first to add, no
   // (an owner's: the first station's steps, as the settings' page has them, never that one who may must add it)
   if !(t.find("添加第一台 station") is Some(_)) { panic("the first station's scene") }
   if !(t.find("添加这台 Mac") is Some(_)) { panic("this machine added in one press, first") }
-  if !(t.find("添加别的电脑或服务器") is Some(_)) { panic("another machine's command under it") }
+  if !(t.find("添加其他电脑或服务器") is Some(_)) { panic("another machine's command under it") }
   if t.find(sf::t("web-pages.settings.stations.noneYet")) is Some(_) { panic("no dead end: an owner may add it") }
   // (nothing beside it says the same again: no 添加 station in the side, the page adds the first)
   if t.find("添加 station") is Some(_) { panic("no 添加 station beside the page that adds the first") }
-  // and it adds it: another machine's command made from here
-  t.tap_text("添加别的电脑或服务器")
+  // and it adds it: another machine's code shown here
+  t.tap_text("添加其他电脑或服务器")
   t.run_for(ui::move_most_ms)
-  let (x, y) = collections::opt_unwrap(t.find_last("生成命令"))
-  t.tap(x, y)
-  t.run_for(ui::move_most_ms)
-  if collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).count() != 1 { panic("生成命令 asks the cloud for the command") }
+  if collections::arr_iter(calls).filter(fn(m) { m.name == "station.pair" }).count() != 1 { panic("its steps ask for a code") }
+  if !(t.find("K7M") is Some(_)) { panic("the code, with nothing named first") }
 }
 
 ///|
@@ -432,7 +510,7 @@ test "a phone's Station place: no ＋ in the bar over the page that adds the fir
 ///|
 /// The profiles' place opened on 大屏 by touch (a tablet's window), a profile's page in its pane as it opens: the pane's
 /// coming reads the layout for its size before any frame, and the page's blocks, made as that layout comes to them,
-/// each read theirs. Begun inside it, that second layout left what the first laid out unplaced (mbui's
+/// each read theirs. Begun inside it, that second layout left what the first laid out unplaced (Invar's
 /// Tree::measured_now, #5245, whose own ways in were a phone's): the page's head and its sections' titles drawn where
 /// and as big as whatever had their nodes before, a title 18 wide a letter a line. With a mouse a change is laid out as
 /// it ends, for what is under the pointer, so the same steps there read no layout still to be done. Every frame is held
@@ -509,7 +587,7 @@ fn station_press_tester(s : Screen, pace : signals::Ref[Double], heard : Array[S
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=s.w, h=s.h, platform=s.platform, loc="src/sfapp/desk_profile_wbtest.mbt:482:11-482:105@stillfail")
   t.check_looks(false)
   t.draw()
-  t.run_for(ui::move_most_ms + 1000.0)
+  t.run_for(ui::move_most_ms)
   t.ways_set_out() |> ignore
   t
 }
@@ -524,10 +602,8 @@ fn station_chosen(t : ui::Tester, name : String) -> Bool {
 /// The words drawn now, each with where it is drawn (to a tenth of a point), but those of the stations' choice (each
 /// station's name alone: its own answer to the hand, aside), in the order drawn.
 fn station_press_words(t : ui::Tester) -> Array[String] {
-
   collections::arr_map(collections::arr_filter(t
     .words(), fn(w) { w.5 > 0.01 && !["Willow", "Maple", "Cedar"].contains(w.0) }), fn(w) { "\{w.0} @\{dmath::format_double_shortest(dmath::round_half_up((w.1 * 10.0)) / 10.0)},\{dmath::format_double_shortest(dmath::round_half_up((w.2 * 10.0)) / 10.0)}" })
-
 }
 
 ///|
@@ -587,6 +663,9 @@ fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : A
     if !station_chosen(t, name) {
       faults.push("+\{dmath::format_double_shortest(dmath::round_half_up(now))} ms: \{name} not shown chosen")
     }
+    if came >= 0.0 && now >= came + ui::move_most_ms {
+      break
+    }
   }
   let rest = match collections::arr_last(after) {
     Some((_, w)) => w
@@ -597,7 +676,7 @@ fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : A
       faults.push("+\{dmath::format_double_shortest(dmath::round_half_up(f.0))} ms, come: words not as at rest: \{repr_array(collections::arr_map(f.1, fn(x) { utf16::debug_quote(x) }))}, at rest \{repr_array(collections::arr_map(rest, fn(x) { utf16::debug_quote(x) }))}")
     }
   }
-  halt::println(("STATION_PRESS \{at}: the page at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, ways after the press \{repr_array(collections::arr_map(ways, fn(x) { utf16::debug_quote(x) }))}").to_string())
+  ui::log(("STATION_PRESS \{at}: the page at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, ways after the press \{repr_array(collections::arr_map(ways, fn(x) { utf16::debug_quote(x) }))}").to_string())
   if !(faults == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:582: \{at}: every frame from the press") }
   if !(ways == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:583: \{at}: ways set out after the press") }
   if !(sfbase::app.nav.top() is .Setting(.NewProfile(a)) && a == address) { panic("assertion failed at desk_profile_wbtest.mbt:584: \{at}: its page at rest") }
@@ -721,46 +800,73 @@ test "profiles overview: wide defaults to 概览 with pool switching; narrow def
   if !(t_phone.room_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:710") }
   if !(t_phone.squeeze_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:711") }
 
-  // 3. Every corner_windows tier (zh & en) + 1.3x font scale on phone for three-tier profiles, overview, and sharing
-  for win in corner_windows {
-    for lang in ["zh", "en"] {
-      for mode in ["place-profiles", "place-profiles-sum-a", "place-profiles-sum-overview", "place-profiles-manage", "settings-profiles", "settings-profiles-sum-a", "settings-profiles-manage"] {
-        let at = "\{win.0}-\{lang} \{mode}"
-        let t = screen_in(mode, win, lang, loc="src/sfapp/desk_profile_wbtest.mbt:718:17-718:43@stillfail")
-        let expected_corners = if win.0 == "touch" || win.0 == "desk-win" { 1 } else { 0 }
-        let c_faults = t.corner_faults()
-        for f in t.lit_all_faults() {
-          if !c_faults.contains(f) {
-            c_faults.push(f)
+  // 3. Every corner_windows tier (zh & en) + 1.3x font scale on phone for three-tier profiles, overview, and sharing.
+  // Reuse one Tester per (platform, lang, mode) across window sizes and phone 1.3x font scale, preserving all 110 sweeps.
+  let win_platforms : Array[Int] = []
+  for w in corner_windows {
+    if !win_platforms.contains(w.3) {
+      win_platforms.push(w.3)
+    }
+  }
+  let win_groups : Array[Array[(String, Double, Double, Int, String)]] = []
+  for platform in win_platforms {
+    let grp = collections::arr_filter(corner_windows, fn(w) { w.3 == platform })
+    if !grp.is_empty() {
+      win_groups.push(grp)
+    }
+  }
+  let phone_large_modes = ["place-profiles", "place-profiles-sum-overview", "place-profiles-manage", "settings-profiles", "settings-profiles-sum-a", "settings-profiles-manage"]
+  for lang in ["zh", "en"] {
+    for mode in ["place-profiles", "place-profiles-sum-a", "place-profiles-sum-overview", "place-profiles-manage", "settings-profiles", "settings-profiles-sum-a", "settings-profiles-manage"] {
+      for grp in win_groups {
+        let t = screen_in(mode, grp[0], lang, loc="src/sfapp/desk_profile_wbtest.mbt:718:17-718:43@stillfail")
+        for i, win in grp {
+          if i > 0 {
+            t.resize(win.1, win.2)
+            if win.4 != "" {
+              t.drive("system {\"size_class\":{\"width\":\"\{win.4}\",\"height\":\"medium\"}}\n") |> ignore
+            }
+            t.draw()
+            t.frame()
           }
-        }
-        let c_joined = c_faults.join("; ")
-        if !(c_faults.length() == expected_corners) { panic("assert_eq failed at desk_profile_wbtest.mbt:727: \{at} corners: \{c_joined}") }
-        if lang == "zh" {
-          if !(t.room_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:729: \{at} room") }
-          if !(t.hover_only_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:730: \{at} hover") }
-          if !(contrast_wrong("\{win.0}-light \{mode}", t.contrast_faults()) == Option::None) { panic("assert_eq failed at desk_profile_wbtest.mbt:731: \{at} contrast") }
-        }
-        if !(t.height_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:733: \{at} height") }
-        if !(t.first_line_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:734: \{at} first_line") }
-        if !(t.line_start_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:735: \{at} line_start") }
-        if !(t.fixed_outgrown() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:736: \{at} outgrown") }
-        if !(t.hand_moves() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:737: \{at} hand_moves") }
-        if squeeze_windows.contains(win.0) {
-          if !(t.squeeze_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:739: \{at} squeeze") }
-        }
-        let g_faults = t.gap_faults()
-        let g_joined = g_faults.join("; ")
-        if !(g_faults.length() == 0) { panic("assert_eq failed at desk_profile_wbtest.mbt:743: \{at} gaps: \{g_joined}") }
-      }
-      if win.0 == "phone" {
-        for mode in ["place-profiles", "place-profiles-sum-overview", "place-profiles-manage", "settings-profiles", "settings-profiles-sum-a", "settings-profiles-manage"] {
-          let at = "phone-\{lang}-1.3 \{mode}"
-          let tl = screen_in(mode, win, lang, font_scale=1.3, loc="src/sfapp/desk_profile_wbtest.mbt:748:20-748:62@stillfail")
-          if !(tl.fixed_outgrown() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:749: \{at} outgrown") }
-          let wl = collections::arr_concat(tl.squeeze_faults(), tl.words_over_now())
-          let wl_joined = wl.join("; ")
-          if !(wl == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:752: \{at} words_large: \{wl_joined}") }
+          let at = "\{win.0}-\{lang} \{mode}"
+          // (none on any window: the one touch and Windows had is gone with invar a30f124e)
+          let expected_corners = 0
+          let c_faults = t.corner_faults()
+          for f in t.lit_all_faults() {
+            if !c_faults.contains(f) {
+              c_faults.push(f)
+            }
+          }
+          let c_joined = c_faults.join("; ")
+          if !(c_faults.length() == expected_corners) { panic("assert_eq failed at desk_profile_wbtest.mbt:727: \{at} corners: \{c_joined}") }
+          if lang == "zh" {
+            if !(t.room_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:729: \{at} room") }
+            if !(t.hover_only_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:730: \{at} hover") }
+            if !(contrast_wrong("\{win.0}-light \{mode}", t.contrast_faults()) == Option::None) { panic("assert_eq failed at desk_profile_wbtest.mbt:731: \{at} contrast") }
+          }
+          if !(t.height_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:733: \{at} height") }
+          if !(t.first_line_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:734: \{at} first_line") }
+          if !(t.line_start_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:735: \{at} line_start") }
+          if !(t.fixed_outgrown() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:736: \{at} outgrown") }
+          if !(t.hand_moves() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:737: \{at} hand_moves") }
+          if squeeze_windows.contains(win.0) {
+            if !(t.squeeze_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:739: \{at} squeeze") }
+          }
+          let g_faults = t.gap_faults()
+          let g_joined = g_faults.join("; ")
+          if !(g_faults.length() == 0) { panic("assert_eq failed at desk_profile_wbtest.mbt:743: \{at} gaps: \{g_joined}") }
+          if win.0 == "phone" && phone_large_modes.contains(mode) {
+            let at_l = "phone-\{lang}-1.3 \{mode}"
+            t.set_font_scale(1.3)
+            t.draw()
+            t.frame()
+            if !(t.fixed_outgrown() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:749: \{at_l} outgrown") }
+            let wl = collections::arr_concat(t.squeeze_faults(), t.words_over_now())
+            let wl_joined = wl.join("; ")
+            if !(wl == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:752: \{at_l} words_large: \{wl_joined}") }
+            t.set_font_scale(1.0)
+          }
         }
       }
     }
@@ -829,7 +935,7 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
 }
 
 ///|
-test "wide: an account's card over it names its station whole, however long" {
+test "wide: profile sidebar shows no station name, however wide it is" {
   new_run()
   let base = sffixture::fixture("settings")
   let rename_willow = fn(v : codec::Json) -> codec::Json {
@@ -859,13 +965,8 @@ test "wide: an account's card over it names its station whole, however long" {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp/desk_profile_wbtest.mbt:853:11-853:101@stillfail")
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
-  // (its station off the card, in the card over it as the pointer rests on it)
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 320.0 })
-  if collections::arr_iter(side).any(fn(r) { r.text.contains("mac-studio") }) { panic("assertion failed at desk_profile_wbtest.mbt:856: the station on the card") }
-  let name = collections::arr_filter(side, fn(r) { r.text == "Claude 主账号" })[0]
-  t.move_to((name.x0 + name.x1) / 2.0, (name.top + name.bottom) / 2.0)
-  t.run_for(1500.0)
-  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("mac-studio-east-01") })) { panic("assertion failed at desk_profile_wbtest.mbt:857: the card over it must name its station whole: \{repr_array(collections::arr_map(collections::arr_map(t.text_runs(), fn(r) { r.text }), fn(e) { utf16::debug_quote(e) }))}") }
+  if !(collections::arr_iter(side).all(fn(r) { r.text != "mac-studio-east-01" })) { panic("assertion failed at desk_profile_wbtest.mbt:857: wide sidebar must show no station name: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(e) { utf16::debug_quote(e) }))}") }
   let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("mac-studio-east-01") })
   if !(faults == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:859: wide sidebar station faults: \{repr_array(collections::arr_map(faults, fn(e) { utf16::debug_quote(e) }))}") }
   if !(t.room_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:860: wide sidebar room faults") }
@@ -906,4 +1007,413 @@ test "profiles list account name and plan tag share the same typographic baselin
       t.set_font_scale(1.0)
     }
   }
+}
+
+///|
+test "first station gate across workspace places and settings" {
+  let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
+  t.draw()
+  for page in [sfbase::Page::Home, .Place("profiles"), .Place("connects"), .Files] {
+    sfbase::app.nav.replace(page)
+    t.run_for(ui::move_most_ms)
+    if t.find("添加第一台 station") is None || t.find("添加这台 Mac") is None || t.find("添加其他电脑或服务器") is None { panic("missing workspace onboarding \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+    let (x, _) = collections::opt_unwrap(t.find("添加第一台 station"))
+    if (x - 640.0).abs() > 2.0 { panic("onboarding off center: \{x}") }
+    if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout") }
+  }
+  sfbase::open_page(.Setting(.Workspace))
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("settings behind gate") }
+}
+
+///|
+test "first station gate shows the workspace switcher, settings and two secondary desktop buttons" {
+  let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
+  t.draw()
+  let mid_line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
+  let (gx, gy, _, gh) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+  if gx < 640.0 || gy < sf::bar_keys_top() - 1.0 || gy + gh > sf::wide_bar_h() + 1.0 { panic("settings outside the desktop top bar: gy=\{gy} gh=\{gh}") }
+  if (gh - sf::bar_key_side()).abs() >= 0.5 || (gy + gh / 2.0 - mid_line).abs() >= 0.5 { panic("settings scale/line mismatch: gy=\{gy} gh=\{gh} line=\{mid_line}") }
+  let (ws_x, ws_y, _, ws_h) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if ws_x < 640.0 || (ws_h - sf::bar_key_side()).abs() >= 0.5 || (ws_y + ws_h / 2.0 - mid_line).abs() >= 0.5 { panic("workspace button scale/line mismatch: ws_y=\{ws_y} ws_h=\{ws_h} line=\{mid_line}") }
+  let runs = t.text_runs()
+  let ws_runs = collections::arr_filter(runs, fn(r) { r.text == "星火工作室" })
+  let title_runs = collections::arr_filter(runs, fn(r) { r.text == "添加第一台 station" })
+  if ws_runs.length() != 1 || title_runs.length() != 1 { panic("expected one workspace and one title run") }
+  let ws_lh = ws_runs[0].bottom - ws_runs[0].top
+  let title_lh = title_runs[0].bottom - title_runs[0].top
+  if !(ws_lh < title_lh) { panic("desktop workspace title (\{ws_lh}) must be smaller than heading (\{title_lh})") }
+  t.tap(28.0, 772.0)
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() || t.find("添加第一台 station") is None { panic("hidden rail accepted a press") }
+  let (wx, wy) = collections::opt_unwrap(t.find("星火工作室"))
+  if wx < 640.0 || wy > 80.0 { panic("workspace outside the top bar") }
+  let (_, primary) = collections::opt_unwrap(t.find("添加这台 Mac"))
+  let (left, other) = collections::opt_unwrap(t.find("添加其他电脑或服务器"))
+  let (right, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+  if !(primary < other && left < right && (other - reuse).abs() <= 1.0) { panic("desktop action order") }
+  t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() || t.find("个人") is None { panic("workspace switcher did not open") }
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="设置")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("settings still covered") }
+}
+
+///|
+test "first station gate waits for stations, yields to safe mode, and lets rigs and Hub through" {
+  for state in ["loading", "loading-workspace", "loading-hub", "empty", "lock", "station", "rig", "hub"] {
+    fresh_app()
+    let base = sffixture::fixture("settings-first-station")
+    settings::fixture_page("settings-first-station") |> ignore
+    let rigs = settings::obj([("rigs", codec::Json::Array([settings::obj([("id", settings::str("rig"))])]))])
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let t = (base.topic_read)(name, params)
+      let value = match name {
+        "stations" if state == "loading" => Option::None
+        "stations" if state == "station" => Some(codec::Json::Array([settings::obj([("id", settings::str("st1"))])]))
+        "stations" => Some(codec::Json::Array([]))
+        "workspace" | "rigs" if state == "rig" => Some(rigs)
+        "workspace" if state == "loading-workspace" => Option::None
+        "workspace" => Some(settings::obj([]))
+        "hub" if state == "loading-hub" => Option::None
+        "hub" if state == "hub" => Some(settings::obj([]))
+        "hub" => Some(codec::Json::Null)
+        "lock" if state == "lock" => Some(settings::obj([("me", settings::obj([("waiting", codec::Json::True)]))]))
+        _ => t.value
+      }
+      sfbase::Topic::{ ..t, value: value }
+    } }
+    let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+    let wanted = match state {
+      "empty" => sfbase::PaneGate::NoStation
+      "lock" => sfbase::PaneGate::Lock
+      _ => sfbase::PaneGate::None
+    }
+    if sfbase::workspace_gate(src, w) != wanted { panic("wrong gate for \{state}") }
+    if state == "loading-workspace" || state == "loading-hub" {
+      let core = sfbase::settings_core(src, w)
+      if settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name), hub_enabled=true) { panic("premature setup for \{state}") }
+    }
+    if state == "hub" {
+      let core = sfbase::settings_core(src, w)
+      if !settings::workspace_needs_station(core, settings::here_of(core, w.id, w.name)) { panic("disabled Hub bypassed onboarding") }
+    }
+  }
+}
+
+///|
+test "first station gate on phone keeps settings accessible and hides the bar" {
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester([], mode="settings-first-station", w=390.0, h=844.0, platform=2, before=fn(s) { src.v = Some(s); settings::fixture_page("settings-first-station") |> ignore })
+  t.draw()
+  let s = collections::opt_unwrap(src.v)
+  for page in [sfbase::Page::Home, .Place("profiles"), .Place("connects"), .Place("stations")] {
+    sfbase::app.nav.replace(page)
+    t.run_for(ui::move_most_ms)
+    if t.find("添加第一台 station") is None { panic("no phone onboarding \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+    let (_, reuse) = collections::opt_unwrap(t.find("从其他 workspace 添加"))
+    let (_, command) = collections::opt_unwrap(t.find("用终端命令添加"))
+    let (_, copy) = collections::opt_unwrap(t.find("复制地址"))
+    if !(reuse < command && command < copy) { panic("phone action order") }
+    if narrow_bar_shown(s, collections::opt_unwrap(sfbase::workspace_in_view(s).0)) { panic("bar covers onboarding") }
+  }
+  sfbase::open_page(.Setting(.Workspace))
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("workspace settings covered") }
+}
+
+///|
+test "first station gate bypassed by Hub leaves a way to Stations from profiles and connects" {
+  for width in [1280.0, 390.0] {
+    for place in ["profiles", "connects"] {
+      let t = wide_tester([], mode="settings-first-station-hub", w=width, h=844.0, platform=if width == 390.0 { 2 } else { 0 }, before=fn(_) { settings::fixture_page("settings-first-station-hub") |> ignore })
+      t.draw()
+      sfbase::app.nav.replace(.Place(place))
+      t.run_for(ui::move_most_ms)
+      if place == "profiles" && t.find(sf::t("web-pages.settings.profiles.addFirst")) is None { panic("missing Profile introduction") }
+      let action = if width == 390.0 { "添加 station" } else { "添加其他机器" }
+      if t.find(sf::t("web-pages.connects.stationFirst")) is None || t.query(.Button, label=action) is None { panic("missing action on \{place} at \{width} \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+      if width == 390.0 && place == "profiles" {
+        let words = t.words()
+        let notes = collections::arr_filter(words, fn(w) { w.0 == sf::t("web-pages.connects.stationFirst") })
+        let buttons = collections::arr_filter(words, fn(w) { w.0 == "添加 station" })
+        if notes.length() != 1 || buttons.length() != 1 { panic("expected one station hint and one button") }
+        let note_y = notes[0].2 + notes[0].4 / 2.0
+        let button_y = buttons[0].2 + buttons[0].4 / 2.0
+        if note_y >= button_y { panic("station hint at \{note_y} must precede button at \{button_y}") }
+      }
+      t.click(.Button, label=action)
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.top() != .Place("stations") { panic("did not open stations from \{place} at \{width} \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+    }
+  }
+}
+
+///|
+test "first station gate and Hub profile fallback fit Comma on desktop and phone" {
+  for width in [1280.0, 390.0] {
+    for hub in [false, true] {
+      let mode = if hub { "settings-first-station-hub" } else { "settings-first-station" }
+      let phone = width == 390.0
+      let t = wide_tester([], mode=mode, w=width, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, env=[("STILLFAIL_LOOK", "comma")], before=fn(_) {
+        sf::set_comma_look(true)
+        settings::fixture_page(mode) |> ignore
+      })
+      t.draw()
+      sfbase::app.nav.replace(.Place("profiles"))
+      t.run_for(ui::move_most_ms)
+      let title = if hub { sf::t("web-pages.settings.profiles.addFirst") } else { "添加第一台 station" }
+      if t.find(title) is None { panic("missing \{title} at \{width}") }
+      if !hub {
+        let runs = t.text_runs()
+        let ws_runs = collections::arr_filter(runs, fn(r) { r.text == "星火工作室" })
+        let title_runs = collections::arr_filter(runs, fn(r) { r.text == "添加第一台 station" })
+        if ws_runs.length() != 1 || title_runs.length() != 1 { panic("expected one workspace and one title run at \{width}") }
+        let ws_lh = ws_runs[0].bottom - ws_runs[0].top
+        let title_lh = title_runs[0].bottom - title_runs[0].top
+        if !phone {
+          let mid_line = sf::bar_keys_top() + sf::bar_key_side() / 2.0
+          let (_, gy, _, gh) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+          let (_, ws_y, _, ws_h) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+          if (gh - sf::bar_key_side()).abs() >= 0.5 || (gy + gh / 2.0 - mid_line).abs() >= 0.5 { panic("Comma desktop settings scale/line mismatch: gy=\{gy} gh=\{gh} line=\{mid_line}") }
+          if (ws_h - sf::bar_key_side()).abs() >= 0.5 || (ws_y + ws_h / 2.0 - mid_line).abs() >= 0.5 { panic("Comma desktop workspace scale/line mismatch: ws_y=\{ws_y} ws_h=\{ws_h} line=\{mid_line}") }
+          if !(ws_lh < title_lh) { panic("Comma desktop workspace title (\{ws_lh}) must be smaller than heading (\{title_lh})") }
+          let bar_height_faults = collections::arr_filter(t.height_faults(), fn(f) { f.contains("星火工作室") || f.contains("设置") || f.contains("收件箱") })
+          if t.squeeze_faults() != [] || bar_height_faults != [] {
+            panic("Comma desktop bar squeeze/height faults: squeeze=\{t.squeeze_faults().join("; ")} height=\{bar_height_faults.join("; ")}")
+          }
+        } else {
+          let (_, _, _, ws_h) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+          if (ws_h - 34.0).abs() >= 0.5 || !(ws_lh >= 24.0) { panic("phone workspace switcher changed: ws_h=\{ws_h} ws_lh=\{ws_lh}") }
+        }
+      }
+      if t.placed_faults() != [] || t.corner_faults() != [] { panic("Comma layout for \{mode} at \{width}") }
+    }
+  }
+  // Windows desktop (window_inset=true, own window controls) and Medium desktop (768x1024).
+  for comma in [false, true] {
+    for spec in [(1280.0, 800.0, 3, 8.0, true), (768.0, 1024.0, 0, 16.0, false)] {
+      let (w, h, pf, corner, inset) = spec
+      new_run()
+      let src = fixture_app("settings-first-station")
+      sf::set_comma_look(comma)
+      settings::fixture_page("settings-first-station") |> ignore
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=pf, window_corner=corner, window_inset=inset, corners_held=false, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1200@stillfail")
+      t.run_for(ui::move_most_ms)
+      if t.placed_faults() != [] || t.corner_faults() != [] { panic("first station layout faults at \{w}x\{h} pf=\{pf} comma=\{comma}") }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "first station gate opens the local station installer" {
+  let t = wide_tester([], mode="settings-first-station", before=fn(_) { settings::fixture_page("settings-first-station") |> ignore })
+  t.set_app_said("local_station", "")
+  t.draw()
+  t.click(.Button, label="添加这台 Mac")
+  t.run_for(ui::move_most_ms)
+  if t.find("本机 Station") is None || t.find("添加第一台 station") is Some(_) { panic("local station page behind gate") }
+}
+
+///|
+test "first station gate follows the roster without reading details for a populated workspace" {
+  fresh_app()
+  let base = sffixture::fixture("settings-first-station")
+  let n = signals::signal(-1)
+  let details : Array[String] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaces" {
+      let count = n.get()
+      let ws = settings::obj([("id", settings::str("ws1")), ("stations", codec::Json::Number(count.to_double(), Option::None))])
+      let account = settings::obj([("loaded", codec::Json::True), ("workspaces", codec::Json::Array([ws]))])
+      return sfbase::Topic::{ value: if count < 0 { Option::None } else { Some(codec::Json::Array([account])) }, error: Option::None, version: count + 2 }
+    }
+    if name == "stations" || name == "workspace" || name == "rigs" || name == "hub" {
+      details.push(name)
+    }
+    let t = (base.topic_read)(name, params)
+    match name {
+      "workspace" => sfbase::Topic::{ ..t, value: Some(settings::obj([])) }
+      "hub" => sfbase::Topic::{ ..t, value: Some(codec::Json::Null) }
+      _ => t
+    }
+  } }
+  let w = sfbase::Workspace::{ id: "ws1", name: "Test", emoji: "", icon: "", email: "" }
+  let gate = signals::computed(fn(_) { sfbase::workspace_gate(src, w) }, loc="src/sfapp/desk_profile_wbtest_test.pion@stillfail")
+  if gate.get() != .None { panic("still loading") }
+  n.set(1)
+  if gate.get() != .None || !details.is_empty() { panic("unexpected detail reads: \{details.join(",")}") }
+  n.set(0)
+  if gate.get() != .NoStation || !details.contains("stations") { panic("last station removed") }
+  n.set(1)
+  if gate.get() != .None { panic("first station added") }
+}
+
+///|
+test "first station gate stays reachable from global inbox via workspace switch, active workspace pick, and rail entry" {
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester([], mode="settings-first-station", before=fn(src) {
+    src_ref.v = Some(src)
+    settings::fixture_page("settings-first-station") |> ignore
+    (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("inbox", codec::Json::True)]))]), sfbase::answer_unread)
+  })
+  let src = collections::opt_unwrap(src_ref.v)
+  t.draw()
+  if t.find("添加第一台 station") is None { panic("initial onboarding missing") }
+  // Open global inbox from the first-station top bar bell: places inbox at root so inbox navigation works.
+  t.click(.Button, label="收件箱")
+  t.run_for(ui::move_most_ms)
+  let inbox_pages = sfbase::app.nav.pages()
+  if inbox_pages.is_empty() || inbox_pages[0] != .Place("attention") { panic("top bar bell did not root inbox") }
+  if t.find("添加第一台 station") is Some(_) { panic("onboarding still covered inbox") }
+  // The rail retains a workspace entry while in inbox on a 0-station workspace, returning to onboarding on click.
+  let station_btn = sf::t("android-chat.home.stations", args=[("said", sfdesk::rail_stations_label(src, "ws1"))])
+  if t.query(.Button, label=station_btn) is None { panic("rail lost Station entry for 0-station workspace in inbox: " + station_btn) }
+  t.click(.Button, label=station_btn)
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is None { panic("clicking rail Station entry did not return to onboarding") }
+  // Return to inbox, then pick the already-active 0-station workspace from the workspace switcher to re-enter it.
+  t.click(.Button, label="收件箱")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is Some(_) { panic("inbox did not open a second time") }
+  t.click(.Button, label="星火工作室")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  if t.find("添加第一台 station") is None { panic("picking active 0-station workspace in inbox did not enter onboarding") }
+  // Switch from a populated workspace while in global inbox to a 0-station workspace: exits inbox into onboarding.
+  t.tap_text("星火工作室")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("个人")
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  let w2 = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  if w2.id != "ws2" { panic("did not switch to ws2: " + w2.id) }
+  if sfbase::workspace_gate(src, w2) != .None || t.query(.Button, label="对话") is None { panic("populated workspace ws2 did not show its normal rail") }
+  t.click(.Button, label="收件箱")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages()[0] != .Place("attention") { panic("ws2 rail bell did not open inbox") }
+  t.click(.Button, label="个人")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("星火工作室")
+  t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
+  let w1 = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  if w1.id != "ws1" { panic("did not switch back to ws1: " + w1.id) }
+  if sfbase::app.nav.pages()[0] == .Place("attention") { panic("switching workspace from global inbox stayed in inbox") }
+  if t.find("添加第一台 station") is None || t.query(.Button, label="对话") is Some(_) { panic("switching from inbox to 0-station workspace did not show full-window onboarding") }
+  let (ox, _) = collections::opt_unwrap(t.find("添加第一台 station"))
+  if (ox - 640.0).abs() > 2.0 { panic("onboarding off center after inbox switch: \{ox}") }
+  if t.placed_faults() != [] || t.corner_faults() != [] { panic("onboarding layout faults after inbox round-trip") }
+}
+
+///|
+test "desktop narrow Home, Attention, and Chat Info keep desktop scale while phone touch stays unchanged" {
+  // Desktop narrow Home (480x800, mouse): no 40pt glass pills, workspace title <= 14pt.
+  for comma in [false, true] {
+    new_run()
+    let src = fixture_app("home")
+    sf::set_comma_look(comma)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=480.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1318@stillfail")
+    t.run_for(ui::move_most_ms)
+    let top_pills = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 && g.1 < 60.0 })
+    for g in top_pills {
+      if (g.3 - sf::bar_group_h()).abs() >= 0.5 { panic("comma=\{comma} narrow desktop Home pill h=\{g.3} want=\{sf::bar_group_h()}") }
+    }
+    let (_, _, _, set_h) = collections::opt_unwrap(t.query(.Button, label="设置")).rect
+    if (set_h - sf::bar_key_side()).abs() >= 0.5 { panic("comma=\{comma} narrow desktop Home settings h=\{set_h} want=\{sf::bar_key_side()}") }
+    let ws_runs = collections::arr_filter(t.text_runs(), fn(r) { r.text == "星火工作室" })
+    if ws_runs.length() == 1 && ws_runs[0].bottom - ws_runs[0].top >= 24.0 {
+      panic("comma=\{comma} narrow desktop Home workspace text too large: \{ws_runs[0].bottom - ws_runs[0].top}")
+    }
+    if t.corner_faults() != [] || t.audit() != [] { panic("comma=\{comma} narrow desktop Home faults") }
+  }
+  // Desktop Large Attention page (inbox=off, 1280x800, mouse): pill matches bar_group_h.
+  for comma in [false, true] {
+    new_run()
+    let src = fixture_app("home")
+    sf::set_comma_look(comma)
+    (src.call)("prefs.set", settings::obj([("experimental", settings::obj([("inbox", codec::Json::False)]))]), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1338@stillfail")
+    sfbase::app.nav.replace(.Place("attention"))
+    t.run_for(ui::move_most_ms)
+    let att_pills = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 && g.0 > 640.0 && g.1 < 120.0 })
+    for g in att_pills {
+      if (g.3 - sf::bar_group_h()).abs() >= 0.5 { panic("comma=\{comma} desktop Attention pill h=\{g.3} want=\{sf::bar_group_h()}") }
+    }
+    if t.corner_faults() != [] { panic("comma=\{comma} desktop Attention corner faults") }
+  }
+  // Phone touch Home (390x844, platform=2): stays 40pt pills and 20pt workspace title.
+  new_run()
+  let psrc = fixture_app("home")
+  sf::set_comma_look(true)
+  let pt = ui::Tester::new(fn(c) { view(c, psrc) }, tree=app_tree(psrc), w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/desk_profile_wbtest_test.pion:1352@stillfail")
+  pt.run_for(ui::move_most_ms)
+  let (_, _, _, pws_h) = collections::opt_unwrap(pt.query(.Button, label="星火工作室")).rect
+  if (pws_h - 34.0).abs() >= 0.5 { panic("phone Home workspace button changed: h=\{pws_h}") }
+  let (_, _, _, pset_h) = collections::opt_unwrap(pt.query(.Button, label="设置")).rect
+  if (pset_h - 34.0).abs() >= 0.5 { panic("phone Home settings button changed: h=\{pset_h}") }
+  let p_pills = collections::arr_filter(pt.drawn_glass(), fn(g) { g.4 == 6 && g.1 < 60.0 })
+  for g in p_pills {
+    if (g.3 - 40.0).abs() >= 0.5 { panic("phone Home pill changed: h=\{g.3}") }
+  }
+  // Desktop Chat Info popover (1280x800, mouse): single-line rows < 40pt (32pt Comma small panel / 36pt still.fail), never 44pt.
+  for comma in [false, true] {
+    new_run()
+    let csrc = fixture_app("chat")
+    open_fixture_over("chat", csrc)
+    sf::set_comma_look(comma)
+    let ct = ui::Tester::new(fn(c) { view(c, csrc) }, tree=app_tree(csrc), w=1280.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1365@stillfail")
+    ct.run_for(ui::move_most_ms)
+    ct.click(.Button, label="对话信息")
+    ct.run_for(ui::move_most_ms)
+    for row_lbl in ["全部 4 个 PR", "图片、文件和链接"] {
+      match ct.query(.Button, label=row_lbl) {
+        Some(n) => if n.rect.3 >= 40.0 { panic("comma=\{comma} desktop Chat Info row '\{row_lbl}' too tall: h=\{n.rect.3}") }
+        None => panic("comma=\{comma} desktop Chat Info missing row '\{row_lbl}'")
+      }
+    }
+    if ct.corner_faults() != [] || ct.audit() != [] { panic("comma=\{comma} desktop Chat Info faults: corners=\{ct.corner_faults().join("; ")} audit=\{ct.audit().join("; ")}") }
+  }
+  // Desktop narrow Chat top bar (480x800, mouse): glass pills match bar_group_h().
+  for comma in [false, true] {
+    new_run()
+    let nsrc = fixture_app("chat")
+    open_fixture_over("chat", nsrc)
+    sf::set_comma_look(comma)
+    let nt = ui::Tester::new(fn(c) { view(c, nsrc) }, tree=app_tree(nsrc), w=480.0, h=800.0, platform=0, env=if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }, loc="src/sfapp/desk_profile_wbtest_test.pion:1382@stillfail")
+    nt.run_for(ui::move_most_ms)
+    let n_pills = collections::arr_filter(nt.drawn_glass(), fn(g) { g.4 == 6 && g.1 < 60.0 })
+    if n_pills.is_empty() { panic("comma=\{comma} narrow desktop Chat missing top bar glass pills") }
+    for g in n_pills {
+      if (g.3 - sf::bar_group_h()).abs() >= 0.5 { panic("comma=\{comma} narrow desktop Chat pill h=\{g.3} want=\{sf::bar_group_h()}") }
+    }
+    if nt.corner_faults() != [] || nt.audit() != [] { panic("comma=\{comma} narrow desktop Chat faults: corners=\{nt.corner_faults().join("; ")} audit=\{nt.audit().join("; ")}") }
+  }
+  // Desktop standalone .Service window (platform=0 & platform=3): uses desktop viewer_bar_node, single 移回主窗口 when app does not own window keys.
+  for spec in [(0, false), (3, true)] {
+    let (pf, inset) = spec
+    new_run()
+    let ssrc = fixture_app("chat")
+    sf::set_comma_look(false)
+    let st = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      app_looks_told(root, ssrc)
+      sf::set_words(sfbase::fill)
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfpages::service_window_node(root, ssrc, .Service("ws1/st1", "j-web"), fn() { ui::system_bars().top })
+    }, w=1280.0, h=800.0, platform=pf, window_inset=inset, loc="src/sfapp/desk_profile_wbtest_test.pion:1400@stillfail")
+    st.run_for(ui::move_most_ms)
+    let dock_label = sf::t("web-pages.window.backToMain")
+    let docks = collections::arr_filter(st.semantics(), fn(s) { !s.hidden && s.role is .Button && s.label == dock_label })
+    if pf == 0 {
+      if docks.length() != 1 { panic("platform=0 standalone Service expected 1 \{dock_label}, got \{docks.length()}") }
+      if docks[0].rect.1 + docks[0].rect.3 > sf::viewer_bar_h_now() + 2.0 { panic("platform=0 standalone Service bar too tall: bottom=\{docks[0].rect.1 + docks[0].rect.3}") }
+    } else if !docks.is_empty() {
+      panic("platform=3 standalone Service duplicated \{dock_label} inside viewer bar: \{docks.length()}")
+    }
+    if st.corner_faults() != [] || st.audit() != [] { panic("platform=\{pf} standalone Service faults: corners=\{st.corner_faults().join("; ")} audit=\{st.audit().join("; ")}") }
+  }
+  sf::set_comma_look(false)
 }

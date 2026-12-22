@@ -1,0 +1,61 @@
+import "core_bus"
+
+test "the changelog's typed tabs and news match JSON for repeated keys, odd rows, numbers, has and null news" {
+  let texts = [
+    "{\"app\":\"android\",\"tabs\":[],\"tabs\":[{\"part\":\"android\",\"label\":\"A\",\"label\":\"Android\",\"days\":[" +
+    "{\"day\":20,\"label\":\"Today\",\"entries\":[{\"version\":12,\"versionName\":\"0.1.12\",\"lines\":[{\"kind\":\"fix\",\"label\":\"L\",\"text\":\"T\"},{\"kind\":\"new\",\"text\":\"U\",\"text\":5},7],\"has\":false,\"note\":\"soon\"}," +
+    "{\"version\":\"13\",\"versionName\":1,\"lines\":[{\"label\":\"x\"}],\"lines\":null,\"has\":true,\"note\":null},{\"version\":null,\"has\":null},null]}," +
+    "{\"day\":\"21\",\"label\":\"Old\",\"entries\":{}},3]},7,{\"part\":\"station\",\"days\":null}]," +
+    "\"news\":{\"build\":\"0.1.12\",\"build\":\"0.1.13\",\"entries\":[{\"version\":12,\"text\":[\"a\",3,\"b\"]},{\"text\":\"c\"},{\"version\":11,\"text\":[\"d\"]},5]}}",
+    "{\"tabs\":null,\"news\":null}", "{\"news\":{\"build\":\"\",\"entries\":null}}", "{\"news\":[]}", "{\"news\":{\"build\":7}}", "[]",
+  ]
+  for text in texts {
+    let snap = core_bus::typed_changelog_from_base(tt_base(text))
+    let head = tt_codec("{\"app\":\"android\"}")
+    let was = chats_typed_lookup.v
+    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::Changelog(snap)) } else { Option::None } }
+    let (tabs, news) = (changelog_tabs_of(Some(head)), changelog_news_of(Some(head)))
+    let plain = Some(tt_codec(text))
+    let (plain_tabs, plain_news) = (changelog_tabs_of(plain), changelog_news_of(plain))
+    chats_typed_lookup.v = was
+    if !physical_equal(tabs, snap.tabs) { panic("copied") }
+    if tabs != plain_tabs || news != plain_news { panic("typed and JSON differ: " + text) }
+  }
+  let plain = Some(tt_codec(texts[0]))
+  let tabs = changelog_tabs_of(plain)
+  if tabs.length() != 3 || tabs[0].label != "Android" || tabs[1].part != "" || tabs[0].days.length() != 3 || tabs[0].days[1].day is Some(_) { panic("tabs") }
+  let es = tabs[0].days[0].entries
+  if tabs[0].days[0].day != Some(20) || es[0].version != Some(12) || !es[0].has_false || es[0].lines[1].text != "" || !es[0].lines[1].fresh || es[0].lines[0].fresh { panic("change") }
+  if es[1].version is Some(_) || es[1].has_false || es[1].lines.length() != 0 || es[2].has_false || es[3].note != "" { panic("odd changes") }
+  guard changelog_news_of(plain) is Some(n) else { panic("news") }
+  if n.build != Some("0.1.13") || n.versions != [Some(12), Option::None, Some(11), Option::None].take_imm() || n.lines != ["a", "b", "d"].take_imm() { panic("news fields") }
+  if changelog_news_of(Some(tt_codec(texts[1]))) is Some(_) || changelog_news_of(Some(tt_codec(texts[3]))) is Some(_) || changelog_news_of(Option::None) is Some(_) { panic("no news") }
+  guard changelog_news_of(Some(tt_codec(texts[2]))) is Some(e) && e.build == Some("") && changelog_news_of(Some(tt_codec(texts[4]))) is Some(f) && f.build is None else { panic("builds") }
+}
+
+test "a connect's typed candidates match JSON, none where the value is no object" {
+  let texts = [
+    "{\"candidates\":[{\"key\":\"a\",\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true,\"at\":1},7,{\"titleText\":3,\"current\":\"yes\"}],\"x\":1}",
+    "{\"candidates\":null}", "{}",
+  ]
+  for text in texts {
+    let snap = core_bus::typed_connect_candidates_from_base(tt_base(text))
+    let head = tt_codec("{\"x\":1}")
+    let was = chats_typed_lookup.v
+    chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ConnectCandidates(snap)) } else { Option::None } }
+    let typed = connect_candidates_of(Some(head))
+    let plain = connect_candidates_of(Some(tt_codec(text)))
+    chats_typed_lookup.v = was
+    if !(typed is Some(t) && physical_equal(t, snap.candidates)) || typed != plain { panic("typed and JSON differ: " + text) }
+  }
+  guard connect_candidates_of(Some(tt_codec(texts[0]))) is Some(c) else { panic("candidates") }
+  if c.length() != 3 || c[0] != core_bus::TypedConnectCandidate::{ key: "b", title_text: "B", description: "d", current: true } || c[2].title_text != "" || c[2].current { panic("fields") }
+  // (no such connect: the core says null, typed or not)
+  let null = tt_codec("null")
+  let snap = core_bus::typed_connect_candidates_from_base(tt_base("null"))
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(_) { Some(core_bus::TypedView::ConnectCandidates(snap)) }
+  let typed_null = connect_candidates_of(Some(null))
+  chats_typed_lookup.v = was
+  if typed_null is Some(_) || connect_candidates_of(Some(null)) is Some(_) || connect_candidates_of(Option::None) is Some(_) || connect_candidates_of(Some(tt_codec("[]"))) is Some(_) { panic("no object") }
+}

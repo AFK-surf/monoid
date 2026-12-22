@@ -464,3 +464,46 @@ test "adb slots: a lending begun in one account's core lets go of why another ac
   a.stop()
   b.stop()
 }
+
+fn as_adb_asks(st : LwStation) -> Int {
+  let mut n = 0
+  for s in st.seen {
+    if s.contains("POST /adb ") {
+      n += 1
+    }
+  }
+  n
+}
+
+test "adb slots: the primary's phone sharing page reads the grants bob's Hub-carried stream opening left unread, and only while shown" {
+  let rt = effect::Runtime::new()
+  let kept = AdKept::new()
+  let writes : Array[String] = []
+  let (a, b, _, sb) = as_two(rt, kept, writes)
+  let bobs = AS_WB + "/" + LW_ST2
+  let hub = fn() -> Option[(Option[String], Option[String])] { Some((Some("hub"), Some("hub.example"))) }
+  a.set_station_way_reader(bobs, hub)
+  b.set_station_way_reader(bobs, hub)
+  // (bob's stream opens first, nothing shown: nothing read)
+  b.station_stream_opened(bobs)
+  let _ = rt.run_ready()
+  ad_must(as_adb_asks(sb) == 0, "nothing read as it opens: " + sb.seen.join(" | "))
+  // (the page shown on the primary's core: bob's station read by bob's core)
+  let _ = a.handle_wire("{\"id\":40,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  let _ = rt.run_ready()
+  ad_must(as_adb_asks(sb) == 1, "read as the primary shows the page: " + sb.seen.join(" | "))
+  ad_answer(sb, 200, "{\"grants\":[],\"signs\":true}")
+  // (the page shown first, bob's stream opening again: read at once)
+  b.station_stream_opened(bobs, resumed=true)
+  let _ = rt.run_ready()
+  ad_must(as_adb_asks(sb) == 2, "read at once while the page shows: " + sb.seen.join(" | "))
+  ad_answer(sb, 200, "{\"grants\":[],\"signs\":true}")
+  // (the page let go of: going on again reads nothing)
+  let _ = a.handle_wire("{\"id\":40,\"unsubscribe\":true}")
+  let _ = rt.run_ready()
+  b.station_stream_opened(bobs, resumed=true)
+  let _ = rt.run_ready()
+  ad_must(as_adb_asks(sb) == 2, "nothing read once the page is gone: " + sb.seen.join(" | "))
+  a.stop()
+  b.stop()
+}

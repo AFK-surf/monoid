@@ -1,4 +1,5 @@
 import "base_codec"
+import "sql_db"
 import "station_common"
 import "station_sys"
 
@@ -7,16 +8,128 @@ import "station_sys"
 
 /// The announcements of `sid` the endpoint takes: its roster's, none older than a relay's registered generation.
 fn MeshDir::records(self : MeshDir, sid : String) -> Array[SignedRecord] {
-  let s = match self.scopes.get(sid) { Some(s) => s; None => return [] }
-  let kept = match announcements(self.db, sid, s.nodes) { Ok(xs) => xs; Err(e) => { self.said.push(e); return [] } }
   let out : Array[SignedRecord] = []
-  for a in kept {
-    match announcement_of(a, sid, s.nodes) {
-      Ok(v) if v.generation >= s.generations.get(v.node).unwrap_or(0L) => out.push(a)
-      _ => ()
+  for v in self.verified(sid) { out.push(v.record) }
+  out
+}
+
+/// `records` with what each announcement was verified to say. The floor is applied here, never cached: a relay's
+/// generation moves without the store changing.
+fn MeshDir::verified(self : MeshDir, sid : String) -> Array[VerifiedAnnouncement] {
+  let s = match self.scopes.get(sid) { Some(s) => s; None => return [] }
+  let kept = match self.kept_announcements(sid, s.nodes) { Ok(xs) => xs; Err(e) => { self.said.push(e); return [] } }
+  let out : Array[VerifiedAnnouncement] = []
+  for v in kept {
+    if v.generation >= s.generations.get(v.node).unwrap_or(0L) { out.push(v) }
+  }
+  out
+}
+
+/// A kept announcement whose signatures were checked once (`announcement_of` at no minimum generation), cached with it.
+struct VerifiedAnnouncement {
+  record : SignedRecord
+  node : String
+  generation : Int64
+  descriptor : base_codec::Json
+}
+
+/// Each announcement checked whole (two Ed25519 verifications); what fails is left out, as `records` always did.
+fn MeshDir::verify_announcements(self : MeshDir, raw : Array[SignedRecord], sid : String, nodes : Array[String]) -> Array[VerifiedAnnouncement] {
+  let out : Array[VerifiedAnnouncement] = []
+  for a in raw {
+    self.records_verifies = self.records_verifies + 1
+    match announcement_of(a, sid, nodes) {
+      Ok(v) => out.push(VerifiedAnnouncement::{ record: a, node: v.node, generation: v.generation, descriptor: v.descriptor })
+      Err(_) => ()
     }
   }
   out
+}
+
+let MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS : Int64 = 15000L
+
+struct KeptAnnouncements {
+  dv : Int64
+  ext_token : Option[(String, Int)]
+  shared_gen : Int
+  records_gen : Int64
+  at_ms : Int64
+  nodes_key : String
+  kept : Array[VerifiedAnnouncement]
+}
+
+/// Local roster changes and committed station writes invalidate immediately. Only other processes need a file check.
+/// Kept verified: a hit reads and verifies nothing.
+fn MeshDir::kept_announcements(self : MeshDir, sid : String, nodes : Array[String]) -> Result[Array[VerifiedAnnouncement], String] {
+  if self.db.is_closed() || !self.db.autocommit() { return Ok(self.verify_announcements(announcements(self.db, sid, nodes)?, sid, nodes)) }
+  let nodes_key = nodes.join(",")
+  let shared = sql_db::mesh_announcements_write_gen()
+  let gen = self.records_gen
+  let now = host_shim::now_ms()
+  let entry = match self.records_cache.get(sid) {
+    Some(e) if e.shared_gen == shared && e.records_gen == gen && e.nodes_key == nodes_key => {
+      if now >= e.at_ms && now - e.at_ms < MESH_ANNOUNCEMENTS_NON_LOCAL_TTL_MS { return Ok(e.kept) }
+      Some(e)
+    }
+    _ => None
+  }
+  let mut version : Option[Result[Int64, sql_db::SqlError]] = None
+  match entry {
+    Some(e) =>
+    match e.ext_token {
+      Some((fk, eg)) =>
+      if self.db.external_unchanged(fk, eg) && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared {
+        self.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: now })
+        return Ok(e.kept)
+      }
+      None => {
+        let v_res = self.db.data_version()
+        version = Some(v_res)
+        match v_res {
+          Ok(v) if e.dv == v && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared => {
+            self.records_cache.set(sid, KeptAnnouncements::{ ..e, at_ms: now })
+            return Ok(e.kept)
+          }
+          _ => ()
+        }
+      }
+    }
+    None => ()
+  }
+  self.records_cache.remove(sid)
+  let ext_tok = self.db.external_write_token()
+  let dv_before = match ext_tok {
+    Some(_) => None
+    None =>
+    match version {
+      Some(v_res) => Some(v_res)
+      None => Some(self.db.data_version())
+    }
+  }
+  let kept = self.verify_announcements(announcements(self.db, sid, nodes)?, sid, nodes)
+  match ext_tok {
+    Some((fk, eg)) =>
+    if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen && sql_db::mesh_announcements_write_gen() == shared {
+      self.records_cache.set(
+        sid,
+        KeptAnnouncements::{ dv: 0L, ext_token: Some((fk, eg)), shared_gen: shared, records_gen: gen, at_ms: now, nodes_key: nodes_key, kept: kept },
+      )
+    }
+    None =>
+    match dv_before {
+      Some(Ok(v)) if !self.db.is_closed() && self.db.autocommit() && self.records_gen == gen => match self.db.data_version() {
+        Ok(after) if after == v && sql_db::mesh_announcements_write_gen() == shared => {
+          self.records_cache.set(
+            sid,
+            KeptAnnouncements::{ dv: v, ext_token: None, shared_gen: shared, records_gen: gen, at_ms: now, nodes_key: nodes_key, kept: kept },
+          )
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  Ok(kept)
 }
 
 /// What a peer and this station must agree on for `sid` (scope-sync.ts `#word`): each announcement's revision and
@@ -31,9 +144,7 @@ fn MeshDir::word(self : MeshDir, sid : String) -> String {
 
 fn MeshDir::config_of(self : MeshDir, s : DirScope) -> base_codec::Json {
   let peers : Array[base_codec::Json] = []
-  for a in self.records(s.sid) {
-    match announcement_of(a, s.sid, s.nodes) { Ok(v) if v.node != self.id => peers.push(v.descriptor); _ => () }
-  }
+  for v in self.verified(s.sid) { if v.node != self.id { peers.push(v.descriptor) } }
   let urls : Array[base_codec::Json] = []
   for u in s.relay_urls { urls.push(base_codec::json_str(u)) }
   base_codec::json_obj([
@@ -91,9 +202,15 @@ fn MeshDir::configured(self : MeshDir, sid : String, word : String, result : Res
 fn MeshDir::publish(self : MeshDir, sid : String, descriptor : base_codec::Json) -> Unit {
   if !self.scopes.contains(sid) { return }
   let bounded = bounded_descriptor(descriptor)
-  match announcement_publish_cached(self.cache, self.db, sid, self.id, bounded, self.seed) {
-    Ok((_, true)) => self.changed(sid)
-    Ok(_) => ()
+  let prev_rev = match self.cache.entries.get(cache_key(sid, self.id)) { Some(e) => e.0; None => 0L }
+  let published = announcement_publish_cached(self.cache, self.db, sid, self.id, bounded, self.seed)
+  // (the kept records are read again only where a revision moved: a descriptor unchanged and already kept is none)
+  match published {
+    Ok((_, true)) => {
+      self.records_gen += 1L
+      self.changed(sid)
+    }
+    Ok((rec, false)) => if rec.number("revision") > prev_rev { self.records_gen += 1L }
     Err(e) => self.said.push("this station's announcement was not kept: " + e)
   }
 }
@@ -129,9 +246,7 @@ fn MeshDir::changed(self : MeshDir, sid : String) -> Unit {
 fn MeshDir::push_leaf_scope(self : MeshDir, sid : String) -> Unit {
   let s = match self.scopes.get(sid) { Some(v) => v; None => return }
   let peers : Array[base_codec::Json] = []
-  for a in self.records(sid) {
-    match announcement_of(a, sid, s.nodes) { Ok(v) => peers.push(v.descriptor); _ => () }
-  }
+  for v in self.verified(sid) { peers.push(v.descriptor) }
   let relays : Array[base_codec::Json] = []
   for u in s.relay_urls { relays.push(base_codec::json_str(u)) }
   let stations : Array[base_codec::Json] = []
@@ -151,9 +266,21 @@ fn MeshDir::push_leaf_scope(self : MeshDir, sid : String) -> Unit {
 /// stations as issuers, then kept where newer, the directory applied again.
 fn MeshDir::take_registrations(self : MeshDir, sid : String, records : Array[SignedRecord]) -> Result[Unit, String] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("relay workspace removed") }
-  for r in records { let _ = relay_record_of(r, sid, s.members)? }
-  for r in records { let _ = relay_take(self.db, r, sid, s.members)? }
-  if records.length() > 0 { self.apply_rosters()?; self.changed(sid) }
+  let checked : Array[RelayRegistration] = []
+  for r in records { checked.push(relay_record_of(r, sid, s.members)?) }
+  let held : Map[String, Int64] = Map::new()
+  for r in s.records {
+    match relay_record_of(r, sid, s.members) { Ok(v) => held.set(v.node, v.generation); Err(_) => () }
+  }
+  // (a record already kept and applied changes nothing: the roster is applied again only for a newer generation, kept
+  // here or by another process before it)
+  let mut newer = false
+  for i in 0..<records.length() {
+    let took = relay_take(self.db, records[i], sid, s.members)?
+    let applied = match held.get(checked[i].node) { Some(g) => g >= checked[i].generation; None => false }
+    if took || !applied { newer = true }
+  }
+  if newer { self.apply_rosters()?; self.changed(sid) }
   Ok(())
 }
 
@@ -161,7 +288,10 @@ fn MeshDir::take_registrations(self : MeshDir, sid : String, records : Array[Sig
 fn MeshDir::take_announcements(self : MeshDir, sid : String, records : Array[SignedRecord]) -> Result[Unit, String] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("invalid mesh directory exchange") }
   if records.length() > 256 { return Err("invalid mesh directory exchange") }
-  let (changed, cache_updated) = announcement_take_many_cached(self.cache, self.db, records, sid, s.nodes, 0L, min_generations=Some(s.generations))?
+  let taken = announcement_take_many_cached(self.cache, self.db, records, sid, s.nodes, 0L, min_generations=Some(s.generations))
+  // (a refused batch is rolled back whole, and one bringing nothing newer leaves the kept records as they were)
+  let (changed, cache_updated) = taken?
+  if changed || cache_updated { self.records_gen += 1L }
   if changed { self.changed(sid) }
   if changed || cache_updated { self.reconcile() }
   Ok(())

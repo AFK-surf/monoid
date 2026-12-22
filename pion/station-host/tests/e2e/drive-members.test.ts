@@ -1,7 +1,8 @@
 // The station's drive as members ask it over the member door (api/routes/drive.ts, routes/transfers.ts): a home
 // workspace's member uploads a file of any bytes, lists it, reads it back whole with `stillfail-total` and its type;
-// a read-only member reads but writes nothing (403); a member of the workspace the station joined has its own pinned
-// folders alone, the home's refused (404 `not_a_root`), and pins none of the machine's. A folder zipped to download is
+// a read-only member reads but writes nothing (403) and stays within its workspace's pinned folders; a member of the
+// workspace the station joined reaches arbitrary folders outside `<data>` (chat working folders stay home-only) and pins
+// its own workspace's roots (`drive.workspaces[ws]`). A folder zipped to download is
 // made apart, never over a file beside it. Under scripts/native.ts run (mesh runner), as
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
@@ -37,7 +38,7 @@ test("members' drive over the member door: upload, list, read whole with its hea
   const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const eps = [await bound(), await bound(), await bound()];
+  const eps = [await bound(), await bound(), await bound(), await bound()];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -45,7 +46,8 @@ test("members' drive over the member door: upload, list, read whole with its hea
     const home = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id()));
     const looker = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "viewer"));
     const joined = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w2", eps[2]!.id(), "member"));
-    assert.ok(home.helloReply.ok && looker.helloReply.ok && joined.helloReply.ok, JSON.stringify([home.helloReply, looker.helloReply, joined.helloReply]));
+    const joinedLooker = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w2", eps[3]!.id(), "viewer"));
+    assert.ok(home.helloReply.ok && looker.helloReply.ok && joined.helloReply.ok && joinedLooker.helloReply.ok, JSON.stringify([home.helloReply, looker.helloReply, joined.helloReply, joinedLooker.helloReply]));
     const q = (o: Record<string, string>) => "?" + new URLSearchParams(o).toString();
 
     // What each may do, of its own workspace's folders.
@@ -58,15 +60,27 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(lookerView.write, false);
     assert.equal(lookerView.manage, false);
     const joinedView = json((await adminRaw(joined.conn, "GET", "/drive")).body);
-    assert.deepEqual(joinedView.roots.map((r: any) => r.path), [joinedRoot], "the joined workspace's own folders alone");
+    assert.deepEqual(joinedView.roots.map((r: any) => r.path), [joinedRoot], "the joined workspace's pinned roots");
+    assert.equal(joinedView.write, true);
     assert.equal(joinedView.manage, false);
+    assert.equal(joinedView.anywhere, true);
+    assert.equal(joinedView.home, view.home);
+    assert.equal(joinedView.zip, true);
+    const joinedLookerView = json((await adminRaw(joinedLooker.conn, "GET", "/drive")).body);
+    assert.deepEqual(joinedLookerView.roots.map((r: any) => r.path), [joinedRoot]);
+    assert.equal(joinedLookerView.write, false);
+    assert.equal(joinedLookerView.manage, false);
+    assert.equal(joinedLookerView.anywhere, undefined);
+    assert.equal(joinedLookerView.home, undefined);
+    assert.equal(joinedLookerView.zip, undefined);
     // (copies into the drive, from its own folders or another station's, are made here: routes/transfers.ts)
-    for (const v of [view, lookerView, joinedView]) assert.equal(v.transfers, true);
+    for (const v of [view, lookerView, joinedView, joinedLookerView]) assert.equal(v.transfers, true);
     const overview = JSON.parse((await adminRaw(home.conn, "GET", "/overview")).body.toString());
     assert.deepEqual(overview.drive.roots, view.roots, "the overview's roots are GET /drive's");
     assert.equal(overview.drive.anywhere, true);
     assert.equal(overview.drive.home, view.home);
-    assert.deepEqual(JSON.parse((await adminRaw(joined.conn, "GET", "/overview")).body.toString()).drive, { roots: joinedView.roots });
+    assert.deepEqual(JSON.parse((await adminRaw(joined.conn, "GET", "/overview")).body.toString()).drive, { roots: joinedView.roots, anywhere: true, home: view.home });
+    assert.deepEqual(JSON.parse((await adminRaw(joinedLooker.conn, "GET", "/overview")).body.toString()).drive, { roots: joinedLookerView.roots });
 
     // Uploaded (bytes that are no UTF-8, a NUL among them), listed, read whole with its headers.
     const bytes = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xc3]), randomBytes(300_000)]);
@@ -144,41 +158,54 @@ test("members' drive over the member door: upload, list, read whole with its hea
     const unpinned = await adminRaw(looker.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [] })));
     assert.equal(unpinned.status, 403);
 
-    // Another workspace's folders are none of the joined member's.
-    for (const [m, path] of [["GET", "/drive/list" + q({ root: homeRoot, path: "" })], ["GET", "/drive/read" + q({ root: homeRoot, path: "a b.bin" })], ["PUT", "/drive/upload" + q({ root: homeRoot, path: "y.bin", id: "u3", offset: "0", total: "1" })]] as const) {
-      const r = await adminRaw(joined.conn, m, path, {}, m === "PUT" ? Buffer.from("y") : undefined);
-      assert.equal(r.status, 404, `${m} ${path}: ${r.body.toString()}`);
+    // A joined member who may write reaches folders outside `<data>` (never `<data>` itself), while a joined read-only
+    // viewer stays within its own workspace's pinned folders.
+    assert.equal((await adminRaw(joined.conn, "GET", "/drive/list" + q({ root: homeRoot, path: "" }))).status, 200);
+    assert.equal((await adminRaw(joined.conn, "GET", "/drive/read" + q({ root: homeRoot, path: "a b.bin" }))).status, 200);
+    const joinedData = await adminRaw(joined.conn, "GET", "/drive/list" + q({ root: a.data, path: "" }));
+    assert.equal(joinedData.status, 403, joinedData.body.toString());
+    assert.equal(json(joinedData.body).code, "protected");
+    for (const path of ["/drive/list" + q({ root: homeRoot, path: "" }), "/drive/read" + q({ root: homeRoot, path: "a b.bin" })]) {
+      const r = await adminRaw(joinedLooker.conn, "GET", path);
+      assert.equal(r.status, 404, `joinedLooker ${path}: ${r.body.toString()}`);
       assert.equal(json(r.body).code, "not_a_root");
     }
-    // Every folder of the machine is browsed only by a home member who may write: a read-only one and a joined one are
-    // refused (no folder of theirs listed).
-    for (const conn of [looker.conn, joined.conn]) {
+    assert.equal((await adminRaw(joinedLooker.conn, "GET", "/drive/list" + q({ root: joinedRoot, path: "" }))).status, 200);
+    // Read-only members (home or joined) browse no arbitrary folders and write/pin/zip/stage nothing.
+    for (const conn of [looker.conn, joinedLooker.conn]) {
       const r = await adminRaw(conn, "GET", "/drive/folders" + q({ path: "/" }));
       assert.equal(r.status, 403, r.body.toString());
       assert.ok(!("entries" in json(r.body)), r.body.toString());
     }
+    assert.equal((await adminRaw(joinedLooker.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [joinedRoot] })))).status, 403);
+    assert.equal((await adminRaw(joinedLooker.conn, "PUT", "/drive/upload" + q({ root: joinedRoot, path: "ro.bin", id: "ro1", offset: "0", total: "1" }), {}, Buffer.from("x"))).status, 403);
+    assert.equal((await adminRaw(joinedLooker.conn, "POST", "/drive/zip", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: joinedRoot, path: "" })))).status, 403);
+    assert.equal((await adminRaw(joinedLooker.conn, "POST", "/drive/stage", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: joinedRoot, path: "x.txt" })))).status, 403);
     // The picker's first look (`path=`): the home, the way there and the places to start from (drive.ts `folders`).
-    const picked = await adminRaw(home.conn, "GET", "/drive/folders" + q({ path: "" }));
-    assert.equal(picked.status, 200, picked.body.toString());
-    const folders = json(picked.body);
-    assert.equal(folders.path, view.home);
-    assert.equal(folders.home, view.home);
-    assert.ok(Array.isArray(folders.entries) && Array.isArray(folders.folders), picked.body.toString());
-    assert.equal(folders.crumbs[0].path, view.home);
-    assert.equal(folders.places[0].path, view.home);
-    assert.equal((await adminRaw(home.conn, "GET", "/drive/folders" + q({ path: homeRoot }))).status, 200);
-    // Only a home member who may write pins folders: a joined one pins none of the machine's (config.json unchanged).
-    const before = readFileSync(join(a.data, "config.json"), "utf8");
+    for (const conn of [home.conn, joined.conn]) {
+      const picked = await adminRaw(conn, "GET", "/drive/folders" + q({ path: "" }));
+      assert.equal(picked.status, 200, picked.body.toString());
+      const folders = json(picked.body);
+      assert.equal(folders.path, view.home);
+      assert.equal(folders.home, view.home);
+      assert.ok(Array.isArray(folders.entries) && Array.isArray(folders.folders), picked.body.toString());
+      assert.equal(folders.crumbs[0].path, view.home);
+      assert.equal(folders.places[0].path, view.home);
+      assert.equal((await adminRaw(conn, "GET", "/drive/folders" + q({ path: homeRoot }))).status, 200);
+    }
+    // A joined member who may write pins its own workspace's roots (`drive.workspaces.w2`), leaving `drive.roots` alone.
     const pinned = await adminRaw(joined.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [joinedRoot, joinedNew] })));
-    assert.equal(pinned.status, 403, pinned.body.toString());
-    assert.equal(readFileSync(join(a.data, "config.json"), "utf8"), before);
+    assert.equal(pinned.status, 200, pinned.body.toString());
+    assert.deepEqual(json(pinned.body).roots.map((r: any) => r.path), [joinedRoot, joinedNew]);
+    const afterJoined = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
+    assert.deepEqual(afterJoined.drive, { roots: [homeRoot], workspaces: { w2: [joinedRoot, joinedNew] } });
     // A home member pins through the station's one writer of config.json, the rest of it kept; the answer is the drive.
     const homeNew = fresh("home-new");
     const pinnedHome = await adminRaw(home.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [homeRoot, homeNew] })));
     assert.equal(pinnedHome.status, 200, pinnedHome.body.toString());
     assert.deepEqual(json(pinnedHome.body).roots.map((r: any) => r.path), [homeRoot, homeNew]);
     const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
-    assert.deepEqual(cfg.drive, { roots: [homeRoot, homeNew], workspaces: { w2: [joinedRoot] } });
+    assert.deepEqual(cfg.drive, { roots: [homeRoot, homeNew], workspaces: { w2: [joinedRoot, joinedNew] } });
     assert.equal(cfg.language, "en");
     // A config.json that does not read is left as it is, nothing pinned.
     writeFileSync(join(a.data, "config.json"), "{ not json");
@@ -246,6 +273,11 @@ test("members' drive over the member door: upload, list, read whole with its hea
     } finally {
       db.close();
     }
+    // A chat's working folder under `<data>/sessions/.../workspace` stays home-only (joined gets 403 `protected`).
+    assert.equal((await adminRaw(home.conn, "GET", "/drive/list" + q({ root: sessionWs, path: "" }))).status, 200);
+    const joinedWs = await adminRaw(joined.conn, "GET", "/drive/list" + q({ root: sessionWs, path: "" }));
+    assert.equal(joinedWs.status, 403, joinedWs.body.toString());
+    assert.equal(json(joinedWs.body).code, "protected");
 
     // Second device (read-only viewer in the same workspace) reads back full files and segmented parts byte-for-byte.
     const baseA = basename(shown[0]!.path);

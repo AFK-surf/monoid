@@ -1,0 +1,200 @@
+// Workspace-level Monoid Garden binding parsing, strict origin/token validation,
+// gitconfig include path/content formatting, and single-line agent prompt hint.
+// 1:1 aligned with `station/src/garden/index.ts`.
+
+import "base_codec"
+import "crypto"
+import "station_common"
+
+pub struct CloudGarden {
+  pub origin : String
+  pub tenant_slug : String
+  pub handle : String
+  pub token : String
+}
+
+fn garden_has_bad_origin_char(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    // Reject control chars, whitespace, quotes, brackets (except IPv6 loopback checked separately), backslash.
+    if c <= 32 || c == 127 || c == 34 || c == 39 || c == 92 {
+      return true
+    }
+  }
+  false
+}
+
+fn garden_valid_port(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 5 { return false }
+  let b = s.to_bytes()
+  let mut port_num = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 { return false }
+    port_num = port_num * 10 + (c - 48)
+  }
+  port_num >= 1 && port_num <= 65535
+}
+
+fn garden_valid_host_chars(s : String) -> Bool {
+  if s.length() == 0 || s.length() > 253 { return false }
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46
+    if !ok { return false }
+  }
+  true
+}
+
+/// Validates and normalizes a Garden origin (`https://` or loopback `http://`, bare origin only,
+/// no path/credentials/query/hash/quotes/brackets/whitespace).
+pub fn valid_garden_origin(raw : String) -> Option[String] {
+  let trimmed = station_common::trim_ascii(raw)
+  if trimmed.length() == 0 || trimmed.length() > 512 || garden_has_bad_origin_char(trimmed) {
+    return None
+  }
+  let (scheme, rest) = if trimmed.starts_with("https://") {
+    ("https://", trimmed.slice(8, trimmed.length()))
+  } else if trimmed.starts_with("http://") {
+    ("http://", trimmed.slice(7, trimmed.length()))
+  } else {
+    return None
+  }
+  // Allow at most a single trailing `/` and nothing else (no path, query, hash, or userinfo).
+  let authority = if rest.ends_with("/") { rest.slice(0, rest.length() - 1) } else { rest }
+  if authority.length() == 0 { return None }
+  if authority.contains("/") || authority.contains("?") || authority.contains("#") || authority.contains("@") {
+    return None
+  }
+  let (host, port_opt) = if authority.starts_with("[") {
+    let close = authority.index_of("]")
+    if close < 0 { return None }
+    let h = authority.slice(0, close + 1)
+    let after = authority.slice(close + 1, authority.length())
+    if after == "" {
+      (h, None)
+    } else if after.starts_with(":") {
+      (h, Some(after.slice(1, after.length())))
+    } else {
+      return None
+    }
+  } else {
+    if authority.contains("[") || authority.contains("]") { return None }
+    let colon = authority.index_of(":")
+    if colon < 0 {
+      (authority, None)
+    } else {
+      let h = authority.slice(0, colon)
+      let p = authority.slice(colon + 1, authority.length())
+      if p.contains(":") { return None }
+      (h, Some(p))
+    }
+  }
+  match port_opt {
+    Some(p) => if !garden_valid_port(p) { return None }
+    None => ()
+  }
+  let lower_host = station_common::ascii_lower(host)
+  let loopback = lower_host == "127.0.0.1" || lower_host == "localhost" || lower_host == "[::1]"
+  if scheme == "http://" && !loopback { return None }
+  if lower_host != "[::1]" && !garden_valid_host_chars(lower_host) { return None }
+  // Reject brackets in normalized origin for gitconfig section safety when non-loopback (already excluded above).
+  let default_port = match port_opt {
+    Some(p) => (scheme == "https://" && p == "443") || (scheme == "http://" && p == "80")
+    None => true
+  }
+  let normalized = match port_opt {
+    Some(p) if !default_port => scheme + lower_host + ":" + p
+    _ => scheme + lower_host
+  }
+  if normalized.contains("[") || normalized.contains("]") {
+    return None
+  }
+  Some(normalized)
+}
+
+/// Validates a Garden bearer token: non-empty printable ASCII (`0x21..0x7e`), no whitespace or line breaks.
+pub fn valid_garden_token(raw : String) -> Bool {
+  if raw.length() == 0 || raw.length() > 2048 { return false }
+  let b = raw.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 33 || c > 126 { return false }
+  }
+  true
+}
+
+/// Validates a single-line Garden metadata label (`tenant_slug`, `handle`).
+pub fn valid_garden_label(raw : String) -> Bool {
+  if raw.length() == 0 || raw.length() > 256 { return false }
+  let b = raw.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 32 || c == 127 { return false }
+  }
+  true
+}
+
+/// Parses and validates a raw JSON Garden binding object; returns `None` if malformed.
+pub fn parse_cloud_garden(raw : Option[base_codec::Json]) -> Option[CloudGarden] {
+  match raw {
+    Some(Obj(fields)) => {
+      let origin_raw = match base_codec::json_obj_get(fields, "origin") { Some(Str(s)) => s; _ => return None }
+      let origin = match valid_garden_origin(origin_raw) { Some(o) => o; None => return None }
+      let tenant_slug = match base_codec::json_obj_get(fields, "tenant_slug") { Some(Str(s)) => s; _ => return None }
+      let handle = match base_codec::json_obj_get(fields, "handle") { Some(Str(s)) => s; _ => return None }
+      let token = match base_codec::json_obj_get(fields, "token") { Some(Str(s)) => s; _ => return None }
+      if !valid_garden_label(tenant_slug) || !valid_garden_label(handle) || !valid_garden_token(token) {
+        return None
+      }
+      Some(CloudGarden::{ origin, tenant_slug, handle, token })
+    }
+    _ => None
+  }
+}
+
+pub fn cloud_garden_to_json(g : CloudGarden) -> base_codec::Json {
+  base_codec::json_obj([
+    ("origin", base_codec::json_str(g.origin)),
+    ("tenant_slug", base_codec::json_str(g.tenant_slug)),
+    ("handle", base_codec::json_str(g.handle)),
+    ("token", base_codec::json_str(g.token)),
+  ])
+}
+
+pub fn garden_gitconfig_name(workspace : String) -> String {
+  crypto::sha256_hex(workspace.to_bytes()).slice(0, 32) + ".gitconfig"
+}
+
+pub fn garden_gitconfig_path(data : String, workspace : String) -> String {
+  data + "/garden/" + garden_gitconfig_name(workspace)
+}
+
+pub fn garden_gitconfig_content(origin : String, token : String) -> Option[String] {
+  let clean = match valid_garden_origin(origin) { Some(o) => o; None => return None }
+  if !valid_garden_token(token) { return None }
+  Some("[http \"" + clean + "/\"]\n\textraheader = Authorization: Bearer " + token + "\n")
+}
+
+pub fn garden_prompt_line(origin : String, tenant_slug : String, handle : String) -> String {
+  "Monoid Garden is connected at " + origin + " (workspace " + tenant_slug + ", agent " + handle + "): use the sf-garden MCP tools directly; git and git-lfs are already authenticated for " + origin + "; fetch " + origin + "/SKILL.md when you need full Garden workflows."
+}
+
+/// Active Monoid Garden binding for full workspace `ws` (defaults to home); `None` for rigs, oneway, or disconnected.
+pub fn CloudState::garden_for(self : CloudState, ws : Option[String]) -> Option[CloudGarden] {
+  if self.workspace == "" || self.removed_at.is_some() { return None }
+  let target = match ws { Some(w) if w != "" => w; _ => self.workspace }
+  if target == self.workspace {
+    if self.rig.is_some() || self.access == "oneway" { return None }
+    return self.garden
+  }
+  for j in self.joined {
+    if j.workspace == target {
+      if j.rig.is_some() || j.access == "oneway" { return None }
+      return j.garden
+    }
+  }
+  None
+}

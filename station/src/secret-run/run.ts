@@ -108,6 +108,7 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       command = setup.command;
     } else if (grant.mode === "file") {
       // Written where only this user reads it, for this command alone: its path is what the command is given.
+      // Output scrubbing below is accidental-log-leakage hygiene only, not containment (real containment is `proxy` mode).
       used("file");
       const dir = await mkdtemp(join(tmpdir(), "sf-file-"));
       ends.push(() => rm(dir, { recursive: true, force: true }));
@@ -119,6 +120,7 @@ export async function runWithGrant(grant: RunGrant, ask: RunAsk, proxy: Proxy, e
       if (ask.env) vars[ask.env] = path;
       return await spawned(ask, vars, [...fileHidden(bytes, value), ...extraHidden]);
     } else {
+      // `env` mode hands the raw secret to the child; output scrubbing is best-effort log hygiene only, not containment.
       used("environment");
       vars[SECRET_VAR] = value;
       if (ask.env) vars[ask.env] = value;
@@ -155,14 +157,34 @@ function nulBoundaryError(command: string, env: Record<string, string>): string 
   return null;
 }
 
-async function spawned(ask: RunAsk, env: Record<string, string>, hidden: string[]): Promise<Ran> {
+export async function spawnScrubbed(
+  ask: RunAsk,
+  env: Record<string, string>,
+  hidden: string[],
+  opts?: { signal?: AbortSignal; active?: () => boolean },
+): Promise<Ran> {
+  return spawned(ask, env, hidden, opts);
+}
+
+async function spawned(
+  ask: RunAsk,
+  env: Record<string, string>,
+  hidden: string[],
+  opts?: { signal?: AbortSignal; active?: () => boolean },
+): Promise<Ran> {
   const nulErr = nulBoundaryError(ask.command, env);
   if (nulErr !== null) return { code: null, signal: null, output: nulErr, cut: false, timedOut: false };
+  if (opts?.signal?.aborted || (opts?.active !== undefined && !opts.active())) {
+    return { code: null, signal: "SIGKILL", output: "", cut: false, timedOut: false };
+  }
   let shell: string;
   try {
     shell = await shellFor(env);
   } catch (e) {
     return { code: null, signal: null, output: (e as Error).message, cut: false, timedOut: false };
+  }
+  if (opts?.signal?.aborted || (opts?.active !== undefined && !opts.active())) {
+    return { code: null, signal: "SIGKILL", output: "", cut: false, timedOut: false };
   }
   return new Promise((resolve) => {
     const child = startCommand(shell, ["-c", ask.command], { cwd: ask.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -175,12 +197,22 @@ async function spawned(ask: RunAsk, env: Record<string, string>, hidden: string[
       timedOut = true;
       endCommand(child, "SIGKILL");
     });
-    child.on("error", (e) => {
+    const onAbort = () => endCommand(child, "SIGKILL");
+    const sig = opts?.signal;
+    if (sig) {
+      if (sig.aborted) onAbort();
+      else sig.addEventListener("abort", onAbort, { once: true });
+    }
+    const cleanup = () => {
       stop();
+      sig?.removeEventListener("abort", onAbort);
+    };
+    child.on("error", (e) => {
+      cleanup();
       resolve({ code: null, signal: null, output: `could not start ${shell}: ${e.message}`, cut: false, timedOut: false });
     });
     child.on("close", (code, signal) => {
-      stop();
+      cleanup();
       kept.add(out.end());
       kept.add(err.end());
       resolve({ code, signal, output: kept.text(), cut: kept.cut, timedOut });

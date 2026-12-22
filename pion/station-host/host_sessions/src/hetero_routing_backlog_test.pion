@@ -1,0 +1,399 @@
+// Stations that differ in what they can run (a runtime or a model only some have an account for): where a connect's
+// new chat is placed with no policy in force (station_account_fit.pion, connect_peer_routing.pion), what the station
+// it is handed to asks of itself (connect_peer_admit.pion), what a handoff reads of its target
+// (cross_station_handoff.pion `peer_summary_capacity`), and what a station says of its backlog (account_summary.pion,
+// cap_queue.pion). Capacity never refuses a new chat and never starts a handoff: a chat waits in its account's queue,
+// where a person may let it start.
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn het_must(cond : Bool, msg : String) -> Unit { if !cond { panic(msg) } }
+
+// A station's `describe` with `summary` as its `scheduling.accountSummary` ("": it says none), `turns` under way and
+// `more` beside the summary in `scheduling`.
+fn het_desc(summary : String, turns : Int = 0, more : String = "", runtimes : String = "") -> base_codec::Json {
+  let sched = if summary == "" { if more == "" { "" } else { ",\"scheduling\":{" + more.slice(1, more.length()) + "}" } } else { ",\"scheduling\":{\"accountSummary\":" + summary + more + "}" }
+  let rts = if runtimes == "" { "" } else { ",\"runtimes\":" + runtimes }
+  sched_j("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":true,\"load\":{\"running\":{\"turns\":" + turns.to_string() + "}}" + sched + rts + "}")
+}
+
+fn het_fit(summary : String, runtime : String, model : String, runtimes : String = "") -> String {
+  match station_account_fit(het_desc(summary, runtimes=runtimes), runtime, model) {
+    Available => "available"
+    AtCap => "at_cap"
+    CircuitOpen => "circuit_open"
+    Legacy => "legacy"
+    NoMatch => "no_match"
+  }
+}
+
+fn het_order(ranked : Array[StationCandidate]) -> String {
+  let out : Array[String] = []
+  for c in ranked { out.push(c.station) }
+  out.join(",")
+}
+
+test "hetero: a station's fit for a chat is read of its account summary alone, and of its runtimes only where it says none" {
+  let free = "{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":4,\"activeSessions\":1}"
+  let full = "{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":4,\"activeSessions\":4}"
+  let open = "{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"circuit\":\"open\",\"quotaExhausted\":true,\"usableCount\":1}"
+  het_must(het_fit("[" + free + "]", "codex", "") == "available", "room now")
+  het_must(het_fit("[" + full + "]", "codex", "") == "at_cap", "each account at its cap")
+  het_must(het_fit("[" + open + "]", "codex", "") == "circuit_open", "each account out for a while")
+  het_must(het_fit("[{\"runtime\":\"codex\",\"quotaExhausted\":true,\"usableCount\":1}]", "codex", "") == "circuit_open", "quota spent alone")
+  // The best of the buckets that serve the chat, whatever their order.
+  het_must(het_fit("[" + open + "," + full + "]", "codex", "") == "at_cap" && het_fit("[" + full + "," + open + "]", "codex", "") == "at_cap", "at its cap before out for a while")
+  het_must(het_fit("[" + open + "," + full + "," + free + "]", "codex", "") == "available", "room wins")
+  // A bucket with no cap said has room; one older stations said (`maxSessions`, `sessions`) is read too.
+  het_must(het_fit("[{\"runtime\":\"codex\",\"usableCount\":1}]", "codex", "") == "available", "no cap: room")
+  het_must(het_fit("[{\"runtime\":\"codex\",\"usable\":true,\"maxSessions\":2,\"sessions\":2}]", "codex", "") == "at_cap", "an older station's words")
+  // No account for the chat: `[]`, another runtime, a bucket counting none.
+  het_must(het_fit("[]", "codex", "") == "no_match" && het_fit("[]", "", "") == "no_match", "no usable account")
+  het_must(het_fit("[{\"runtime\":\"claude\",\"usableCount\":2}]", "codex", "") == "no_match", "claude alone")
+  het_must(het_fit("[{\"runtime\":\"codex\",\"usableCount\":0}]", "codex", "") == "no_match", "usableCount 0")
+  het_must(het_fit("[{\"runtime\":\"codex\",\"usable\":false}]", "codex", "") == "no_match", "usable false")
+  het_must(het_fit("[{\"runtime\":\"claude\"}]", "", "") == "available" && het_fit("[{\"runtimes\":[\"claude\",\"codex\"]}]", "codex", "") == "available", "any runtime, and a bucket of several")
+  // A summary that is no list is no match; none or null is a station from before.
+  het_must(het_fit("{\"runtime\":\"codex\"}", "codex", "", runtimes="[\"codex\"]") == "no_match" && het_fit("\"codex\"", "codex", "") == "no_match", "a summary that is no list")
+  het_must(het_fit("null", "codex", "", runtimes="[\"codex\"]") == "legacy", "null: a station from before")
+  // The summary is believed over `runtimes`: a runtime turned on whose accounts are all signed out is no match.
+  het_must(het_fit("[{\"runtime\":\"claude\",\"usableCount\":1}]", "codex", "", runtimes="[\"claude\",\"codex\"]") == "no_match", "turned on, no usable account")
+  // A model is the same under its other spellings, an Antigravity one with or without its effort; an ACP runtime's
+  // names compare as written.
+  het_must(het_fit("[{\"runtime\":\"claude\",\"usableCount\":1,\"models\":[\"claude-opus-5-5\"]}]", "claude", "claude-opus-5.5") == "available", "one model, two spellings")
+  het_must(het_fit("[{\"runtime\":\"claude\",\"usableCount\":1,\"disabledModels\":[\"claude-opus-5.5\"]}]", "claude", "claude-opus-5-5[1m]") == "no_match", "turned off under another spelling")
+  het_must(het_fit("[{\"runtime\":\"agy\",\"usableCount\":1,\"models\":[\"gemini-4-neon\"]}]", "agy", "gemini-4-neon-high") == "available", "an effort of a listed model")
+  het_must(het_fit("[{\"runtime\":\"agy\",\"usableCount\":1,\"disabledModels\":[\"gemini-4-neon\"]}]", "agy", "gemini-4-neon-high") == "no_match", "an effort of a model turned off")
+  het_must(het_fit("[{\"runtime\":\"claude\",\"usableCount\":1,\"models\":[\"gemini-4-neon\"]}]", "claude", "gemini-4-neon-high") == "no_match", "an effort is Antigravity's alone")
+  het_must(het_fit("[{\"runtime\":\"acp\",\"usableCount\":1,\"models\":[\"claude-opus-5-5\"]}]", "acp", "claude-opus-5.5") == "no_match", "ACP: as written")
+  // Models: a list is kept to; with none, any but those turned off, a context variant by its base.
+  let listed = "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"usableCount\":1}]"
+  het_must(het_fit(listed, "codex", "gpt-6") == "available" && het_fit(listed, "codex", "gpt-7") == "no_match" && het_fit(listed, "codex", "") == "available", "a models list")
+  het_must(het_fit(listed, "codex", "gpt-6[1m]") == "no_match", "a listed base never serves its variant")
+  let off = "[{\"runtime\":\"claude\",\"disabledModels\":[\"claude-opus-5-5\"],\"usableCount\":1}]"
+  het_must(het_fit(off, "claude", "claude-opus-5-5") == "no_match" && het_fit(off, "claude", "claude-opus-5-5[1m]") == "no_match", "turned off, its [1m] variant too")
+  het_must(het_fit(off, "claude", "claude-sonnet-5-5") == "available" && het_fit(off, "claude", "claude-sonnet-5-5[1m]") == "available", "another model runs")
+  // Another runtime's account serves the chat only where it lists the model itself, never an ACP one.
+  het_must(het_fit(listed, "pi", "gpt-6") == "available" && het_fit(listed, "pi", "") == "no_match", "across runtimes by a listed model")
+  het_must(het_fit("[{\"runtime\":\"acp\",\"models\":[\"gpt-6\"],\"usableCount\":1}]", "pi", "gpt-6") == "no_match", "never an ACP account")
+  het_must(het_fit("[{\"runtime\":\"codex\",\"usableCount\":1}]", "pi", "gpt-6") == "no_match", "never one that keeps to no list")
+  // A station from before says no summary: its runtimes alone, and nothing at all is let through.
+  het_must(het_fit("", "codex", "gpt-6", runtimes="[\"claude\",\"codex\"]") == "legacy" && het_fit("", "codex", "", runtimes="[\"claude\"]") == "no_match", "runtimes of a station from before")
+  het_must(het_fit("", "codex", "") == "legacy" && het_fit("", "", "", runtimes="[]") == "legacy", "nothing said: let through")
+  het_must(station_supports_runtime(het_desc("[" + full + "]"), "codex") && !station_supports_runtime(het_desc("[]"), "codex"), "a full station still runs the runtime")
+  het_must(summary_model_refused(sched_j("{\"disabledModels\":[\"m\"]}"), "m[1m]") && !summary_model_refused(sched_j("{\"disabledModels\":[\"m\"]}"), ""), "the one model rule")
+}
+
+test "hetero: a new chat skips stations with no account for it and, where every station that can run it is full, goes to the least loaded" {
+  let claude_only = "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"usableCount\":3}]"
+  let codex_free = "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":1}]"
+  let codex_full = "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":2}]"
+  let codex_open = "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"circuit\":\"open\",\"usableCount\":1}]"
+  let pool = ["station-a", "station-b", "station-c", "station-d"]
+  let probe = fn(descs : Array[base_codec::Json], model : String) -> ProbeResult {
+    let by : Map[Int, base_codec::Json] = Map::new()
+    for i in 0..<descs.length() { by.set(i, descs[i]) }
+    probe_described(by, "station-a", "het-connect", pool, false, "codex", model)
+  }
+  // The quiet Claude-only stations are left out; the one Codex station takes the chat however busy it is.
+  let one = probe([het_desc(claude_only), het_desc(claude_only), het_desc(codex_free, turns=9), het_desc(claude_only)], "gpt-6")
+  het_must(het_order(rank_station_candidates(one.candidates, 4, 0)) == "station-c" && one.lacked_runtime && one.here_lacked_runtime, "the Codex station alone: " + het_order(one.candidates))
+  // The model is read too: a Codex station that does not run it is left out.
+  let other = probe([het_desc(codex_free), het_desc(codex_free)], "gpt-7")
+  het_must(other.candidates.length() == 0 && other.lacked_runtime, "no account for the model")
+  // Every station that can run it is at its cap: none is refused, the least loaded with the shortest queue is first.
+  let full = probe([
+    het_desc(claude_only),
+    het_desc(codex_full, turns=2, more=",\"queuedSessions\":5"),
+    het_desc(codex_full, turns=3, more=",\"queuedSessions\":1"),
+    het_desc(codex_full, turns=2),
+  ], "gpt-6")
+  let ranked = rank_station_candidates(full.candidates, 4, 0)
+  het_must(het_order(ranked) == "station-d,station-c,station-b", "all full, by turns and queue: " + het_order(ranked))
+  het_must(ranked[2].queued == 5 && ranked[0].fit_rank == 1, "queued and fit read")
+  // Room before a full account's queue, that before accounts out for a while, whatever their load; none left out.
+  let mixed = probe([het_desc(codex_open), het_desc(codex_full), het_desc(codex_free, turns=7), het_desc(claude_only)], "gpt-6")
+  het_must(het_order(rank_station_candidates(mixed.candidates, 4, 0)) == "station-c,station-b,station-a" && !mixed.here_lacked_runtime, "room, full, out: " + het_order(rank_station_candidates(mixed.candidates, 4, 0)))
+  // A machine short of CPU with room on its account is still before a station whose accounts are at their cap.
+  let busy = sched_j("{\"mode\":\"full\",\"sessions\":true,\"load\":{\"running\":{\"turns\":1},\"cpuBusy\":{\"share\":0.95}},\"scheduling\":{\"accountSummary\":" + codex_free + "}}")
+  let cpu = probe([busy, het_desc(codex_full), het_desc(codex_free, turns=6)], "gpt-6")
+  het_must(het_order(rank_station_candidates(cpu.candidates, 4, 0)) == "station-c,station-a,station-b", "a full machine before a full account: " + het_order(rank_station_candidates(cpu.candidates, 4, 0)))
+  // Stations from before (no summary) are placed as they were.
+  let legacy = probe([het_desc("", turns=2), het_desc("", turns=1, runtimes="[\"claude\"]"), het_desc("", turns=0, runtimes="[\"codex\"]")], "gpt-6")
+  het_must(het_order(rank_station_candidates(legacy.candidates, 4, 0)) == "station-c,station-a" && legacy.lacked_runtime && !legacy.here_lacked_runtime, "stations from before: " + het_order(legacy.candidates))
+}
+
+fn het_cfg(more : String = "") -> base_codec::Json {
+  sched_j("{\"profiles\":[" +
+    "{\"id\":\"acct-claude\",\"runtime\":\"claude\",\"home\":\"homes/acct-claude\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}," +
+    "{\"id\":\"acct-codex\",\"runtime\":\"codex\",\"home\":\"homes/acct-codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6\"]}" + more +
+    "]}")
+}
+
+fn het_status(db : sql_db::Db, id : String, check : String, used : Int) -> Unit {
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":1800003600000,\"minutes\":300}],\"checkedAt\":1800000000000}"
+  het_must(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES(?1,?2,1800000000000,?3,1800000000000)", [base_codec::json_str(id), base_codec::json_str("{\"state\":\"" + check + "\"}"), base_codec::json_str(quota)]) is Ok(_), "status of " + id)
+}
+
+test "hetero: a station handed a new chat refuses it with no usable account for its runtime and model, never for a full one" (w : World) {
+  station_sys::set_world(w)
+  let cfg = het_cfg()
+  let (db, owner) = summary_station("hetero-admit", cfg)
+  let now = 1800000000000L
+  let asked = fn(rt : String, model : String, bind_model : String) -> String {
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.1", rt), workspace: "w1", explicit_model: model }
+    peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, bind_model=bind_model)
+  }
+  het_status(db, "acct-claude", "ok", 10)
+  het_status(db, "acct-codex", "ok", 10)
+  het_must(asked("", "", "") == "" && asked("claude", "", "") == "" && asked("codex", "", "") == "" && asked("codex", "gpt-6", "") == "", "healthy accounts take the chat")
+  het_must(asked("pi", "", "") == "no profile to run on", "a runtime with no account")
+  // An account that keeps to no list takes any model it did not turn off.
+  het_must(asked("claude", "claude-opus-5-5", "") == "" && asked("claude", "", "claude-opus-5-5[1m]") == "", "no list: any model")
+  // The model, named by the message or by the connect's bind: an account that does not run it takes nothing.
+  het_must(asked("codex", "gpt-7", "") == "no profile to run on" && asked("codex", "", "gpt-7") == "no profile to run on" && asked("codex", "", "gpt-6") == "", "the model is read")
+  het_must(asked("pi", "gpt-6", "") == "", "another runtime's account that lists the model")
+  // A tier's runtime and model stand for the chat's own.
+  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.2", "claude"), workspace: "w1" }
+  het_must(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, auto_runtime="codex", auto_model="gpt-7", bind_model="gpt-6") == "no profile to run on", "the tier's model")
+  het_must(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now, auto_runtime="codex", auto_model="gpt-6") == "", "the tier's account")
+  // Signed out: the runtime is still turned on (what was read before), the account is not usable.
+  het_status(db, "acct-codex", "login", 10)
+  het_must(enabled_runtimes_in(cfg, Some("w1"), "w1").contains("codex") && asked("codex", "", "") == "no profile to run on" && asked("claude", "", "") == "", "signed out")
+  // Its quota used up.
+  het_status(db, "acct-codex", "ok", 100)
+  het_must(asked("codex", "gpt-6", "") == "no profile to run on", "quota used up")
+  het_status(db, "acct-codex", "ok", 99)
+  het_must(asked("codex", "gpt-6", "") == "", "quota left")
+  // Its check failed (it did not go through: nothing is known of the account): stations placing chats are not told
+  // the account, so one with a healthy account is tried first, but the station handed the chat takes it, as the pick
+  // would still run on it. Its quota used up, a model it does not run or signed out refuses it as before.
+  het_status(db, "acct-codex", "failed", 10)
+  let told = match account_summaries_text(None, db, owner, now) { Some(t) => t; None => panic("config.json reads") }
+  het_must(told.contains("\"runtime\":\"claude\"") && !told.contains("\"runtime\":\"codex\"") && !told.contains("gpt-6"), "a failed check is not told: " + told)
+  het_must(asked("codex", "", "") == "" && asked("codex", "gpt-6", "") == "" && asked("codex", "", "gpt-6") == "", "a failed check is not refused")
+  het_must(asked("codex", "gpt-7", "") == "no profile to run on", "a failed check, a model it does not run")
+  het_status(db, "acct-codex", "failed", 100)
+  het_must(asked("codex", "gpt-6", "") == "no profile to run on", "a failed check, quota used up")
+  het_status(db, "acct-codex", "login", 10)
+  het_must(asked("codex", "gpt-6", "") == "no profile to run on", "signed out is refused still")
+  het_status(db, "acct-codex", "ok", 99)
+  // Only full (1 of its 1 sessions): taken, to wait in the account's queue where a person may let it start.
+  cas_turn(owner, "het-running", "acct-claude")
+  let full = summary_in(db, owner, cfg, "w1", "w1", active_by_account(owner))
+  het_must(base_codec::json_stringify(full).contains("\"maxConcurrent\":1,\"activeSessions\":1") && asked("claude", "", "") == "", "full is not refused: " + base_codec::json_stringify(full))
+  // An edit begins no chat.
+  let edit = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "pi"), kind: "slack-edit" }
+  het_must(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", edit, now) == "", "an edit is let through")
+  db.close()
+}
+
+test "hetero: a handoff reads its target's summary as the station writes it" {
+  let said = fn(accounts : Array[SummaryAccount]) -> base_codec::Json {
+    base_codec::json_obj([("scheduling", base_codec::json_obj([("accountSummary", account_summary_of(accounts))]))])
+  }
+  let cap = fn(d : base_codec::Json, model : String) -> String { peer_summary_capacity(d, "claude", Some(model)) }
+  // Room: `usableCount`, `maxConcurrent` and `activeSessions` as account_summary.pion says them.
+  let room = said([summary_account("claude", "", "prepaid", Some(2), 1)])
+  het_must(base_codec::json_stringify(room).contains("\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":1") && cap(room, "claude-opus-5-5") == "usable", "room: " + base_codec::json_stringify(room))
+  // At its cap by `maxConcurrent` (once read as `maxSessions`, so a full target looked free).
+  het_must(cap(said([summary_account("claude", "", "prepaid", Some(2), 2)]), "claude-opus-5-5") == "none", "full")
+  // Its quota spent, said with its circuit.
+  let spent = said([SummaryAccount::{ ..summary_account("claude", "", "prepaid", Some(2), 0), circuit: AccountCircuit::{ word: "open", spent: true } }])
+  het_must(base_codec::json_stringify(spent).contains("\"quotaExhausted\":true") && cap(spent, "claude-opus-5-5") == "none", "spent: " + base_codec::json_stringify(spent))
+  het_must(peer_summary_capacity(sched_j("{\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"quotaExhausted\":true,\"usableCount\":1}]}}"), "claude", None) == "none", "quotaExhausted alone")
+  het_must(peer_summary_capacity(sched_j("{\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\",\"usableCount\":0}]}}"), "claude", None) == "none", "usableCount 0")
+  // A model turned off, by its name and by a context variant's base.
+  let off = said([summary_account("claude", "", "prepaid", None, 0, disabled=["claude-opus-5-5"])])
+  het_must(cap(off, "claude-opus-5-5") == "none" && cap(off, "claude-opus-5-5[1m]") == "none" && cap(off, "claude-sonnet-5-5[1m]") == "usable", "turned off: " + base_codec::json_stringify(off))
+  // One free bucket among spent and full ones is enough.
+  let some = said([summary_account("claude", "", "prepaid", Some(1), 1), summary_account("claude", "egress-east", "prepaid", Some(4), 1)])
+  het_must(cap(some, "claude-opus-5-5") == "usable", "one free bucket")
+}
+
+test "hetero: a station says the chats about to start and waiting for an account with its sessions, and its queue" (w : World) {
+  station_sys::set_world(w)
+  let (db, dir, owner) = cas_pending_station("hetero-backlog", 0, 2)
+  let told = fn() -> base_codec::Json { match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => sched_j(t); None => panic("config.json reads") } }
+  let bucket = fn(j : base_codec::Json) -> base_codec::Json { values(prop(prop(j, "summaries"), "w1"))[0] }
+  let quiet = told()
+  het_must(sched_num(prop(bucket(quiet), "activeSessions")) == 0.0 && base_codec::json_get(quiet, "queuedSessions").is_none(), "nothing under way, no queue said: " + base_codec::json_stringify(quiet))
+  // A chat admitted whose turn has not started holds its account's place in what the station says.
+  het_must(cas_handed(db, dir, owner, "730.1") is Ok(_) && owner.active.length() == 0, "a chat begun, not yet under way")
+  let pending = told()
+  het_must(sched_num(prop(bucket(pending), "activeSessions")) == 1.0 && sched_num(prop(bucket(pending), "maxConcurrent")) == 2.0 && base_codec::json_get(pending, "queuedSessions").is_none(), "about to start: " + base_codec::json_stringify(pending))
+  // One waiting in the account's queue too: the account reads full, and the queue is said.
+  ACCOUNT_SUMMARY_DUE.store(0)
+  let waiting = CapPausedInfo::{ queued_auto: None, profile_id: "acct-east", profile_name: "acct-east", active: 2, cap: 2, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None }
+  het_must(owner.failover.cap_queue.enqueue("het-queued", waiting) && ACCOUNT_SUMMARY_DUE.load() == 1, "queued, the summary due")
+  let (queued_total, queued_by) = owner.failover.cap_queue.counts()
+  het_must(queued_total == 1 && queued_by.get("acct-east") == Some(1), "the queue's counts")
+  let queued = told()
+  het_must(sched_num(prop(bucket(queued), "activeSessions")) == 2.0 && sched_num(prop(queued, "queuedSessions")) == 1.0, "queued: " + base_codec::json_stringify(queued))
+  // Never past its cap, however many wait.
+  het_must(owner.failover.cap_queue.enqueue("het-queued-2", waiting), "a second queued")
+  het_must(sched_num(prop(bucket(told()), "activeSessions")) == 2.0 && sched_num(prop(told(), "queuedSessions")) == 2.0, "at most its cap")
+  // What the plane says of it in `describe`, and what a placement reads there.
+  let plane = host_mesh::PlaneInbox::new()
+  het_must(plane.set_host_account_summary(base_codec::json_stringify(told())), "told to the plane")
+  let own = own_described(plane, true, ws="w1")
+  het_must(sched_num(prop(prop(own, "scheduling"), "queuedSessions")) == 2.0, "describe says the queue: " + base_codec::json_stringify(own))
+  het_must(station_account_fit(own, "claude", "") is AtCap, "this station reads itself full")
+  match parse_station_load_candidate("station-b", 0, own, false) { Some(c) => het_must(c.queued == 2, "a candidate's queue"); None => panic("a candidate") }
+  // A person lets one start, another leaves: the queue shrinks, each change making the summary due.
+  ACCOUNT_SUMMARY_DUE.store(0)
+  owner.failover.cap_queue.force_jump("het-queued")
+  het_must(ACCOUNT_SUMMARY_DUE.load() == 1 && owner.failover.cap_queue.take_forced("het-queued", "acct-east"), "let start by a person")
+  ACCOUNT_SUMMARY_DUE.store(0)
+  het_must(owner.failover.cap_queue.remove("het-queued-2") && ACCOUNT_SUMMARY_DUE.load() == 1 && !owner.failover.cap_queue.remove("het-queued-2"), "one leaves")
+  let after = told()
+  het_must(base_codec::json_get(after, "queuedSessions").is_none() && sched_num(prop(bucket(after), "activeSessions")) == 1.0, "the queue empty, nothing said of it: " + base_codec::json_stringify(after))
+  het_must(plane.set_host_account_summary(base_codec::json_stringify(after)) && base_codec::json_get(prop(own_described(plane, true, ws="w1"), "scheduling"), "queuedSessions").is_none(), "describe says none")
+  db.close()
+}
+
+fn het_groups(db : sql_db::Db, gemini : Int, third : Int) -> Unit {
+  let window = fn(group : String, used : Int) -> String { "{\"label\":\"5h " + group + "\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":1800003600000,\"minutes\":300,\"scope\":\"" + group + "\"}" }
+  let quota = "{\"state\":\"ok\",\"windows\":[" + window("gemini", gemini) + "," + window("3p", third) + "],\"checkedAt\":1800000000000}"
+  het_must(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at,quota_json,quota_at) VALUES('acct-agy','{\"state\":\"ok\"}',1800000000000,?1,1800000000000)", [base_codec::json_str(quota)]) is Ok(_), "the groups' quota")
+}
+
+test "hetero: an account whose quota is told apart by model says the models with quota left, never the whole account by its own model" (w : World) {
+  station_sys::set_world(w)
+  let cfg = sched_j("{\"profiles\":[{\"id\":\"acct-agy\",\"runtime\":\"agy\",\"home\":\"homes/acct-agy\",\"access\":{\"kind\":\"subscription\"},\"model\":\"gemini-4-neon\",\"models\":[\"gemini-4-neon\",\"claude-opus-5-5\"]}]}")
+  let (db, owner) = summary_station("hetero-groups", cfg)
+  let now = 1800000000000L
+  let models = fn() -> String {
+    let rows = values(summary_in(db, owner, cfg, "w1", "w1", Map::new()))
+    if rows.length() == 0 { "none" } else { base_codec::json_stringify(prop(rows[0], "models")) }
+  }
+  let asked = fn(model : String) -> String {
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("2.1", "agy"), workspace: "w1", explicit_model: model }
+    peer_connect_missing_runtime_refusal(db, owner, cfg, Some("w1"), "w1", ev, now)
+  }
+  het_groups(db, 10, 10)
+  het_must(models() == "[\"claude-opus-5-5\",\"gemini-4-neon\"]", "both groups have quota: " + models())
+  // Its own model's group spent: the account stays for the other group's model, and says that one alone.
+  het_groups(db, 100, 10)
+  het_must(models() == "[\"claude-opus-5-5\"]", "gemini spent: " + models())
+  het_must(asked("claude-opus-5-5") == "" && asked("gemini-4-neon") == "no profile to run on", "a chat of the spent group's model is refused")
+  het_must(asked("gemini-4-neon-high") == "no profile to run on" && asked("gemini-4-neon[1m]") == "no profile to run on", "under an effort or a context of it too")
+  // The other group spent: its own model's quota says nothing of the other's.
+  het_groups(db, 10, 100)
+  het_must(models() == "[\"gemini-4-neon\"]", "3p spent: " + models())
+  het_must(asked("gemini-4-neon") == "" && asked("claude-opus-5-5") == "no profile to run on", "the other way round")
+  // Both spent: no account.
+  het_groups(db, 100, 100)
+  het_must(models() == "none" && asked("gemini-4-neon") == "no profile to run on", "both spent: " + models())
+  db.close()
+}
+
+fn het_handoff_station(tag : String, profiles : String) -> (String, station_store::Store, TurnOwner) {
+  let dir = hs_dir(tag)
+  let cfg = "{\"profiles\":[" + profiles + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  het_must(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config.json")
+  (dir, hs_store(dir), hs_owner(dir))
+}
+
+test "hetero: a chat switched to a model no account here runs is handed to a station that runs it, and a full account never hands a chat off" (w : World) {
+  station_sys::set_world(w)
+  let now = 1700000000000L
+  let (dir, store, owner) = het_handoff_station("hetero-switch", "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"],\"maxConcurrentSessions\":1}")
+  let db = store.db
+  hs_seed_connect(db, "het-s1", "a", "om_het_1")
+  // On the model its account runs: its turn starts here, nothing is asked of another station.
+  het_must(hs_preturn(Some(w), db, owner, "het-s1", now) && hs_take_job(owner).is_none(), "its own model: runs here")
+  // Switched to a model no account here runs: handed off before its turn, never started here to fail.
+  het_must(db.run("UPDATE sessions SET model='gpt-6' WHERE key='het-s1'", []) is Ok(_), "the model switched")
+  het_must(!hs_preturn(Some(w), db, owner, "het-s1", now), "no turn here")
+  match hs_take_job(owner) {
+    Some((reason, _, native)) => het_must(reason == "pre_turn_exhausted" && !native, "handed off before the turn: " + reason)
+    None => panic("no handoff asked for a model no account here runs")
+  }
+  let _ = owner.failover.handoff_in_flight.remove("het-s1")
+  let _ = owner.failover.handoff_active_jobs.remove("het-s1")
+  // No station took it (its handoff failed): it runs here as before, once, without asking again.
+  owner.failover.handoff_skip_preturn.set("het-s1", "skip")
+  het_must(hs_preturn(Some(w), db, owner, "het-s1", now) && hs_take_job(owner).is_none(), "no station runs it: here, as before")
+  // To another runtime with no account here too (its profile no longer its runtime's).
+  hs_seed_connect(db, "het-s2", "a", "om_het_2")
+  het_must(db.run("UPDATE sessions SET runtime='codex', model='gpt-6' WHERE key='het-s2'", []) is Ok(_), "the runtime switched")
+  het_must(!hs_preturn(Some(w), db, owner, "het-s2", now) && hs_take_job(owner) is Some(("pre_turn_exhausted", _, false)), "another runtime: handed off")
+  let _ = owner.failover.handoff_in_flight.remove("het-s2")
+  let _ = owner.failover.handoff_active_jobs.remove("het-s2")
+  // The handoff skips the station that does not run the model, a full one and one whose quota is spent, however quiet.
+  let mut prepared = ""
+  let job = CrossStationHandoffJob::{ ..csh_make_job(dir, "het-s1", "pre_turn_exhausted", [("station-b", "B"), ("station-c", "C"), ("station-d", "D"), ("station-e", "E")], now), here: "st1", ws: "ws1", runtime: "claude", model: "gpt-6" }
+  let out = execute_cross_station_handoff_with(
+    job,
+    fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      let m = field(req, "method")
+      if m == "describe" {
+        let summary = if dest == "station-b" {
+          "[{\"runtime\":\"claude\",\"models\":[\"opus\"],\"usableCount\":2}]"
+        } else if dest == "station-c" {
+          "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"usableCount\":1,\"maxConcurrent\":1,\"activeSessions\":1}]"
+        } else if dest == "station-d" {
+          "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"circuit\":\"open\",\"quotaExhausted\":true,\"usableCount\":1}]"
+        } else {
+          "[{\"runtime\":\"codex\",\"models\":[\"gpt-6\"],\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":1}]"
+        }
+        return Ok(sched_j("{\"mode\":\"full\",\"sessions\":true,\"connectRouteCas\":true,\"sessionHandoff\":true,\"load\":{\"running\":{\"turns\":" + (if dest == "station-e" { "8" } else { "0" }) + "}},\"scheduling\":{\"accountSummary\":" + summary + "}}"))
+      }
+      if m == HANDOFF_PREPARE {
+        prepared = prepared + dest + ";"
+        if dest == "station-e" { return Ok(sched_j("{\"ok\":true,\"session\":\"se-1\",\"link\":\"https://still.fail/o/ws1/station-e/se-1\"}")) }
+        return Err("no usable account on target station")
+      }
+      Err("unexpected " + m)
+    },
+    fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
+  )
+  het_must(out.ok && out.to == "station-e" && prepared == "station-e;", "only the station that runs the model with room is asked: " + prepared + " " + out.error)
+
+  // An account that keeps to no list takes the model: nothing is handed off for a model it never named.
+  let (_, any_store, any_owner) = het_handoff_station("hetero-any", "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"}}")
+  hs_seed_connect(any_store.db, "het-any", "a", "om_het_any")
+  het_must(any_store.db.run("UPDATE sessions SET model='gpt-6' WHERE key='het-any'", []) is Ok(_), "a model it never named")
+  het_must(hs_preturn(Some(w), any_store.db, any_owner, "het-any", now) && hs_take_job(any_owner).is_none(), "no list: runs here")
+  any_store.close()
+
+  // A subscription that keeps the model out beside a key that runs it: a subscription's chat goes to another station's
+  // subscription before the key here, never back onto the subscription that does not run the model.
+  let sub = "{\"id\":\"a\",\"name\":\"a\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"sonnet\"]}"
+  let (_, key_store, key_owner) = het_handoff_station("hetero-key", sub + ",{\"id\":\"or\",\"name\":\"OpenRouter\",\"runtime\":\"claude\",\"home\":\"homes/or\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"models\":[\"opus\"]}")
+  hs_seed_connect(key_store.db, "het-key", "a", "om_het_key")
+  het_must(key_store.db.run("UPDATE sessions SET model='sonnet' WHERE key='het-key'", []) is Ok(_), "on its subscription's model")
+  het_must(hs_preturn(Some(w), key_store.db, key_owner, "het-key", now) && hs_take_job(key_owner).is_none(), "its subscription's model: runs here")
+  het_must(key_store.db.run("UPDATE sessions SET model='opus' WHERE key='het-key'", []) is Ok(_), "switched to the key's model")
+  het_must(!hs_preturn(Some(w), key_store.db, key_owner, "het-key", now), "no turn here on the subscription")
+  match hs_take_job(key_owner) {
+    Some((reason, sub_only, _)) => het_must(reason == "pre_turn_exhausted" && sub_only, "a subscription elsewhere is asked first: " + reason)
+    None => panic("no handoff asked beside a key")
+  }
+  key_store.close()
+  // The one account here that lists the model has its quota spent: handed off, never run on the healthy account that
+  // keeps the model out.
+  let (out_dir, out_store, out_owner) = het_handoff_station("hetero-out", sub + ",{\"id\":\"b\",\"name\":\"b\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"opus\"]}")
+  hs_seed_connect(out_store.db, "het-out", "a", "om_het_out")
+  het_must(out_store.db.run("UPDATE sessions SET model='opus' WHERE key='het-out'", []) is Ok(_), "switched to the other account's model")
+  hs_spend(out_store.db, out_owner, out_dir, "b", now)
+  het_must(!hs_preturn(Some(w), out_store.db, out_owner, "het-out", now) && hs_take_job(out_owner) is Some(("pre_turn_exhausted", _, false)), "its only account for the model is spent: handed off")
+  out_store.close()
+
+  // A full account: the chat waits in its queue, and no station is asked to take it.
+  het_must(db.run("UPDATE sessions SET model='opus' WHERE key='het-s1'", []) is Ok(_), "back on its model")
+  cas_turn(owner, "het-running", "a")
+  het_must(!hs_preturn(Some(w), db, owner, "het-s1", now) && owner.failover.cap_queue.is_queued("het-s1"), "queued for its account's session")
+  het_must(hs_take_job(owner).is_none() && !owner.failover.handoff_in_flight.contains("het-s1"), "a full account hands nothing off")
+  het_must(!hs_preturn(Some(w), db, owner, "het-s1", now) && hs_take_job(owner).is_none() && owner.failover.cap_queue.counts().0 == 1, "still waiting, still here")
+  // A person lets it start past the cap: it runs here, on its account, for good.
+  owner.failover.cap_queue.force_jump("het-s1")
+  het_must(hs_preturn(Some(w), db, owner, "het-s1", now) && cap_admitted(db, "het-s1") == "a" && !owner.failover.cap_queue.is_queued("het-s1"), "let start by a person")
+  het_must(hs_take_job(owner).is_none() && text_column(hs_row(db, "het-s1"), "profile") == "a", "on its account, here")
+  store.close()
+}

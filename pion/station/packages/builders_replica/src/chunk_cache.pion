@@ -1,0 +1,580 @@
+// `chunks/` is a staging cache of at most `Exporter::chunk_cache_bytes` (`CHUNK_CACHE_MAX_BYTES`): a chunk is written
+// there as it is made, and the oldest written or asked for (`Exporter::sources`) go once the files there are more.
+// Their `transcript_chunks` and `transcript_files` rows stay: a chunk is a function of its plain bytes (zstd at level 3
+// with a 2^20 window, a `.zst`'s as they are), so a head goes on naming it and `sources` makes it again from its
+// transcript, its hash checked, when a place asks for it. What `chunks/` holds is listed as the exporter first writes a
+// chunk and at each whole chunk GC (`gc_transcript_chunks`), never at the GCs between.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+
+/// The files in `chunks/` by name: each one's size and when it was last written or asked for, oldest first.
+struct ChunkCache {
+  sizes : Map[String, (Double, Int)]
+  // Each name with the turn it was written or asked for at, oldest first; one whose turn is no longer its own in
+  // `sizes` (asked for again since, or gone) is passed over.
+  order : Array[(String, Int)]
+  mut head : Int
+  mut turn : Int
+  mut bytes : Double
+}
+
+fn ChunkCache::new() -> ChunkCache {
+  ChunkCache::{ sizes: Map::new(), order: [], head: 0, turn: 0, bytes: 0.0 }
+}
+
+fn ChunkCache::put(self : ChunkCache, name : String, size : Double) -> Unit {
+  match self.sizes.get(name) {
+    Some((was, _)) => self.bytes = self.bytes - was
+    None => ()
+  }
+  self.turn = self.turn + 1
+  self.sizes.set(name, (size, self.turn))
+  self.order.push((name, self.turn))
+  self.bytes = self.bytes + size
+  // (names asked for again and again under the budget pile up passed-over turns: let go of once they are most)
+  if self.order.length() > 1024 && self.order.length() > self.sizes.length() * 4 {
+    self.compact()
+  }
+}
+
+/// The order without the turns passed over: only each name's own turn from `head` on, oldest first.
+fn ChunkCache::compact(self : ChunkCache) -> Unit {
+  let rest : Array[(String, Int)] = []
+  for i in self.head..<self.order.length() {
+    let (name, turn) = self.order[i]
+    match self.sizes.get(name) {
+      Some((_, t)) => if t == turn { rest.push((name, turn)) }
+      None => ()
+    }
+  }
+  self.order.clear()
+  for i in 0..<rest.length() {
+    self.order.push(rest[i])
+  }
+  self.head = 0
+}
+
+fn ChunkCache::forget(self : ChunkCache, name : String) -> Unit {
+  match self.sizes.get(name) {
+    Some((was, _)) => {
+      self.bytes = self.bytes - was
+      let _ = self.sizes.remove(name)
+    }
+    None => ()
+  }
+}
+
+/// `chunks/` as listed (`names`): those not known yet taken in as the newest, oldest first by their times; those
+/// known that are not there forgotten. Whether every one could be looked at: one that could not (`chunks/` refusing
+/// the look) is taken in at the next listing.
+fn Exporter::chunk_cache_list(self : Exporter, names : Array[String]) -> (ChunkCache, Bool) {
+  let cache = match self.chunk_cache {
+    Some(c) => c
+    None => {
+      let c = ChunkCache::new()
+      self.chunk_cache = Some(c)
+      c
+    }
+  }
+  let listed : Map[String, Bool] = Map::new()
+  let keys : Array[String] = []
+  let named : Map[String, (String, Double)] = Map::new()
+  let mut complete = true
+  let dir = self.files.join([self.replica, "chunks"])
+  for i in 0..<names.length() {
+    let name = names[i]
+    listed.set(name, true)
+    if cache.sizes.contains(name) {
+      continue
+    }
+    match self.files.lstat_result(self.files.join([dir, name])) {
+      Ok(Some((kind, size, _, mtime))) =>
+      if kind == "file" {
+        // (by time, then name: the times' digits padded to sort as text)
+        let ms = mtime.to_int64()
+        let t = (if ms < 0L { 0L } else { ms }).to_string()
+        let key = zeros(20 - t.length()) + t + " " + name
+        keys.push(key)
+        named.set(key, (name, size))
+      }
+      Ok(_) => ()
+      Err(_) => complete = false
+    }
+  }
+  let gone : Array[String] = []
+  for name in cache.sizes.keys() {
+    if !listed.contains(name) {
+      gone.push(name)
+    }
+  }
+  for i in 0..<gone.length() {
+    cache.forget(gone[i])
+  }
+  sort_strings_utf16(keys)
+  for i in 0..<keys.length() {
+    match named.get(keys[i]) {
+      Some((name, size)) => cache.put(name, size)
+      None => ()
+    }
+  }
+  if !complete {
+    self.gc_whole = true
+  }
+  (cache, complete)
+}
+
+/// The cache of `chunks/`, listed the first time it is wanted.
+fn Exporter::chunk_cache_now(self : Exporter) -> Option[ChunkCache] {
+  match self.chunk_cache {
+    Some(c) => Some(c)
+    None =>
+    match self.files.names(self.files.join([self.replica, "chunks"])) {
+      Some(names) => Some(self.chunk_cache_list(names).0)
+      None => None
+    }
+  }
+}
+
+/// `h` (`size` bytes) was just written to `chunks/`: the oldest others go while the files there are more than the
+/// budget, but those in `keep`.
+fn Exporter::chunk_cached(self : Exporter, h : String, size : Double, keep : Array[String]) -> Unit {
+  match self.chunk_cache_now() {
+    Some(cache) => {
+      cache.put(h, size)
+      self.chunk_cache_trim(keep)
+    }
+    None => ()
+  }
+}
+
+/// `h` in `chunks/` was asked for: the newest now (a file not known yet is taken in at the next listing).
+fn Exporter::chunk_used(self : Exporter, h : String) -> Unit {
+  match self.chunk_cache {
+    Some(cache) =>
+    match cache.sizes.get(h) {
+      Some((size, _)) => cache.put(h, size)
+      None => ()
+    }
+    None => ()
+  }
+}
+
+/// `h`'s file is gone from `chunks/` (removed by the chunk GC, or found not there).
+fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
+  match self.chunk_cache {
+    Some(cache) => cache.forget(h)
+    None => ()
+  }
+}
+
+/// The oldest files of `chunks/` removed while those there are more than the budget, but those in `keep`; one that
+/// cannot be removed stays counted, as the newest.
+fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
+  let cache = match self.chunk_cache {
+    Some(c) => c
+    None => return
+  }
+  if cache.bytes <= self.chunk_cache_bytes {
+    return
+  }
+  let kept : Map[String, Bool] = Map::new()
+  for i in 0..<keep.length() {
+    kept.set(keep[i], true)
+  }
+  let dir = self.files.join([self.replica, "chunks"])
+  let again : Array[String] = []
+  let end = cache.order.length()
+  while cache.bytes > self.chunk_cache_bytes && cache.head < end {
+    let (name, turn) = cache.order[cache.head]
+    cache.head = cache.head + 1
+    match cache.sizes.get(name) {
+      Some((_, t)) =>
+      if t == turn {
+        if kept.contains(name) || !self.removed(self.files.join([dir, name])) {
+          again.push(name)
+        } else {
+          cache.forget(name)
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<again.length() {
+    match cache.sizes.get(again[i]) {
+      Some((size, _)) => cache.put(again[i], size)
+      None => ()
+    }
+  }
+  // (what was passed over let go of once it is most of the list)
+  if cache.head > 1024 && cache.head * 2 > cache.order.length() {
+    cache.compact()
+  }
+}
+
+/// A chunk `ch` of the transcript at `path`: its plain bytes from `offset`, `length` of them. Each chunk a row put in
+/// `transcript_files` names is told here as it is packed (`pack_chunks`): `chunk_remade` looks through the rows only for
+/// those past the most kept.
+fn Exporter::chunk_origin(self : Exporter, ch : String, path : String, offset : Int64, length : Int) -> Unit {
+  match self.chunk_origins {
+    Some(m) => {
+      let at = match m.get(ch) {
+        Some(a) => a
+        None => {
+          let a : Array[(String, Int64, Int)] = []
+          m.set(ch, a)
+          a
+        }
+      }
+      for i in 0..<at.length() {
+        let (p, o, _) = at[i]
+        if p == path && o == offset {
+          return
+        }
+      }
+      // (a few places to make it from are enough: the same bytes in many transcripts are not each kept, and the rows
+      // are looked through for the others)
+      if at.length() >= ORIGINS_MOST {
+        self.chunk_origins_capped.set(ch, true)
+        return
+      }
+      at.push((path, offset, length))
+    }
+    None => ()
+  }
+}
+
+/// Where each chunk the rows of `transcript_files` name is, read the first time a chunk gone from `chunks/` is asked
+/// for and kept as rows are packed (`pack_transcript`) until the refs are read again (`forget_refs`). Where a row says
+/// no longer is, the hash check finds.
+fn Exporter::chunk_origins_now(self : Exporter) -> Result[Map[String, Array[(String, Int64, Int)]], String] {
+  match self.chunk_origins {
+    Some(m) => return Ok(m)
+    None => ()
+  }
+  let m : Map[String, Array[(String, Int64, Int)]] = Map::new()
+  self.chunk_origins = Some(m)
+  self.chunk_origins_capped = Map::new()
+  let step = self.chunk_bytes.to_int64()
+  match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files", [], fn(c : sql_db::RowCursor) -> Unit {
+    let path = c.str(0)
+    let chs = chunks_of_json(c.str(1))
+    let total = cursor_num(c, 2).to_int64()
+    for ci in 0..<chs.length() {
+      let offset = ci.to_int64() * step
+      let left = total - offset
+      self.chunk_origin(chs[ci], path, offset, (if left < step { left } else { step }).to_int())
+    }
+  }) {
+    Ok(()) => ()
+    Err(e) => {
+      self.chunk_origins = None
+      self.chunk_origins_capped = Map::new()
+      return Err(e.message)
+    }
+  }
+  Ok(m)
+}
+
+/// `h`, gone from `chunks/`, made again there from a transcript a row names it in (or named it in within the grace,
+/// `chunk_retired`): that transcript's bytes where the row says, stored as `pack_transcript` stores them, kept only when
+/// their hash is `h` (a transcript changed since gives none). The places kept for it (`chunk_origin`, a few) tried
+/// first, those failing let go of; then every row naming it, the one it was made from kept as its place. Plain bytes as
+/// they were that store to other bytes now (another zstd) are let go of (`chunk_drifted`). Every row is looked through
+/// only for a chunk whose places are not all kept (`chunk_origins_capped`): every other row naming it was tried among
+/// those kept, `chunk_origins_now` having read them all and `pack_transcript` kept each packed since. Whether `h` is
+/// there now.
+fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> Result[Bool, String] {
+  let now = (self.now)()
+  let retired : Array[(String, Int64, Int)] = []
+  for i in 0..<self.retired.length() {
+    let (ch, path, offset, length, when) = self.retired[i]
+    if ch == h && now - when <= self.chunk_gc_grace_ms {
+      retired.push((path, offset, length))
+    }
+  }
+  // (no row names it and none named it lately: nothing to make it of, told by the refs kept with the rows, never by
+  // reading every row into `chunk_origins`: an attachment gone from disk is asked for so after each restart)
+  if self.chunk_origins.is_none() && retired.length() == 0 {
+    match self.refs {
+      Some(refs) => if !refs.total.contains(h) { return Ok(false) }
+      None => ()
+    }
+  }
+  let origins = match self.chunk_origins_now() {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let kept : Array[(String, Int64, Int)] = []
+  match origins.get(h) {
+    Some(a) => {
+      for i in 0..<a.length() {
+        kept.push(a[i])
+      }
+    }
+    None => ()
+  }
+  // (no row says where it is, none was named lately: only a row past the places kept (`chunk_origins_capped`) can
+  // name it, and only a chunk of a transcript is one)
+  if kept.length() == 0 && retired.length() == 0 {
+    if !self.chunk_origins_capped.contains(h) {
+      return Ok(false)
+    }
+    match self.state.all("SELECT 1 AS n FROM transcript_chunks WHERE chunk_hash = ? LIMIT 1", [base_codec::json_str(h)]) {
+      Ok(rows) => if rows.length() == 0 { return Ok(false) }
+      Err(e) => return Err(e.message)
+    }
+  }
+  let real_data = self.files.real(self.data_dir)
+  let tried : Map[String, Bool] = Map::new()
+  let dead : Map[String, Bool] = Map::new()
+  let attempt = fn(at : (String, Int64, Int)) -> Result[Int, String] {
+    let (path, offset, length) = at
+    let key = path + "\n" + offset.to_string()
+    if tried.contains(key) {
+      return Ok(0)
+    }
+    tried.set(key, true)
+    match self.chunk_from(h, path, offset, length, real_data, keep) {
+      Ok(0) => {
+        dead.set(key, true)
+        Ok(0)
+      }
+      other => other
+    }
+  }
+  for i in 0..<kept.length() {
+    match attempt(kept[i]) {
+      Ok(1) => return Ok(true)
+      Ok(2) => return Ok(false)
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  // (those kept that failed let go of: a row naming it found below takes their place)
+  if dead.length() > 0 {
+    let live : Array[(String, Int64, Int)] = []
+    for i in 0..<kept.length() {
+      let (p, o, _) = kept[i]
+      if !dead.contains(p + "\n" + o.to_string()) {
+        live.push(kept[i])
+      }
+    }
+    if live.length() == 0 {
+      let _ = origins.remove(h)
+    } else {
+      origins.set(h, live)
+    }
+  }
+  // (as it was before those let go of: the next time `h` is asked for, the rows are looked through for them again)
+  let capped = self.chunk_origins_capped.contains(h)
+  if dead.length() > 0 {
+    self.chunk_origins_capped.set(h, true)
+  }
+  for i in 0..<retired.length() {
+    match attempt(retired[i]) {
+      Ok(1) => return Ok(true)
+      Ok(2) => return Ok(false)
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if !capped {
+    return Ok(false)
+  }
+  match self.chunk_rows_naming(h) {
+    Ok(found) => {
+      for i in 0..<found.length() {
+        match attempt(found[i]) {
+          Ok(1) => {
+            origins.set(h, [found[i]])
+            return Ok(true)
+          }
+          Ok(2) => return Ok(false)
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    Err(e) => return Err(e)
+  }
+  Ok(false)
+}
+
+/// Where every row of `transcript_files` names `h`: by path, offset and length.
+fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(String, Int64, Int)], String] {
+  self.chunk_rows_naming_scans = self.chunk_rows_naming_scans + 1
+  let out : Array[(String, Int64, Int)] = []
+  let rows : Array[(String, String, Double)] = []
+  match self.state.each_row("SELECT path, chunks_json, size FROM transcript_files WHERE instr(chunks_json, ?) > 0", [base_codec::json_str(h)], fn(c : sql_db::RowCursor) -> Unit {
+    rows.push((c.str(0), c.str(1), cursor_num(c, 2)))
+  }) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  let step = self.chunk_bytes.to_int64()
+  for ri in 0..<rows.length() {
+    let (path, raw, size) = rows[ri]
+    let chs = chunks_of_json(raw)
+    let total = size.to_int64()
+    for ci in 0..<chs.length() {
+      if chs[ci] == h {
+        let offset = ci.to_int64() * step
+        let left = total - offset
+        out.push((path, offset, (if left < step { left } else { step }).to_int()))
+      }
+    }
+  }
+  Ok(out)
+}
+
+/// `h` made again from `length` plain bytes of `path` from `offset`: 1 when it was (written to `chunks/`), 0 when they
+/// are not `h`'s, 2 when they are what `h` was made of yet store to other bytes now (let go of, `chunk_drifted`).
+fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int64, length : Int, real_data : Option[String],
+  keep : Array[String]) -> Result[Int, String] {
+  if length <= 0 || !self.files.is_transcript_path(self.data_dir, path) || !self.plain_file_in_data(path, real_data) {
+    return Ok(0)
+  }
+  let plain = match self.read_chunk(path, offset, length) {
+    Some(p) => if p.length() == length { p } else { return Ok(0) }
+    None => return Ok(0)
+  }
+  let raw = path.ends_with(".zst")
+  let stored = match self.stored_chunk(plain, raw) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  if host_shim::sha256_hex(stored) != h {
+    if raw {
+      return Ok(0)
+    }
+    match self.chunk_drifted(h, host_shim::sha256_hex(plain)) {
+      Ok(true) => return Ok(2)
+      Ok(false) => return Ok(0)
+      Err(e) => return Err(e)
+    }
+  }
+  let chunk_path = self.files.join([self.replica, "chunks", h])
+  match self.files.client.write_atomic(chunk_path, stored, mode=420, sync=false, mkdir=true, sep=self.files.sep) {
+    Ok(()) => ()
+    Err(e) => return Err(e.message)
+  }
+  self.chunk_cached(h, stored.length().to_double(), keep)
+  Ok(1)
+}
+
+/// Whether `path` is a regular file (no link) whose real path is under the data directory's (`real_data`).
+fn Exporter::plain_file_in_data(self : Exporter, path : String, real_data : Option[String]) -> Bool {
+  match self.files.lstat_result(path) {
+    Ok(Some((kind, _, _, _))) => if kind != "file" { return false }
+    _ => return false
+  }
+  match (real_data, self.files.real(path)) {
+    (Some(root), Some(real)) => real != root && self.files.inside(real, root)
+    _ => false
+  }
+}
+
+/// `h` is what `plain_hash` was stored as, yet those very plain bytes store to other bytes now: `h` can never be made
+/// again. Its row goes, and every row of `transcript_files` naming it (any path, any workspace) is marked changed (its
+/// `mtime` one no file has) in the same transaction, its chunks and size kept: heads made meanwhile still say the
+/// transcript whole, one gone is let go of as ever, and the next sweep packs each again under what its bytes store to
+/// now. A sweep under way is swept again once over, so none ends with the transcript left as it was. Whether that was so.
+fn Exporter::chunk_drifted(self : Exporter, h : String, plain_hash : String) -> Result[Bool, String] {
+  let dropped = self.state.tx_err(
+    fn(st : sql_db::Db) -> Result[Bool, String] {
+      match st.all("SELECT 1 AS n FROM transcript_chunks WHERE plain_hash = ? AND chunk_hash = ?", [base_codec::json_str(plain_hash), base_codec::json_str(h)]) {
+        Ok(rows) => if rows.length() == 0 { return Ok(false) }
+        Err(e) => return Err(e.message)
+      }
+      let naming : Array[(String, String)] = []
+      match st.each_row("SELECT ws, path, chunks_json FROM transcript_files WHERE instr(chunks_json, ?) > 0", [base_codec::json_str(h)], fn(c : sql_db::RowCursor) -> Unit {
+        if chunks_of_json(c.str(2)).contains(h) {
+          naming.push((c.str(0), c.str(1)))
+        }
+      }) {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
+      }
+      for i in 0..<naming.length() {
+        match st.run("UPDATE transcript_files SET mtime = CASE WHEN mtime = -1 THEN -2 ELSE -1 END WHERE ws = ? AND path = ?", [base_codec::json_str(naming[i].0), base_codec::json_str(naming[i].1)]) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      match st.run("DELETE FROM transcript_chunks WHERE plain_hash = ? AND chunk_hash = ?", [base_codec::json_str(plain_hash), base_codec::json_str(h)]) {
+        Ok(_) => Ok(true)
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  match dropped {
+    Ok(true) => {
+      // (what a sweep cut short knew of the rows is read again)
+      self.sweep_ws_cache = None
+      self.tr_sessions_resume = None
+      if self.in_transcript_sweep() {
+        self.transcript_resweep = true
+      }
+      self.transcripts_pending = true
+      Ok(true)
+    }
+    other => other
+  }
+}
+
+/// How many places to make one chunk from are kept (`chunk_origin`).
+let ORIGINS_MOST : Int = 8
+
+/// How many chunks of rows packed again are kept to be made from where they were (`chunk_retired`).
+let RETIRED_MOST : Int = 4096
+
+/// The chunks `ws`'s row of `path` names before it is packed again, from where they are in the transcript, kept for the
+/// chunk GC's grace: a head made before may still name them, and they are no longer found by the rows.
+fn Exporter::chunk_retired(self : Exporter, ws : String, path : String, now_chunks : Array[String]) -> Result[Unit, String] {
+  let rows = match self.state.all("SELECT size, chunks_json FROM transcript_files WHERE ws = ? AND path = ?", [base_codec::json_str(ws), base_codec::json_str(path)]) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  if rows.length() == 0 {
+    return Ok(())
+  }
+  let total = field_num(rows[0], "size").to_int64()
+  let was = chunks_of_json(field_text(rows[0], "chunks_json"))
+  let now = (self.now)()
+  let step = self.chunk_bytes.to_int64()
+  for ci in 0..<was.length() {
+    if ci < now_chunks.length() && now_chunks[ci] == was[ci] {
+      continue
+    }
+    let offset = ci.to_int64() * step
+    let left = total - offset
+    self.retired.push((was[ci], path, offset, (if left < step { left } else { step }).to_int(), now))
+  }
+  // (past the grace, or past the most kept, the oldest go)
+  let mut from = 0
+  while from < self.retired.length() && (self.retired.length() - from > RETIRED_MOST || now - self.retired[from].4 > self.chunk_gc_grace_ms) {
+    from = from + 1
+  }
+  if from > 0 {
+    let rest : Array[(String, String, Int64, Int, Double)] = []
+    for i in from..<self.retired.length() {
+      rest.push(self.retired[i])
+    }
+    self.retired.clear()
+    for i in 0..<rest.length() {
+      self.retired.push(rest[i])
+    }
+  }
+  Ok(())
+}
+
+fn zeros(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string("0")
+  }
+  sb.to_string()
+}

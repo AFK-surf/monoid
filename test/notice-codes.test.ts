@@ -18,7 +18,7 @@ const TABLE: Record<string, Record<string, unknown>> = JSON.parse(readFileSync(n
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
 const RULES = new Set(["startReason", "compactReason", "codexUpdateReason"]);
-const MEMBERS = new Set(["external", "profileAction", "software", "pill", "short", "mark"]);
+const MEMBERS = new Set(["external", "profileAction", "software", "pill", "short", "mark", "openedChat"]);
 
 /// The `{names}` a value takes, each once, sorted; undefined when it is not there.
 function names(value: Words[string] | undefined): string[] | undefined {
@@ -56,7 +56,8 @@ test("what the table says of a key is only what a client knows", () => {
   const wrong: string[] = [];
   for (const [key, entry] of Object.entries(TABLE)) {
     for (const m of Object.keys(entry)) if (!MEMBERS.has(m)) wrong.push(`${key}: ${m}?`);
-    const { external, profileAction, software, pill, short, mark } = entry;
+    const { external, profileAction, software, pill, short, mark, openedChat } = entry;
+    if (openedChat !== undefined && openedChat !== true) wrong.push(`${key}: openedChat ${JSON.stringify(openedChat)}`);
     if (external !== undefined && external !== true && !(typeof external === "string" && RULES.has(external))) wrong.push(`${key}: external ${JSON.stringify(external)}`);
     if (profileAction !== undefined && profileAction !== "auth" && profileAction !== "refused") wrong.push(`${key}: profileAction ${JSON.stringify(profileAction)}`);
     if (profileAction !== undefined && external !== true) wrong.push(`${key}: a profile's failure is not still.fail's`);
@@ -74,6 +75,21 @@ test("what the table says of a key is only what a client knows", () => {
         continue;
       }
       for (const n of sameEverywhere("core-views.json", words, wrong)) if (!given.includes(n)) wrong.push(`${key}: ${words} takes {${n}}, which the notice does not give`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+// A push said on a device (pion/client-core views `push_notice_body`) shows the code's words plain with the client core's
+// words for a link, an image and a file, where the cloud shows its own text plain with `cloud.notice.plain.*`: one
+// notification must read the same either way, so each language says them alike.
+test("the client core's plain words for a link, an image and a file are the cloud's", () => {
+  const wrong: string[] = [];
+  for (const lang of LANGS) {
+    for (const word of ["link", "image", "file"]) {
+      const core = part(lang, "core-views.json")[`core-views.plain.${word}`];
+      const cloud = part(lang, "cloud.json")[`cloud.notice.plain.${word}`];
+      if (core === undefined || core !== cloud) wrong.push(`${lang} ${word}: ${JSON.stringify(core)} vs cloud ${JSON.stringify(cloud)}`);
     }
   }
   assert.deepEqual(wrong, []);

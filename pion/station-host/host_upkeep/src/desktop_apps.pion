@@ -1,0 +1,151 @@
+import "station_sys"
+
+// The CLI a desktop app keeps for itself (Codex.app's, Claude Desktop's, station/src/agents/desktop-apps.ts), for a
+// machine with no `codex` or `claude` on its PATH. Asked only after PATH found nothing, and always answered as the
+// absolute path of a file that can be run: that path is what is run, and the app's directory never goes on PATH, where
+// the updater would take the app's own files for a runtime it may change. An app with no such file, or the transcripts
+// an app left in ~/.codex or ~/.claude, is no CLI.
+// Windows' packaged apps (Program Files\WindowsApps) are not looked at: their directory is closed to other programs.
+
+// The most versions, and builds of one version, looked at.
+let DESKTOP_VERSIONS_MOST : Int = 32
+let DESKTOP_BUILDS_MOST : Int = 16
+
+// What the lookup reads of the machine: a directory's names ([] where there is none), and whether a path is a regular
+// file that can be run.
+struct DesktopDisk {
+  list : (String) -> Array[String]
+  runs : (String) -> Bool
+}
+
+fn is_digits(s : String) -> Bool {
+  if s == "" { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+// Numbers of any length compared as numbers, without an integer they could overflow.
+fn compare_digits(a : String, b : String) -> Int {
+  let mut i = 0
+  while i < a.length() - 1 && a.code_unit_at(i) == 48 { i = i + 1 }
+  let mut j = 0
+  while j < b.length() - 1 && b.code_unit_at(j) == 48 { j = j + 1 }
+  let x = a.slice(i, a.length())
+  let y = b.slice(j, b.length())
+  if x.length() != y.length() { return if x.length() < y.length() { -1 } else { 1 } }
+  if x == y { 0 } else if x < y { -1 } else { 1 }
+}
+
+// 2.1.12 after 2.1.4: part by part as numbers, a part that is no number before any that is.
+fn compare_versions(a : String, b : String) -> Int {
+  let xs = a.split(".")
+  let ys = b.split(".")
+  let most = if xs.length() > ys.length() { xs.length() } else { ys.length() }
+  for i in 0..<most {
+    if i >= xs.length() { return -1 }
+    if i >= ys.length() { return 1 }
+    let c = match (is_digits(xs[i]), is_digits(ys[i])) {
+      (true, true) => compare_digits(xs[i], ys[i])
+      (true, false) => 1
+      (false, true) => -1
+      (false, false) => if xs[i] == ys[i] { 0 } else if xs[i] < ys[i] { -1 } else { 1 }
+    }
+    if c != 0 { return c }
+  }
+  0
+}
+
+// The newest `most` of `names`, newest first; hidden ones (.DS_Store) left out.
+fn newest_versions(names : Array[String], most : Int) -> Array[String] {
+  let out : Array[String] = []
+  for name in names {
+    if name == "" || name.starts_with(".") { continue }
+    let mut at = out.length()
+    while at > 0 && compare_versions(name, out[at - 1]) > 0 { at = at - 1 }
+    if at >= most { continue }
+    out.insert(at, name)
+    if out.length() > most { let _ = out.pop() }
+  }
+  out
+}
+
+fn claude_desktop_mac(root : String, disk : DesktopDisk) -> Option[String] {
+  for version in newest_versions((disk.list)(root), DESKTOP_VERSIONS_MOST) {
+    let dir = root + "/" + version
+    for build in newest_versions((disk.list)(dir), DESKTOP_BUILDS_MOST) {
+      let bin = dir + "/" + build + "/claude.app/Contents/MacOS/claude"
+      if (disk.runs)(bin) { return Some(bin) }
+    }
+    let flat = dir + "/claude"
+    if (disk.runs)(flat) { return Some(flat) }
+  }
+  None
+}
+
+fn claude_desktop_win(root : String, disk : DesktopDisk) -> Option[String] {
+  for version in newest_versions((disk.list)(root), DESKTOP_VERSIONS_MOST) {
+    let bin = root + "\\" + version + "\\claude.exe"
+    if (disk.runs)(bin) { return Some(bin) }
+  }
+  None
+}
+
+fn desktop_cli_in(runtime : String, os : String, home : String, env : (String) -> Option[String], disk : DesktopDisk) -> Option[String] {
+  match (os, runtime) {
+    ("darwin", "codex") => {
+      let rel = "/Applications/Codex.app/Contents/Resources/codex"
+      if (disk.runs)(rel) { return Some(rel) }
+      if home.starts_with("/") && (disk.runs)(home + rel) { return Some(home + rel) }
+      None
+    }
+    ("darwin", "claude") => {
+      if !home.starts_with("/") { return None }
+      for app in ["Claude", "Claude-3p"] {
+        let found = claude_desktop_mac(home + "/Library/Application Support/" + app + "/claude-code", disk)
+        if found.is_some() { return found }
+      }
+      None
+    }
+    ("win32", "codex") => {
+      let local = env("LOCALAPPDATA").unwrap_or("")
+      if local == "" { return None }
+      let bin = local + "\\Programs\\OpenAI\\Codex\\bin\\codex.exe"
+      if (disk.runs)(bin) { Some(bin) } else { None }
+    }
+    ("win32", "claude") => {
+      let roaming = env("APPDATA").unwrap_or("")
+      if roaming == "" { return None }
+      for app in ["Claude", "Claude-3p"] {
+        let found = claude_desktop_win(roaming + "\\" + app + "\\claude-code", disk)
+        if found.is_some() { return found }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn desktop_runs(os : String, path : String) -> Bool {
+  match station_sys::stat_raw(path) {
+    Some(raw) => raw.starts_with("file|") && (os == "win32" || station_sys::is_executable(path))
+    None => false
+  }
+}
+
+/// The `claude` or `codex` a desktop app on this machine brings (none on Linux, for another runtime, or where no app has
+/// one that can be run). For a command PATH does not have: who asks looks there first.
+pub fn resolve_desktop_cli(_w : World, runtime : String) -> Option[String] {
+  desktop_cli_here(runtime)
+}
+
+/// The same, for a caller with no World (a sign-in's start): station_sys reads the environment, on Windows wide.
+pub fn desktop_cli_here(runtime : String) -> Option[String] {
+  let os = station_sys::os_name()
+  desktop_cli_in(runtime, os, station_sys::env_homedir(), fn(name : String) -> Option[String] { station_sys::env_get(name) }, DesktopDisk::{
+    list: fn(dir : String) -> Array[String] { station_sys::read_dir(dir).unwrap_or([]) },
+    runs: fn(path : String) -> Bool { desktop_runs(os, path) },
+  })
+}

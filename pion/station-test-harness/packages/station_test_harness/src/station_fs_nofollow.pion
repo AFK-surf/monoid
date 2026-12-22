@@ -1,0 +1,460 @@
+// Real-disk contract tests for the rooted nofollow guards of `station_sys` (`*_under_nofollow`: a path under a root
+// walked one descriptor at a time, no link, `..` or absolute part followed), and the POSIX-only guards (FIFOs never
+// block, `.part` writes never follow a link, refused apart from missing, dangling links, long names, sparse files past
+// 4 GiB). Each group names the `client/shell/src/station_fs_tests.rs` test it carries over; helpers and the runner are
+// in `station_fs_core.pion`.
+
+import "station_sys"
+
+extern "C" fn sfh_mkfifo(path : Ptr, mode : Int) -> Int
+
+/// A root holding `sub/`, and on POSIX `symdir` (a link to a directory outside the root holding `keep_outside.txt`)
+/// and `sub/link.txt` (a link to that file). Returns `(root, outside file)`.
+fn sf_nofollow_root(base : String, name : String) -> Result[(String, String), String] {
+  let root = sf_group_dir(base, name)?
+  let outside = sf_group_dir(base, name + "-outside")?
+  let keep = outside + "/keep_outside.txt"
+  sf_put(keep, "SAFE", 420)?
+  sf_mkdir(root + "/sub")?
+  if sf_is_posix() {
+    sf_ok(station_sys::symlink(outside, root + "/symdir", is_dir=true), "symlink symdir")?
+    sf_ok(station_sys::symlink(keep, root + "/sub/link.txt"), "symlink sub/link.txt")?
+  }
+  Ok((root, keep))
+}
+
+/// The directory outside the root holding `keep_outside.txt`.
+fn sf_outside_dir(keep : String) -> String {
+  keep.slice(0, keep.length() - "/keep_outside.txt".length())
+}
+
+fn sf_outside_safe(keep : String, what : String) -> Result[Unit, String] {
+  sf_text_is(keep, "SAFE", what + " reached outside the root")
+}
+
+fn sf_read_is(root : String, rel : String, want : String, what : String) -> Result[Unit, String] {
+  match station_sys::read_under_nofollow(root, rel, 0L, 4096L) {
+    Some((b, _)) => sf_ok(b.to_string() == want, what + ": read '" + b.to_string() + "'")
+    None => Err(what + ": read_under_nofollow " + rel)
+  }
+}
+
+// --- test_nofollow_under_root_suite: reads -------------------------------------------------------------------
+
+fn sf_nofollow_under_root(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let (root, keep) = sf_nofollow_root(base, "nofollow")?
+  match station_sys::write_atomic_under_nofollow(root, "sub/a.txt", "hello world!".to_bytes(), mode=384) {
+    Ok(_) => ()
+    Err(e) => return Err("write_atomic_under_nofollow: " + e.to_string())
+  }
+  match station_sys::read_under_nofollow(root, "sub/a.txt", 0L, 64L) {
+    Some((b, size)) => sf_ok(b.to_string() == "hello world!" && size == 12L, "read_under_nofollow")?
+    None => return Err("read_under_nofollow")
+  }
+  match station_sys::read_under_nofollow(root, "sub/a.txt", 6L, 3L) {
+    Some((b, size)) => sf_ok(b.to_string() == "wor" && size == 12L, "read_under_nofollow at an offset")?
+    None => return Err("read_under_nofollow at an offset")
+  }
+  match station_sys::read_under_nofollow(root, "sub/a.txt", 12L, 8L) {
+    Some((b, _)) => sf_ok(b.length() == 0, "read_under_nofollow at the end")?
+    None => return Err("read_under_nofollow at the end")
+  }
+  sf_ok(station_sys::read_under_nofollow(root, "sub/a.txt", 13L, 8L).is_none(), "read_under_nofollow past the end")?
+  sf_ok(station_sys::read_under_nofollow(root, "sub/a.txt", -1L, 8L).is_none(), "read_under_nofollow negative offset")?
+  // Every way out of the root is refused, whichever reader.
+  let escapes = ["../etc/passwd", "/etc/passwd", "sub/../sub/a.txt", "./sub/a.txt", "sub//../a.txt", "sub/nope.txt"]
+  for i in 0..<escapes.length() {
+    let rel = escapes[i]
+    sf_ok(station_sys::read_under_nofollow(root, rel, 0L, 16L).is_none(), "read_under_nofollow " + rel)?
+    sf_ok(station_sys::file_open_ro_under_nofollow(root, rel).is_err(), "file_open_ro_under_nofollow " + rel)?
+    sf_ok(station_sys::read_file_under_nofollow_capped(root, rel, 64L).is_err(), "read_file_under_nofollow_capped " + rel)?
+  }
+  sf_code_is(station_sys::file_open_ro_under_nofollow(root, "../etc/passwd"), -5, "file_open_ro_under_nofollow ..")?
+  sf_code_is(station_sys::file_open_ro_under_nofollow(root, "/etc/passwd"), -5, "file_open_ro_under_nofollow absolute")?
+  sf_code_is(station_sys::file_open_ro_under_nofollow(root, "sub/nope.txt"), -2, "file_open_ro_under_nofollow missing")?
+  sf_code_is(station_sys::file_open_ro_under_nofollow(root, "sub"), -4, "file_open_ro_under_nofollow of a directory")?
+  sf_code_is(station_sys::file_open_ro_under_nofollow(root + "/missing-root", "a"), -5, "file_open_ro_under_nofollow missing root")?
+  // The streaming handle and the capped read.
+  let ro = match station_sys::file_open_ro_under_nofollow(root, "sub/a.txt") {
+    Ok(f) => f
+    Err(e) => return Err("file_open_ro_under_nofollow: " + e.to_string())
+  }
+  sf_ok(ro.size == 12L, "file_open_ro_under_nofollow size")?
+  match ro.pread(0L, 5L) {
+    Ok(b) => sf_ok(b.to_string() == "hello", "pread under root")?
+    Err(e) => return Err("pread under root: " + e.to_string())
+  }
+  sf_ok(ro.close(), "close under root")?
+  match station_sys::read_file_under_nofollow_capped(root, "sub/a.txt", 12L) {
+    Ok(b) => sf_ok(b.to_string() == "hello world!", "read_file_under_nofollow_capped")?
+    Err(e) => return Err("read_file_under_nofollow_capped: " + e.to_string())
+  }
+  sf_code_is(station_sys::read_file_under_nofollow_capped(root, "sub/a.txt", 11L), -6, "capped read over the cap")?
+  sf_code_is(station_sys::read_file_under_nofollow_capped(root, "sub/a.txt", -1L), -6, "capped read negative cap")?
+  sf_code_is(station_sys::read_file_under_nofollow_capped(root, "../x", 64L), -5, "capped read ..")?
+  sf_code_is(station_sys::read_file_under_nofollow_capped(root, "sub", 64L), -4, "capped read of a directory")?
+  sf_code_is(station_sys::read_file_under_nofollow_capped(root, "sub/nope", 64L), -2, "capped read missing")?
+  // A larger file in more than one chunk.
+  match station_sys::write_atomic_under_nofollow(root, "sub/big.bin", sf_fill(200000, 7)) {
+    Ok(_) => ()
+    Err(e) => return Err("write big: " + e.to_string())
+  }
+  match station_sys::read_file_under_nofollow_capped(root, "sub/big.bin", 200000L) {
+    Ok(b) => sf_ok(b.length() == 200000 && sf_all_byte(b, 7), "capped read of many chunks")?
+    Err(e) => return Err("capped read of many chunks: " + e.to_string())
+  }
+  if !posix {
+    return Ok(())
+  }
+  // Links: one on the way (symdir) or the leaf (sub/link.txt) is never followed.
+  for rel in ["symdir/keep_outside.txt", "sub/link.txt"] {
+    sf_ok(station_sys::read_under_nofollow(root, rel, 0L, 16L).is_none(), "read_under_nofollow through " + rel)?
+    sf_ok(station_sys::read_public_under_nofollow(root, rel, 0L, 16L).is_none(), "read_public_under_nofollow through " + rel)?
+    sf_code_is(station_sys::file_open_ro_under_nofollow(root, rel), -5, "file_open_ro_under_nofollow through " + rel)?
+    sf_code_is(station_sys::read_file_under_nofollow_capped(root, rel, 64L), -5, "capped read through " + rel)?
+  }
+  // A root that is itself a link is refused too.
+  sf_ok(station_sys::read_under_nofollow(root + "/symdir", "keep_outside.txt", 0L, 16L).is_none(), "a linked root")?
+  // read_public_under_nofollow: an owner-only file is refused, one others may read is read; the general read reads both.
+  sf_put(root + "/sub/mine.md", "mine", 384)?
+  sf_put(root + "/sub/shared.md", "shared", 420)?
+  sf_ok(station_sys::read_public_under_nofollow(root, "sub/mine.md", 0L, 64L).is_none(), "read_public_under_nofollow 0600")?
+  match station_sys::read_public_under_nofollow(root, "sub/shared.md", 0L, 64L) {
+    Some((b, _)) => sf_ok(b.to_string() == "shared", "read_public_under_nofollow 0644")?
+    None => return Err("read_public_under_nofollow refused a 0644 file")
+  }
+  sf_ok(station_sys::chmod(root + "/sub/mine.md", 416), "chmod 0640")?
+  sf_ok(station_sys::read_public_under_nofollow(root, "sub/mine.md", 0L, 64L).is_some(), "read_public_under_nofollow 0640")?
+  sf_ok(station_sys::chmod(root + "/sub/mine.md", 384), "chmod 0600")?
+  sf_read_is(root, "sub/mine.md", "mine", "read_under_nofollow 0600")?
+  sf_outside_safe(keep, "reads")
+}
+
+// --- test_nofollow_under_root_suite, test_rw_handles_*, test_posix_utimes_nofollow_and_unlink_publish_symlink_guards
+
+fn sf_nofollow_publish(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let (root, keep) = sf_nofollow_root(base, "publish")?
+  sf_put(root + "/sub/a.txt", "old target", 420)?
+  // create_excl_open_under_nofollow + file_pwrite: one exclusive file, written at offsets in any order.
+  let h = match station_sys::create_excl_open_under_nofollow(root, "sub/file.part") {
+    Ok(h) => h
+    Err(e) => return Err("create_excl_open_under_nofollow: " + e.to_string())
+  }
+  if posix {
+    sf_mode_is(root + "/sub/file.part", 384, "create_excl_open_under_nofollow 0600")?
+  }
+  sf_code_is(station_sys::create_excl_open_under_nofollow(root, "sub/file.part"), -7, "create_excl twice")?
+  sf_code_is(station_sys::create_excl_open_under_nofollow(root, "../escape.part"), -5, "create_excl ..")?
+  sf_code_is(station_sys::create_excl_open_under_nofollow(root, "/abs.part"), -5, "create_excl absolute")?
+  sf_ok(station_sys::file_pwrite(h, 6L, "world".to_bytes()).is_ok(), "file_pwrite at 6")?
+  sf_ok(station_sys::file_pwrite(h, 0L, "hello ".to_bytes()).is_ok(), "file_pwrite at 0")?
+  sf_ok(station_sys::file_rw_close(h), "file_rw_close")?
+  sf_ok(!station_sys::file_rw_close(h), "second file_rw_close")?
+  sf_ok(station_sys::file_pwrite(h, 0L, "x".to_bytes()).is_err(), "file_pwrite after close")?
+  sf_read_is(root, "sub/file.part", "hello world", "pwrite result")?
+  match station_sys::create_excl_open_under_nofollow(root, "made/on/the/way.part", mode=416) {
+    Ok(h2) => sf_ok(station_sys::file_rw_close(h2), "close made parents")?
+    Err(e) => return Err("create_excl with parents to make: " + e.to_string())
+  }
+  if posix {
+    sf_mode_is(root + "/made/on/the/way.part", 416, "create_excl mode 0640")?
+    sf_code_is(station_sys::create_excl_open_under_nofollow(root, "symdir/escape.part"), -5, "create_excl through symdir")?
+    sf_code_is(station_sys::create_excl_open_under_nofollow(root, "sub/link.txt"), -7, "create_excl over a leaf link")?
+    sf_ok(sf_kind(root + "/sub/link.txt") == "link", "create_excl replaced a leaf link")?
+  }
+  // write_at_put_under_nofollow: makes parents, never truncates on its own, honors atLeast.
+  match station_sys::write_at_put_under_nofollow(root, "put/deep/p.txt", 0L, "12345".to_bytes(), true, None, None, true) {
+    Ok((sz, short)) => sf_ok(sz == 5L && !short, "write_at_put create")?
+    Err(e) => return Err("write_at_put create: " + e.to_string())
+  }
+  match station_sys::write_at_put_under_nofollow(root, "put/deep/p.txt", 0L, "AB".to_bytes(), false, None, None, false) {
+    Ok((sz, _)) => sf_ok(sz == 5L, "write_at_put overwrite size")?
+    Err(e) => return Err("write_at_put overwrite: " + e.to_string())
+  }
+  sf_read_is(root, "put/deep/p.txt", "AB345", "write_at_put does not truncate")?
+  match station_sys::write_at_put_under_nofollow(root, "put/deep/p.txt", 5L, "Z".to_bytes(), false, Some(100L), None, false) {
+    Ok((sz, short)) => sf_ok(sz == 5L && short, "write_at_put atLeast")?
+    Err(e) => return Err("write_at_put atLeast: " + e.to_string())
+  }
+  match station_sys::write_at_put_under_nofollow(root, "put/deep/p.txt", 0L, "".to_bytes(), false, None, Some(2L), false) {
+    Ok((sz, _)) => sf_ok(sz == 2L, "write_at_put truncateTo")?
+    Err(e) => return Err("write_at_put truncateTo: " + e.to_string())
+  }
+  sf_code_is(station_sys::write_at_put_under_nofollow(root, "put/nope.txt", 0L, "x".to_bytes(), false, None, None, false), -2, "write_at_put missing")?
+  sf_code_is(station_sys::write_at_put_under_nofollow(root, "../p.txt", 0L, "x".to_bytes(), true, None, None, false), -5, "write_at_put ..")?
+  sf_code_is(station_sys::write_at_put_under_nofollow(root, "put/p.txt", -1L, "x".to_bytes(), true, None, None, false), -6, "write_at_put negative offset")?
+  if posix {
+    sf_code_is(station_sys::write_at_put_under_nofollow(root, "symdir/p.txt", 0L, "x".to_bytes(), true, None, None, false), -5, "write_at_put through symdir")?
+    sf_code_is(station_sys::write_at_put_under_nofollow(root, "sub/link.txt", 0L, "EVIL".to_bytes(), false, None, None, false), -5, "write_at_put through a leaf link")?
+    sf_ok(station_sys::lstat_raw(sf_outside_dir(keep) + "/p.txt").is_none(), "write_at_put made a file outside")?
+  }
+  // publish_noreplace: never over an existing target, the staging file consumed only on success.
+  sf_code_is(station_sys::publish_noreplace_under_nofollow(root, "sub/file.part", "sub/a.txt"), -7, "publish_noreplace over a file")?
+  sf_read_is(root, "sub/a.txt", "old target", "publish_noreplace kept the target")?
+  sf_read_is(root, "sub/file.part", "hello world", "publish_noreplace kept the source")?
+  sf_ok(station_sys::publish_noreplace_under_nofollow(root, "sub/file.part", "sub/final.txt").is_ok(), "publish_noreplace")?
+  sf_code_is(station_sys::unlink_under_nofollow(root, "sub/file.part"), -2, "publish_noreplace consumed the source")?
+  sf_read_is(root, "sub/final.txt", "hello world", "published")?
+  // POSIX finds no regular file to link (-5); Windows' open of the missing source says ENOENT.
+  sf_code_is(station_sys::publish_noreplace_under_nofollow(root, "sub/gone.part", "sub/x.txt"), if posix { -5 } else { -2 }, "publish_noreplace of a missing source")?
+  sf_code_is(station_sys::publish_noreplace_under_nofollow(root, "sub/final.txt", "../x.txt"), -5, "publish_noreplace to ..")?
+  // publish_replace: over a regular file only.
+  sf_ok(station_sys::publish_replace_under_nofollow(root, "sub/final.txt", "sub/a.txt").is_ok(), "publish_replace")?
+  sf_read_is(root, "sub/a.txt", "hello world", "publish_replace replaced")?
+  sf_ok(station_sys::read_under_nofollow(root, "sub/final.txt", 0L, 4L).is_none(), "publish_replace moved the source")?
+  sf_mkdir(root + "/sub/adir")?
+  sf_put(root + "/sub/rep.part", "NEW", 384)?
+  sf_code_is(station_sys::publish_replace_under_nofollow(root, "sub/rep.part", "sub/adir"), -5, "publish_replace over a directory")?
+  if posix {
+    sf_code_is(station_sys::publish_noreplace_under_nofollow(root, "sub/link.txt", "sub/y.txt"), -5, "publish_noreplace of a link")?
+    sf_code_is(station_sys::publish_noreplace_under_nofollow(root, "sub/rep.part", "symdir/x.txt"), -5, "publish_noreplace into symdir")?
+    sf_code_is(station_sys::publish_replace_under_nofollow(root, "sub/rep.part", "sub/link.txt"), -5, "publish_replace over a link")?
+    sf_code_is(station_sys::publish_replace_under_nofollow(root, "sub/rep.part", "symdir/escape.txt"), -5, "publish_replace into symdir")?
+    sf_code_is(station_sys::publish_replace_under_nofollow(root, "sub/link.txt", "sub/z.txt"), -5, "publish_replace of a link")?
+    sf_ok(sf_kind(root + "/sub/link.txt") == "link", "publish_replace removed a leaf link")?
+  }
+  sf_read_is(root, "sub/rep.part", "NEW", "refused publishes kept the source")?
+  sf_nofollow_atomic_and_remove(root, keep)
+}
+
+fn sf_nofollow_atomic_and_remove(root : String, keep : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  // write_atomic_under_nofollow: makes parents, replaces, sets the mode, leaves no temporary.
+  match station_sys::write_atomic_under_nofollow(root, "nested/deep/file.md", "ATOMIC_NESTED_V1".to_bytes(), mode=420) {
+    Ok(_) => ()
+    Err(e) => return Err("write_atomic_under_nofollow nested: " + e.to_string())
+  }
+  match station_sys::write_atomic_under_nofollow(root, "nested/deep/file.md", "V2".to_bytes(), mode=384) {
+    Ok(_) => ()
+    Err(e) => return Err("write_atomic_under_nofollow replace: " + e.to_string())
+  }
+  sf_read_is(root, "nested/deep/file.md", "V2", "write_atomic_under_nofollow replaced")?
+  if posix {
+    sf_mode_is(root + "/nested/deep/file.md", 384, "write_atomic_under_nofollow 0600")?
+  }
+  match station_sys::read_dir(root + "/nested/deep") {
+    Some(names) => sf_ok(names.length() == 1 && names[0] == "file.md", "write_atomic_under_nofollow left a temporary")?
+    None => return Err("read_dir nested/deep")
+  }
+  sf_code_is(station_sys::write_atomic_under_nofollow(root, "../x.md", "X".to_bytes()), -5, "write_atomic ..")?
+  sf_code_is(station_sys::write_atomic_under_nofollow(root, "nested", "X".to_bytes()), -5, "write_atomic over a directory")?
+  if posix {
+    sf_code_is(station_sys::write_atomic_under_nofollow(root, "symdir/escape.md", "X".to_bytes()), -5, "write_atomic through symdir")?
+    sf_code_is(station_sys::write_atomic_under_nofollow(root, "sub/link.txt", "EVIL".to_bytes()), -5, "write_atomic over a leaf link")?
+    sf_ok(sf_kind(root + "/sub/link.txt") == "link", "write_atomic replaced a leaf link")?
+  }
+  // ensure_dir_mode_under_nofollow: new and existing directories get the mode by their descriptor.
+  sf_ok(station_sys::ensure_dir_mode_under_nofollow(root, "modes/a", mode=448).is_ok(), "ensure_dir_mode new")?
+  sf_ok(station_sys::ensure_dir_mode_under_nofollow(root, "nested/deep", mode=488).is_ok(), "ensure_dir_mode existing")?
+  if posix {
+    sf_mode_is(root + "/modes/a", 448, "ensure_dir_mode new 0700")?
+    sf_mode_is(root + "/nested/deep", 488, "ensure_dir_mode existing 0750")?
+    sf_code_is(station_sys::ensure_dir_mode_under_nofollow(root, "symdir", mode=511), -5, "ensure_dir_mode on a link")?
+    sf_code_is(station_sys::ensure_dir_mode_under_nofollow(root, "symdir/x", mode=511), -5, "ensure_dir_mode through symdir")?
+    sf_mode_is(sf_outside_dir(keep), 493, "ensure_dir_mode changed the directory outside")?
+  }
+  sf_code_is(station_sys::ensure_dir_mode_under_nofollow(root, "sub/a.txt", mode=448), -5, "ensure_dir_mode on a file")?
+  sf_code_is(station_sys::ensure_dir_mode_under_nofollow(root, "../x", mode=448), -5, "ensure_dir_mode ..")?
+  // unlink_under_nofollow and rmdir_under_nofollow.
+  sf_code_is(station_sys::rmdir_under_nofollow(root, "nested"), -7, "rmdir_under_nofollow non-empty")?
+  sf_ok(station_sys::rmdir_under_nofollow(root, "modes/a").is_ok(), "rmdir_under_nofollow")?
+  sf_code_is(station_sys::rmdir_under_nofollow(root, "modes/a"), -2, "rmdir_under_nofollow twice")?
+  sf_code_is(station_sys::rmdir_under_nofollow(root, "sub/a.txt"), -5, "rmdir_under_nofollow of a file")?
+  sf_code_is(station_sys::rmdir_under_nofollow(root, "../x"), -5, "rmdir_under_nofollow ..")?
+  sf_code_is(station_sys::unlink_under_nofollow(root, "../x"), -5, "unlink_under_nofollow ..")?
+  sf_code_is(station_sys::unlink_under_nofollow(root, "sub/none.txt"), -2, "unlink_under_nofollow missing")?
+  sf_ok(station_sys::unlink_under_nofollow(root, "sub/rep.part").is_ok(), "unlink_under_nofollow")?
+  if posix {
+    sf_code_is(station_sys::unlink_under_nofollow(root, "symdir/keep_outside.txt"), -5, "unlink_under_nofollow through symdir")?
+    sf_code_is(station_sys::rmdir_under_nofollow(root, "symdir"), -5, "rmdir_under_nofollow of a link")?
+    sf_code_is(station_sys::rmdir_under_nofollow(root, "symdir/x"), -5, "rmdir_under_nofollow through symdir")?
+    // A leaf link is removed itself, never its target.
+    sf_ok(station_sys::unlink_under_nofollow(root, "sub/link.txt").is_ok(), "unlink_under_nofollow of a leaf link")?
+    sf_ok(station_sys::lstat_raw(root + "/sub/link.txt").is_none(), "leaf link still there")?
+  }
+  sf_outside_safe(keep, "writes and removals")
+}
+
+// --- read_dir_under_nofollow_lists_on_one_descriptor_and_refuses_a_link_on_the_way ---------------------------
+
+fn sf_nofollow_listing(base : String) -> Result[Unit, String] {
+  let posix = sf_is_posix()
+  let root = sf_group_dir(base, "listing")?
+  let real = root + "/skills/real"
+  sf_mkdir(real)?
+  sf_mkdir(root + "/secret")?
+  sf_put(real + "/SKILL.md", "x", 420)?
+  sf_put(real + "/private.md", "x", 384)?
+  sf_put(root + "/secret/hidden.md", "x", 420)?
+  sf_mkdir(root + "/secret/sub")?
+  if posix {
+    sf_ok(station_sys::symlink(root + "/secret", root + "/skills/linked", is_dir=true), "symlink skills/linked")?
+    sf_ok(station_sys::symlink(root + "/secret/hidden.md", real + "/link.md"), "symlink link.md")?
+    // Names a line-based listing cannot carry are left out.
+    sf_put(real + "/tab\tname.md", "x", 420)?
+    sf_put(real + "/line\nname.md", "x", 420)?
+  }
+  let entries = match station_sys::read_dir_under_nofollow(root, "skills/real") {
+    Some(e) => e
+    None => return Err("read_dir_under_nofollow skills/real")
+  }
+  let want = if posix { 3 } else { 2 }
+  sf_ok(entries.length() == want, "read_dir_under_nofollow count " + entries.length().to_string())?
+  let mut seen_skill = false
+  let mut seen_private = false
+  let mut seen_link = false
+  for i in 0..<entries.length() {
+    let (name, kind, mode) = entries[i]
+    if name == "SKILL.md" && !seen_skill {
+      sf_ok(kind == "file" && (!posix || mode == 420), "SKILL.md entry: " + kind + " " + mode.to_string())?
+      seen_skill = true
+    } else if name == "private.md" && !seen_private {
+      sf_ok(kind == "file" && (!posix || mode == 384), "private.md entry: " + kind + " " + mode.to_string())?
+      seen_private = true
+    } else if name == "link.md" && posix && !seen_link {
+      sf_ok(kind == "link", "a link is told as one: " + kind)?
+      seen_link = true
+    } else {
+      return Err("unexpected or repeated entry: " + name)
+    }
+  }
+  sf_ok(seen_skill && seen_private && (seen_link || !posix), "entries missing from the listing")?
+  match station_sys::read_dir_under_nofollow(root, "") {
+    Some(top) => {
+      let mut seen_skills = false
+      let mut seen_secret = false
+      for i in 0..<top.length() {
+        let (name, kind, _) = top[i]
+        if name == "skills" && kind == "dir" && !seen_skills {
+          seen_skills = true
+        } else if name == "secret" && kind == "dir" && !seen_secret {
+          seen_secret = true
+        } else {
+          return Err("unexpected or repeated entry at the root: " + name)
+        }
+      }
+      sf_ok(seen_skills && seen_secret, "read_dir_under_nofollow of the root")?
+    }
+    None => return Err("read_dir_under_nofollow of the root")
+  }
+  for rel in ["../", "..", "/", "skills/../secret", "skills/nope", "skills/real/SKILL.md"] {
+    sf_ok(station_sys::read_dir_under_nofollow(root, rel).is_none(), "read_dir_under_nofollow " + rel)?
+  }
+  if posix {
+    sf_ok(station_sys::read_dir_under_nofollow(root, "skills/linked").is_none(), "a linked directory is listed")?
+    sf_ok(station_sys::read_dir_under_nofollow(root, "skills/linked/").is_none(), "a linked directory with / is listed")?
+    sf_ok(station_sys::read_dir_under_nofollow(root, "skills/linked/sub").is_none(), "a directory through a link is listed")?
+    match station_sys::read_dir_under_nofollow(root, "secret/sub") {
+      Some(es) => sf_ok(es.length() == 0, "secret/sub not empty")?
+      None => return Err("read_dir_under_nofollow of the real secret/sub")
+    }
+    sf_ok(station_sys::read_dir_under_nofollow(root + "/skills/linked", "").is_none(), "a linked root is listed")?
+  }
+  Ok(())
+}
+
+// --- posix_tests: fifo, .part symlink, EACCES vs ENOENT, long names, dangling links, sparse past 4 GiB --------
+
+fn sf_posix_guards(base : String) -> Result[Unit, String] {
+  if !sf_is_posix() {
+    return Ok(())
+  }
+  let dir = sf_group_dir(base, "posix")?
+  // A FIFO is never opened to block: every reader and writer refuses it as no regular file.
+  let fifo = dir + "/pipe.fifo"
+  let rc = sfh_mkfifo(fifo.as_cstr(), 384)
+  let _ = fifo.length()
+  sf_ok(rc == 0, "mkfifo")?
+  match station_sys::read_file_strict_capped(fifo, 64L) {
+    Err(station_sys::StrictReadErr::Other) => ()
+    _ => return Err("read_file_strict_capped of a FIFO is not refused as Other")
+  }
+  sf_code_is(station_sys::file_open_ro(fifo), -5, "file_open_ro of a FIFO")?
+  sf_code_is(station_sys::write_at(fifo, 0L, "x".to_bytes(), false, None, None, false), -5, "write_at to a FIFO")?
+  sf_ok(!station_sys::truncate_in_place(fifo), "truncate_in_place of a FIFO")?
+  sf_ok(station_sys::read_under_nofollow(dir, "pipe.fifo", 0L, 16L).is_none(), "read_under_nofollow of a FIFO")?
+  sf_code_is(station_sys::file_open_ro_under_nofollow(dir, "pipe.fifo"), -5, "file_open_ro_under_nofollow of a FIFO")?
+  sf_code_is(station_sys::read_file_under_nofollow_capped(dir, "pipe.fifo", 64L), -5, "capped read of a FIFO")?
+  sf_code_is(station_sys::write_at_put_under_nofollow(dir, "pipe.fifo", 0L, "x".to_bytes(), false, None, None, false), -5, "write_at_put to a FIFO")?
+  sf_code_is(station_sys::write_atomic_under_nofollow(dir, "pipe.fifo", "x".to_bytes()), -5, "write_atomic over a FIFO")?
+  sf_code_is(station_sys::publish_noreplace_under_nofollow(dir, "pipe.fifo", "fifo.out"), -5, "publish_noreplace of a FIFO")?
+  match station_sys::read_dir_under_nofollow(dir, "") {
+    Some(es) => sf_ok(es.length() == 1 && es[0].0 == "pipe.fifo" && es[0].1 == "other", "a FIFO is listed as other")?
+    None => return Err("read_dir_under_nofollow posix")
+  }
+  sf_ok(sf_kind(fifo) == "other", "the FIFO is still a FIFO")?
+  // A `.part` write never follows a link.
+  let reg = dir + "/reg.bin"
+  sf_ok(station_sys::write_at(reg, 0L, "keep".to_bytes(), true, None, None, false).is_ok(), "write reg.bin")?
+  sf_ok(station_sys::symlink(reg, dir + "/evil.part"), "symlink evil.part")?
+  sf_code_is(station_sys::write_at(dir + "/evil.part", 0L, "Z".to_bytes(), false, None, None, false), -5, "write_at through a .part link")?
+  sf_text_is(reg, "keep", ".part link target")?
+  sf_posix_names_and_links(dir)?
+  sf_basic_refused(dir)?
+  // Offsets past 4 GiB, sparse.
+  let sparse = dir + "/sparse.bin"
+  sf_ok(station_sys::write_at(sparse, 0L, "start".to_bytes(), true, None, None, false).is_ok(), "write sparse")?
+  let big = (1L << 32) + 123L
+  match station_sys::write_at(sparse, big, "OVER4G!".to_bytes(), false, None, None, true) {
+    Ok((sz, short)) => sf_ok(sz == big + 7L && !short, "write_at past 4 GiB: size " + sz.to_string())?
+    Err(e) => return Err("write_at past 4 GiB: " + e.to_string())
+  }
+  match station_sys::read_range(sparse, big, 7L) {
+    Some(b) => sf_ok(b.to_string() == "OVER4G!", "read_range past 4 GiB")?
+    None => return Err("read_range past 4 GiB")
+  }
+  let ro = match station_sys::file_open_ro(sparse) {
+    Ok(f) => f
+    Err(e) => return Err("file_open_ro sparse: " + e.to_string())
+  }
+  let r = ro.pread(big, 7L)
+  let _ = ro.close()
+  match r {
+    Ok(b) => sf_ok(ro.size == big + 7L && b.to_string() == "OVER4G!", "pread past 4 GiB")?
+    Err(e) => return Err("pread past 4 GiB: " + e.to_string())
+  }
+  sf_ok(station_sys::unlink(sparse), "unlink sparse")
+}
+
+fn sf_posix_names_and_links(dir : String) -> Result[Unit, String] {
+  let payload = sf_bytes_of([0, 255, 127, 128])
+  for blen in [240, 255] {
+    let p = dir + "/" + sf_repeat("x", blen - 4) + ".bin"
+    sf_ok(station_sys::write_file_atomic(p, payload), "write_file_atomic of a " + blen.to_string() + "-byte name")?
+    match station_sys::read_file_strict(p) {
+      Ok(b) => sf_ok(sf_bytes_eq(b, payload), "long name bytes")?
+      Err(_) => return Err("read_file_strict of a " + blen.to_string() + "-byte name")
+    }
+    sf_ok(station_sys::unlink(p), "unlink long name")?
+  }
+  sf_ok(!station_sys::write_file_atomic(dir + "/" + sf_repeat("y", 256), payload), "write_file_atomic of a 256-byte name")?
+  // Many strict reads of one file at once, each its own buffer.
+  let small = dir + "/small.bin"
+  sf_ok(station_sys::write_file_atomic(small, payload), "write small")?
+  for _ in 0..<32 {
+    match station_sys::read_file_strict_capped(small, 1073741824L) {
+      Ok(b) => sf_ok(b.length() == 4, "strict read at the 1 GiB cap")?
+      Err(_) => return Err("strict read at the 1 GiB cap")
+    }
+  }
+  sf_ok(station_sys::unlink(small), "unlink small")?
+  // A dangling link: told as a link, never read or opened.
+  let dangle = dir + "/dangle"
+  let target = dir + "/nonexistent_target_xyz"
+  sf_ok(station_sys::symlink(target, dangle), "symlink dangling")?
+  sf_ok(station_sys::readlink(dangle) == Some(target), "readlink dangling")?
+  sf_ok(station_sys::realpath(dangle).is_none(), "realpath dangling")?
+  match station_sys::read_file_strict(dangle) {
+    Err(station_sys::StrictReadErr::NotFound) => ()
+    _ => return Err("read_file_strict of a dangling link is not NotFound")
+  }
+  sf_code_is(station_sys::file_open_ro(dangle), -5, "file_open_ro of a dangling link")?
+  sf_ok(station_sys::lstat_raw(target).is_none(), "something made the dangling link's target")?
+  sf_ok(station_sys::unlink(dangle), "unlink dangling")?
+  // mkdir_p never grants group or others write.
+  let mp = dir + "/mp_a/mp_b"
+  sf_mkdir(mp)?
+  sf_ok((sf_mode(mp) & 18) == 0 && sf_mode(mp) > 0, "mkdir_p grants group/other write")
+}

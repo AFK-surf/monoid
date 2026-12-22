@@ -90,7 +90,7 @@ fn srp_shared(n : Int) -> String {
 fn srp_body(path : String) -> String {
   if path.starts_with("/chats?marks") { srp_marks(STEP_REPLAY_ROWS) }
   else if path.starts_with("/chats?shared") { srp_shared(STEP_REPLAY_ROWS) }
-  else if path == "/threads" || path == "/sessions" { "[]" }
+  else if path == "/threads?archived=0&page=" || path == "/sessions" { "[]" }
   else if path == "/passwords/requests" { "{\"requests\":[],\"history\":[]}" }
   else if path.starts_with("/lock?") { "{\"head\":null,\"entries\":[],\"serves\":[\"told\"]}" }
   else if path == "/git-identities" { "{\"me\":{}}" }

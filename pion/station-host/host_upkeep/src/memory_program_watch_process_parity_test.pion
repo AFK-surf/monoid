@@ -81,7 +81,8 @@ test "memory_program: non-string error fields reject as malformed error while ke
   debug_assert(rest3.length() == 0, "all complete frames consumed")
 }
 
-test "memory_watch: ENOSPC triggers bounded exponential backoff, preserves watches, and cancels cleanly" {
+test "memory_watch: ENOSPC triggers bounded exponential backoff, preserves watches, and cancels cleanly" (w : World) {
+  station_sys::set_world(w)
   // 1. FollowBackoff doubles from 5000 ms to 600000 ms cap and resets on recovery.
   let b = FollowBackoff::new()
   debug_assert(!b.pending() && b.timeout_ms(0L) == -1 && !b.is_due(0L), "initial backoff inactive")
@@ -165,7 +166,8 @@ test "memory_watch: ENOSPC triggers bounded exponential backoff, preserves watch
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "process_watch: SIGSTOP restart recovery runs immediately on startup via drive_process_watch without page asks" {
+test "process_watch: SIGSTOP restart recovery runs immediately on startup via drive_process_watch without page asks" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = cp3_tmp_dir("pw-paused")
   let file = root + "/paused-commands.json"
 
@@ -219,7 +221,8 @@ test "process_watch: SIGSTOP restart recovery runs immediately on startup via dr
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing, and end-to-end ProcessWatchHandle wiring" {
+test "process_watch: kernel OOM kmsg parsing, freshness gate, remote job routing, and end-to-end ProcessWatchHandle wiring" (w : World) {
+  station_sys::set_world(w)
   // 1. kmsg_kill parsing (memory-watch.test.ts:745).
   match kmsg_kill("3,8812,52194958134,-;Out of memory: Killed process 1190811 (chromium) total-vm:1518404136kB, anon-rss:122600kB") {
     Some(k) => debug_assert(k.usec == 52194958134L && k.pid == 1190811 && k.name == "chromium", "standard OOM kill parsed")
@@ -435,7 +438,8 @@ test "process_watch: runner_name_sessions bounded index wiring across 40/400 ses
       }
     }
     // EXPLAIN QUERY PLAN must use sandbox_name_lookup index (no full-table SCAN sessions).
-    let plan_rows = match db.all("EXPLAIN QUERY PLAN " + RUNNER_SESSION_CANDIDATES_SQL, [base_codec::json_str(builders_legacy::sandbox_name(builders_legacy::key_part(target_key)))]) {
+    let names = base_codec::json_arr([base_codec::json_str(builders_legacy::sandbox_name(builders_legacy::key_part(target_key)))])
+    let plan_rows = match db.all("EXPLAIN QUERY PLAN " + RUNNER_SESSION_CANDIDATES_SQL, [base_codec::json_str(base_codec::json_stringify(names))]) {
       Ok(r) => r
       Err(e) => panic("explain: " + e.message)
     }
@@ -508,7 +512,8 @@ test "process_watch: runner_name_sessions bounded index wiring across 40/400 ses
   db2.close()
 }
 
-test "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N4/N5), kmsg fresh-record backoff (P2-2), and fail-open oom_notices (P2-3)" {
+test "process_watch: periodic oom_sample reschedule (N9), production hooks (N3/N4/N5), kmsg fresh-record backoff (P2-2), and fail-open oom_notices (P2-3)" (w : World) {
+  station_sys::set_world(w)
   // 1. N9: fake clock advancing across >= 2 OOM_WATCH_MS (10s) cycles repeatedly reschedules oom_sample.
   let lp = WatchLoop::new()
   lp.oom_due = 0L

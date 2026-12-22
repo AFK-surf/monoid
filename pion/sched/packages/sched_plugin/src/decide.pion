@@ -1,0 +1,100 @@
+import "form"
+import "sched_core"
+import "plugin_proto" as proto
+
+fn allowed(b : sched_core::HookBatch, id : String) -> Bool {
+  match b.allowed_plugins {
+    None => true
+    Some(ids) => sched_core::has_str(ids, id)
+  }
+}
+
+/// The scheduler needs the whole world. Never give it a partial list when a row exceeds a bound.
+fn decide_text(a : sched_core::DecideAsk, p : CompiledSchedPlugin) -> Option[String] {
+  let fields = [("workload", proto::js(a.workload)), ("event", proto::js(a.event)), ("nowMs", wire_json(form::Json::Num(a.now_ms)))]
+  let mut bytes = proto::json_text(proto::obj(fields)).length() + MAX_SAID_BYTES + 128
+  for pair in [("request", a.request), ("session", a.session)] {
+    if pair.0 == "session" && pair.1 is form::Json::Null { continue }
+    if depth_of(pair.1) > MAX_WIRE_DEPTH { return None }
+    let w = wire_json(pair.1)
+    let n = proto::json_text(w).length()
+    if n > MAX_WIRE_OBJECT_BYTES { return None }
+    bytes = bytes + n
+    fields.push((pair.0, w))
+  }
+  for pair in [("targets", a.targets), ("accounts", a.accounts)] {
+    let rows : Array[proto::Json] = []
+    for row in pair.1 {
+      if depth_of(row) > MAX_WIRE_DEPTH { return None }
+      let w = wire_json(row)
+      let n = proto::json_text(w).length()
+      bytes = bytes + n + 1
+      if n > MAX_WIRE_OBJECT_BYTES || bytes > MAX_REQUEST_BYTES { return None }
+      rows.push(w)
+    }
+    fields.push((pair.0, proto::Json::Arr(rows)))
+  }
+  let text = proto::json_text(proto::obj(fields))
+  if text.length() + p.said.length() > MAX_REQUEST_BYTES { return None }
+  Some(text.slice(0, text.length()-1) + p.said + "}")
+}
+
+fn parse_decision(a : sched_core::DecideAsk, d : proto::Json) -> Option[sched_core::DecideVerdict] {
+  let entries = match d {
+    proto::Json::Obj(e) => e
+    _ => return None
+  }
+  for entry in entries {
+    let s = match entry.1 {
+      proto::Json::Str(v) => v
+      _ => return None
+    }
+    match entry.0 {
+      "action" | "reason" => ()
+      "targetId" | "accountId" => if s == "" { return None }
+      _ => return None
+    }
+  }
+  let reason = proto::jstr_or(d, "reason", "")
+  if !printable_reason(reason, limit=128) { return None }
+  let action = proto::jstr_or(d, "action", "")
+  let tid = proto::jstr_or(d, "targetId", "")
+  let aid = proto::jstr_or(d, "accountId", "")
+  if action == "pass" && tid == "" && aid == "" { return Some(sched_core::DecideVerdict::Pass) }
+  if !a.accepts(action, tid, aid) { return None }
+  Some(sched_core::DecideVerdict::Decided(action, tid, aid, reason))
+}
+
+pub fn SchedPluginRuntime::decide(self : SchedPluginRuntime, a : sched_core::DecideAsk) -> sched_core::DecideVerdict {
+  let p = match self.instance(a.plugin_id) {
+    Some(p) if p.plugin.decide => p
+    _ => {
+      self.note(HookFault::{ plugin: a.plugin_id, op: "decide", kind: "missing_plugin", message: "no such scheduler", fuel_used: 0L })
+      return sched_core::DecideVerdict::MissingPlugin
+    }
+  }
+  let req = match decide_text(a, p.plugin) {
+    Some(text) => text
+    None => {
+      self.note(HookFault::{ plugin: a.plugin_id, op: "decide", kind: "request_limit", message: "scheduler request exceeds wire limits", fuel_used: 0L })
+      return sched_core::DecideVerdict::Fault("request_limit", "scheduler request exceeds wire limits")
+    }
+  }
+  let before = self.faults.length()
+  match self.invoke(p, proto::OP_SCHED_DECIDE, "decide", req) {
+    None => {
+      if self.faults.length() > before {
+        let f = self.faults[before]
+        return sched_core::DecideVerdict::Fault(f.kind, f.message)
+      }
+      sched_core::DecideVerdict::Fault("unavailable", p.first_fault)
+    }
+    Some((d, used)) => match parse_decision(a, d) {
+      Some(v) => v
+      None => {
+        self.fault(p, "decide", "bad_answer", "invalid scheduler action, selection or reason", used)
+        sched_core::DecideVerdict::Fault("bad_answer", "invalid scheduler action, selection or reason")
+      }
+    }
+  }
+}

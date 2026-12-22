@@ -218,3 +218,34 @@ test "runtime: the stations list holds the roster and samples paths without conn
   let _ = drain_and_emit(sess)
   rhc_must((paths[0], samples[0]) == before && !sess.core.host_wanted(station), "the last subscriber releases both path and figure readers")
 }
+
+test "runtime: one station's machine said tells its own page, host and way again, never another station's" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2, IT_ST3])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let sts = [IT_WS1 + "/" + IT_ST1, IT_WS1 + "/" + IT_ST2, IT_WS1 + "/" + IT_ST3]
+  for i in 0..<sts.length() {
+    h.overviews.set(sts[i], rsp_overview(1, 10))
+    sess.core.station_memory_told(sts[i], "host", rhc_reading("Apple M4 Max"))
+  }
+  let _ = drain_and_emit(sess)
+  for i in 0..<sts.length() {
+    send(h, sess, "{\"id\":" + (100 + i).to_string() + ",\"subscribe\":{\"topic\":\"station\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + sts[i] + "\"}}")
+    send(h, sess, "{\"id\":" + (110 + i).to_string() + ",\"subscribe\":{\"topic\":\"host\",\"station\":\"" + sts[i] + "\"}}")
+  }
+  send(h, sess, "{\"id\":120,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  // the second station's machine moved: its page and its host alone told again, and the list it is a row of (the first
+  // station's row moved under it unsaid: a page made again would say it)
+  h.overviews.set(sts[0], rsp_overview(2, 10))
+  pion_rt_test_emitted_clear()
+  sess.core.station_memory_told(sts[1], "host", rhc_reading("Apple M5 Ultra"))
+  let _ = drain_and_emit(sess)
+  rhc_must(emitted("\"id\":101,") >= 1 && emitted("\"id\":111,") >= 1, "its own page and host told: " + emitted_text())
+  rhc_must(emitted("\"id\":100,") == 0 && emitted("\"id\":102,") == 0 && emitted("\"id\":110,") == 0 && emitted("\"id\":112,") == 0,
+    "no other station's page or host told: " + emitted_text())
+  rhc_must(emitted("\"id\":120,") >= 1 && emitted("Apple M5 Ultra") >= 1, "its row of the list told: " + emitted_text())
+}

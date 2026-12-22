@@ -1,0 +1,335 @@
+import "base_codec"
+import "host_http"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+test "pool logins multi-slot: 4 concurrent slots, 5th busy, same profile_id mutex, isolated cancel, logins[] cancel-first, role leave cancels all" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("multi-slot")
+  // Add p2 and p3 subscription profiles to config.json
+  let profiles = "[{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\"},"
+  + "{\"id\":\"p2\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p2\"},"
+  + "{\"id\":\"p3\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p3\"}]"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  // Place 4 active logins (2 new + 2 profile re-logins) with ascending started_at
+  let l1 = plt_login("login-m1", true, root + "/homes/login-m1", "needs_code", 1001L)
+  let l2 = plt_login("p1", false, root + "/homes/p1", "needs_code", 1002L)
+  let l3 = plt_login("p2", false, root + "/homes/p2", "needs_code", 1003L)
+  let l4 = plt_login("login-m4", true, root + "/homes/login-m4", "needs_code", 1004L)
+  door.logins.pending.set("login-m1", l1)
+  door.logins.pending.set("p1", l2)
+  door.logins.pending.set("p2", l3)
+  door.logins.pending.set("login-m4", l4)
+  let e1 = PoolLoginEntry::{ ..plt_entry("id1", l1), started_at: 1000L }
+  let e2 = PoolLoginEntry::{ ..plt_entry("id2", l2), profile: "p1", fresh: false, started_at: 2000L }
+  let e3 = PoolLoginEntry::{ ..plt_entry("id3", l3), runtime: "codex", profile: "p2", fresh: false, started_at: 3000L }
+  let e4 = PoolLoginEntry::{ ..plt_entry("id4", l4), runtime: "copilot", started_at: 4000L }
+  door.logins.pool_logins.set("id1", e1)
+  door.logins.pool_logins.set("id2", e2)
+  door.logins.pool_logins.set("id3", e3)
+  door.logins.pool_logins.set("id4", e4)
+
+  // 5th concurrent login is refused with 409 pool_login_busy
+  let busy5 = door.pool_login_route(w, q, "start", "", "{\"id\":\"id5\",\"profile_id\":\"p3\"}", false)
+  debug_assert(busy5.status == 409 && field(plt_body(busy5), "error") == host_upkeep::POOL_LOGIN_BUSY, "5th login busy: " + busy5.body)
+
+  // Cancel only id2 -> id1, id3, id4 remain active
+  let c2 = door.pool_login_route(w, q, "cancel", "id2", "", false)
+  debug_assert(c2.status == 200 && field(prop(plt_body(c2), "login"), "state") == "cancelled", "id2 cancelled")
+  debug_assert(door.logins.pool_said_all().length() == 4, "3 active + 1 cancelled")
+
+  // Same profile_id (p2) concurrent re-login is refused with 409 pool_login_busy even with 1 free slot
+  let dup_prof = door.pool_login_route(w, q, "start", "", "{\"id\":\"id_dup_p2\",\"profile_id\":\"p2\"}", false)
+  debug_assert(dup_prof.status == 409 && field(plt_body(dup_prof), "error") == host_upkeep::POOL_LOGIN_BUSY, "same profile_id mutex: " + dup_prof.body)
+
+  // P2 #6: pool_configured with real logins[] JSON array (cancel-first frees a full 4-slot pool so run starts)
+  let l_fill = plt_login("login-mfill", true, root + "/homes/login-mfill", "needs_code", 1005L)
+  door.logins.pending.set("login-mfill", l_fill)
+  door.logins.pool_logins.set("id_fill", PoolLoginEntry::{ ..plt_entry("id_fill", l_fill), started_at: 5000L })
+  let batch = "[{\"id\":\"id_run_ref\",\"action\":\"run\",\"profile_id\":\"no-such-profile\"},{\"id\":\"id_fill\",\"action\":\"cancel\"}]"
+  door.pool_configured(w, q, [plt_op(q, 0L, batch, None)])
+  debug_assert(field(door.logins.pool_found("id_fill").unwrap_or(base_codec::json_null()), "state") == "cancelled", "cancel in logins[] ran first")
+  let run_ref = door.logins.pool_found("id_run_ref").unwrap_or(base_codec::json_null())
+  debug_assert(field(run_ref, "state") == "failed" && field(run_ref, "error") == host_upkeep::POOL_WORD_NOT_STARTED, "run in logins[] processed after cancel freed slot (not silently busy): " + base_codec::json_stringify(run_ref))
+
+  // Leaving pool role cancels ALL remaining active logins
+  q.set_pool(false)
+  door.pool_configured(w, q, [plt_op(q, 1L, "", None)])
+  for id in ["id1", "id3", "id4"] {
+    let snap = door.logins.pool_found(id).unwrap_or(base_codec::json_null())
+    debug_assert(field(snap, "state") == "cancelled", id + " cancelled on role leave")
+  }
+  for l in [l1, l2, l3, l4, l_fill] { match l.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () } }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: 17+ ended logins re-asking first promotes it to logins[0] and login without displacing active" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("multi-promote")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = host_shim::wall_ms()
+  let many : Array[base_codec::Json] = []
+  for i in 1..<19 {
+    many.push(base_codec::json_obj([
+      ("id", base_codec::json_str("plg_" + i.to_string())),
+      ("runtime", base_codec::json_str("claude")),
+      ("profile_id", base_codec::json_null()),
+      ("state", base_codec::json_str("cancelled")),
+      ("error", base_codec::json_null()),
+      ("started_at", base_codec::json_int64(now - 2000L)),
+      ("expires_at", base_codec::json_int64(now + 60000L)),
+      ("code_seq_applied", base_codec::json_int64(0L)),
+      ("ended_at", base_codec::json_int64(now - 100L + i.to_int64())),
+    ]))
+  }
+  debug_assert(station_sys::mkdir_p(root + "/share"), "share dir")
+  debug_assert(station_sys::write_file_atomic(root + "/share/" + host_upkeep::POOL_LOGINS_FILE, (base_codec::json_stringify(base_codec::json_obj([("recent", base_codec::json_arr(many))])) + "\n").to_bytes()), "write recent")
+  door.logins.pool_restore()
+  let top16 = door.logins.pool_said_all()
+  debug_assert(top16.length() == 16 && field(top16[0], "id") == "plg_18", "latest ended is first")
+  let mut has_1 = false
+  for item in top16 { if field(item, "id") == "plg_1" { has_1 = true } }
+  debug_assert(!has_1, "plg_1 outside top 16 before re-ask")
+
+  // Re-ask plg_1 -> promoted to logins[0] and login
+  plt_put(door, w, q, 0L, "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}")
+  let after_reask = door.logins.pool_said_all()
+  debug_assert(field(after_reask[0], "id") == "plg_1" && field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_1", "plg_1 promoted to top")
+
+  // Active login stays ahead of promoted ended login
+  let act = plt_login("login-act", true, root + "/homes/login-act", "needs_code", 9101L)
+  door.logins.pending.set("login-act", act)
+  door.logins.pool_logins.set("plg_active", plt_entry("plg_active", act))
+  plt_put(door, w, q, 0L, "{\"id\":\"plg_2\",\"action\":\"cancel\"}")
+  let with_active = door.logins.pool_said_all()
+  debug_assert(field(with_active[0], "id") == "plg_active" && field(with_active[1], "id") == "plg_2", "active stays first, promoted ended is second")
+  match act.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool profile_ops via pool_configured: rename, disable, enable, skip borrowed/machine/missing, patch response" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("prof-ops")
+  let profiles = "[{\"id\":\"p1\",\"name\":\"Before\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\",\"withheld\":true},"
+  + "{\"id\":\"p-borrowed\",\"name\":\"Borrowed\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"h\"}},"
+  + "{\"id\":\"p-machine\",\"name\":\"Machine\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"machine\":true}]"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  let test_updater = fn(mutate : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+    let path = root + "/config.json"
+    match station_sys::read_file_strict(path) {
+      Ok(bytes) => match base_codec::json_parse(bytes.to_string()) {
+        Ok(Obj(fs)) => {
+          let copy = fs.copy()
+          match mutate(copy) {
+            Ok(true) => if station_sys::write_file_atomic(path, (base_codec::json_stringify(base_codec::json_obj(copy)) + "\n").to_bytes(), mode=384) { Ok(()) } else { Err("write failed") }
+            Ok(false) => Ok(())
+            Err(e) => Err(e)
+          }
+        }
+        _ => Err("parse failed")
+      }
+      Err(_) => Err("read failed")
+    }
+  }
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  let ops_json = "[{\"id\":\"op1\",\"profile_id\":\"p1\",\"name\":\"After\",\"enabled\":false},{\"id\":\"op2\",\"profile_id\":\"no-such\",\"name\":\"X\"},{\"id\":\"op3\",\"profile_id\":\"p-borrowed\",\"name\":\"Y\"},{\"id\":\"op4\",\"profile_id\":\"p-machine\",\"enabled\":false}]"
+  let state_in = "{\"role\":\"pool\",\"accounts\":[{\"profile_id\":\"p1\",\"label\":\"Before\",\"enabled\":true}],\"login\":null,\"logins\":[]}"
+  let op = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: ops_json, state: state_in, answer: Some(host_http::Pending::waiting(ch)) }
+  door.pool_configured(w, q, [op], updater=Some(test_updater))
+
+  match ch.recv() {
+    Some(rep) => {
+      debug_assert(rep.status == 200, "200 reply")
+      let body = plt_body(rep)
+      debug_assert(base_codec::json_stringify(prop(body, "login_slots")) == "4", "login_slots=4")
+      // P1 #2: pool_configured does not report applied_profile_ops before Sharing persists pool.json
+      debug_assert(!q.applied_profile_ops().contains("op1"), "queue not updated before write_pool")
+      match prop(body, "accounts") {
+        Arr(accs) if accs.length() == 1 => {
+          debug_assert(field(accs[0], "label") == "After" && prop(accs[0], "enabled") is Bool(false), "response account patched")
+        }
+        _ => panic("missing accounts")
+      }
+    }
+    None => panic("no reply")
+  }
+  debug_assert(door.logins.pool_ops_seen.contains("op1") && door.logins.pool_ops_seen.contains("op2") && door.logins.pool_ops_seen.contains("op3") && door.logins.pool_ops_seen.contains("op4"), "settled ops recorded in in-process dedup set")
+  // Verify config.json updated p1 (and cleared withheld) and left borrowed & machine untouched
+  let p1 = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(field(p1, "name") == "After" && prop(p1, "enabled") is Bool(false) && prop(p1, "withheld") is Null, "p1 updated and withheld cleared on disk")
+  let pb = config_profile_local(root, "p-borrowed").unwrap_or(base_codec::json_null())
+  debug_assert(field(pb, "name") == "Borrowed", "borrowed untouched")
+  let pm = config_profile_local(root, "p-machine").unwrap_or(base_codec::json_null())
+  debug_assert(!(prop(pm, "enabled") is Bool(false)), "machine untouched")
+
+  // Transient config.json write failure must NOT mark op_transient seen; retry succeeds and marks it seen
+  let fail_updater = fn(_mutate : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { Err("disk full") }
+  let op_fail = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_transient\",\"profile_id\":\"p1\",\"name\":\"Retried\"}]", state: state_in, answer: None }
+  door.pool_configured(w, q, [op_fail], updater=Some(fail_updater))
+  debug_assert(!door.logins.pool_ops_seen.contains("op_transient"), "failed op not in pool_ops_seen")
+
+  // Re-enable p1 and retry op_transient with working updater
+  let op_en = host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_transient\",\"profile_id\":\"p1\",\"name\":\"Retried\",\"enabled\":true}]", state: state_in, answer: None }
+  door.pool_configured(w, q, [op_en], updater=Some(test_updater))
+  debug_assert(door.logins.pool_ops_seen.contains("op_transient"), "retried op in pool_ops_seen")
+  let p1_after = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(field(p1_after, "name") == "Retried" && !(prop(p1_after, "enabled") is Bool(false)), "p1 retried & re-enabled on disk")
+
+  // P1 #1: queued op_A -> op_B -> duplicate op_A must NOT overwrite op_B
+  let batch_dedup = [
+    host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_a\",\"profile_id\":\"p1\",\"name\":\"Name A\"}]", state: state_in, answer: None },
+    host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_b\",\"profile_id\":\"p1\",\"name\":\"Name B\"}]", state: state_in, answer: None },
+    host_upkeep::PoolConfigOp::{ left_gen: 0L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_a\",\"profile_id\":\"p1\",\"name\":\"Name A\"}]", state: state_in, answer: None },
+  ]
+  door.pool_configured(w, q, batch_dedup, updater=Some(test_updater))
+  let p1_dedup = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(field(p1_dedup, "name") == "Name B", "duplicate queued op_a did not overwrite op_b")
+
+  // Retry livelock fix: op_a is in pool_ops_seen but NOT in q.applied_profile_ops() -> re-sending op_a does not touch config.json yet re-emits op_a in settled for pool.json retry
+  let (_, re_settled) = door.apply_pool_profile_ops(q, 0L, "[{\"id\":\"op_a\",\"profile_id\":\"p1\",\"name\":\"Should Not Apply\"}]", None, None, None, updater=Some(test_updater))
+  debug_assert(re_settled.contains("op_a"), "seen-but-unpersisted op_a re-emitted in settled for write_pool retry")
+  debug_assert(field(config_profile_local(root, "p1").unwrap_or(base_codec::json_null()), "name") == "Name B", "config.json not rewritten on retry")
+
+  // Per-op role/left_gen recheck: leaving pool between op 1 and op 2 stops op 2 from writing config.json
+  let mut calls = 0
+  let drop_role_updater = fn(mutate : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+    calls += 1
+    let r = test_updater(mutate)
+    if calls == 1 { q.set_pool(false) }
+    r
+  }
+  let (_, mid_settled) = door.apply_pool_profile_ops(q, 0L, "[{\"id\":\"op_mid_1\",\"profile_id\":\"p1\",\"name\":\"Mid 1\"},{\"id\":\"op_mid_2\",\"profile_id\":\"p1\",\"name\":\"Mid 2\"}]", None, None, None, updater=Some(drop_role_updater))
+  debug_assert(mid_settled.length() == 1 && mid_settled[0] == "op_mid_1", "second op skipped after role lost mid-batch")
+  debug_assert(field(config_profile_local(root, "p1").unwrap_or(base_codec::json_null()), "name") == "Mid 1", "op_mid_2 never written to config.json")
+  // Restore pool role (left_gen is now 1L) and rename back to Name B for subsequent assertions
+  q.set_pool(true)
+  let _ = door.apply_pool_profile_ops(q, 1L, "[{\"id\":\"op_restore_b\",\"profile_id\":\"p1\",\"name\":\"Name B\"}]", None, None, None, updater=Some(test_updater))
+
+  // P1 #3: redundant enabled:true on already-enabled profile preserves withheld; enabled:false clears it
+  let set_withheld = test_updater(fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    match base_codec::json_get(base_codec::json_obj(fields), "profiles") {
+      Some(Arr(ps)) => {
+        let next_ps : Array[base_codec::Json] = []
+        for p in ps {
+          if field(p, "id") == "p1" {
+            let pfs : Array[(String, base_codec::Json)] = []
+            match p { Obj(xs) => { for kv in xs { pfs.push(kv) } }; _ => () }
+            base_codec::json_obj_set(pfs, "withheld", base_codec::json_arr([base_codec::json_str("ws-a")]))
+            next_ps.push(base_codec::json_obj(pfs))
+          } else {
+            next_ps.push(p)
+          }
+        }
+        base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next_ps))
+        Ok(true)
+      }
+      _ => Ok(false)
+    }
+  })
+  debug_assert(set_withheld.is_ok(), "set withheld")
+  let op_red_en = host_upkeep::PoolConfigOp::{ left_gen: 1L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_red_en\",\"profile_id\":\"p1\",\"enabled\":true}]", state: state_in, answer: None }
+  door.pool_configured(w, q, [op_red_en], updater=Some(test_updater))
+  let p1_wh = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(base_codec::json_stringify(prop(p1_wh, "withheld")) == "[\"ws-a\"]", "redundant enabled:true preserves withheld")
+
+  // P1 #1: pool -> none -> pool role generation bump ignores stale left_gen profile_ops
+  q.set_pool(false)
+  q.set_pool(true)
+  let op_stale_gen = host_upkeep::PoolConfigOp::{ left_gen: 1L, is_pool: true, login: "", profile_ops: "[{\"id\":\"op_stale_gen\",\"profile_id\":\"p1\",\"name\":\"Stale Gen\"}]", state: state_in, answer: None }
+  door.pool_configured(w, q, [op_stale_gen], updater=Some(test_updater))
+  let p1_after_stale = config_profile_local(root, "p1").unwrap_or(base_codec::json_null())
+  debug_assert(field(p1_after_stale, "name") == "Name B", "stale left_gen profile_op ignored after pool->none->pool")
+
+  // Non-pool role must omit login_slots from response
+  q.set_pool(false)
+  let ch_none : Channel[host_http::Reply] = Channel::new(2)
+  let op_none = host_upkeep::PoolConfigOp::{ left_gen: 3L, is_pool: false, login: "", profile_ops: "", state: "{\"role\":\"none\",\"login\":null,\"logins\":[]}", answer: Some(host_http::Pending::waiting(ch_none)) }
+  door.pool_configured(w, q, [op_none], updater=Some(test_updater))
+  match ch_none.recv() {
+    Some(rep) => debug_assert(prop(plt_body(rep), "login_slots") is Null, "login_slots omitted when not pool: " + rep.body)
+    None => panic("no none reply")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "disabled account re-login: checked_follow_up_quota_at submits QuotaAny and after_sign_in_quota_gen replaces stale blocked+restricted quota while keeping enabled: false" (w : World) {
+  station_sys::set_world(w)
+  let root = plt_root("disabled-quota")
+  let profiles = "[{\"id\":\"p-off\",\"name\":\"Disabled\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-off\",\"enabled\":false}]"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", ("{\"profiles\":" + profiles + "}").to_bytes()), "config")
+  let store = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let (door, pool) = br_make_door(root)
+  let owner = wt_test_owner(root)
+  let prof = config_profile_local(root, "p-off").unwrap_or(base_codec::json_null())
+  let now = host_shim::wall_ms()
+  // Seed stale blocked + restricted quota in SQLite profile_status
+  write_restricted_quota_status(db, "p-off", "Account disabled / 400", now - 5000L)
+  let (_, seeded_q) = status_of(db, "p-off")
+  let restricted_q = seeded_q.unwrap_or(base_codec::json_null())
+  debug_assert(field(restricted_q, "state") == "blocked" && prop(restricted_q, "restricted") is Bool(true), "seeded blocked+restricted")
+
+  // Simulate after_sign_in marking login_gen + after_sign_in_quota_gen
+  let login_gen = door.tokens.bump_login_generation("p-off")
+  door.tokens.after_sign_in_quota.set("p-off", true)
+  door.tokens.after_sign_in_quota_gen.set("p-off", login_gen)
+
+  // Step 1: Checked -> checked_follow_up_quota_at enqueues QuotaAny despite stale prev_quota and enabled: false
+  door.checked_follow_up_quota_at(None, db, owner, "p-off", true, "ok", Some(restricted_q), Some(prof), now)
+  let mut quota_jobs = 0
+  let mut q_ticket = 0L
+  let mut q_gen = 0L
+  for pj in ajq_drain_pool_jobs(pool) {
+    match pj.work {
+      QuotaAny(pid, _, t, g) if pid == "p-off" => {
+        quota_jobs += 1
+        q_ticket = t
+        q_gen = g
+      }
+      _ => ()
+    }
+  }
+  debug_assert(quota_jobs == 1 && q_gen == login_gen, "QuotaAny enqueued for disabled profile after sign-in despite stale prev_quota")
+
+  // Step 2: Same-gen stale ticket (Q1) arrives before current ticket (Q2) -> Q1 must NOT consume after_sign_in_quota_gen
+  let stale_ticket = q_ticket - 1L
+  let q1_current = door.quota_answer_current("p-off", stale_ticket, q_gen)
+  let q1_after = q1_current && door.tokens.after_sign_in_quota_gen.get("p-off") == Some(q_gen)
+  if q1_after { let _ = door.tokens.after_sign_in_quota_gen.remove("p-off") }
+  debug_assert(!q1_current && !q1_after, "stale ticket Q1 is not current and does not consume marker")
+  debug_assert(door.tokens.after_sign_in_quota_gen.get("p-off") == Some(q_gen), "after_sign_in_quota_gen preserved for current ticket Q2")
+
+  // Step 3: Current ticket Q2 arrives with after_sign_in_quota_gen -> passes stands=false and replaces stale blocked+restricted in SQLite
+  let q2_current = door.quota_answer_current("p-off", q_ticket, q_gen)
+  let after_sign_in = q2_current && door.tokens.after_sign_in_quota_gen.get("p-off") == Some(q_gen)
+  debug_assert(after_sign_in, "after_sign_in_quota_gen matches current ticket Q2")
+  let _ = door.tokens.after_sign_in_quota_gen.remove("p-off")
+  let ok_q = "{\"state\":\"ok\",\"windows\":[{\"key\":\"5h\",\"label\":\"5h\",\"usedPercent\":10}],\"checkedAt\":" + now.to_string() + "}"
+  let (changed, _, _) = door.apply_quota_checked(db, "p-off", ok_q, now + 100L, q_ticket, q_gen, Some(prof), None, host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, stands=!after_sign_in)
+  debug_assert(changed, "new ok quota replaced stale blocked+restricted quota")
+  let (_, stored_q) = status_of(db, "p-off")
+  let sq = stored_q.unwrap_or(base_codec::json_null())
+  debug_assert(field(sq, "state") == "ok" && !(prop(sq, "restricted") is Bool(true)), "SQLite quota updated to ok non-restricted: " + base_codec::json_stringify(sq))
+  let prof_after = config_profile_local(root, "p-off").unwrap_or(base_codec::json_null())
+  debug_assert(prop(prof_after, "enabled") is Bool(false), "profile remains enabled: false")
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

@@ -65,14 +65,25 @@ fn pt_keys() -> PtKeys {
   }
 }
 
+let PT_CLOUD_PUBLIC : Map[String, String] = Map::new()
+
 fn pt_cloud_keys(k : PtKeys) -> form::Json {
+  let key = base_codec::hex_encode(k.cloud)
+  let public_key = match PT_CLOUD_PUBLIC.get(key) {
+    Some(x) => x
+    None => {
+      let x = base_codec::base64url_encode(mesh::ed25519_sign(k.cloud, Bytes::new(0)).0)
+      PT_CLOUD_PUBLIC.set(key, x)
+      x
+    }
+  }
   form::Json::Obj([
     ("keys", form::Json::Arr([
       form::Json::Obj([
         ("kty", lw_s("OKP")),
         ("crv", lw_s("Ed25519")),
         ("kid", lw_s("k1")),
-        ("x", lw_s(base_codec::base64url_encode(mesh::ed25519_sign(k.cloud, Bytes::new(0)).0))),
+        ("x", lw_s(public_key)),
       ]),
     ])),
   ])
@@ -87,7 +98,7 @@ fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, St
       ("sub", lw_s(sub)),
       ("kind", lw_s("app")),
       ("label", lw_s(label)),
-      ("sign_key", lw_s(ed25519_key_id(sign))),
+      ("sign_key", lw_s(lw_key_id(sign))),
     ])
   }
   let members : Array[form::Json] = [
@@ -237,6 +248,8 @@ fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, ro
   }
   // (answers an earlier test left unread are none of this core's)
   LW_NOW.clear()
+  // (nor are the test host's flags an earlier test left: this core's host says them by its own clock)
+  ho_auto_by_clock(rt)
   let core = ClientCore::new(PT_WS, PT_WS + "/" + PT_ST, rt, db, st.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role=role)
@@ -248,7 +261,7 @@ fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, ro
     }
   }
   let key = match sign {
-    Some(s) => Some(ed25519_key_id(s))
+    Some(s) => Some(lw_key_id(s))
     None => None
   }
   let _ = core.set_device_identity(lw_pub_hex(base), key)
@@ -674,7 +687,7 @@ test "pair: a forged, expired, another workspace's or another device's credentia
     ])])),
     ("kind", base_codec::json_str("app")),
     ("label", base_codec::json_str("x")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(lw_seed(98)))),
+    ("sign_key", base_codec::json_str(lw_key_id(lw_seed(98)))),
   ]))
   pt_settle(w.rt)
   pt_must(pt_any_sent(b, "not_here") && pt_pairing(w.trusted).length() == 0, "another device's credential: not_here")
@@ -742,7 +755,7 @@ test "pair: a member's device never approves another person's; nor an owner's a 
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(lw_key_id(k.n_sign))),
   ]))
   pt_settle(rt)
   pt_must(pt_any_sent(b, "not_here") && pt_pairing(bob).length() == 0, "a member's device shows no code for another's")
@@ -896,9 +909,9 @@ test "pair_rules: the one judgement, each refusal" {
     Err(_) => panic("fold")
   }
   let me = lw_pub_hex(k.a1_base)
-  let key = ed25519_key_id(k.a1_sign)
+  let key = lw_key_id(k.a1_sign)
   let n = lw_pub_hex(k.n_base)
-  let nk = Some(ed25519_key_id(k.n_sign))
+  let nk = Some(lw_key_id(k.n_sign))
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-alice", "", "app", nk, 1.0) == Ok(false), "alice's own new device: in, no member made")
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-new", "", "app", nk, 1.0) == Ok(true), "a newcomer's first device by the owner: in, made a member")
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-bob", "", "app", nk, 1.0).is_err(), "bob has a device that signs: not the owner's to approve")
@@ -985,7 +998,7 @@ test "pair: a share that is no point ends it (bad_share); a confirmation with an
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(lw_key_id(k.n_sign))),
   ])
   let (_, b, da, db) = pt_link(w.rt, 1)
   w.trusted.pair_serve(lw_pub_hex(k.n_base), db)
@@ -1070,7 +1083,7 @@ test "pair: a try that comes as the code runs out is too late, even before the c
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(lw_key_id(k.n_sign))),
   ]))
   pt_must(pt_any_sent(b, "\"t\":\"code\""), "a code shown at once")
   w.rt.advance(PAIR_WAIT_MS)
@@ -1090,7 +1103,7 @@ test "pair: a member made as the lock stands at its turn: the signer made an adm
   let w = pt_world("pt-demoted", "u-dave", "dave@example.com", "owner", [g], k)
   // erin's device: put in by the genesis signer (alice) is not hers to sign with, so give her one of her own first
   let erin_dev = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 0.0, "device", form::Json::Obj([
-    ("id", lw_s(lw_pub_hex(e_base))), ("sub", lw_s("u-erin")), ("kind", lw_s("app")), ("label", lw_s("Erin Mac")), ("sign_key", lw_s(ed25519_key_id(e_sign))),
+    ("id", lw_s(lw_pub_hex(e_base))), ("sub", lw_s("u-erin")), ("kind", lw_s("app")), ("label", lw_s("Erin Mac")), ("sign_key", lw_s(lw_key_id(e_sign))),
   ]))
   match w.trusted.apply_lock_chain([g, erin_dev], lw_hash(g)) {
     Ok(_) => ()
@@ -1146,7 +1159,7 @@ fn pt_hello(k : PtKeys, device : String, sign : Bytes) -> base_codec::Json {
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, device, "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(sign))),
+    ("sign_key", base_codec::json_str(lw_key_id(sign))),
   ])
 }
 
@@ -1213,9 +1226,9 @@ test "pair: lock.pair given up while its key is made is answered pair_ended, nev
   pt_call(w.fresh, 2, "lock.pairCancel", pt_ws_param(PT_WS))
   pt_settle(w.rt)
   pt_must(pt_ok(pt_answer(w.fresh, 2)), "cancel answered")
-  let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(ed25519_key_id(k.n_sign)))
+  let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(lw_key_id(k.n_sign)))
   let f = made[0]
-  f(Ok(ed25519_key_id(k.n_sign)))
+  f(Ok(lw_key_id(k.n_sign)))
   pt_settle(w.rt)
   pt_must(pt_err(pt_answer(w.fresh, 1)) == "pair_ended", "lock.pair answered pair_ended")
   pt_must(w.dials.length() == 0, "nobody dialled")
@@ -1323,7 +1336,7 @@ test "pair: a try given up leaves the one begun after it following its lock" {
   // alice's new tablet put in the lock meanwhile: the second try dials it too
   let tab = lw_seed(131)
   let added = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 0.0, "device", form::Json::Obj([
-    ("id", lw_s(lw_pub_hex(tab))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")), ("sign_key", lw_s(ed25519_key_id(lw_seed(137)))),
+    ("id", lw_s(lw_pub_hex(tab))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")), ("sign_key", lw_s(lw_key_id(lw_seed(137)))),
   ]))
   match w.fresh.apply_lock_chain([g, added], lw_hash(g)) {
     Ok(_) => ()
@@ -1348,7 +1361,7 @@ test "pair: an incoming hello keeps its stream while the trusted device reads it
       pt_call(w.fresh, 2, "lock.pairCancel", pt_ws_param(PT_WS))
       pt_settle(w.rt)
     }
-    let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+    let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(lw_key_id(k.a1_sign)))
     w.trusted.set_device_identity_loading(false)
     pt_settle(w.rt)
     if cancelled {

@@ -1,0 +1,853 @@
+// What `chat_opened_named` keeps, held in memory beside it (`store::OpenedMetaPending`'s cache), on real SQLite
+// (`sqlite_shell`): a target read again asks nothing of SQLite while `chat` and `chat_opened_named` stand as they were
+// (its own flush written over it, a write of `chat` whose rows are known carried as its triggers drop what they name),
+// and is read again where anything else wrote either, a deferred commit was lost or more are held than room; each read
+// answers what one with nothing held answers, byte for byte.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn onc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("chat_opened_named cache: " + msg)
+  }
+}
+
+/// What a read answered, every target in the order asked.
+fn onc_said(targets : Array[(String, String)], found : Map[String, store::ChatNamed]) -> String {
+  let sb = StringBuilder::new()
+  for t in targets {
+    let k = t.0 + "\u{1}" + t.1
+    sb.write_string(t.0 + "/" + t.1 + "=")
+    match found.get(k) {
+      Some(n) =>
+      sb.write_string(n.id + "|" + n.marked.to_string() + "|" + n.json.unwrap_or("-") + "|" + n.title.unwrap_or("-") + "|" + (match n.thread { Some(x) => x.to_string(); None => "-" }) + "|" + n.archived.to_string() + "|" + n.mine.to_string())
+      None => sb.write_string("none")
+    }
+    sb.write_string("\n")
+  }
+  sb.to_string()
+}
+
+fn onc_read(db : sql::Sql, targets : Array[(String, String)], pending : store::OpenedMetaPending, columns_only : Bool = false) -> String {
+  match store::chat_named_many(db, targets, false, columns_only=columns_only, opened_meta=Some(pending)) {
+    sql::SqlResult::Ok(found) => onc_said(targets, found)
+    sql::SqlResult::Err(e) => panic("chat_opened_named cache: read: " + e.message)
+  }
+}
+
+/// A read through `pending`, beside the same read with nothing held in memory (a pending of its own, its fills let
+/// go of): the same answer, and the statements of `chat_opened_named` and `chat` the first asked.
+fn onc_check(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(String, String)], pending : store::OpenedMetaPending, step : String, columns_only : Bool = false) -> (Int, Int) {
+  let from = s.ran.length()
+  let said = onc_read(db, targets, pending, columns_only=columns_only)
+  let kept_reads = co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station())
+  let chat_reads = co_ran(s, from, store::sql_chat_named_many())
+  let fresh = store::OpenedMetaPending::new()
+  let cold = onc_read(db, targets, fresh, columns_only=columns_only)
+  fresh.clear()
+  onc_must(said == cold, step + ": said\n" + said + "held, but\n" + cold)
+  (kept_reads, chat_reads)
+}
+
+fn onc_flush(db : sql::Sql, pending : store::OpenedMetaPending) -> Unit {
+  match pending.flush(db) {
+    sql::SqlResult::Err(e) => panic("chat_opened_named cache: flush: " + e.message)
+    _ => ()
+  }
+}
+
+fn onc_targets() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for i in 0..<12 { out.push(("ws/a", "sub-" + i.to_string())) }
+  out.push(("ws/a", "nobody"))
+  out.push(("ws/b", "sub-4"))
+  out
+}
+
+test "chat_opened_named cache: read again asks nothing of SQLite, its own flush and known writes of chat carried" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-warm", 0)
+  let db = core.db
+  let targets = onc_targets()
+  let p = store::OpenedMetaPending::new()
+  let (k0, c0) = onc_check(s, db, targets, p, "cold")
+  onc_must(k0 == 1 && c0 == 1 && p.held() == targets.length(), "cold: read of both, all held: " + k0.to_string() + "/" + c0.to_string() + "/" + p.held().to_string())
+  onc_flush(db, p)
+  onc_must(p.written == targets.length() && p.cached() == targets.length(), "flushed and held: " + p.written.to_string() + "/" + p.cached().to_string())
+  // (read again: nothing asked, every one a hit)
+  let hits = p.hits
+  let (k1, c1) = onc_check(s, db, targets, p, "warm")
+  onc_must(k1 == 0 && c1 == 0 && p.hits == hits + targets.length(), "warm: nothing asked: " + k1.to_string() + "/" + c1.to_string())
+  // (unread alone written: all carried)
+  let g0 = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET unread = 3 WHERE station = 'ws/a' AND id = 'sub-0'")
+  p.advance_over_chat_writes(db, "", Map::new(), g0, db.table_generation("chat"))
+  let (k2, c2) = onc_check(s, db, targets, p, "unread")
+  onc_must(k2 == 0 && c2 == 0 && p.cached() == targets.length(), "unread: all carried: " + k2.to_string() + "/" + c2.to_string())
+  // (a chat's title written, its rows known: that target alone read again)
+  let g1 = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET title = '改了', json = json_set(json, '$.title', '改了') WHERE station = 'ws/a' AND id = 'sub-1'")
+  let touched : Map[String, Bool] = Map::new()
+  touched.set("sub-1", true)
+  p.advance_over_chat_writes(db, "ws/a", touched, g1, db.table_generation("chat"))
+  onc_must(p.cached() == targets.length() - 1, "by id: that one let go of: " + p.cached().to_string())
+  let (k3, c3) = onc_check(s, db, targets, p, "by id")
+  onc_must(k3 == 1 && c3 == 1, "by id: one read: " + k3.to_string() + "/" + c3.to_string())
+  onc_flush(db, p)
+  let (k3b, c3b) = onc_check(s, db, targets, p, "by id again")
+  onc_must(k3b == 0 && c3b == 0, "by id again: nothing asked: " + k3b.to_string() + "/" + c3b.to_string())
+  // (a chat given the session a target named none of: that target and the chat's own read again, found now)
+  let g2 = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET session = 'nobody' WHERE station = 'ws/a' AND id = 'sub-11'")
+  let by_session : Map[String, Bool] = Map::new()
+  by_session.set("sub-11", true)
+  by_session.set("nobody", true)
+  p.advance_over_chat_writes(db, "ws/a", by_session, g2, db.table_generation("chat"))
+  onc_must(p.cached() == targets.length() - 2, "by session: two let go of: " + p.cached().to_string())
+  let (k4, _) = onc_check(s, db, targets, p, "by session")
+  onc_must(k4 == 1 && onc_read(db, [("ws/a", "nobody")], p).contains("=sub-11|"), "by session: read again and found")
+  onc_flush(db, p)
+  // (another station's rows written: its own let go of, ws/a's kept)
+  let g3 = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET ord = ord WHERE station = 'ws/b'")
+  p.advance_over_chat_writes(db, "ws/b", Map::new(), g3, db.table_generation("chat"), drop_station_all=true)
+  let (k5, _) = onc_check(s, db, targets, p, "other station")
+  onc_must(k5 == 1, "other station: its one read again: " + k5.to_string())
+  // (rows not told: the station's all let go of)
+  let g4 = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET ord = ord WHERE station = 'ws/a' AND id = 'sub-5'")
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), g4, db.table_generation("chat"), drop_station_all=true)
+  onc_must(p.cached() <= 1, "all of ws/a let go of: " + p.cached().to_string())
+  let (k6, _) = onc_check(s, db, targets, p, "station all")
+  onc_must(k6 == 1, "station all: read again in one: " + k6.to_string())
+  onc_flush(db, p)
+  s.dispose()
+}
+
+test "chat_opened_named cache: a write not known, an outside write of chat_opened_named, a rollback or a span past it lets go of all" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-cold", 0)
+  let db = core.db
+  let targets = onc_targets()
+  let p = store::OpenedMetaPending::new()
+  let _ = onc_check(s, db, targets, p, "first")
+  onc_flush(db, p)
+  let (k0, _) = onc_check(s, db, targets, p, "held")
+  onc_must(k0 == 0, "held: nothing asked")
+  // (chat written and nothing told of it: read of SQLite again, as kept)
+  onc_run(db, "UPDATE chat SET title = 'x', json = json_set(json, '$.title', 'x') WHERE station = 'ws/a' AND id = 'sub-2'")
+  let (k1, c1) = onc_check(s, db, targets, p, "untold")
+  onc_must(k1 == 1 && c1 == 1, "untold: read again: " + k1.to_string() + "/" + c1.to_string())
+  onc_flush(db, p)
+  let _ = onc_check(s, db, targets, p, "held again")
+  // (chat_opened_named emptied elsewhere: all read of chat again)
+  onc_run(db, "DELETE FROM chat_opened_named")
+  let misses = p.misses
+  let (k2, c2) = onc_check(s, db, targets, p, "emptied")
+  onc_must(k2 == 1 && c2 == 1 && p.misses > misses, "emptied: read of chat again: " + k2.to_string() + "/" + c2.to_string())
+  onc_flush(db, p)
+  // (a span that does not start where it stands: nothing carried)
+  let g = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND id = 'sub-3'")
+  onc_run(db, "UPDATE chat SET unread = 2 WHERE station = 'ws/a' AND id = 'sub-3'")
+  p.advance_over_chat_writes(db, "", Map::new(), g + 1L, db.table_generation("chat"))
+  let (k3, _) = onc_check(s, db, targets, p, "span past")
+  onc_must(k3 == 1, "span past: read again: " + k3.to_string())
+  onc_flush(db, p)
+  // (a transaction rolled back after a write of chat: read again)
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run_typed("UPDATE chat SET title = 'lost' WHERE station = 'ws/a' AND id = 'sub-4'") {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "stopped on purpose" })
+    }
+  }) {
+    _ => ()
+  }
+  let (k4, _) = onc_check(s, db, targets, p, "rolled back")
+  onc_must(k4 == 1, "rolled back: read again: " + k4.to_string())
+  // (let go of whole)
+  p.clear()
+  onc_must(p.cached() == 0 && p.held() == 0, "cleared")
+  s.dispose()
+}
+
+test "chat_opened_named cache: the links' columns never take a record held away, and the opened list reads one held without it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-cols", 0)
+  let db = core.db
+  let targets = onc_targets()
+  let p = store::OpenedMetaPending::new()
+  // (the links first: their columns kept, records not)
+  let (k0, c0) = onc_check(s, db, targets, p, "links cold", columns_only=true)
+  onc_must(k0 == 1 && c0 == 1, "links cold")
+  onc_flush(db, p)
+  let (k1, c1) = onc_check(s, db, targets, p, "links warm", columns_only=true)
+  onc_must(k1 == 0 && c1 == 0, "links warm: nothing asked: " + k1.to_string() + "/" + c1.to_string())
+  // (the opened list: those held without their record read again, and held whole after)
+  let at = s.ran.length()
+  let shown = onc_read(db, targets, p)
+  onc_must(s.ran.length() == at + 1 && co_ran(s, at, store::sql_chat_records_many()) == 1, "only the records")
+  onc_must(shown == onc_read(db, targets, store::OpenedMetaPending::new()), "opened over links")
+  onc_flush(db, p)
+  let (k3, c3) = onc_check(s, db, targets, p, "opened warm")
+  onc_must(k3 == 0 && c3 == 0, "opened warm: " + k3.to_string() + "/" + c3.to_string())
+  // (the links again: their columns of what is held whole, the record kept for the opened list)
+  let (k4, c4) = onc_check(s, db, targets, p, "links over opened", columns_only=true)
+  onc_must(k4 == 0 && c4 == 0, "links over opened: " + k4.to_string() + "/" + c4.to_string())
+  let (k5, c5) = onc_check(s, db, targets, p, "opened after links")
+  onc_must(k5 == 0 && c5 == 0, "opened after links: record not taken away: " + k5.to_string() + "/" + c5.to_string())
+  s.dispose()
+}
+
+test "chat_opened_named cache: a flush whose put is refused holds nothing of it, and the next read asks SQLite" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-refused", 0)
+  let db = core.db
+  let targets = onc_targets()
+  let p = store::OpenedMetaPending::new()
+  let _ = onc_check(s, db, targets, p, "cold")
+  onc_must(p.held() == targets.length(), "all held")
+  // (a held target's chat gone, carried as if the write named none of it: its put refused by `WHERE EXISTS`)
+  let g = db.table_generation("chat")
+  onc_run(db, "DELETE FROM chat WHERE station = 'ws/a' AND id = 'sub-5'")
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), g, db.table_generation("chat"))
+  let written = p.written
+  onc_flush(db, p)
+  onc_must(p.written - written == targets.length() - 1, "one put refused: " + (p.written - written).to_string())
+  onc_must(p.cached() == 0, "nothing held of a flush not all written: " + p.cached().to_string())
+  let (k, _) = onc_check(s, db, targets, p, "after refused")
+  onc_must(k == 1 && onc_read(db, [("ws/a", "sub-5")], p).contains("=none"), "read of SQLite again: the chat gone")
+  s.dispose()
+}
+
+test "chat_opened_named cache: at most OPENED_META_CACHE_MAX held, the first held let go of first" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-room", 0)
+  let db = core.db
+  let p = store::OpenedMetaPending::new()
+  let rounds : Array[Array[(String, String)]] = []
+  for r in 0..<3 {
+    let ts : Array[(String, String)] = []
+    for i in 0..<1000 { ts.push(("ws/a", "none-" + r.to_string() + "-" + i.to_string())) }
+    rounds.push(ts)
+    let _ = onc_read(db, ts, p)
+    onc_flush(db, p)
+    onc_must(p.cached() <= store::OPENED_META_CACHE_MAX, "round " + r.to_string() + ": " + p.cached().to_string() + " held")
+  }
+  onc_must(p.cached() == store::OPENED_META_CACHE_MAX, "full: " + p.cached().to_string())
+  // (the latest held, the first let go of)
+  let (k_last, _) = onc_check(s, db, rounds[2], p, "latest")
+  onc_must(k_last == 0, "latest held")
+  let (k_first, _) = onc_check(s, db, rounds[0], p, "first")
+  onc_must(k_first == 1, "first read again")
+  onc_must(p.cached() <= store::OPENED_META_CACHE_MAX, "still within room: " + p.cached().to_string())
+  s.dispose()
+}
+
+fn onc_run(db : sql::Sql, q : String) -> Unit {
+  match db.run(q) {
+    sql::SqlResult::Err(e) => panic("chat_opened_named cache: " + q + ": " + e.message)
+    _ => ()
+  }
+}
+
+test "before flush opened targets keep full records, skip ambiguous sessions and forget touched rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-before", 0)
+  let db = core.db
+  let p = store::OpenedMetaPending::new()
+  let targets = onc_targets()
+  let first = onc_read(db, targets, p)
+  let start = s.ran.length()
+  let _ = onc_read(db, targets, p, columns_only=true)
+  onc_must(first == onc_read(db, targets, p) && start == s.ran.length(), "full records and misses reused")
+  let g = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET session = 'shared' WHERE id IN ('sub-0','sub-1')")
+  let touched : Map[String, Bool] = Map::new()
+  for id in ["sub-0", "sub-1", "shared"] { touched.set(id, true) }
+  p.advance_over_chat_writes(db, CO_ST, touched, g, db.table_generation("chat"))
+  let (k, c) = onc_check(s, db, targets, p, "changed")
+  onc_must(k == 1 && c == 1, "changed rows read again")
+  for i in 0..<2 {
+    let (a, b) = onc_check(s, db, [(CO_ST, "shared")], p, "ambiguous")
+    onc_must(a == 1 && b == 1, "multiple sessions cannot be held")
+  }
+  s.dispose()
+}
+
+test "Slack names on a trusted handle follow both tables without consuming the touched comparison" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-slack-names", 0)
+  let db = core.db
+  let _ = dns_ok(store::ensure_slack_said(db))
+  let _ = dns_ok(store::ensure_slack_who(db))
+  onc_run(db, "INSERT INTO slack_who VALUES ('ws/a','U1',1,'One',1)")
+  let first = core.slack_names_of(CO_ST)
+  let start = s.ran.length()
+  onc_must(first.length() == 1 && core.slack_names_of(CO_ST)[0].1 == "One" && start == s.ran.length(), "steady")
+  onc_run(db, "INSERT INTO slack_said (station, session, i, k, out, at, dest, text) VALUES ('ws/a','k',1,0,0,1,'d','t')")
+  let before = s.ran.length()
+  let _ = core.slack_names_of(CO_ST)
+  onc_must(s.ran.length() > before, "said moved")
+  onc_run(db, "UPDATE slack_who SET who = 'Two'")
+  onc_must(core.slack_names_of(CO_ST)[0].1 == "Two", "who moved")
+  core.transcripts.slack_touched.set(tk(CO_ST, "k"), (CO_ST, "k"))
+  onc_must(core.take_slack_touched().1.contains(CO_ST), "still changed")
+  db.set_read_only(true)
+  let at = s.ran.length()
+  let _ = core.slack_names_of(CO_ST)
+  onc_must(s.ran.length() > at, "read only")
+  db.set_read_only(false)
+  db.close()
+  onc_must(core.slack_names_of(CO_ST).length() == 0, "closed")
+  s.dispose()
+}
+
+test "chat_opened single station reads the same columns and searches primary keys" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-one", 0)
+  let db = core.db
+  onc_run(db, "UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND id = 'sub-1'")
+  let one = [("ws/a", "sub-0"), ("ws/a", "sub-1"), ("ws/a", "missing")]
+  let both = [one[0], one[1], one[2], ("ws/b", "extra")]
+  for columns in [true, false] {
+    let p = store::OpenedMetaPending::new()
+    let first = onc_read(db, one, p, columns_only=columns)
+    onc_must(first.contains("=sub-0|") && first.contains("=sub-1|") && first.contains("missing=none"), "active, archived, absent")
+    onc_flush(db, p)
+    let from = s.ran.length()
+    let warm = onc_read(db, one, store::OpenedMetaPending::new(), columns_only=columns)
+    let mixed = onc_read(db, both, store::OpenedMetaPending::new(), columns_only=columns)
+    onc_must(warm == first && mixed == first + "ws/b/extra=none\n", "exact columns")
+    onc_must(co_ran(s, from, store::sql_chat_opened_named_station()) == 1 && co_ran(s, from, store::sql_chat_opened_named_many()) == 1, "both key formats")
+    let before = s.ran.length()
+    onc_must(onc_read(db, one, p, columns_only=columns) == first && s.ran.length() == before, "including negative hit")
+  }
+  for stmt in [store::sql_moved_stations_for_station(), store::sql_chat_opened_named_station()] {
+    let params = [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]")]
+    // (whether an archived one's record is read: its third)
+    if stmt == store::sql_chat_opened_named_station() { params.push(base_codec::json_int(0)) }
+    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+    let mut searches = 0
+    let mut probe = false
+    for row in rows {
+      let detail = sql::col_text(row, 3)
+      onc_must(!detail.contains("TEMP B-TREE") && !detail.starts_with("SCAN m") && !detail.starts_with("SCAN chat_opened_named"), detail)
+      if detail.starts_with("SEARCH m USING PRIMARY KEY (station=? AND ") { searches += 1 }
+      if detail.starts_with("SEARCH moved USING PRIMARY KEY (station=?)") { probe = true }
+    }
+    if stmt == store::sql_moved_stations_for_station() {
+      onc_must(probe && searches == 3, "origin, first hop, recursion, terminal")
+    } else {
+      onc_must(searches == 1, "named primary key")
+    }
+  }
+  s.dispose()
+}
+
+test "opened columns and unresolved names share one record batch and omit a vanished record" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "opened-records", 0)
+  let db = c.db
+  let p = store::OpenedMetaPending::new()
+  let keys = [(CO_ST, "sub-1"), (CO_ST, "sub-2")]
+  let expected = onc_read(db, keys, store::OpenedMetaPending::new())
+  let _ = onc_read(db, [keys[0]], p, columns_only=true)
+  onc_flush(db, p)
+  p.clear()
+  let at = s.ran.length()
+  onc_must(onc_read(db, keys, p) == expected, "mixed bytes")
+  onc_must(co_ran(s, at, store::sql_chat_named_many()) == 1 && co_ran(s, at, store::sql_chat_records_many()) == 1 && p.misses == 2 && p.held() == 2, "mixed batch")
+  onc_flush(db, p)
+  p.clear()
+  // Simulate a key that disappears after resolution.
+  om_run(db, "UPDATE chat_opened_named SET id='vanished', json=NULL WHERE req_id='sub-1'")
+  let start = s.ran.length()
+  let gone = dns_ok(store::chat_named_many(db, [keys[0]], false, opened_meta=Some(p)))
+  onc_must(gone.length() == 0 && p.held() == 0 && p.misses == 2, "nothing to keep")
+  onc_must(co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "direct read")
+  s.dispose()
+}
+
+test "draw reads the archived record by key after the opened list kept its columns" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "opened-archived-record", 0)
+  laa_archived_row(c.db, "old", 301, laa_agent("agy", "gemini-4-neon"))
+  let _ = onc_read(c.db, [(CO_ST, "old")], c.opened_meta)
+  onc_flush(c.db, c.opened_meta)
+  let start = s.ran.length()
+  let draw = fn() -> String { laa_chats(c.draw_files_and_links(laa_view(["old"]), CO_ST, DrawReads::new(), "en")) }
+  let shown = draw()
+  onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
+  onc_flush(c.db, c.opened_meta)
+  c.opened_meta.clear()
+  let cold = s.ran.length()
+  onc_must(draw() == shown && co_ran(s, cold, "CROSS JOIN chat AS c") == 0, "kept agents")
+  s.dispose()
+}
+
+test "with_opened reads listed records directly after a columns-only fill" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, s, "opened-listed-record", 0)
+  let keys : Array[(String, String)] = []
+  for i in 0..<20 {
+    keys.push((if i % 5 == 4 { "ws/b" } else { CO_ST }, "sub-" + i.to_string()))
+  }
+  let _ = onc_read(c.db, keys, c.opened_meta, columns_only=true)
+  onc_flush(c.db, c.opened_meta)
+  c.opened_meta.clear()
+  let show = fn() -> String { base_codec::json_stringify(c.with_opened(base_codec::json_obj([]), CO_ST, Some(7), None, "en")) }
+  let start = s.ran.length()
+  let value = show()
+  onc_must(value.contains("sub-1") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "listed records only")
+  onc_flush(c.db, c.opened_meta)
+  c.opened_meta.clear()
+  c.opened_kept.clear()
+  let cold = s.ran.length()
+  onc_must(show() == value && co_ran(s, cold, store::sql_chat_records_many()) == 0, "listed records kept")
+  s.dispose()
+}
+
+fn onc_seed_station(core : ClientCore, rt : effect::Runtime, st : String, prefix : String, count : Int) -> Array[(String, String)] {
+  core.attach_station_transport(st, SimStation::new(rt).transport(), workspace=CO_WS)
+  let ev = match core.station_events(st) {
+    Some(e) => e
+    None => panic("chat_opened_named cache: no stream of " + st)
+  }
+  let rows : Array[base_codec::Json] = []
+  let targets : Array[(String, String)] = []
+  for i in 0..<count {
+    let id = prefix + i.to_string()
+    rows.push(oc_row(id, id, 500 + i, "Title " + id))
+    targets.push((st, id))
+  }
+  match ev.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("chat_opened_named cache: seed " + st + ": " + e.message)
+    _ => ()
+  }
+  targets
+}
+
+fn onc_archive_deliver(core : ClientCore, st : String, rows : Array[base_codec::Json]) -> Unit {
+  let prev = core.extra_subs_provider
+  core.extra_subs_provider = Some(fn() -> Array[protocol::Topic] { [protocol::Topic::{ name: "archive", params: [("station", base_codec::json_str(st))] }] })
+  let slot = ArchiveSlot::{ sweep: 1, reading: true, current: false, floor: None, failure: None, request: None }
+  core.archives.set(st, slot)
+  let read = ArchiveRead::{
+    station: st, sweep: 1, gen: core.station_gen(st), slot, seen: Map::new(), cursors: Map::new(), ord: None, upper: None,
+  }
+  let body = base_codec::json_obj([("rows", base_codec::json_arr(rows))])
+  core.archive_answer(read, "", 0, StationGot::Answered(200, body))
+  core.extra_subs_provider = prev
+}
+
+test "T1: guarded flush with unchanged or refused rows evicts only its batch and preserves other stations across flush_turn slices" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-t1", 0)
+  let db = core.db
+  let tb = onc_seed_station(core, rt, "ws/b", "sb-", 4)
+  let tc = onc_seed_station(core, rt, "ws/c", "sc-", 4)
+  let others : Array[(String, String)] = []
+  for t in tb { others.push(t) }
+  for t in tc { others.push(t) }
+  let p = store::OpenedMetaPending::new()
+  let _ = onc_check(s, db, others, p, "t1 others cold")
+  onc_flush(db, p)
+  let (k0, c0) = onc_check(s, db, others, p, "t1 others warm")
+  onc_must(k0 == 0 && c0 == 0 && p.cached() == 8, "t1 others warm 0 SQL")
+  // Queue 4 fills on ws/a while ws/b and ws/c stay warm in p.cache.
+  let ta = [("ws/a", "sub-0"), ("ws/a", "sub-1"), ("ws/a", "sub-2"), ("ws/a", "sub-3")]
+  let _ = onc_check(s, db, ta, p, "t1 ws/a cold")
+  onc_must(p.held() == 4, "t1 4 held")
+  // Delete sub-0 so slice 1 hits n < now.length() (WHERE EXISTS refusal), leaving sub-2 & sub-3 for slice 2.
+  let g = db.table_generation("chat")
+  onc_run(db, "DELETE FROM chat WHERE station = 'ws/a' AND id = 'sub-0'")
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), g, db.table_generation("chat"))
+  let more = p.flush_turn(db, limit=2)
+  onc_must(more && p.held() == 2, "t1 slice 1 left 2 fills")
+  // Other stations stay 100% warm (0 SQL), while slice 1 keys (sub-0, sub-1) were evicted.
+  let (k1, c1) = onc_check(s, db, others, p, "t1 others after partial slice 1")
+  onc_must(k1 == 0 && c1 == 0, "t1 others 0 SQL after partial flush: " + k1.to_string() + "/" + c1.to_string())
+  // Slice 2 runs with stood=true because cache_named_gen advanced in slice 1.
+  let more2 = p.flush_turn(db, limit=2)
+  onc_must(!more2 && p.held() == 0, "t1 slice 2 drained")
+  let (k2, c2) = onc_check(s, db, [("ws/a", "sub-2"), ("ws/a", "sub-3")], p, "t1 slice 2 cached")
+  onc_must(k2 == 0 && c2 == 0, "t1 slice 2 0 SQL: " + k2.to_string() + "/" + c2.to_string())
+  let (k3, c3) = onc_check(s, db, others, p, "t1 others after slice 2")
+  onc_must(k3 == 0 && c3 == 0, "t1 others still 0 SQL")
+  // Sub-0 (refused) re-reads from SQLite and sees none (fail-closed).
+  let (k4, _) = onc_check(s, db, [("ws/a", "sub-0")], p, "t1 refused reread")
+  onc_must(k4 == 1 && onc_read(db, [("ws/a", "sub-0")], p).contains("=none"), "t1 refused reread")
+  s.dispose()
+}
+
+test "T2: cache_advance with tracked and drop_station_all advances named_gen and preserves other stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-t2", 0)
+  let db = core.db
+  let tb = onc_seed_station(core, rt, "ws/b", "sb-", 4)
+  let ta = [("ws/a", "sub-0"), ("ws/a", "sub-1"), ("ws/a", "sub-2"), ("ws/a", "sub-3")]
+  let all : Array[(String, String)] = []
+  for t in ta { all.push(t) }
+  for t in tb { all.push(t) }
+  let p = store::OpenedMetaPending::new()
+  let _ = onc_check(s, db, all, p, "t2 cold")
+  onc_flush(db, p)
+  let (k0, c0) = onc_check(s, db, all, p, "t2 warm")
+  onc_must(k0 == 0 && c0 == 0 && p.cached() == 8, "t2 warm 0 SQL")
+  // Write chat + rewrite chat_opened_named on ws/a, then advance with drop_station_all=true and tracked named_gen span.
+  let chat_before = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET title = 'Updated T2', json = json_set(json, '$.title', 'Updated T2') WHERE station = 'ws/a' AND id = 'sub-0'")
+  let chat_after = db.table_generation("chat")
+  let named_before = db.table_generation(store::CHAT_OPENED_NAMED)
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::rewrite_opened_named_id(b, "ws/a", "sub-0", Some("Updated T2"), Some(100L), 0, 1, "{\"id\":\"sub-0\",\"title\":\"Updated T2\"}")
+  }) {
+    sql::SqlResult::Err(e) => panic("t2 rewrite: " + e.message)
+    _ => ()
+  }
+  let named_after = db.table_generation(store::CHAT_OPENED_NAMED)
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), chat_before, chat_after, drop_station_all=true, named_gen_before=named_before, named_gen_after=named_after, rewritten=[])
+  onc_must(p.cached() == 4, "t2 ws/a evicted, ws/b kept: " + p.cached().to_string())
+  let (kb, cb) = onc_check(s, db, tb, p, "t2 ws/b after drop_station_all")
+  onc_must(kb == 0 && cb == 0, "t2 ws/b 0 SQL: " + kb.to_string() + "/" + cb.to_string())
+  let (ka, _) = onc_check(s, db, [("ws/a", "sub-0")], p, "t2 ws/a reread")
+  onc_must(ka == 1 && onc_read(db, [("ws/a", "sub-0")], p).contains("|Updated T2|"), "t2 ws/a reread updated")
+  s.dispose()
+}
+
+test "T3: untracked bursts with write_opened_targets preserve other stations and level-1 untouched rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-t3", 0)
+  let db = core.db
+  let tb = onc_seed_station(core, rt, "ws/b", "sb-", 4)
+  let ta = [("ws/a", "sub-0"), ("ws/a", "sub-1"), ("ws/a", "sub-2"), ("ws/a", "sub-3")]
+  let all : Array[(String, String)] = []
+  for t in ta { all.push(t) }
+  for t in tb { all.push(t) }
+  let _ = onc_check(s, db, all, core.opened_meta, "t3 cold")
+  onc_flush(db, core.opened_meta)
+  let (k0, c0) = onc_check(s, db, all, core.opened_meta, "t3 warm")
+  onc_must(k0 == 0 && c0 == 0, "t3 warm 0 SQL")
+  // Level-1 untracked burst: read (unread clear) + chat-shared (write_opened_targets on sub-2).
+  onc_run(db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND id = 'sub-3'")
+  let _ = onc_check(s, db, all, core.opened_meta, "t3 rewarm")
+  onc_flush(db, core.opened_meta)
+  let named_before_1 = db.table_generation(store::CHAT_OPENED_NAMED)
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":103,\"n\":100}" },
+    wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-2", "sub-2", 102, "Level1 Title")) },
+  ]) {
+    sql::SqlResult::Err(e) => panic("t3 level1 burst: " + e.message)
+    _ => ()
+  }
+  onc_must(db.table_generation(store::CHAT_OPENED_NAMED) > named_before_1, "t3 level1 wrote chat_opened_named")
+  onc_must(core.events.untracked_opened.0 == -1L && core.events.untracked_opened.1 == -1L, "t3 untracked_opened cleared")
+  let (kb1, cb1) = onc_check(s, db, tb, core.opened_meta, "t3 level1 ws/b")
+  onc_must(kb1 == 0 && cb1 == 0, "t3 level1 ws/b 0 SQL: " + kb1.to_string() + "/" + cb1.to_string())
+  let (ka1_keep, ca1_keep) = onc_check(s, db, [("ws/a", "sub-0"), ("ws/a", "sub-1")], core.opened_meta, "t3 level1 ws/a untouched")
+  onc_must(ka1_keep == 0 && ca1_keep == 0, "t3 level1 ws/a untouched 0 SQL: " + ka1_keep.to_string() + "/" + ca1_keep.to_string())
+  let (ka1_rw, ca1_rw) = onc_check(s, db, [("ws/a", "sub-2")], core.opened_meta, "t3 level1 ws/a rewritten")
+  onc_must(ka1_rw == 0 && ca1_rw == 0 && onc_read(db, [("ws/a", "sub-2")], core.opened_meta).contains("|Level1 Title|"), "t3 level1 rewritten 0 SQL + new value")
+  // Level-2 untracked burst: legacy read removing $.unread + chat-shared (write_opened_targets on sub-1).
+  let g_leg = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET unread = 1, json = json_set(json, '$.unread', json('true')) WHERE station = 'ws/a' AND id = 'sub-3'")
+  let t3_k : Map[String, Bool] = Map::new()
+  t3_k.set("sub-3", true)
+  core.opened_meta.advance_over_chat_writes(db, "ws/a", t3_k, g_leg, db.table_generation("chat"))
+  let named_before_2 = db.table_generation(store::CHAT_OPENED_NAMED)
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":103,\"n\":101}" },
+    wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-1", "sub-1", 101, "Level2 Title")) },
+  ]) {
+    sql::SqlResult::Err(e) => panic("t3 level2 burst: " + e.message)
+    _ => ()
+  }
+  onc_must(db.table_generation(store::CHAT_OPENED_NAMED) > named_before_2, "t3 level2 wrote chat_opened_named")
+  onc_must(core.events.untracked_opened.0 == -1L && core.events.untracked_opened.1 == -1L, "t3 level2 untracked_opened cleared")
+  let (kb2, cb2) = onc_check(s, db, tb, core.opened_meta, "t3 level2 ws/b")
+  onc_must(kb2 == 0 && cb2 == 0, "t3 level2 ws/b 0 SQL: " + kb2.to_string() + "/" + cb2.to_string())
+  let (ka2, _) = onc_check(s, db, [("ws/a", "sub-1")], core.opened_meta, "t3 level2 ws/a reread")
+  onc_must(ka2 == 1 && onc_read(db, [("ws/a", "sub-1")], core.opened_meta).contains("|Level2 Title|"), "t3 level2 ws/a reread")
+  s.dispose()
+}
+
+test "T4: archive_page_put on station A preserves station B opened_meta, opened_pack, and job_chats_memo" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-t4", 0)
+  let db = core.db
+  let tb = onc_seed_station(core, rt, "ws/b", "sb-", 32)
+  let ta = [("ws/a", "sub-0"), ("ws/a", "arch-a1")]
+  let all : Array[(String, String)] = []
+  for t in ta { all.push(t) }
+  for t in tb { all.push(t) }
+  let _ = onc_check(s, db, all, core.opened_meta, "t4 cold")
+  onc_flush(db, core.opened_meta)
+  let (k0, c0) = onc_check(s, db, all, core.opened_meta, "t4 warm")
+  onc_must(k0 == 0 && c0 == 0, "t4 warm 0 SQL")
+  // Warm job_chats_memo and queue a real opened_pack pending entry for ws/b.
+  let _ = core.job_chats_memo.guard_.settle(db)
+  let items_b : Array[base_codec::Json] = []
+  for i in 0..<32 {
+    items_b.push(base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("sb-" + i.to_string()))]))
+  }
+  let parent_b = oi_parent(items_b, id="parent-b")
+  let _ = core.chat_opened("ws/b", parent_b, "en")
+  onc_must(core.opened_pack.pending.length() == 1, "t4 opened_pack queued for ws/b")
+  let pack_key = core.opened_pack.pending.keys()[0]
+  // Deliver an archive page on ws/a via archive_answer (runs archive_page_put).
+  let arch_row = base_codec::json_obj([
+    ("id", base_codec::json_str("arch-a1")),
+    ("session", base_codec::json_str("arch-a1")),
+    ("thread", base_codec::json_int(901)),
+    ("title", base_codec::json_str("Archived A1")),
+    ("archived", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L)),
+  ])
+  onc_archive_deliver(core, "ws/a", [arch_row])
+  // Station B's opened_meta stays 0 SQL, opened_pack chat_gen advances, job_chats_memo guard stays current.
+  let (kb, cb) = onc_check(s, db, tb, core.opened_meta, "t4 ws/b after archive_page_put")
+  onc_must(kb == 0 && cb == 0, "t4 ws/b 0 SQL: " + kb.to_string() + "/" + cb.to_string())
+  onc_must(core.job_chats_memo.guard_.is_current(db), "t4 job_chats_memo guard current")
+  let pack_gen = match core.opened_pack.pending.get(pack_key) { Some(v) => v.chat_gen; None => -1L }
+  onc_must(pack_gen == db.table_generation("chat"), "t4 opened_pack ws/b carried: " + pack_gen.to_string())
+  // Station A's arch-a1 re-reads from SQLite and returns the new archived row.
+  let (ka, _) = onc_check(s, db, [("ws/a", "arch-a1")], core.opened_meta, "t4 ws/a arch-a1")
+  onc_must(ka == 1 && onc_read(db, [("ws/a", "arch-a1")], core.opened_meta).contains("|Archived A1|901|true|"), "t4 ws/a arch-a1 updated")
+  s.dispose()
+}
+
+test "T5: fail-closed matrix on external SQL, flush rollback, non-contiguous committed_opened, and read-only handle" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-t5", 0)
+  let db = core.db
+  let tb = onc_seed_station(core, rt, "ws/b", "sb-", 2)
+  let p = store::OpenedMetaPending::new()
+  let _ = onc_check(s, db, tb, p, "t5 cold")
+  onc_flush(db, p)
+  // 1) External direct SQL modification of chat_opened_named -> fail-closed reread.
+  onc_run(db, "UPDATE chat_opened_named SET title = 'ExtMut' WHERE station = 'ws/b' AND req_id = 'sb-0'")
+  let (k1, _) = onc_check(s, db, tb, p, "t5 external sql")
+  onc_must(k1 == 1 && onc_read(db, [("ws/b", "sb-0")], p).contains("|ExtMut|"), "t5 external sql reread")
+  onc_run(db, "DELETE FROM chat_opened_named")
+  let _ = onc_check(s, db, tb, p, "t5 rewarm")
+  onc_flush(db, p)
+  // 2) Flush transaction rollback -> cache cleared, next read asks SQLite.
+  let _ = onc_check(s, db, [("ws/a", "sub-0")], p, "t5 hold for rollback")
+  s.fail_commits = 1
+  let res_rb = p.flush(db)
+  onc_must(res_rb is sql::SqlResult::Err(_), "t5 rollback err")
+  let (k2, _) = onc_check(s, db, tb, p, "t5 after rollback")
+  onc_must(k2 == 1, "t5 after rollback reread: " + k2.to_string())
+  onc_flush(db, p)
+  // 3) Non-contiguous committed_opened -> returns (-1, -1, []) so cache_advance fails closed.
+  let r1 = RowTold::{
+    opened: Some(OpenedWrites::{ before: 10L, statements: 1, rows: [] }),
+    id: "sub-0", before: None, after: None, counts: None,
+  }
+  let r2 = RowTold::{
+    opened: Some(OpenedWrites::{ before: 12L, statements: 1, rows: [] }),
+    id: "sub-1", before: None, after: None, counts: None,
+  }
+  let (nb, na, nr) = committed_opened([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
+  onc_must(nb == -1L && na == -1L && nr.length() == 0, "t5 non-contiguous committed_opened fail-closed")
+  let log = OpenedNamedLog::new()
+  for row in [r1, r2] { if row.opened is Some(w) { log.note_write(row.id, w) } }
+  let span = log.finish([r1, r2], ArchivedTold::{ touched: false, keys: [], all: false })
+  onc_must(span.0 == nb && span.1 == na && span.2.length() == 0, "burst log rejects discontinuous generations")
+  let g_nc = db.table_generation("chat")
+  onc_run(db, "UPDATE chat SET title = 'NC' WHERE station = 'ws/a' AND id = 'sub-0'")
+  onc_run(db, "DELETE FROM chat_opened_named WHERE station = 'ws/a' AND req_id = 'sub-0'")
+  p.advance_over_chat_writes(db, "ws/a", Map::new(), g_nc, db.table_generation("chat"), drop_station_all=true, named_gen_before=nb, named_gen_after=na, rewritten=nr)
+  let (k3, _) = onc_check(s, db, tb, p, "t5 after non-contiguous")
+  onc_must(k3 == 1, "t5 non-contiguous fail-closed reread: " + k3.to_string())
+  onc_flush(db, p)
+  // 4) Read-only handle -> flush drops fills without error or stale cache.
+  let _ = onc_check(s, db, [("ws/a", "sub-1")], p, "t5 before ro")
+  db.set_read_only(true)
+  let dropped_before = p.dropped
+  onc_flush(db, p)
+  onc_must(p.dropped > dropped_before && p.held() == 0, "t5 ro drops fills")
+  let (k4, _) = onc_check(s, db, tb, p, "t5 ro reread")
+  onc_must(k4 == 1, "t5 ro reread: " + k4.to_string())
+  db.set_read_only(false)
+  s.dispose()
+}
+
+test "T6: 4 stations x 50 targets benchmark across guarded flush, mixed burst, and archive page" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-bench", 0)
+  let db = core.db
+  let ta = onc_seed_station(core, rt, "ws/a", "ba-", 50)
+  let tb = onc_seed_station(core, rt, "ws/b", "bb-", 50)
+  let tc = onc_seed_station(core, rt, "ws/c", "bc-", 50)
+  let td = onc_seed_station(core, rt, "ws/d", "bd-", 50)
+  let others : Array[(String, String)] = []
+  for t in tb { others.push(t) }
+  for t in tc { others.push(t) }
+  for t in td { others.push(t) }
+  let all : Array[(String, String)] = []
+  for t in ta { all.push(t) }
+  for t in others { all.push(t) }
+  // Warm all 200 targets across 4 stations.
+  let _ = onc_check(s, db, all, core.opened_meta, "bench cold")
+  onc_flush(db, core.opened_meta)
+  // Step 1: guarded flush with 1 refused row on ws/a.
+  let extra = [("ws/a", "ba-extra-0"), ("ws/a", "ba-extra-1")]
+  onc_run(db, "INSERT INTO chat (station, archived, id, session, ord, json, title, thread, unread, archived_mark, mine) VALUES ('ws/a',0,'ba-extra-0','ba-extra-0',9990,'{\"id\":\"ba-extra-0\",\"title\":\"E0\"}','E0',990,0,0,1)")
+  let _ = onc_check(s, db, all, core.opened_meta, "bench rewarm1")
+  onc_flush(db, core.opened_meta)
+  let _ = onc_check(s, db, extra, core.opened_meta, "bench extra cold")
+  let g1 = db.table_generation("chat")
+  onc_run(db, "DELETE FROM chat WHERE station = 'ws/a' AND id = 'ba-extra-0'")
+  core.opened_meta.advance_over_chat_writes(db, "ws/a", Map::new(), g1, db.table_generation("chat"))
+  let _ = core.opened_meta.flush_turn(db, limit=64)
+  let f1 = s.ran.length()
+  let _ = onc_read(db, others, core.opened_meta)
+  let q1 = co_ran(s, f1, store::sql_chat_opened_named_many())
+  let (k1, c1) = onc_check(s, db, others, core.opened_meta, "bench after guarded flush")
+  // Step 2: mixed untracked burst (read + chat-shared with write_opened_targets) on ws/a.
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":501,\"n\":100}" },
+    wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("ba-0", "ba-0", 500, "Bench Burst")) },
+  ]) {
+    sql::SqlResult::Err(e) => panic("bench burst: " + e.message)
+    _ => ()
+  }
+  let f2 = s.ran.length()
+  let _ = onc_read(db, others, core.opened_meta)
+  let q2 = co_ran(s, f2, store::sql_chat_opened_named_many())
+  let (k2, c2) = onc_check(s, db, others, core.opened_meta, "bench after mixed burst")
+  // Step 3: archive_page_put on ws/a.
+  let arch_row = base_codec::json_obj([
+    ("id", base_codec::json_str("ba-arch-0")),
+    ("session", base_codec::json_str("ba-arch-0")),
+    ("thread", base_codec::json_int(999)),
+    ("title", base_codec::json_str("Bench Arch")),
+    ("archived", base_codec::json_bool(true)),
+    ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L)),
+  ])
+  onc_archive_deliver(core, "ws/a", [arch_row])
+  let f3 = s.ran.length()
+  let _ = onc_read(db, others, core.opened_meta)
+  let q3 = co_ran(s, f3, store::sql_chat_opened_named_many())
+  let (k3, c3) = onc_check(s, db, others, core.opened_meta, "bench after archive page")
+  onc_must(k1 == 0 && c1 == 0 && q1 == 0 && k2 == 0 && c2 == 0 && q2 == 0 && k3 == 0 && c3 == 0 && q3 == 0,
+    "bench 150 cross-station targets must stay 0 SQL across all 3 events: " + q1.to_string() + "/" + q2.to_string() + "/" + q3.to_string())
+  s.dispose()
+}
+
+test "opened named spans survive repeated chat writes, removal and mention marks in one SSE batch" {
+  for last in ["adjacent", "interleaved", "removed", "mentioned"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = co_open(rt, s, "opened-span-" + last, 0)
+    let other = onc_seed_station(core, rt, "ws/b", "sb-", 3)
+    let target = [(CO_ST, "sub-0")]
+    let all = other.copy()
+    all.push(target[0])
+    all.push((CO_ST, "sub-1"))
+    let p = core.opened_meta
+    let _ = onc_read(core.db, all, p)
+    onc_flush(core.db, p)
+    let events = [wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-0", "sub-0", 100, "version1")) }]
+    if last == "interleaved" {
+      events.push(wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-1", "sub-1", 101, "other update")) })
+    }
+    events.push(match last {
+      "removed" => wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"sub-0\"}" }
+      "mentioned" => wire::Event::{ id: None, name: "mentioned", data: "{\"thread\":100,\"n\":999}" }
+      _ => wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-0", "sub-0", 100, "version2")) }
+    })
+    let _ = dns_ok(core.events.apply_sse_batch(events))
+    let from = s.ran.length()
+    let _ = onc_read(core.db, other, p)
+    onc_must(s.ran.length() == from, last + ": other station asked SQLite")
+    let at = s.ran.length()
+    let said = onc_read(core.db, target, p)
+    if last == "adjacent" || last == "interleaved" {
+      onc_must(s.ran.length() == at && said.contains("|version2|"), last + ": latest row must already be held: " + said)
+    } else {
+      onc_must(co_ran(s, at, store::sql_chat_opened_named_station()) == 1, last + ": target must be reread")
+      if last == "removed" { onc_must(said.contains("=none"), "deleted target: " + said) }
+    }
+    onc_must(said == onc_read(core.db, target, store::OpenedMetaPending::new()), last + ": differs from cold read")
+    s.dispose()
+  }
+}
+
+test "opened named log keeps the new owner when the previous owner writes or drops" {
+  let log = OpenedNamedLog::new()
+  for drop in [false, true] {
+    let a = store::ChatNamed::{ id: "a", marked: false, json: None, title: Some("old"), thread: None, archived: false, mine: false, creator: None }
+    let b = store::ChatNamed::{ ..a, id: "b", title: Some("new") }
+    log.note_write("a", OpenedWrites::{ before: 0L, statements: 2, rows: [("a", a), ("k", a)] })
+    log.note_write("b", OpenedWrites::{ before: 2L, statements: 1, rows: [("k", b)] })
+    if drop {
+      log.note_drop("a", None, None)
+    } else {
+      log.note_write("a", OpenedWrites::{ before: 3L, statements: 1, rows: [] })
+    }
+    let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
+    onc_must(kept.length() == 1 && kept[0].0 == "k" && kept[0].1.id == "b" && kept[0].1.title == Some("new"), "lost replacement")
+    onc_must(log.owners.get("a").is_none(), "retained empty owner")
+    if drop { let _ = log.finish([], ArchivedTold::{ touched: true, keys: [], all: true }) } else { log.clear() }
+    onc_must(log.live.length() == 0 && log.owners.length() == 0, "stale owner after reset")
+  }
+}
+
+test "opened named log matches cold reads across 400 owners, rewrites, removal and rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "opened-owners", 0)
+  let targets = onc_seed_station(core, rt, CO_ST, "owner-", 400)
+  let other = onc_seed_station(core, rt, "ws/b", "owner-", 3)
+  let p = core.opened_meta
+  let _ = onc_read(core.db, targets, p)
+  let held = onc_read(core.db, other, p)
+  onc_flush(core.db, p)
+  let events : Array[wire::Event] = []
+  for i in 0..<400 {
+    let id = targets[i].1
+    events.push(wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row(id, id, 500 + i, "updated " + id)) })
+  }
+  events.push(wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("owner-0", "owner-0", 500, "last")) })
+  events.push(wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"owner-1\"}" })
+  let _ = dns_ok(core.events.apply_sse_batch(events))
+  let at = s.ran.length()
+  onc_must(onc_read(core.db, other, p) == held && s.ran.length() == at, "other station invalidated")
+  let said = onc_read(core.db, targets, p)
+  onc_must(said.contains("|last|") && said.contains("/owner-1=none") && said.contains("|updated owner-399|"), "burst result")
+  onc_must(said == onc_read(core.db, targets, store::OpenedMetaPending::new()), "burst differs from cold")
+  let _ = dns_ok(core.db.flush_soon())
+  let _ = dns_ok(core.events.apply_sse_batch([events[0]]))
+  onc_must(onc_read(core.db, [targets[0]], p).contains("|updated owner-0|"), "pending write missing")
+  s.fail_commits = 1
+  onc_must(core.db.flush_soon() is sql::SqlResult::Err(_), "expected deferred rollback")
+  onc_must(onc_read(core.db, targets, p) == said && onc_read(core.db, targets, store::OpenedMetaPending::new()) == said, "rollback leaked a write")
+  s.dispose()
+}

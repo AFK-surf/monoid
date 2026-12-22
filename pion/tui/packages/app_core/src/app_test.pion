@@ -3,6 +3,8 @@ import "cellbuf"
 import "surfaces"
 import "workbench"
 import "input"
+import "tui_words"
+import "parity_manifest"
 
 fn test_options(args : Array[String]) -> Options {
   match parse_args(args) {
@@ -228,9 +230,9 @@ test "download without total stops at the first short part" {
   }
 }
 
-test "all six request cards have a visible destination" {
+test "all eight request cards have a visible destination" {
   for item in [
-    ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""), ("pluginAsk", ""),
+    ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""), ("pluginAsk", ""), ("enrollAsk", ""), ("folderOrganizeAsk", ""),
   ] {
     let app = demo_app()
     let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), json(
@@ -296,6 +298,7 @@ test "workbench calls, topics and Core answers pass their codec::Json on unchang
 
 test "embedded history inspector aligns with sidebar header, uses panel ground, fills selection, and truncates with ellipsis" {
   let app = demo_app()
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
   let _ = app.resize(132, 34)
   let side_owner = match app.side { Some(side) => side.owner; None => panic("missing embedded history side") }
   let _ = app.topic(side_owner, "history", json("{\"station\":\"team/maple\",\"key\":\"layout\"}"), json(
@@ -337,4 +340,151 @@ test "embedded history inspector aligns with sidebar header, uses panel ground, 
   if !trunc.ends_with("…") || widgets::columns(trunc) > 12 {
     panic("widgets::truncate overflowed or missed ellipsis: " + trunc)
   }
+}
+
+fn live_app(locale : String) -> App {
+  App::new(test_options(["monoid-tui"]), "live", "https://example.com", locale=locale, user_agent="Linux")
+}
+
+fn prefs_of(fields : String) -> codec::Json { json("{" + fields + "}") }
+
+test "start tells the core this device before anything is subscribed" {
+  let app = live_app("zh_TW.UTF-8")
+  let effects = app.start("")
+  if effects.length() < 2 { panic("start gave no effects") }
+  match effects[0] {
+    HostEffect::Call(0, "client.device", _, params, None) => {
+      let actual = params.stringify()
+      if actual != "{\"app\":\"desktop\",\"client\":\"Monoid TUI\",\"userAgent\":\"Linux\",\"locale\":\"zh-TW\"}" { panic("wrong device facts: " + actual) }
+    }
+    _ => panic("the first effect is not client.device")
+  }
+  for i in 1..<effects.length() {
+    if effects[i] is HostEffect::Call(_, "client.device", _, _, _) { panic("client.device said twice") }
+  }
+  if !(effects[1] is HostEffect::Subscribe(_, _, _)) { panic("subscriptions follow the device facts") }
+  let bare = App::new(test_options(["monoid-tui"]), "live", "https://example.com").start("")
+  match bare[0] {
+    HostEffect::Call(_, "client.device", _, params, _) => {
+      if params.stringify() != "{\"app\":\"desktop\",\"client\":\"Monoid TUI\",\"locale\":\"en\"}" { panic("no locale is en: " + params.stringify()) }
+    }
+    _ => panic("the first effect is not client.device")
+  }
+}
+
+test "the words are in the process's language from the first frame, before the core says any" {
+  for pair in [("ja_JP.UTF-8", "ja"), ("zh_CN.UTF-8", "zh"), ("zh_TW.UTF-8", "zh-TW"), ("ko_KR.UTF-8", "ko"), ("C", "en"), ("", "en"), ("de_DE.UTF-8", "en")] {
+    let (locale, code) = pair
+    let _ = tui_words::set_lang(tui_words::Lang::Ko)
+    let app = live_app(locale)
+    let _ = app.start("")
+    if tui_words::lang().code() != code { panic(locale + " is said in " + tui_words::lang().code()) }
+  }
+}
+
+test "an answer to client.device shows nothing, a refusal included" {
+  let app = live_app("en_US.UTF-8")
+  let _ = app.start("")
+  let _ = app.answered(0, "client.device", "device", json("{}"), Err(json("{\"message\":\"invalid app\"}")))
+  if app.workbench.result != "" { panic("a refused client.device showed " + app.workbench.result) }
+}
+
+test "prefs name the language: the device's choice, else the core's once it knows the locale, else the process's" {
+  let env = live_app("ja_JP.UTF-8")
+  let _ = env.start("")
+  // the core's first prefs, before client.device landed: `lang` is its default zh and `device` has no locale
+  let _ = env.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"\",\"lang\":\"zh\",\"device\":{\"app\":\"desktop\"}"))
+  if tui_words::lang().code() != "ja" { panic("the core's default overrode the process's language: " + tui_words::lang().code()) }
+  // the core knows the device now: its lang is the locale's
+  let _ = env.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"\",\"lang\":\"ja\",\"device\":{\"app\":\"desktop\",\"locale\":\"ja-JP\"}"))
+  if tui_words::lang().code() != "ja" { panic("lang ja") }
+  // an explicit choice wins over everything
+  let _ = env.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"ko\",\"lang\":\"ko\",\"device\":{\"locale\":\"ja-JP\"}"))
+  if tui_words::lang().code() != "ko" { panic("the chosen language lost") }
+  // back to following the system: with a known locale, the core's lang; without, the process's
+  let _ = env.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"\",\"lang\":\"zh-TW\",\"device\":{\"locale\":\"zh-TW\"}"))
+  if tui_words::lang().code() != "zh-TW" { panic("following the core's lang") }
+  let _ = env.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"\",\"lang\":\"zh\",\"device\":{}"))
+  if tui_words::lang().code() != "ja" { panic("falling back to the process's language, not zh: " + tui_words::lang().code()) }
+  // a value that is no language of the five is no choice
+  let _ = env.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"fr\",\"lang\":\"fr\",\"device\":{\"locale\":\"fr-FR\"}"))
+  if tui_words::lang().code() != "ja" { panic("an unknown language was taken") }
+}
+
+test "a language change relabels what is open without closing it, and a palette asks again" {
+  let app = live_app("en_US.UTF-8")
+  let _ = app.start("")
+  let effects = app.set_language(tui_words::Lang::Ja)
+  if effects.length() != 0 || tui_words::lang().code() != "ja" { panic("a change with nothing open") }
+  if app.set_language(tui_words::Lang::Ja).length() != 0 { panic("the same language is no change") }
+  let demo = demo_app()
+  let _ = demo.open("Route:Usage", json("{}"))
+  let page = demo.front()
+  let _ = demo.set_language(tui_words::Lang::Ko)
+  let owner_before = match page { Some(mounted) => mounted.owner; None => -1 }
+  let owner_after = match demo.front() { Some(mounted) => mounted.owner; None => -2 }
+  if owner_before != owner_after { panic("the page was reopened") }
+  let screen = cellbuf::ScreenBuf::new(80, 24)
+  demo.render(screen)
+  let _ = demo.back()
+  let _ = demo.handle(input::Event::Key(112, 4, 1))
+  let again = demo.set_language(tui_words::Lang::En)
+  let mut asked = false
+  for effect in again { if effect is HostEffect::Call(_, "commands.find", _, _, _) { asked = true } }
+  if !asked { panic("an open palette kept the old language's rows") }
+}
+
+test "the language does not depend on the test before it" {
+  let _ = tui_words::set_lang(tui_words::Lang::Ko)
+  let first = live_app("en_US.UTF-8")
+  if tui_words::lang().code() != "en" { panic("the fixture kept the language of the last test") }
+  let _ = first.set_language(tui_words::Lang::Zh)
+  let second = live_app("ja")
+  if tui_words::lang().code() != "ja" { panic("a new app did not take its own language") }
+}
+
+fn last_row(screen : cellbuf::ScreenBuf) -> String {
+  let mut y = screen.rows - 1
+  while y > 0 {
+    let out = StringBuilder::new()
+    for x in 0..<screen.cols { out.write_string(screen.cell(x, y).glyph) }
+    if out.to_string().trim() != "" { return out.to_string() }
+    y = y - 1
+  }
+  ""
+}
+
+test "prefs naming Japanese relabel an open search, then an open Settings page, in place, and following the system falls back to the process" {
+  let app = demo_app()
+  let _ = tui_words::set_lang(tui_words::Lang::En)
+  let process = tui_words::lang().code()
+  let _ = app.open("search", app.context_params())
+  let search_owner = match app.front() { Some(mounted) => mounted.owner; None => -2 }
+  let _ = app.handle(input::Event::Key(97, 0, 1))
+  let screen = cellbuf::ScreenBuf::new(80, 24)
+  app.render(screen)
+  let english = last_row(screen)
+  if !english.contains("Esc") { panic("the search footer in English: " + english) }
+  let _ = app.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"ja\",\"lang\":\"ja\",\"device\":{\"locale\":\"en-US\"}"))
+  if tui_words::lang().code() != "ja" { panic("prefs did not set Japanese") }
+  let still = match app.front() { Some(mounted) => mounted.owner; None => -3 }
+  if still != search_owner { panic("the search was reopened by a language change") }
+  app.render(screen)
+  let japanese = last_row(screen)
+  if japanese == english || !japanese.contains("Esc") { panic("the next frame kept the old words: " + japanese) }
+  // a Settings page on top, then English again: its title follows at once and it is the same page
+  let _ = app.open("Route:Usage", json("{}"))
+  let settings_owner = match app.front() { Some(mounted) => mounted.owner; None => -4 }
+  let _ = app.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"ko\",\"lang\":\"ko\",\"device\":{\"locale\":\"en-US\"}"))
+  let after = match app.front() { Some(mounted) => mounted.owner; None => -5 }
+  if after != settings_owner { panic("the Settings page was reopened by a language change") }
+  app.render(screen)
+  let out = StringBuilder::new()
+  for x in 0..<screen.cols { out.write_string(screen.cell(x, 0).glyph) }
+  let title = out.to_string()
+  let wanted = tui_words::tr_in(tui_words::Lang::Ko, parity_manifest::title_key(parity_manifest::Surface::Route, "Usage"))
+  if !title.contains(wanted) { panic("the Settings title is not Korean: " + title) }
+  // back to following the system, with no locale known: the process's language, never zh
+  let _ = app.topic(0, "prefs", json("{}"), prefs_of("\"language\":\"\",\"lang\":\"zh\",\"device\":{}"))
+  if tui_words::lang().code() == "zh" || tui_words::lang().code() == "ko" { panic("fell back to " + tui_words::lang().code() + " instead of " + process) }
 }

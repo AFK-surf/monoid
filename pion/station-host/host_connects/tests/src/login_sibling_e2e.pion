@@ -1,0 +1,256 @@
+import "base_codec"
+import "host_connects"
+import "station_sys"
+
+// Live loopback CDP E2E for isolated login tab actions (`open-url`, `reload`, `back`, `forward`)
+// and same-context sibling tab creation (`open_login_sibling`), workspace isolation, invalid URL
+// rejection, and child-close vs primary-close lifecycle.
+fn test_login_sibling_e2e(w : World, base : String) -> Result[Unit, String] {
+  let data = base + "/login-sibling-e2e"
+  if !station_sys::mkdir_p(data + "/browser") { return Err("mkdir " + data + "/browser") }
+  if !station_sys::mkdir_p(data + "/homes/p-login") { return Err("mkdir homes/p-login") }
+  if fs_write(w, data + "/browser/contexts.json", "{\"ws\":\"\",\"contexts\":{}}\n").is_err() { return Err("write contexts.json") }
+
+  let log_path = data + "/cdp_log.jsonl"
+  let fake_chrome = data + "/fake_chrome_login_sibling.py"
+  let py =
+  "#!/usr/bin/env python3\n" +
+  "import base64, hashlib, json, os, socket, struct, sys, threading\n" +
+  "profile = ''\n" +
+  "for a in sys.argv[1:]:\n" +
+  "  if a.startswith('--user-data-dir='):\n" +
+  "    profile = a.split('=', 1)[1]\n" +
+  "log_path = " + base_codec::json_stringify(base_codec::json_str(log_path)) + "\n" +
+  "lock = threading.Lock()\n" +
+  "ctx_n = 0\n" +
+  "tid_n = 0\n" +
+  "targets = {}\n" +
+  "def log_call(m, p, sid=None):\n" +
+  "  with lock:\n" +
+  "    with open(log_path, 'a') as f:\n" +
+  "      f.write(json.dumps({'method': m, 'params': p, 'sessionId': sid}) + '\\n')\n" +
+  "def ws_send(conn, obj):\n" +
+  "  data = json.dumps(obj).encode()\n" +
+  "  n = len(data)\n" +
+  "  if n < 126: hdr = bytes([0x81, n])\n" +
+  "  elif n < 65536: hdr = bytes([0x81, 126]) + struct.pack('!H', n)\n" +
+  "  else: hdr = bytes([0x81, 127]) + struct.pack('!Q', n)\n" +
+  "  conn.sendall(hdr + data)\n" +
+  "def ws_recv(conn):\n" +
+  "  def rx(k):\n" +
+  "    b = bytearray()\n" +
+  "    while len(b) < k:\n" +
+  "      c = conn.recv(k - len(b))\n" +
+  "      if not c: return None\n" +
+  "      b.extend(c)\n" +
+  "    return bytes(b)\n" +
+  "  h = rx(2)\n" +
+  "  if not h: return None\n" +
+  "  op = h[0] & 0x0f\n" +
+  "  if op == 8: return None\n" +
+  "  masked = (h[1] & 0x80) != 0\n" +
+  "  ln = h[1] & 0x7f\n" +
+  "  if ln == 126: ln = struct.unpack('!H', rx(2))[0]\n" +
+  "  elif ln == 127: ln = struct.unpack('!Q', rx(8))[0]\n" +
+  "  mk = rx(4) if masked else b''\n" +
+  "  pl = rx(ln) if ln > 0 else b''\n" +
+  "  if masked: pl = bytes(pl[i] ^ mk[i % 4] for i in range(ln))\n" +
+  "  if op == 9:\n" +
+  "    conn.sendall(bytes([0x8a, len(pl)]) + pl)\n" +
+  "    return ws_recv(conn)\n" +
+  "  return pl.decode('utf-8', 'replace')\n" +
+  "def handle(conn):\n" +
+  "  global ctx_n, tid_n\n" +
+  "  try:\n" +
+  "    buf = b''\n" +
+  "    while b'\\r\\n\\r\\n' not in buf:\n" +
+  "      c = conn.recv(4096)\n" +
+  "      if not c: return\n" +
+  "      buf += c\n" +
+  "    key = ''\n" +
+  "    for line in buf.decode('latin1').split('\\r\\n'):\n" +
+  "      if line.lower().startswith('sec-websocket-key:'):\n" +
+  "        key = line.split(':', 1)[1].strip()\n" +
+  "    if not key:\n" +
+  "      body = json.dumps({'webSocketDebuggerUrl': ws_url}).encode()\n" +
+  "      conn.sendall(b'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: ' + str(len(body)).encode() + b'\\r\\n\\r\\n' + body)\n" +
+  "      return\n" +
+  "    acc = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()\n" +
+  "    conn.sendall(('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: ' + acc + '\\r\\n\\r\\n').encode())\n" +
+  "    while True:\n" +
+  "      raw = ws_recv(conn)\n" +
+  "      if raw is None: break\n" +
+  "      msg = json.loads(raw)\n" +
+  "      cid = msg.get('id')\n" +
+  "      m = msg.get('method', '')\n" +
+  "      p = msg.get('params') or {}\n" +
+  "      sid = msg.get('sessionId')\n" +
+  "      log_call(m, p, sid)\n" +
+  "      res = {}\n" +
+  "      if m == 'Target.createBrowserContext':\n" +
+  "        with lock:\n" +
+  "          ctx_n += 1\n" +
+  "          res = {'browserContextId': 'ctx-' + str(ctx_n)}\n" +
+  "      elif m == 'Target.createTarget':\n" +
+  "        with lock:\n" +
+  "          tid_n += 1\n" +
+  "          tid = f'{tid_n:032x}'\n" +
+  "          targets[tid] = {'targetId': tid, 'type': 'page', 'title': 'Login', 'url': p.get('url', ''), 'browserContextId': p.get('browserContextId', '')}\n" +
+  "          res = {'targetId': tid}\n" +
+  "      elif m == 'Target.getTargets':\n" +
+  "        with lock:\n" +
+  "          res = {'targetInfos': list(targets.values())}\n" +
+  "      elif m == 'Target.attachToTarget':\n" +
+  "        res = {'sessionId': 'sid-' + p.get('targetId', '')}\n" +
+  "      elif m == 'WebAuthn.addVirtualAuthenticator':\n" +
+  "        res = {'authenticatorId': 'auth-1'}\n" +
+  "      elif m == 'Page.getNavigationHistory':\n" +
+  "        res = {'currentIndex': 1, 'entries': [{'id': 10, 'url': 'https://login.example.com/step1', 'title': 'Step 1'}, {'id': 11, 'url': 'https://login.example.com/step2', 'title': 'Step 2'}, {'id': 12, 'url': 'https://login.example.com/step3', 'title': 'Step 3'}]}\n" +
+  "      elif m == 'Target.closeTarget':\n" +
+  "        with lock:\n" +
+  "          targets.pop(p.get('targetId', ''), None)\n" +
+  "        res = {'success': True}\n" +
+  "      elif m == 'Storage.getCookies':\n" +
+  "        res = {'cookies': []}\n" +
+  "      elif m == 'Target.disposeBrowserContext':\n" +
+  "        with lock:\n" +
+  "          ctx = p.get('browserContextId', '')\n" +
+  "          for k in [k for k, v in targets.items() if v.get('browserContextId') == ctx]:\n" +
+  "            del targets[k]\n" +
+  "      reply = {'id': cid, 'result': res}\n" +
+  "      if sid: reply['sessionId'] = sid\n" +
+  "      ws_send(conn, reply)\n" +
+  "  except Exception:\n" +
+  "    pass\n" +
+  "  finally:\n" +
+  "    try: conn.close()\n" +
+  "    except Exception: pass\n" +
+  "srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
+  "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n" +
+  "srv.bind(('127.0.0.1', 0))\n" +
+  "port = srv.getsockname()[1]\n" +
+  "ws_path = '/devtools/browser/01234567-89ab-cdef-0123-456789abcdef'\n" +
+  "ws_url = f'ws://127.0.0.1:{port}{ws_path}'\n" +
+  "srv.listen(16)\n" +
+  "os.makedirs(profile, exist_ok=True)\n" +
+  "with open(os.path.join(profile, 'DevToolsActivePort'), 'w') as f:\n" +
+  "  f.write(f'{port}\\n{ws_path}\\n')\n" +
+  "while True:\n" +
+  "  c, _ = srv.accept()\n" +
+  "  threading.Thread(target=handle, args=(c,), daemon=True).start()\n"
+  if fs_write(w, fake_chrome, py).is_err() { return Err("write fake_chrome_login_sibling.py") }
+  let _ = station_sys::chmod(fake_chrome, 493)
+  let cfg = base_codec::json_stringify(base_codec::json_obj([
+    ("browser", base_codec::json_obj([
+      ("engine", base_codec::json_str("chrome")),
+      ("binary", base_codec::json_str(fake_chrome)),
+    ])),
+  ]))
+  if fs_write(w, data + "/config.json", cfg + "\n").is_err() { return Err("write config.json") }
+
+  let mut err_msg : Option[String] = None
+  let wc_res = host_connects::with_connects(w, data, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let life = host_connects::LoginPageLife::new()
+    let ask = host_connects::LoginPageAsk::{
+      id: "profile:p-login", generation: 1L, workspace: "ws1", home: data + "/homes/p-login",
+      url: "https://login.example.com/start", life, pool: false, pool_port: None, own: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, egress_strict: false,
+    }
+    let primary = match h.open_login_page(ask) {
+      Ok(s) => s
+      Err(e) => { err_msg = Some("open_login_page failed: " + e); return }
+    }
+
+    // 1. Open sibling tab in the SAME isolated login context.
+    let sibling = match h.open_login_sibling(primary, "ws1", "") {
+      Ok(s) => s
+      Err((st, e)) => { err_msg = Some("open_login_sibling failed (" + st.to_string() + "): " + e); return }
+    }
+    if sibling == primary || !sibling.starts_with("browser:") {
+      err_msg = Some("invalid sibling screen id: " + sibling)
+      return
+    }
+
+    // 2. login_browser_screens lists BOTH primary and sibling tabs for ws1 (and 0 for ws2).
+    match h.login_browser_screens("ws1") {
+      Ok(rows) => if rows.length() != 2 { err_msg = Some("expected 2 login screens in ws1, got " + rows.length().to_string()); return }
+      Err(e) => { err_msg = Some("login_browser_screens ws1 failed: " + e); return }
+    }
+    match h.login_browser_screens("ws2") {
+      Ok(rows) => if rows.length() != 0 { err_msg = Some("expected 0 login screens in ws2"); return }
+      Err(e) => { err_msg = Some("login_browser_screens ws2 failed: " + e); return }
+    }
+
+    // 3. Actions on sibling tab: open-url, reload, back, forward.
+    if let Err((st, e)) = h.login_screen_action(sibling, "ws1", "open-url", "https://login.example.com/magic?token=abc") {
+      err_msg = Some("open-url failed (" + st.to_string() + "): " + e); return
+    }
+    if let Err((st, e)) = h.login_screen_action(sibling, "ws1", "reload", "") {
+      err_msg = Some("reload failed (" + st.to_string() + "): " + e); return
+    }
+    if let Err((st, e)) = h.login_screen_action(sibling, "ws1", "back", "") {
+      err_msg = Some("back failed (" + st.to_string() + "): " + e); return
+    }
+    if let Err((st, e)) = h.login_screen_action(sibling, "ws1", "forward", "") {
+      err_msg = Some("forward failed (" + st.to_string() + "): " + e); return
+    }
+
+    // 4. Invalid URL -> 400; cross-workspace / unknown target -> fail-closed 404.
+    match h.login_screen_action(sibling, "ws1", "open-url", "   ") {
+      Err((400, _)) => ()
+      other => { err_msg = Some("expected 400 on blank URL for login_screen_action"); let _ = other; return }
+    }
+    let mut too_long = "https://login.example.com/"
+    for _ in 0..<260 { too_long = too_long + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    match h.open_login_sibling(primary, "ws1", too_long) {
+      Err((400, _)) => ()
+      _ => { err_msg = Some("expected 400 on oversized URL for open_login_sibling"); return }
+    }
+    match h.open_login_sibling(primary, "ws2", "") {
+      Err((404, _)) => ()
+      _ => { err_msg = Some("expected 404 on cross-workspace open_login_sibling"); return }
+    }
+    match h.login_screen_action(sibling, "ws2", "reload", "") {
+      Err((404, _)) => ()
+      _ => { err_msg = Some("expected 404 on cross-workspace login_screen_action"); return }
+    }
+    match h.open_login_sibling("browser:ffffffffffffffffffffffffffffffff", "ws1", "") {
+      Err((404, _)) => ()
+      _ => { err_msg = Some("expected 404 on unknown target open_login_sibling"); return }
+    }
+
+    // 5. Closing sibling tab closes only that child target; primary stays open.
+    if let Err(e) = h.close_login_screen(sibling, "ws1") {
+      err_msg = Some("close sibling failed: " + e); return
+    }
+    match h.login_browser_screens("ws1") {
+      Ok(rows) => if rows.length() != 1 || rows[0].id != primary { err_msg = Some("expected only primary after sibling close"); return }
+      Err(e) => { err_msg = Some("login_browser_screens after sibling close failed: " + e); return }
+    }
+
+    // 6. Closing primary tab disposes context.
+    if let Err(e) = h.close_login_screen(primary, "ws1") {
+      err_msg = Some("close primary failed: " + e); return
+    }
+    match h.login_browser_screens("ws1") {
+      Ok(rows) => if rows.length() != 0 { err_msg = Some("expected 0 login screens after primary close"); return }
+      Err(e) => { err_msg = Some("login_browser_screens after primary close failed: " + e); return }
+    }
+  })
+  if let Err(e) = wc_res { return Err("with_connects failed: " + e) }
+  if let Some(e) = err_msg { return Err(e) }
+
+  let raw_log = match fs_read(w, log_path) {
+    Ok(s) => s
+    Err(e) => return Err("read cdp log failed: " + e)
+  }
+  if !raw_log.contains("\"method\": \"Page.navigate\"") || !raw_log.contains("https://login.example.com/magic?token=abc") {
+    return Err("expected Page.navigate in CDP log")
+  }
+  if !raw_log.contains("\"method\": \"Page.reload\"") || !raw_log.contains("\"method\": \"Page.navigateToHistoryEntry\"") {
+    return Err("expected Page.reload and Page.navigateToHistoryEntry in CDP log")
+  }
+  if !raw_log.contains("\"browserContextId\": \"ctx-1\"") {
+    return Err("expected sibling Target.createTarget in ctx-1")
+  }
+  Ok(())
+}

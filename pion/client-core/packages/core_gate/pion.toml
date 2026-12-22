@@ -1,0 +1,33 @@
+[package]
+name = "core_gate"
+version = "0.1.0"
+
+[dependencies]
+base_codec = { workspace = true }
+crypto = { workspace = true }
+effect = { workspace = true }
+flate = { workspace = true }
+form = { workspace = true }
+lock = { workspace = true }
+mesh = { workspace = true }
+outbox = { workspace = true }
+present = { workspace = true }
+protocol = { workspace = true }
+shell = { workspace = true }
+sql = { workspace = true }
+sqlite_ffi = { workspace = true }
+store = { workspace = true }
+sync = { workspace = true }
+vault_core = { workspace = true }
+views = { workspace = true }
+wire = { workspace = true }
+
+# (`sql_phys_meter.c`: a real file's dirty pages and commits, `phys_sqlite.pion`; `gate_fs.c`: a private temporary
+# directory and its removal; `station_sqlite.c`: the SQLite every gate's database is, `gate_sql.pion`)
+[link.linux]
+c_sources = ["native/sql_phys_meter.c", "native/gate_fs.c", "native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["pthread", "sqlite3"]
+
+[link.macos]
+c_sources = ["native/sql_phys_meter.c", "native/gate_fs.c", "native/prof_reset.c", "../../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["pthread", "sqlite3"]

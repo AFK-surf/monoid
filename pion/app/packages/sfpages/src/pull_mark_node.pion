@@ -1,6 +1,6 @@
-import "codec"
+import "core_bus"
 import "paint"
-import "settings"
+import "sfbase"
 import "view"
 
 // A pull request's mark and its menu where a part of nodes names one (a chat's info on 中屏 and 大屏: chat_info_node).
@@ -9,13 +9,13 @@ import "view"
 /// A pull request's mark (pull_mark's, as a node) in `parent`, `side` square, as `pull` says it now: GitHub's octicon for
 /// how it stands, in its state's colour, grey until its card is read.
 
-pub fn pull_mark_node(parent : view::View, pull : () -> Option[codec::Json], side : Double, loc~ : String = "") -> Unit {
+pub fn pull_mark_node(parent : view::View, pull : () -> Option[core_bus::TypedChatThing], side : Double, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(g) {
     g
     .width(.Is(Some(side)), loc="src/sfpages/pull_mark_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/pull_mark_node.pion@stillfail")
     .shapes(.By(fn() {
-      let state = settings::text(pull(), "state")
+      let state = pull().unwrap_or(sfbase::chat_thing_empty()).state
       let (ink, _) = state_colours(state)
       match pr_glyph(state) {
         Some(d) => paint::vector_shapes(glyph_of(d, ink), side, g.pixel_scale())

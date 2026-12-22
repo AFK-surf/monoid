@@ -10,7 +10,8 @@ import { repoItemId } from "./repos.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { code, type NoticeCode } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
-import { accountItemId } from "./accounts.ts";
+import { type ConsolePoolTarget, accountItemId } from "./accounts.ts";
+import { formatRuntimeLabel, formatRuntimesList } from "./console-pool.ts";
 import { connectItemId } from "./connects.ts";
 import type { Told } from "./told.ts";
 import { randomBytes } from "node:crypto";
@@ -40,7 +41,7 @@ export type ChatsDeps = {
   /// What people call station `id` (its id's start where the roster has no name).
   name?: (id: string) => string;
   /// Its jobs stopped and kept as one being handed over has them (jobs.ts `keep`), and started again here.
-  jobs: { keep(keys: string[], why: string): Promise<void>; startKept(keys: string[]): void };
+  jobs: { keep(keys: string[], why: string): Promise<void>; startKept(keys: string[]): Promise<void> };
   ask: (station: string, request: Json) => Promise<Json>;
   /// A step asked of another station and told back as it goes and ends (told.ts): a hand-over back is the whole chat's.
   told?: Pick<Told, "asked">;
@@ -57,6 +58,13 @@ export type ChatsDeps = {
   sizes?: { seen(id: string, sessions: { key: string; stamp: string }[]): void; read(): void; historyOf?(keys: string[], fresh?: boolean): Promise<number | null> };
   /// What a chat's history may weigh before a move asked to asks (`HISTORY_ASK_BYTES`; a test's less).
   historyAskBytes?: () => number;
+  /// Whether profile `pid` is currently configured, enabled, and allowed in `ws` on this station (used by `stillNeeds`
+  /// to ensure a stopped chat only self-heals when its current active account(s) are locally usable).
+  profilePresent?: (pid: string, ws?: string) => boolean;
+  /// When target `to` is in `console_only` mode, the pool runtimes / covered account IDs it reported in `move.accounts`.
+  consolePoolTarget?: (ws: string, to: string, reads?: PlanReads) => ConsolePoolTarget | null;
+  /// When `move.accounts` failed for `(ws, to, reads)`, the unanswered error so chats with unasked accounts fail closed.
+  accountsProbeError?: (ws: string, to: string, reads?: PlanReads) => unknown | null;
 };
 
 /// What a chat's runtimes ran by may weigh before a move asked to (station_move's `askHistory`) is refused until the
@@ -94,6 +102,8 @@ export function chatsModule(d: ChatsDeps): Module {
       const items: Item[] = [];
       const seen = new Set<string>();
       const plan = given ?? d.reads(ws);
+      const pool = to !== "" ? (d.consolePoolTarget?.(ws, to, given) ?? null) : null;
+      const accountsFailed = to !== "" ? (d.accountsProbeError?.(ws, to, given) ?? null) : null;
       /// What the other station was asked of its live chats in this plan, and what it named live (one line a plan).
       let askedLive = 0;
       let saidLive = 0;
@@ -124,10 +134,12 @@ export function chatsModule(d: ChatsDeps): Module {
           const accounts = d.handover.accountsOf(keys, reads);
           // (this machine's own logins it only ran on before or lists: no need, left here, said so: `pastLeft`)
           const left = d.handover.pastLeft(accounts, keys, reads);
-          for (const [pid, a] of accounts) {
-            if (left.includes(pid)) continue;
-            const id = accountItemId(pid, a);
-            if (!needs.some((n) => n.id === id)) needs.push({ module: "accounts", id });
+          if (pool === null) {
+            for (const [pid, a] of accounts) {
+              if (left.includes(pid)) continue;
+              const id = accountItemId(pid, a);
+              if (!needs.some((n) => n.id === id)) needs.push({ module: "accounts", id });
+            }
           }
           // (one of a connect that is not routed needs that connect there: it runs where its connect runs)
           for (const k of keys) {
@@ -153,9 +165,53 @@ export function chatsModule(d: ChatsDeps): Module {
           const unknown = handed === null && failed !== null;
           // (a room of this station's by another name of its data directory, a link, is its own: its files go)
           const linked = handed !== null || unknown || live.length > 0 ? undefined : await d.handover.linkedRooms(keys, reads);
-          const why = handed !== null ? null : unknown ? unanswered(failed) : live.length > 0 ? liveHereWords(live, thereName) : d.handover.check(key, to, { planning: true, reads, linked });
+          let why = handed !== null ? null : unknown ? unanswered(failed) : live.length > 0 ? liveHereWords(live, thereName) : d.handover.check(key, to, { planning: true, reads, linked });
+          let accountsUnknown = false;
+          if (handed === null && why === null) {
+            const rts: string[] = [];
+            for (const k of keys) {
+              const rt = reads.session(k)?.runtime ?? "";
+              if (rt !== "" && !rts.includes(rt)) rts.push(rt);
+            }
+            if (accountsFailed !== null && rts.length > 0) {
+              const activeAccounts = [...accounts].filter(([pid]) => !left.includes(pid));
+              const hasEmptyProfile = keys.some((k) => {
+                const s = reads.session(k);
+                return typeof s?.runtime === "string" && s.runtime !== "" && (typeof s.profile !== "string" || s.profile === "");
+              });
+              const hasUnaskedAccount = activeAccounts.length === 0 || hasEmptyProfile || activeAccounts.some(([, a]) => a === null);
+              if (hasUnaskedAccount) {
+                why = unanswered(accountsFailed);
+                accountsUnknown = true;
+              }
+            } else if (pool !== null) {
+              if (pool.runtimes !== null && rts.length > 0) {
+                const missingPool: string[] = [];
+                for (const rt of rts) {
+                  if (rt === "acp" || !pool.runtimes.has(rt)) {
+                    const label = formatRuntimeLabel(rt);
+                    if (!missingPool.includes(label)) missingPool.push(label);
+                  }
+                }
+                if (missingPool.length > 0) {
+                  why = tr(stationLang(), "station.move.why.consolePoolMissing", { runtimes: missingPool.join(", ") });
+                }
+              } else {
+                const uncovered: string[] = [];
+                for (const [pid, a] of accounts) {
+                  if (left.includes(pid)) continue;
+                  const id = accountItemId(pid, a);
+                  if (!pool.coveredIds.has(id) && !uncovered.includes(a?.name ?? pid)) uncovered.push(a?.name ?? pid);
+                }
+                if (uncovered.length > 0) {
+                  const labels = rts.length > 0 ? formatRuntimesList(rts) : uncovered.join(", ");
+                  why = tr(stationLang(), "station.move.why.consolePoolMissing", { runtimes: labels });
+                }
+              }
+            }
+          }
           const leaves = left.length > 0 ? tr(stationLang(), "station.move.leavesLogins", { names: left.join(", ") }) : null;
-          items.push({ module: "chats", id: keys[0]!, label: row.title ?? key, needs, ...(why !== null ? { cannot: why } : {}), ...(unknown ? { again: true as const } : {}), ...(leaves !== null ? { leaves } : {}) });
+          items.push({ module: "chats", id: keys[0]!, label: row.title ?? key, needs, ...(why !== null ? { cannot: why } : {}), ...(unknown || accountsUnknown ? { again: true as const } : {}), ...(leaves !== null ? { leaves } : {}) });
         }
       }
       // (what it found stale measured from here, the plan read: never while it reads)
@@ -170,6 +226,12 @@ export function chatsModule(d: ChatsDeps): Module {
       }
       return items;
     },
+    canPause: (key) => d.handover.canPause(key),
+    pauseFiles: (key, by) => d.handover.pause(key, by),
+    paused: (key) => d.handover.paused(key),
+    resumeFiles: (key) => d.handover.resume(key),
+    switching: (key) => d.handover.switching(key),
+    movingHeld: (key) => d.handover.movingHeld(key),
     abandon(by) {
       d.handover.abandon(by);
     },
@@ -216,7 +278,7 @@ export function chatsModule(d: ChatsDeps): Module {
       if (o === null) return { state: "here" };
       // (its files placed there: how many of them, as that station tells it)
       const progress = o.placing !== undefined ? { done: o.placing.done, total: o.placing.total, unit: "files" } : { done: o.done, total: o.total, unit: "bytes" };
-      if (o.step === "held" || o.step === "files" || o.step === "rows") return { state: "moving", progress, ...(d.handover.waitsForTurn(o) ? { waits: "turn" as const } : {}) };
+      if (o.step === "held" || o.step === "files" || o.step === "rows") return { state: "moving", progress, ...(o.paused ? { paused: true as const } : {}), ...(d.handover.waitsForTurn(o) ? { waits: "turn" as const } : {}) };
       if (o.step === "failed") return { state: "failed", error: o.error ?? "" };
       return { state: "here" };
     },
@@ -231,7 +293,37 @@ export function chatsModule(d: ChatsDeps): Module {
     async resume(item) {
       const keys = keysOf(item);
       for (const k of keys) d.hub.releaseChat(k);
-      d.jobs.startKept(keys);
+      // (one not started again is kept, stopped, and said: the chat goes on all the same)
+      await d.jobs.startKept(keys).catch((e) => log.warn("move", "a chat's kept jobs not all started again here", { error: (e as Error).message }));
+    },
+    stillNeeds(item, waitsFor, ws) {
+      if (waitsFor.module !== "accounts") return true;
+      const keys = keysOf(item);
+      const live = keys.filter((k) => {
+        const row = d.store.getSession(k);
+        return row !== null && d.store.handedTo(k) === null;
+      });
+      if (live.length === 0) return true;
+      const accounts = d.handover.accountsOf(live);
+      const left = new Set(d.handover.pastLeft(accounts, live));
+      const active = [...accounts.entries()].filter(([pid]) => !left.has(pid));
+      if (active.length === 0) return true;
+      let ownPid: string | null = null;
+      if (waitsFor.id.startsWith("own:")) {
+        const body = waitsFor.id.slice(4);
+        const at = body.lastIndexOf("@");
+        ownPid = at > 0 ? body.slice(0, at) : body;
+      }
+      for (const [pid, a] of active) {
+        if (accountItemId(pid, a) === waitsFor.id) return true;
+        if (ownPid !== null && ownPid !== "" && pid === ownPid) return true;
+      }
+      if (d.profilePresent !== undefined) {
+        for (const [pid] of active) {
+          if (!d.profilePresent(pid, ws)) return true;
+        }
+      }
+      return false;
     },
   };
 }

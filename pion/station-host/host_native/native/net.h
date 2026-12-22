@@ -60,6 +60,8 @@ char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len);
 // The CA certificates the environment names (SSL_CERT_FILE, else NODE_EXTRA_CA_CERTS), read whole into `*out` (NULL:
 // none named). 0 when one is named but cannot be read or is empty: a request then fails rather than trust less.
 int hn_env_ca(char **out);
+// The caller frees the PEM. NULL with length 0 means unset, -1 means unreadable.
+char *host_env_ca_pem(int *out_len);
 
 // One HTTP request through the shell. Redirects are followed here (at most 5, http and https alone, Authorization and
 // Cookie dropped for another host) so a cloud entry's race also holds for the URL a redirect names.
@@ -74,6 +76,8 @@ typedef struct {
   const char *proxy;        // "" or NULL: the environment's (unless direct != 0)
   const char *ca_pem;       // "" or NULL: hn_env_ca's
   const char *connect_to;   // curl's CONNECT_TO "host:port:entry-host:entry-port" ("" or NULL: none)
+  const char *local_addr;   // "" or NULL: default NIC; else bind outbound socket to this IPv4/IPv6 literal
+  const char *dns_server;   // "" or NULL: system DNS; with local_addr, resolve via this DNS server over local_addr
   int wake;                 // -1: none
   int64_t most;             // the most bytes of body taken (more fails the request)
   int (*sink)(void *ctx, const uint8_t *p, size_t n);  // NULL: the body kept in the response; 0 stops it
@@ -100,6 +104,9 @@ void *hn_http_bytes_via(const char *method, const char *url, const char *headers
 void *hn_http_full_via(const char *method, const char *url, const char *headers, const void *body, int32_t body_len,
                        int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode, const char *proxy,
                        int32_t *status, int32_t *head_out_len, int32_t *body_out_len);
+void *hn_http_full_err(const char *method, const char *url, const char *headers, const void *body, int32_t body_len,
+                       int wake, int32_t timeout_ms, int32_t most, int32_t *status, int32_t *head_out_len,
+                       int32_t *body_out_len, char *out_err, int32_t out_err_cap);
 int64_t hn_http_stream_open_via(const char *method, const char *url, const char *headers, int wake, int32_t timeout_ms,
                                 int32_t proxy_mode, const char *proxy, int32_t *out_status, char *out_err,
                                 int32_t out_err_cap);

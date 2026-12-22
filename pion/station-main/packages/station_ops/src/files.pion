@@ -7,7 +7,7 @@ import "base_codec"
 import "host_shim"
 import "nodepath"
 
-pub let RENAME_BACKOFF : Array[Int] = [20, 40, 80, 160]
+pub let RENAME_BACKOFF : ImmArray[Int] = [20, 40, 80, 160]
 
 /// The value after `name` in `args`, wherever it is.
 pub fn flag(args : Array[String], name : String) -> Option[String] {
@@ -162,7 +162,7 @@ pub fn rename_retrying(
   from : String,
   to : String,
   wait : (Int) -> Unit,
-  backoff : Array[Int] = RENAME_BACKOFF,
+  backoff : Array[Int] = RENAME_BACKOFF.to_array(),
 ) -> Result[Unit, FsErr] {
   let mut attempt = 0
   while true {

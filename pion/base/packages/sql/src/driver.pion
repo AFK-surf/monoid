@@ -1,0 +1,178 @@
+// A host's own SQLite beside the shell (`register_native_driver`): what the shell's `sql.*` asks answer
+// (web/src/core/wasm-sql.ts), answered in the process with no JSON between, for a shell whose databases are a directory
+// of the host's (`shell::Shell::direct_sql_dir`, a native host's). Every other shell (the web's, a test's stand-in,
+// `sqlite_shell`) is asked as ever. A handle keeps the way it was opened (`Sql::use_native`) till it is closed.
+// Answers and failures are the shell's own: the same `ASK_PREEMPTED` / `ASK_REFUSED` messages, rows, counts and meter.
+
+import "base_codec"
+import "shell"
+
+/// What a host's own SQLite answers, by connection id (its own numbering).
+pub struct SqlDriver {
+  /// `sql.open`: database `name` (`:memory:`, or `<dir>/databases/<name>.db`).
+  pub open : (String, String) -> Result[Int, shell::ShellError]
+  /// `sql.attach`: the database at a path another process keeps (`create`, `wait_ms`).
+  pub attach : (String, Bool, Int) -> Result[Int, shell::ShellError]
+  /// `sql.delete`: database `name` under `dir`, its connections closed first.
+  pub delete_db : (String, String) -> Result[Unit, shell::ShellError]
+  pub close : (Int) -> Unit
+  pub exec : (Int, String) -> Result[Unit, shell::ShellError]
+  /// `sql.run`, under a budget of its own where one is given: the rows it changed.
+  pub run : (Int, String, Array[SqlParam], Option[Budget]) -> Result[Int, shell::ShellError]
+  /// `sql.all`, under a budget of its own where one is given.
+  pub all : (Int, String, Array[SqlParam], Option[Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError]
+  /// `sql.all` with each row read where it stands, as it steps (`on_row` false: no more).
+  pub query_each : (Int, String, Array[SqlParam], (SqlRow) -> Bool) -> Result[Unit, shell::ShellError]
+  pub in_transaction : (Int) -> Result[Bool, shell::ShellError]
+  /// `sql.begin` and `sql.end` (`commit`): `{steps}`, or `{preempted}`.
+  pub begin : (Int, Budget) -> Result[Unit, shell::ShellError]
+  pub end : (Int, Bool) -> Result[base_codec::Json, shell::ShellError]
+  /// `sql.meter` (`take`), `sql.total` (`(calls, us)`) and `sql.turn` (`ms`).
+  pub meter : (Bool) -> Result[base_codec::Json, shell::ShellError]
+  pub total : () -> (Int64, Int64)
+  /// The pages its connections read in from the file (closed ones' too), only ever growing: `sql.total`'s
+  /// `cache_miss`, which the Rust shell does not say.
+  pub cache_misses : () -> Int64
+  pub turn_top : (Int64) -> base_codec::Json
+  /// The bytes of connection `id`'s WAL file as it opened (0: none, in memory or attached), sampled once then and
+  /// never after.
+  pub open_wal_bytes : (Int) -> Int64
+}
+
+// (the one driver of the process, set before any shell opens a database: an app's `main`; and the one last set, which
+// a handle opened on it keeps answering it, its connections closed, once it is let go of)
+let DRIVER : Array[SqlDriver] = []
+let LAST : Array[SqlDriver] = []
+
+/// The host's own SQLite (`None`: every statement asked of the shell from now): set once, as the host starts, before
+/// any database is opened.
+pub fn register_native_driver(driver : Option[SqlDriver]) -> Unit {
+  DRIVER.clear()
+  match driver {
+    Some(d) => {
+      DRIVER.push(d)
+      LAST.clear()
+      LAST.push(d)
+    }
+    None => ()
+  }
+}
+
+pub fn has_native_driver() -> Bool {
+  DRIVER.length() > 0
+}
+
+/// The driver and the directory of `sh`'s databases, where `sh` keeps its databases in one and a driver is set.
+fn native_for(sh : shell::Shell) -> Option[(SqlDriver, String)] {
+  match sh.direct_sql_dir {
+    Some(dir) if DRIVER.length() > 0 => Some((DRIVER[0], dir))
+    _ => None
+  }
+}
+
+/// The driver a handle opened on it answers (`use_native`: one was set as it opened).
+fn the_driver() -> SqlDriver {
+  LAST[0]
+}
+
+/// What the driver counted so far, as the shell's `sql.total` answers it: a span's mark (`Shell::tallied`).
+fn driver_mark(op : String) -> shell::AskResult {
+  if op != "sql.total" || LAST.length() == 0 {
+    return shell::AskResult::Err(shell::ShellError::{ message: "no operation " + op })
+  }
+  let f = LAST[0].total
+  let m = LAST[0].cache_misses
+  let (calls, us) = f()
+  shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int64(calls)), ("us", base_codec::json_int64(us)), ("cache_miss", base_codec::json_int64(m()))]))
+}
+
+fn ask_of[T](r : Result[T, shell::ShellError], ok : (T) -> base_codec::Json) -> shell::AskResult {
+  match r {
+    Ok(v) => shell::AskResult::Ok(ok(v))
+    Err(e) => shell::AskResult::Err(e)
+  }
+}
+
+/// A parameter as the shell binds one given as JSON: null, `true` as 1, a whole number as an
+/// integer (its exact digits where it has them), another as a real, text, bytes (an array of numbers) as a blob, an
+/// object as its JSON text.
+pub fn param_of_json(p : base_codec::Json) -> SqlParam {
+  match p {
+    base_codec::Json::Null => SqlParam::Null
+    base_codec::Json::Bool(b) => SqlParam::Int64(if b { 1L } else { 0L })
+    base_codec::Json::Num(d, repr) =>
+    if repr.length() > 0 {
+      match base_codec::parse_int64_str(repr) {
+        Some(v) => SqlParam::Int64(v)
+        None => SqlParam::Double(d)
+      }
+    } else if d == d && d >= -9223372036854775808.0 && d < 9223372036854775808.0 && d.to_int64().to_double() == d {
+      SqlParam::Int64(d.to_int64())
+    } else {
+      SqlParam::Double(d)
+    }
+    base_codec::Json::Str(s) => SqlParam::Text(s)
+    base_codec::Json::Arr(items) => {
+      let b = Bytes::new(items.length())
+      for k in 0..<items.length() {
+        b[k] = match items[k] {
+          base_codec::Json::Num(n, _) if n >= 0.0 => (n.to_int64() & 255L).to_int().to_byte()
+          _ => 0 as Byte
+        }
+      }
+      SqlParam::Blob(b)
+    }
+    base_codec::Json::Obj(_) => SqlParam::Text(base_codec::json_stringify(p))
+  }
+}
+
+fn params_of_json(params : Array[base_codec::Json]) -> Array[SqlParam] {
+  let out : Array[SqlParam] = Array::with_capacity(params.length())
+  for p in params {
+    out.push(param_of_json(p))
+  }
+  out
+}
+
+/// The connection's statement `sql` of `op` (`sql.exec`, `sql.run`, `sql.all`) on the driver, counted as an ask.
+fn Sql::native_exec(self : Sql, sql : String) -> shell::AskResult {
+  let d = the_driver()
+  let f = d.exec
+  self.shell.tallied("sql.exec", driver_mark, fn() -> shell::AskResult {
+    ask_of(f(self.id, sql), fn(_u : Unit) -> base_codec::Json { base_codec::json_null() })
+  })
+}
+
+fn Sql::native_run(self : Sql, sql : String, params : Array[SqlParam], b : Option[Budget]) -> shell::AskResult {
+  let d = the_driver()
+  let f = d.run
+  self.shell.tallied("sql.run", driver_mark, fn() -> shell::AskResult {
+    ask_of(f(self.id, sql, params, b), fn(n : Int) -> base_codec::Json { base_codec::json_int(n) })
+  })
+}
+
+fn Sql::native_all(self : Sql, sql : String, params : Array[SqlParam], b : Option[Budget]) -> SqlResult[Array[Array[base_codec::Json]]] {
+  let d = the_driver()
+  let f = d.all
+  self.shell.tallied("sql.all", driver_mark, fn() -> SqlResult[Array[Array[base_codec::Json]]] {
+    match f(self.id, sql, params, b) {
+      Ok(rows) => SqlResult::Ok(rows)
+      Err(e) => SqlResult::Err(e)
+    }
+  })
+}
+
+fn Sql::native_in_transaction(self : Sql) -> shell::AskResult {
+  let f = the_driver().in_transaction
+  ask_of(f(self.id), fn(b : Bool) -> base_codec::Json { base_codec::json_bool(b) })
+}
+
+fn Sql::native_begin(self : Sql, b : Budget) -> shell::AskResult {
+  let f = the_driver().begin
+  ask_of(f(self.id, b), fn(_u : Unit) -> base_codec::Json { base_codec::json_null() })
+}
+
+fn Sql::native_end(self : Sql, commit : Bool) -> shell::AskResult {
+  let f = the_driver().end
+  ask_of(f(self.id, commit), fn(j : base_codec::Json) -> base_codec::Json { j })
+}

@@ -38,7 +38,7 @@ fn copies_said() -> Array[codec::Json] {
 /// The app on Home with every kind of what comes (fix_every_transfer: three files brought, a download) and `copies`,
 /// its calls kept in `calls`, in a phone's window (`platform` its input) or, `wide`, one 1200 by 800; then the list
 /// opened (open_transfers), at rest (`rest`) or at the frame it opened in.
-fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : Bool, rest? : Bool, copies? : Array[codec::Json], failed_download? : Bool) -> ui::Tester {
+fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : Bool, rest? : Bool, copies? : Array[codec::Json], failed_download? : Bool, purpose? : String) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 2 }
   let wide = match wide { Some(v) => v, None => false }
   let rest = match rest { Some(v) => v, None => true }
@@ -48,8 +48,9 @@ fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : B
   sfapp::new_run()
   let base = sffixture::fixture("home")
   sffixture::fix_every_transfer("ws1/st1", "s-c1", sffixture::fix_docs)
+  if purpose is Some(value) { sffixture::fix_downloads[0].purpose = value }
   if failed_download {
-    sffixture::fix_downloads.push(sffixture::FixDownload::{
+    sffixture::fix_downloads.push(sffixture::FixDownload::{ purpose: "save",
       station: "ws1/st1",
       key: "s-c1",
       root: "",
@@ -331,4 +332,12 @@ test "传输 on a wide window: beside the rail, its foot level with the rail's k
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(t.find("演示录屏.mp4") is Option::None) { panic("assertion failed at transfers_test.mbt:346: expected true") }
+}
+
+test "传输: the download says what it was requested for" {
+  for pair in [("install", "安装"), ("share", "分享"), ("save", "到此设备")] {
+    let t = transfers_up([], purpose=pair.0)
+    if t.find(pair.1) is None { panic("missing " + pair.1) }
+    if pair.0 != "save" && t.find("到此设备") is Some(_) { panic("temporary download labelled as saved") }
+  }
 }

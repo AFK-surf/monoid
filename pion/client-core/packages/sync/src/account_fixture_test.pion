@@ -1,0 +1,47 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+
+fn seed_empty_account(s : sqlite_shell::SqliteShell, name : String) -> Unit {
+  s.seed_empty_account(name)
+}
+
+fn check_empty_account() -> Unit {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let opened = fn(name : String) -> sql::Sql {
+    match store::open_account_db(s.sh, name) {
+      sql::SqlResult::Ok(h) => h.db
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  seed_empty_account(s, "copy")
+  dk_must(sqlite_ffi::waiting_now(), "the caller still controls yielding")
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  dk_must(s.ran.length() == 0 && s.ran_steps.length() == 0, "seeding recorded statements on the caller")
+  match sql::total(s.sh) {
+    sql::SqlResult::Ok(t) => dk_must(t.0 == 0L, "seeding counted calls on the caller")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let fresh = opened("fresh")
+  let copy = opened("copy")
+  for q in ["SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name", "SELECT * FROM meta ORDER BY key", "PRAGMA user_version", "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA recursive_triggers"] {
+    let rows = fn(db : sql::Sql) -> String {
+      let all : Array[base_codec::Json] = []
+      for r in mt_rows(db, q) { all.push(base_codec::json_arr(r)) }
+      base_codec::json_stringify(base_codec::json_arr(all))
+    }
+    dk_must(rows(fresh) == rows(copy), "empty account differs for " + q)
+  }
+  mt_run(copy, "INSERT INTO meta (key,value) VALUES ('only-here','1')")
+  seed_empty_account(s, "next")
+  let next = opened("next")
+  dk_must(mt_rows(next, "SELECT * FROM meta WHERE key='only-here'").length() == 0, "account copies are independent")
+  fresh.close()
+  copy.close()
+  next.close()
+  s.dispose()
+}

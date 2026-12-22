@@ -1,6 +1,9 @@
 import "base_codec"
+import "fs"
 import "js_json"
 import "jscase"
+import "station_sys"
+import "url"
 
 // The variables a station's owners set for everything it starts for its agents (config.json `agentEnv`, ops/agent-env.ts):
 // what a shell takes of them, as the pages show them and as people write them.
@@ -152,12 +155,19 @@ fn parse_env_text(text : String, kept : Array[(String,String)]) -> Result[Array[
 
 // What config.json's check refuses of the variables (`checkAgentEnv`), else None.
 fn check_agent_env(env : Array[(String,String)]) -> Option[String] {
-  if env.length() > AGENT_ENV_MOST_VARS { return Some("agentEnv: at most " + AGENT_ENV_MOST_VARS.to_string() + " variables") }
+  match check_agent_env_coded(env) { Some((words,_,_)) => Some(words); None => None }
+}
+
+// `check_agent_env` with the refusal's catalog key and the variable's name (the key's `name`; "" for the count): the
+// count (`station.refused.env.tooMany`), a value (`station.refused.env.valueTooLong`), or no key for a name config.json
+// alone can hold wrong (the route checks names first).
+fn check_agent_env_coded(env : Array[(String,String)]) -> Option[(String,String,String)] {
+  if env.length() > AGENT_ENV_MOST_VARS { return Some(("agentEnv: at most " + AGENT_ENV_MOST_VARS.to_string() + " variables","station.refused.env.tooMany","")) }
   for kv in env {
     let (key,value) = kv
-    if !env_name_ok(key) { return Some("agentEnv: invalid environment variable name " + key) }
+    if !env_name_ok(key) { return Some(("agentEnv: invalid environment variable name " + key,"","")) }
     if js_json::utf16_len(value) > AGENT_ENV_MOST_VALUE || value.contains("\u{0}") || value.contains("\n") || value.contains("\r") {
-      return Some("agentEnv." + key + ": one line of at most " + AGENT_ENV_MOST_VALUE.to_string() + " characters")
+      return Some(("agentEnv." + key + ": one line of at most " + AGENT_ENV_MOST_VALUE.to_string() + " characters","station.refused.env.valueTooLong",key))
     }
   }
   None
@@ -191,6 +201,443 @@ fn profile_proxy_mode_for_url(w : World, data : String, url : String) -> host_co
   }
 }
 
+fn pool_egress_host_matches(raw_host : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  let mut h = jscase::ascii_lower(raw_host)
+  if h.starts_with("[") && h.ends_with("]") && h.length() >= 2 { h = h.slice(1, h.length() - 1) }
+  if h.ends_with(".") && h.length() >= 1 { h = h.slice(0, h.length() - 1) }
+  if h == "" { return false }
+  for pat in hosts {
+    if h == pat || h.ends_with("." + pat) { return true }
+  }
+  false
+}
+
+fn pool_egress_url_matches_hosts(raw_url : String, hosts : Array[String]) -> Bool {
+  if hosts.length() == 0 { return true }
+  match url::Url::parse(raw_url) {
+    Ok(u) => pool_egress_host_matches(u.hostname(), hosts)
+    Err(_) => false
+  }
+}
+
+fn no_proxy_covers_any_host(raw_entry : String, hosts : Array[String]) -> Bool {
+  let mut pat = jscase::ascii_lower(jscase::trim(raw_entry))
+  if pat == "" || pat == "*" { return true }
+  if pat.starts_with("[") {
+    let close = pat.index_of("]")
+    if close > 1 { pat = pat.slice(1, close) }
+  } else {
+    let colon = pat.index_of(":")
+    if colon > 0 && !pat.slice(colon + 1, pat.length()).contains(":") {
+      pat = pat.slice(0, colon)
+    }
+  }
+  while pat.starts_with("*.") { pat = pat.slice(2, pat.length()) }
+  while pat.starts_with(".") { pat = pat.slice(1, pat.length()) }
+  while pat.ends_with(".") { pat = pat.slice(0, pat.length() - 1) }
+  if pat == "" || pat == "*" { return true }
+  for raw_h in hosts {
+    let mut nh = jscase::ascii_lower(jscase::trim(raw_h))
+    while nh.starts_with(".") { nh = nh.slice(1, nh.length()) }
+    while nh.ends_with(".") { nh = nh.slice(0, nh.length() - 1) }
+    if nh != "" && (nh == pat || nh.ends_with("." + pat) || pat.ends_with("." + nh)) { return true }
+  }
+  false
+}
+
+/// Injects the loopback TCP egress proxy URL into `env` (`HTTPS_PROXY`/`https_proxy` only, dropping `ALL_PROXY`),
+/// and sets/merges `NO_PROXY`/`no_proxy` so local loopback stays direct while no prior entry can bypass `hosts`.
+pub fn pool_egress_apply_proxy_env(env : Array[(String, String)], proxy_url : String, hosts~ : Array[String] = []) -> Unit {
+  env_put(env, "HTTPS_PROXY", proxy_url)
+  env_put(env, "https_proxy", proxy_url)
+  env_drop(env, "ALL_PROXY")
+  env_drop(env, "all_proxy")
+  let kept : Array[String] = []
+  if hosts.length() > 0 {
+    let existing = env_either(env, "NO_PROXY", "no_proxy")
+    if existing != "" {
+      for raw in existing.split(",") {
+        let item = jscase::trim(raw)
+        if item != "" && !no_proxy_covers_any_host(item, hosts) && !kept.contains(item) {
+          kept.push(item)
+        }
+      }
+    }
+  }
+  for local in ["127.0.0.1", "localhost", "::1"] {
+    if !kept.contains(local) { kept.push(local) }
+  }
+  let merged = kept.join(",")
+  env_put(env, "NO_PROXY", merged)
+  env_put(env, "no_proxy", merged)
+}
+
+/// Injects a dedicated login-CLI loopback TCP proxy URL into `env`:
+/// sets `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (and lowercase variants) and resets `NO_PROXY`/`no_proxy`
+/// to `localhost,127.0.0.1,::1` so host residue cannot bypass the login proxy.
+pub fn pool_login_apply_proxy_env(env : Array[(String, String)], local_proxy_url : String) -> Unit {
+  env_put(env, "HTTPS_PROXY", local_proxy_url)
+  env_put(env, "https_proxy", local_proxy_url)
+  env_put(env, "HTTP_PROXY", local_proxy_url)
+  env_put(env, "http_proxy", local_proxy_url)
+  env_put(env, "ALL_PROXY", local_proxy_url)
+  env_put(env, "all_proxy", local_proxy_url)
+  env_put(env, "NO_PROXY", "localhost,127.0.0.1,::1")
+  env_put(env, "no_proxy", "localhost,127.0.0.1,::1")
+}
+
+let POOL_CGROUP_ENV_KEY : String = "STILLFAIL_POOL_CGROUP_PATH"
+
+let POOL_ALL_PROXY_ENV_KEYS : Array[String] = [
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+]
+
+/// Strips all HTTP/HTTPS/ALL/NO proxy env vars from an `Array[(String, String)]`.
+fn pool_egress_strip_proxy_env_pairs(env : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for kv in env {
+    if kv.0 == POOL_CGROUP_ENV_KEY || POOL_ALL_PROXY_ENV_KEYS.contains(kv.0) { continue }
+    out.push(kv)
+  }
+  out
+}
+
+/// Strips all HTTP/HTTPS/ALL/NO proxy env vars from a `Map[String, String]` and optionally appends them to `env_unset`.
+fn pool_egress_strip_proxy_env_map(env_map : Map[String, String], env_unset : Option[Array[String]] = None) -> Unit {
+  for k in POOL_ALL_PROXY_ENV_KEYS {
+    let _ = env_map.remove(k)
+    match env_unset {
+      Some(u) => if !u.contains(k) { u.push(k) }
+      None => ()
+    }
+  }
+}
+
+/// Extracts the cgroup v2 relative path (`0::<rel>`) from `/proc/self/cgroup` content.
+fn pool_parse_proc_self_cgroup_v2(content : String) -> Option[String] {
+  for raw_line in content.split("\n") {
+    let line = raw_line.trim()
+    if line.starts_with("0::") {
+      let rel = line.slice(3, line.length()).trim()
+      return Some(if rel == "" { "/" } else { rel })
+    }
+  }
+  None
+}
+
+/// Computes the common ancestor directory under `/sys/fs/cgroup` of `self_rel` and `target_abs`.
+fn pool_cgroup_v2_common_ancestor(self_rel : String, target_abs : String) -> String {
+  let root = "/sys/fs/cgroup"
+  let target_rel = if target_abs.starts_with(root) { target_abs.slice(root.length(), target_abs.length()) } else { target_abs }
+  let self_parts : Array[String] = []
+  for p in self_rel.split("/") {
+    if p != "" { self_parts.push(p) }
+  }
+  let target_parts : Array[String] = []
+  for p in target_rel.split("/") {
+    if p != "" { target_parts.push(p) }
+  }
+  let mut common = ""
+  let limit = if self_parts.length() < target_parts.length() { self_parts.length() } else { target_parts.length() }
+  for i in 0..<limit {
+    if self_parts[i] != target_parts[i] { break }
+    common = common + "/" + self_parts[i]
+  }
+  if common == "" { root } else { root + common }
+}
+
+fn pool_cgroup_file_writable(w : World, procs_path : String) -> Bool {
+  let opts = fs::OpenOptions::{ ..fs::open_options(), write: true }
+  match fs::open(w, procs_path, opts) {
+    Ok(f) => {
+      let writable = match fs::file_metadata(w, f) {
+        Ok(meta) => (meta.mode & 146) != 0
+        Err(_) => true
+      }
+      let _ = fs::close(w, f)
+      writable
+    }
+    Err(_) => false
+  }
+}
+
+/// Fail-closed check that `<cgroup_path>/cgroup.procs` exists and is writable, and when `cgroup_path`
+/// is under `/sys/fs/cgroup/` and `/proc/self/cgroup` exposes a v2 path, that the cgroup v2 common
+/// ancestor's `cgroup.procs` is also writable (required by kernel `cgroup_procs_write_permission`).
+fn pool_cgroup_procs_writable_with(
+  w : World,
+  cgroup_path : String,
+  read_proc_self : Option[() -> Option[String]] = None,
+  check_file : Option[(String) -> Bool] = None,
+) -> Result[Unit, String] {
+  if !host_upkeep::pool_is_cgroup_path(cgroup_path) {
+    return Err("pool cgroup egress refused: invalid cgroup_path " + cgroup_path)
+  }
+  let is_writable = match check_file {
+    Some(f) => f
+    None => fn(p : String) -> Bool { pool_cgroup_file_writable(w, p) }
+  }
+  let procs_path = cgroup_path + "/cgroup.procs"
+  if !is_writable(procs_path) {
+    return Err("pool cgroup egress unavailable (" + procs_path + "): cgroup.procs is not writable")
+  }
+  if cgroup_path.starts_with("/sys/fs/cgroup/") {
+    let proc_self = match read_proc_self {
+      Some(reader) => reader()
+      None => match station_sys::read_file_strict("/proc/self/cgroup") {
+        Ok(bytes) => Some(bytes.to_string())
+        Err(_) => None
+      }
+    }
+    match proc_self {
+      Some(content) => match pool_parse_proc_self_cgroup_v2(content) {
+        Some(self_rel) => {
+          let ancestor_procs = pool_cgroup_v2_common_ancestor(self_rel, cgroup_path) + "/cgroup.procs"
+          if ancestor_procs != procs_path && !is_writable(ancestor_procs) {
+            return Err("pool cgroup egress unavailable (" + ancestor_procs + "): common ancestor cgroup.procs is not writable")
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  Ok(())
+}
+
+fn pool_cgroup_procs_writable(w : World, cgroup_path : String) -> Result[Unit, String] {
+  pool_cgroup_procs_writable_with(w, cgroup_path)
+}
+
+/// Wraps `(program, args)` in a zero-race `/bin/sh` cgroup join before `exec`ing `program`.
+fn pool_cgroup_wrap_argv(program : String, args : Array[String], cgroup_path : String) -> (String, Array[String]) {
+  let out : Array[String] = [
+    "-c",
+    "printf \"%d\\n\" \"$$\" > \"$1/cgroup.procs\" || exit 126; shift; exec \"$@\"",
+    "_",
+    cgroup_path,
+    program,
+  ]
+  for a in args { out.push(a) }
+  ("/bin/sh", out)
+}
+
+/// Unwraps `STILLFAIL_POOL_CGROUP_PATH` from `env_set` before spawning a child process on Linux:
+/// always strips `STILLFAIL_POOL_CGROUP_PATH` from the child env, and when present on Linux verifies
+/// `<cgroup_path>/cgroup.procs` writability (fail-closed), strips all 8 proxy env vars, and wraps `argv`.
+/// Every CLI of an account's checks starts through here, so a `claude` or `codex` only a desktop app brings is named by
+/// its path here once (desktop_launch.pion): an account whose sessions run on it would else check as failed.
+fn pool_cgroup_prepare_spawn(
+  w : World,
+  argv : Array[String],
+  env_set : Map[String, String],
+  env_unset : Array[String],
+  os_name~ : String = "",
+  check_writable~ : Option[(String) -> Result[Unit, String]] = None,
+) -> Result[Array[String], String] {
+  let cg_opt = env_set.get(POOL_CGROUP_ENV_KEY)
+  let _ = env_set.remove(POOL_CGROUP_ENV_KEY)
+  if !env_unset.contains(POOL_CGROUP_ENV_KEY) { env_unset.push(POOL_CGROUP_ENV_KEY) }
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  let argv = desktop_argv(w, argv, env_set, effective_os)
+  let cg = match cg_opt {
+    Some(p) if p != "" && effective_os == "linux" => p
+    _ => return Ok(argv)
+  }
+  match check_writable {
+    Some(f) => f(cg)?
+    None => pool_cgroup_procs_writable(w, cg)?
+  }
+  pool_egress_strip_proxy_env_map(env_set, env_unset=Some(env_unset))
+  if argv.length() == 0 { return Err("pool cgroup egress refused: empty argv") }
+  let tail : Array[String] = []
+  for i in 1..<argv.length() { tail.push(argv[i]) }
+  let (prog, wrapped_args) = pool_cgroup_wrap_argv(argv[0], tail, cg)
+  let out : Array[String] = [prog]
+  for a in wrapped_args { out.push(a) }
+  Ok(out)
+}
+
+/// Applies an already-resolved `PoolEgressRoute` (and optional Linux `cgroup_path`) to a CLI `DriverLaunchSpec`.
+fn apply_pool_egress_route_to_launch(
+  route : host_upkeep::PoolEgressRoute,
+  spec : station_drivers::DriverLaunchSpec,
+  w~ : Option[World] = None,
+  cgroup_path~ : Option[String] = None,
+  os_name~ : String = "",
+  check_writable~ : Option[(String) -> Result[Unit, String]] = None,
+) -> Result[station_drivers::DriverLaunchSpec, String] {
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  let effective_cg = match cgroup_path {
+    Some(cg) if cg != "" => Some(cg)
+    _ => match route {
+      host_upkeep::PoolEgressRoute::EgressCgroup(cg) => Some(cg)
+      _ => None
+    }
+  }
+  if effective_os == "linux" {
+    if let Some(cg) = effective_cg {
+      match route {
+        host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+        _ => ()
+      }
+      match check_writable {
+        Some(f) => f(cg)?
+        None => match w {
+          Some(world) => pool_cgroup_procs_writable(world, cg)?
+          None => return Err("pool cgroup egress unavailable: world not provided")
+        }
+      }
+      let stripped = pool_egress_strip_proxy_env_pairs(spec.env.to_array())
+      let (prog, wrapped_args) = pool_cgroup_wrap_argv(spec.program, spec.args.to_array(), cg)
+      return Ok(station_drivers::DriverLaunchSpec::{ ..spec, program: prog, args: wrapped_args.to_imm(), env: stripped.to_imm() })
+    }
+  }
+  match route {
+    host_upkeep::PoolEgressRoute::EgressDefault => Ok(spec)
+    host_upkeep::PoolEgressRoute::EgressCgroup(_) => Ok(spec)
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
+      let env = spec.env.to_array()
+      pool_egress_apply_proxy_env(env, proxy_url, hosts=hosts)
+      Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
+    }
+    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
+      let env = spec.env.to_array()
+      pool_egress_apply_proxy_env(env, proxy_url, hosts=hosts)
+      Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
+    }
+  }
+}
+
+/// Applies pool egress proxy or Linux cgroup routing for a CLI launch (`launch.pion` / `infer_job.pion`).
+fn apply_pool_egress_to_launch(
+  w : World,
+  data : String,
+  profile_id : String,
+  share_id : String,
+  spec : station_drivers::DriverLaunchSpec,
+  pool_borrowed~ : Option[Bool] = None,
+) -> Result[station_drivers::DriverLaunchSpec, String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(spec) }
+  let cg = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  apply_pool_egress_route_to_launch(
+    host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed),
+    spec,
+    w=Some(w),
+    cgroup_path=cg,
+  )
+}
+
+/// Applies pool egress proxy or Linux cgroup routing to a `Map[String, String]` child process env (e.g. `codex_reset_launch`, `profile_check`).
+fn apply_pool_egress_to_env_map(
+  w : World,
+  data : String,
+  profile_id : String,
+  share_id : String,
+  env_map : Map[String, String],
+  pool_borrowed~ : Option[Bool] = None,
+  env_unset~ : Option[Array[String]] = None,
+  os_name~ : String = "",
+  check_writable~ : Option[(String) -> Result[Unit, String]] = None,
+) -> Result[Unit, String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
+  let route = host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed)
+  let cg_opt = host_upkeep::pool_egress_cgroup_for(Some(w), data, profile_id, share_id=share_id)?
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  if effective_os == "linux" {
+    if let Some(cg) = cg_opt {
+      match route {
+        host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+        _ => ()
+      }
+      match check_writable {
+        Some(f) => f(cg)?
+        None => pool_cgroup_procs_writable(w, cg)?
+      }
+      pool_egress_strip_proxy_env_map(env_map, env_unset=env_unset)
+      env_map.set(POOL_CGROUP_ENV_KEY, cg)
+      return Ok(())
+    }
+  }
+  match route {
+    host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
+    host_upkeep::PoolEgressRoute::EgressCgroup(_) => Ok(())
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
+      let arr : Array[(String, String)] = []
+      for k in env_map.keys() { arr.push((k, env_map[k])) }
+      pool_egress_apply_proxy_env(arr, proxy_url, hosts=hosts)
+      let _ = env_map.remove("ALL_PROXY")
+      let _ = env_map.remove("all_proxy")
+      match env_unset {
+        Some(u) => {
+          if !u.contains("ALL_PROXY") { u.push("ALL_PROXY") }
+          if !u.contains("all_proxy") { u.push("all_proxy") }
+        }
+        None => ()
+      }
+      for kv in arr { env_map.set(kv.0, kv.1) }
+      Ok(())
+    }
+    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
+      let arr : Array[(String, String)] = []
+      for k in env_map.keys() { arr.push((k, env_map[k])) }
+      pool_egress_apply_proxy_env(arr, proxy_url, hosts=hosts)
+      let _ = env_map.remove("ALL_PROXY")
+      let _ = env_map.remove("all_proxy")
+      match env_unset {
+        Some(u) => {
+          if !u.contains("ALL_PROXY") { u.push("ALL_PROXY") }
+          if !u.contains("all_proxy") { u.push("all_proxy") }
+        }
+        None => ()
+      }
+      for kv in arr { env_map.set(kv.0, kv.1) }
+      Ok(())
+    }
+  }
+}
+
+/// Applies pool egress proxy routing to an `Array[(String, String)]` child env (e.g. `copilot_sdk_models_with`).
+fn apply_pool_egress_to_env_pairs(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id : String,
+  env_pairs : Array[(String, String)],
+  pool_borrowed~ : Option[Bool] = None,
+) -> Result[Unit, String] {
+  if data == "" || (profile_id == "" && share_id == "") { return Ok(()) }
+  match host_upkeep::pool_egress_for(w, data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
+    host_upkeep::PoolEgressRoute::EgressDefault => Ok(())
+    host_upkeep::PoolEgressRoute::EgressCgroup(_) => Ok(())
+    host_upkeep::PoolEgressRoute::EgressRefused(why) => Err(why)
+    host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_upstream_tcp_proxy(upstream_url, hosts)?
+      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
+      Ok(())
+    }
+    host_upkeep::PoolEgressRoute::EgressBind(source_ip, _, hosts) => {
+      let proxy_url = host_connects::ensure_pool_egress_tcp_proxy(source_ip, hosts)?
+      pool_egress_apply_proxy_env(env_pairs, proxy_url, hosts=hosts)
+      Ok(())
+    }
+  }
+}
+
 pub fn profile_http_request(
   w : World,
   stop : host_runtime::CancelToken,
@@ -200,7 +647,65 @@ pub fn profile_http_request(
   headers : Array[(String, String)],
   body : String,
   timeout_ms : Int,
+  profile_id~ : String = "",
+  proxy_url~ : Option[String] = None,
 ) -> Result[(Int, String, String), String] {
+  if let Some(u) = proxy_url {
+    if !host_upkeep::pool_is_proxy_url(u) {
+      return Err("invalid egress proxy URL: " + host_upkeep::pool_redact_proxy_url(u))
+    }
+    return host_connects::http_request_cancel_proxy(
+      w,
+      stop,
+      method,
+      url,
+      headers,
+      body,
+      timeout_ms,
+      host_connects::HttpProxyMode::Proxy(u),
+    )
+  }
+  if data != "" && profile_id != "" {
+    let raw_profile = profile_entry_json(w, data, profile_id)
+    let share_id = field(prop(raw_profile, "share"), "id")
+    let pool_borrowed = match raw_profile {
+      Obj(_) => Some(host_upkeep::is_pool_borrowed_profile(raw_profile))
+      _ => None
+    }
+    match host_upkeep::pool_egress_for(Some(w), data, profile_id, share_id=share_id, pool_borrowed=pool_borrowed) {
+      host_upkeep::PoolEgressRoute::EgressProxy(upstream_url, hosts) => {
+        if pool_egress_url_matches_hosts(url, hosts) {
+          return host_connects::http_request_cancel_proxy(
+            w,
+            stop,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+            host_connects::HttpProxyMode::Proxy(upstream_url),
+          )
+        }
+      }
+      host_upkeep::PoolEgressRoute::EgressBind(source_ip, dns_opt, hosts) => {
+        if pool_egress_url_matches_hosts(url, hosts) {
+          return host_connects::http_request_cancel_bound(
+            w,
+            stop,
+            method,
+            url,
+            headers,
+            body,
+            timeout_ms,
+            source_ip,
+            dns_opt.unwrap_or(""),
+          )
+        }
+      }
+      host_upkeep::PoolEgressRoute::EgressRefused(why) => return Err(why)
+      host_upkeep::PoolEgressRoute::EgressDefault | host_upkeep::PoolEgressRoute::EgressCgroup(_) => ()
+    }
+  }
   host_connects::http_request_cancel_proxy(
     w,
     stop,

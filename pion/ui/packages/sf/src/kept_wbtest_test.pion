@@ -1,11 +1,11 @@
 import "codec"
 import "collections"
-import "halt"
+import "ui"
 import "utf16"
 
 ///|
 /// The real core's answers to its pure calls that this package's whitebox tests ask, kept: they have no core. Each line
-/// is the app's own (apps/mbui/src/sfkept/kept.mbt, made by client/core-ts/scripts/kept-answers.ts), an answer a line:
+/// is the app's own (sfkept/kept.mbt, made by client/core-ts/scripts/kept-answers.ts), an answer a line:
 /// [call, key, answer]; `markdown` by the text, `reader.book` by "md" or "txt", \u{1} and the text (libs/ui's AGENTS.md).
 // moved to 00_init_order_test.pion: kept_wb_answers
 
@@ -18,7 +18,7 @@ import "utf16"
 // moved to 00_init_order_test.pion: kept_wb_books
 
 ///|
-/// As the app's kept answers (apps/mbui/src/sfkept/answer.mbt) answer `markdown` and `reader.book`; one not kept here, or
+/// As the app's kept answers (sfkept/answer.mbt) answer `markdown` and `reader.book`; one not kept here, or
 /// another of the core's pure calls, is said on the output (`kept-answers-ask`, scripts/check.sh) and an error.
 fn kept_wb_answer(name : String, params : codec::Json, bytes : Option[Bytes]) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
   let param = fn(k : String) -> Option[codec::Json] {
@@ -29,7 +29,7 @@ fn kept_wb_answer(name : String, params : codec::Json, bytes : Option[Bytes]) ->
   }
   let flag = fn(k : String) { param(k) is Some(codec::Json::True) }
   let not_kept = fn(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
-    halt::println(("kept-answers-ask " + ask.stringify()).to_string())
+    ui::log(("kept-answers-ask " + ask.stringify()).to_string())
     Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_kept")), ("message", codec::Json::String("the core's answer to \{name} is not kept: libs/ui/AGENTS.md"))]))))
   }
   let kept = fn(call : String, key : String) -> Option[codec::Json] {

@@ -12,8 +12,11 @@ import "station_common"
 import "station_sys"
 
 fn mzs_wait_shell(id : Int64) -> host_shim::ShellDone {
-  for _ in 0..<200 {
-    match host_shim::wait(200L) {
+  let deadline = host_shim::now_ms() + 40000L
+  while host_shim::now_ms() < deadline {
+    let left = deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 200L { left } else { 200L }) {
       Some(ShellDone(d)) if d.id == id => return d
       _ => ()
     }
@@ -26,8 +29,8 @@ fn mzs_call_shell(id : Int64, op : String, args : base_codec::Json, bytes : Opti
   mzs_wait_shell(id)
 }
 
-fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : Bool) -> Unit {
-  let viewer = Viewer::{
+fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : Bool, wire_zstd : Bool = false, is_preview : Bool = false) -> Unit {
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "a@example.com",
     name: "Alice",
@@ -44,7 +47,7 @@ fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : B
     state: mesh_door::DoorConn::new(conn),
     control: 0L,
     writing: false,
-    queue: [],
+    queue: station_common::FifoQueue::new(),
     viewer: Some(viewer),
     lock_id: None,
     named: "owner",
@@ -58,6 +61,8 @@ fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : B
     stream: sid,
     key: viewer_key(viewer),
     zstd: zstd,
+    is_preview: is_preview || wire_zstd,
+    wire_zstd: wire_zstd,
     deadline: 0L,
     cancel: host_runtime::CancelToken::new(),
     gone: AtomicInt::new(0),
@@ -91,7 +96,8 @@ test "parity(compress): is_zstd_compressible_type admits batch-lines+json and re
   debug_assert(!is_zstd_compressible_type("application/octet-stream"), "octet-stream not compressed")
 }
 
-test "parity(compress): streaming batch-lines+json flushes line-by-line, finishes once on EOF (and empty), and omits trailer on cancel" {
+test "parity(compress): streaming batch-lines+json flushes line-by-line, finishes once on EOF (and empty), and omits trailer on cancel" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-mzs-" + station_sys::random_hex(6).unwrap_or("1")
   let shell_dir = root + "/shell"
   debug_assert(station_sys::mkdir_p(shell_dir), "mkdir shell")
@@ -219,7 +225,8 @@ test "parity(compress): streaming batch-lines+json flushes line-by-line, finishe
   let _ = station_sys::unlink(shell_dir)
 }
 
-test "member_close and members_tick cancel pending MemberAsk CancelToken" {
+test "member_close and members_tick cancel pending MemberAsk CancelToken" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/sf-mzs-cancel-" + station_sys::random_hex(6).unwrap_or("1")
   let p = stream_test_plane(root, "", false)
   let q = MemberQueue::new()
@@ -239,4 +246,127 @@ test "member_close and members_tick cancel pending MemberAsk CancelToken" {
   p.members_tick(1000L, 1L)
   debug_assert(host_runtime::cancelled(tok_timeout), "members_tick deadline cancels pending MemberAsk token")
   debug_assert(match q.try_take() { Some(MemberNote::Gone(t)) if t == 2002L => true; _ => false }, "members_tick deadline emits MemberNote::Gone")
+}
+
+test "parity(compress): preview wire zstd negotiates via x-stillfail-wire-encoding and preserves content-length" (w : World) {
+  debug_assert(is_zstd_preview_type("application/wasm"), "wasm compressible")
+  debug_assert(is_zstd_preview_type("text/javascript; charset=utf-8"), "js compressible")
+  debug_assert(is_zstd_preview_type("application/javascript"), "app/js compressible")
+  debug_assert(is_zstd_preview_type("text/html"), "html compressible")
+  debug_assert(is_zstd_preview_type("image/svg+xml"), "svg compressible")
+  debug_assert(!is_zstd_preview_type("image/png"), "png not compressed")
+  debug_assert(!is_zstd_preview_type("font/woff2"), "woff2 not compressed")
+
+  debug_assert(accepts_zstd_wire(base_codec::json_obj([("X-Stillfail-Wire-Encoding", base_codec::json_str("zstd"))])), "accepts wire header")
+  debug_assert(!accepts_zstd_wire(base_codec::json_obj([("accept-encoding", base_codec::json_str("zstd"))])), "ignores accept-encoding for wire header")
+
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-mzs-preview-" + station_sys::random_hex(6).unwrap_or("1")
+  let shell_dir = root + "/shell"
+  debug_assert(station_sys::mkdir_p(shell_dir), "mkdir shell")
+  debug_assert(host_native::acquire_shell(shell_dir), "acquire_shell")
+  let p = stream_test_plane(root, "", false)
+
+  // 1) Negotiated preview WASM stream: adds x-stillfail-wire-encoding: zstd, preserves content-length, omits content-encoding.
+  let tok1 = 3001L
+  mzs_setup_asked(p, tok1, 30L, 301L, false, wire_zstd=true)
+  let mut payload_parts : Array[String] = []
+  for _ in 0..<200 { payload_parts.push("wasm_preview_chunk_payload_") }
+  let payload = payload_parts.join("")
+  let hdrs = "{\"content-type\":\"application/wasm\",\"content-length\":\"" + payload.length().to_string() + "\"}"
+  p.stream_open(tok1, 200, hdrs, payload)
+  let st1 = match p.members.streams.get(tok1) { Some(s) => s; None => panic("st1 missing") }
+  st1.writing = true
+  let (open1, _) = mzs_take_step(p, tok1)
+  p.stream_zstd_opened(tok1, mzs_wait_shell(open1))
+  debug_assert(st1.queue.length() == 1, "head frame emitted")
+  let head_str = st1.queue[0].to_string()
+  debug_assert(head_str.contains("\"x-stillfail-wire-encoding\":\"zstd\""), "wire header set: " + head_str)
+  debug_assert(head_str.contains("\"content-length\":\"" + payload.length().to_string() + "\""), "content-length preserved: " + head_str)
+  debug_assert(!head_str.contains("\"content-encoding\""), "content-encoding not set: " + head_str)
+  st1.queue = []
+  st1.queued = 0
+  let (push1, _) = mzs_take_step(p, tok1)
+  p.stream_zstd_pushed(tok1, false, mzs_wait_shell(push1))
+  p.stream_more(tok1, "", true)
+  let (fin1, _) = mzs_take_step(p, tok1)
+  p.stream_zstd_pushed(tok1, true, mzs_wait_shell(fin1))
+  let packed = station_common::bytes_concat_all(st1.queue)
+  let unpacked = mzs_call_shell(9301L, "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(1048576))]), Some(packed))
+  debug_assert(unpacked.error == "", "strict zstd.unpack succeeds on preview stream: " + unpacked.error)
+  debug_assert(match unpacked.bytes { Some(b) => b.to_string() == payload; None => false }, "roundtrip matches")
+  debug_assert(packed.length() * 5 < payload.length(), "preview stream compressed >5x")
+
+  // 2) Binary media (image/png) is NOT wire-compressed even when wire_zstd=true.
+  let tok2 = 3002L
+  mzs_setup_asked(p, tok2, 31L, 302L, false, wire_zstd=true)
+  p.stream_open(tok2, 200, "{\"content-type\":\"image/png\",\"content-length\":\"16\"}", "0123456789abcdef")
+  let st2 = match p.members.streams.get(tok2) { Some(s) => s; None => panic("st2 missing") }
+  debug_assert(!st2.zstd_opening && st2.zstd_id == -1L, "png skips wire zstd")
+
+  // 3) Bodyless status codes (304, 204) and HEAD requests (wire_zstd=false) never enable wire zstd.
+  let tok3 = 3003L
+  mzs_setup_asked(p, tok3, 32L, 303L, false, wire_zstd=true)
+  p.stream_open(tok3, 304, "{\"content-type\":\"application/wasm\"}", "")
+  let st3 = match p.members.streams.get(tok3) { Some(s) => s; None => panic("st3 missing") }
+  debug_assert(!st3.zstd_opening && st3.zstd_id == -1L, "304 skips wire zstd")
+
+  let tok4 = 3004L
+  mzs_setup_asked(p, tok4, 33L, 304L, false, wire_zstd=true)
+  p.stream_open(tok4, 204, "{\"content-type\":\"application/wasm\"}", "")
+  let st4 = match p.members.streams.get(tok4) { Some(s) => s; None => panic("st4 missing") }
+  debug_assert(!st4.zstd_opening && st4.zstd_id == -1L, "204 skips wire zstd")
+
+  let tok5 = 3005L
+  mzs_setup_asked(p, tok5, 34L, 305L, false, wire_zstd=false, is_preview=true)
+  p.stream_open(tok5, 200, "{\"content-type\":\"application/wasm\",\"content-length\":\"1024\"}", "")
+  let st5 = match p.members.streams.get(tok5) { Some(s) => s; None => panic("st5 missing") }
+  debug_assert(!st5.zstd_opening && st5.zstd_id == -1L, "HEAD (wire_zstd=false) skips wire zstd")
+
+  // 4) Upstream-spoofed x-stillfail-wire-encoding header is stripped on uncompressed preview streams
+  //    (both incompressible image/png and legacy clients with wire_zstd=false).
+  let stripped = strip_preview_wire_header([
+    ("content-type", base_codec::json_str("image/png")),
+    ("X-Stillfail-Wire-Encoding", base_codec::json_str("zstd")),
+    ("content-length", base_codec::json_str("16")),
+  ])
+  debug_assert(stripped.length() == 2 && !headers_has_ci(stripped, WIRE_ENCODING_HEADER), "strip_preview_wire_header removes spoofed header case-insensitively")
+  debug_assert(headers_get_str_ci(stripped, "content-length") == "16", "strip_preview_wire_header preserves other headers")
+
+  let tok6 = 3006L
+  mzs_setup_asked(p, tok6, 35L, 306L, false, wire_zstd=true, is_preview=true)
+  p.stream_open(tok6, 200, "{\"content-type\":\"image/png\",\"X-Stillfail-Wire-Encoding\":\"zstd\",\"content-length\":\"16\"}", "0123456789abcdef")
+  let st6 = match p.members.streams.get(tok6) { Some(s) => s; None => panic("st6 missing") }
+  debug_assert(!st6.zstd_opening && st6.zstd_id == -1L, "spoofed png skips wire zstd")
+
+  let tok7 = 3007L
+  mzs_setup_asked(p, tok7, 36L, 307L, false, wire_zstd=false, is_preview=true)
+  p.stream_open(tok7, 200, "{\"content-type\":\"application/wasm\",\"x-stillfail-wire-encoding\":\"zstd\",\"content-length\":\"16\"}", "0123456789abcdef")
+  let st7 = match p.members.streams.get(tok7) { Some(s) => s; None => panic("st7 missing") }
+  debug_assert(!st7.zstd_opening && st7.zstd_id == -1L, "legacy preview client skips wire zstd")
+
+  // 5) Upstream-spoofed x-stillfail-wire-encoding on compressible WASM with negotiated client is stripped and validly compressed.
+  let tok8 = 3008L
+  mzs_setup_asked(p, tok8, 37L, 308L, false, wire_zstd=true, is_preview=true)
+  p.stream_open(tok8, 200, "{\"content-type\":\"application/wasm\",\"X-Stillfail-Wire-Encoding\":\"zstd\",\"content-length\":\"" + payload.length().to_string() + "\"}", payload)
+  let st8 = match p.members.streams.get(tok8) { Some(s) => s; None => panic("st8 missing") }
+  st8.writing = true
+  let (open8, _) = mzs_take_step(p, tok8)
+  p.stream_zstd_opened(tok8, mzs_wait_shell(open8))
+  let head8 = st8.queue[0].to_string()
+  debug_assert(head8.contains("\"x-stillfail-wire-encoding\":\"zstd\""), "validly compressed preview sets wire header: " + head8)
+  debug_assert(!head8.contains("\"X-Stillfail-Wire-Encoding\""), "spoofed casing stripped: " + head8)
+  st8.queue = []
+  st8.queued = 0
+  let (push8, _) = mzs_take_step(p, tok8)
+  p.stream_zstd_pushed(tok8, false, mzs_wait_shell(push8))
+  p.stream_more(tok8, "", true)
+  let (fin8, _) = mzs_take_step(p, tok8)
+  p.stream_zstd_pushed(tok8, true, mzs_wait_shell(fin8))
+  let unpacked8 = mzs_call_shell(9302L, "zstd.unpack", base_codec::json_obj([("most", base_codec::json_int(1048576))]), Some(station_common::bytes_concat_all(st8.queue)))
+  debug_assert(unpacked8.error == "", "spoofed wasm compresses cleanly: " + unpacked8.error)
+  debug_assert(match unpacked8.bytes { Some(b) => b.to_string() == payload; None => false }, "spoofed wasm roundtrips")
+
+  host_native::release_shell()
+  let _ = station_sys::unlink(shell_dir)
 }

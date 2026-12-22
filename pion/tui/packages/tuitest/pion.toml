@@ -3,6 +3,4 @@ name = "tuitest"
 version = "0.1.0"
 
 [dependencies]
-cellbuf = { workspace = true }
-unicode_width = { workspace = true }
-unicode_segment = { workspace = true }
+upstream_tuitest = { package = "tuitest", git = "https://github.com/AFK-surf/pion-tui.git", rev = "f4a1d76a906615403772c39857e10bddff0dc950", subdir = "packages/tuitest" }

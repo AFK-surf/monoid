@@ -26,7 +26,7 @@ import "view"
 //
 // Where a build comes from is the source's: `cloud_updates(feed)` is still.fail cloud's (the core's `app.update`, at
 // most hourly unless asked now: /releases/<feed>/latest.json, an AppRelease; its `file` under /releases/). No source
-// is given by default: src/stillfail gives the cloud's for MBUI_UPDATE_FEED=<feed> (the local cloud's in e2e). A
+// is given by default: src/stillfail gives the cloud's for STILLFAIL_UPDATE_FEED=<feed> (the local cloud's in e2e). A
 // source of a release elsewhere answers the same AppRelease (versionCode, versionName, file: a path under the source's
 // releases or a whole https URL, sha256, size, news) and may say a delta from this build (`delta`, the core's pick of the
 // feed's): handed to the host beside the build, which makes the build of it and downloads it whole if that fails, and
@@ -117,10 +117,10 @@ pub fn stale_build_now() -> Bool {
 
 ///|
 /// Updates `stale_build` from the core's `prefs` topic.
-/// Never in the App Store's build (MBUI_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
+/// Never in the App Store's build (STILLFAIL_STORE=appstore, apple_engine.m): the App Store updates it, and it has no
 /// TestFlight to send anyone to.
 pub fn stale_build_from_prefs(prefs : Option[codec::Json]) -> Unit {
-  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("MBUI_STORE") != "appstore")
+  stale_build.set(settings::flag(prefs, "staleBuild") && ui::env("STILLFAIL_STORE") != "appstore")
 }
 
 ///|
@@ -456,6 +456,23 @@ fn update_go_timer_cancel() -> Unit {
     Option::None => ()
   }
   update_go_timer_stop.v = Option::None
+  match update_go_settle_stop.v {
+    Some(stop) => stop()
+    Option::None => ()
+  }
+  update_go_settle_stop.v = Option::None
+}
+
+///|
+/// Every key a person gives window `root` counted (keys_given) as it comes, before anything takes it, nothing taken:
+/// what update_go reads to tell whether they went on while still.fail cloud was asked (typing in the field the focus
+/// is in moves no focus).
+pub fn keys_given_heard(root : view::View) -> Unit {
+  root.on_key_first(fn(_) {
+    keys_given.v = keys_given.v + 1
+    false
+  })
+  |> ignore
 }
 
 fn update_go_clock_now() -> Double {
@@ -479,7 +496,12 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
   let started_at = update_go_clock_now()
   let start_stay = signals::untracked(fn() { app.nav.top_stay() })
   let start_shown = sf::last_presented()
-  let start_focus = update_go_focus()
+  // (where the press leaves the focus: what it does in its own change is the press's, not a move of the person's. A
+  // layer it closes (⌘K, a menu, a dialog) gives the focus back to what had it as the layer opened only as that change
+  // is committed, after this runs: so the focus is read again as the next frame comes, as the press left it)
+  let start_focus = signals::ref_new(update_go_focus())
+  let settled = signals::ref_new(false)
+  let start_keys = keys_given.v
   update.checking.set(true)
   update_check(src, true, done=fn(_) {
     let expired = update_go_active_gen.v != gen || update_go_clock_now() - started_at > update_go_deadline_ms
@@ -492,11 +514,17 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
       return
     }
     // (the focus let go is no move of the person's: the key pressed takes it and lets it go as checking disables it,
-    // so only a focus that went to something else says they went on)
+    // so only a focus that went to something else since the press left it, or a key given since, says they went on;
+    // answered before the press's change was drawn, the focus is where the press left it)
     let focus_now = update_go_focus()
+    if !settled.v {
+      settled.v = true
+      start_focus.v = focus_now
+    }
     let still_here = signals::untracked(fn() { app.nav.top_stay() }) == start_stay &&
     sf::last_presented() == start_shown &&
-    (focus_now is Option::None || focus_now == start_focus)
+    keys_given.v == start_keys &&
+    (focus_now is Option::None || focus_now == start_focus.v)
     match update_now() {
       .Offered(v, _) | UpdateNow::Failed(v, _) => update_fetch_found(v, true)
       .Ready(v, _) | .Allow(v) =>
@@ -509,6 +537,13 @@ fn update_go_inner(src : Source, fallback_dialog~ : Bool = false) -> Unit {
   if update_go_active_gen.v == gen {
     if ui::view_tree() is Some(tree) {
       update_go_timer_cancel()
+      update_go_settle_stop.v = Some(tree.root().at_moment(started_at, later=true, fn() { // det-ok(page-at-moment): the focus read again as the press's change is drawn
+        update_go_settle_stop.v = Option::None
+        if update_go_active_gen.v == gen && !settled.v {
+          settled.v = true
+          start_focus.v = update_go_focus()
+        }
+      }, loc="src/sfbase/updates.pion@stillfail"))
       update_go_timer_stop.v = Some(tree.root().at_moment(started_at + update_go_deadline_ms, later=true, fn() { // det-ok(page-at-moment): bounded deadline for interactive update_go cloud check
         update_go_timer_stop.v = Option::None
         if update_go_active_gen.v == gen {
@@ -663,7 +698,10 @@ pub fn update_stands() -> settings::VersionNow {
 
 ///|
 /// How `now` stands, as 关于's version row says it (update_stands).
-fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
+fn update_stands_of(now : UpdateNow, inline_note? : Bool) -> settings::VersionNow {
+  let inline_note = inline_note.unwrap_or(false)
+  // Keep the size and its unit together when the note follows the version on the same line.
+  let size_text = fn(n : Double) { if inline_note { sf::file_size(n).replace(" ", "\u{a0}") } else { sf::file_size(n) } }
   let version = fn(v : codec::Json) { [("version", settings::text(Some(v), "versionName"))] }
   let app = ("app", sf::product())
   let check = sf::t("android-settings.version.check")
@@ -678,9 +716,9 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
         if size <= 0.0 {
           ""
         } else if waiting {
-          sf::t("android-misc.updates.waitWifi", args=[("size", sf::file_size(size))])
+          sf::t("android-misc.updates.waitWifi", args=[("size", size_text(size))])
         } else {
-          sf::file_size(size)
+          size_text(size)
         }, false, None)
     }
     UpdateNow::Coming(v, part) => {
@@ -693,7 +731,7 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
           Option::None => ""
         },
         if size > 0.0 {
-          sf::file_size(size)
+          size_text(size)
         } else {
           ""
         },
@@ -703,7 +741,7 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
       } else if said.is_empty() {
         sf::t("android-misc.updates.downloading")
       } else {
-        said.join(" · ")
+        said.join(if inline_note { "\u{2002}" } else { " · " })
       }, true, part)
     }
     .Ready(v, away) =>
@@ -716,6 +754,56 @@ fn update_stands_of(now : UpdateNow) -> settings::VersionNow {
   }
   let newer = (match now { .Offered(_, _) | UpdateNow::Coming(_, _) | .Ready(_, _) | .Allow(_) | .Installing(_) | UpdateNow::Failed(_, _) => true, _ => false })
   settings::VersionNow::{ newer: newer, label: label, note: note, going: going, part: part, ready: update_ready_version(), asks: update_asks() }
+}
+
+///|
+/// What a card of the update (sfdesk's rail_update_card_node) reads of it, each once, in its own place: this build's
+/// version (`from`, "" where it has none), the newer build's (`to`, "" where none is known), how many builds newer
+/// (`ahead`, 0 where its number is not known), what it downloads (`size`, 0 not known), what it brings (`news`), and
+/// whether its download is waiting for the network to come back (`retrying`).
+pub struct UpdateFacts {
+  pub from : String
+  pub to : String
+  pub ahead : Int
+  pub size : Double
+  pub news : Array[String]
+  pub retrying : Bool
+}
+
+///|
+/// How the update stands as facts (UpdateFacts), of the newer build known (update_now's).
+pub fn update_facts() -> UpdateFacts {
+  let here = this_version()
+  let from = if here > 0 { "0.1.\{here}" } else { "" }
+  match update.available.get() {
+    Some(v) => {
+      let to = settings::text(Some(v), "versionName")
+      let code = settings::number(Some(v), "versionCode").to_int()
+      let build = if code > 0 { code } else { update_build_of(to) }
+      let news : Array[String] = []
+      for n in settings::items(Some(v), "news") {
+        if n is codec::Json::String(line) && line.trim() != "" {
+          news.push(line)
+        }
+      }
+      UpdateFacts::{ from: from, to: to, ahead: if here > 0 && build > here { build - here } else { 0 }, size: update_size(v), news: news, retrying: update_how.get().phase == "retrying" }
+    }
+    Option::None => UpdateFacts::{ from: from, to: "", ahead: 0, size: 0.0, news: [], retrying: false }
+  }
+}
+
+///|
+/// The build number a version name ends in (0.1.16279: 16279), 0 where it ends in none.
+fn update_build_of(name : String) -> Int {
+  let parts = name.split(".")
+  if parts.length() == 0 {
+    return 0
+  }
+  let last = parts[parts.length() - 1]
+  match utf16::parse_int(utf16::slice(last, 0, utf16::len(last))) {
+    Ok(n) if n > 0 => n
+    _ => 0
+  }
 }
 
 ///|
@@ -1041,18 +1129,19 @@ pub fn update_on_release_node(v : view::View, src : Source, active : () -> Bool)
 ///|
 /// The app's newer build as a row of a list of updates, the stations' beside it (sfpages station_updates.mbt: one
 /// dialog for both where both wait, the user, 2026-11-14 「带 app 更新呢？」): None while none is to be shown there; else
-/// what its row says beside the app's name (有新版本 0.1.1 · its size, 正在下载 … · 40%, or the downloaded versions),
+/// what its row says beside the app's name (the release and its size, progress, or the downloaded versions),
 /// how far while it comes, and what its press says ("": nothing to press, under way). Pressed: update_go.
 pub fn update_as_row() -> Option[(String, Option[Option[Double]], String)] {
+  let now = update_now()
   let said = fn() {
-    let s = update_stands()
+    let s = update_stands_of(now, inline_note=true)
     if s.note == "" {
       s.label
     } else {
-      s.label + " · " + s.note
+      s.label + "\u{2002}" + s.note
     }
   }
-  match update_now() {
+  match now {
     .Offered(_, _) | UpdateNow::Failed(_, _) => Some((said(), Option::None, sf::t("web-main.versions.update")))
     UpdateNow::Coming(_, part) => Some((said(), Some(part), ""))
     .Ready(v, away) => {

@@ -1,0 +1,222 @@
+// Opt in with --filter B5_recv_during_drag or a full case name such as
+// B5_recv_during_drag_3000_351_page. Recording and replay use the same names.
+import "base_codec"
+import "codec"
+import "core"
+import "core_bus"
+import "hostapi"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+///|
+fn b5_cases() -> Array[(String, Int, Int, String)] {
+  let cases : Array[(String, Int, Int, String)] = []
+  for n in [50, 300, 3000] {
+    for width in [351, 692] {
+      for mode in ["page", "top", "new", "marks"] {
+        cases.push(("B5_recv_during_drag_\{n}_\{width}_\{mode}", n, width, mode))
+      }
+    }
+  }
+  cases
+}
+
+///|
+fn scenario_names_for(filter : String) -> Array[String] {
+  if filter.starts_with("B5") {
+    let names : Array[String] = []
+    for c in b5_cases() {
+      names.push(c.0)
+    }
+    return names
+  }
+  every_scenario_name()
+}
+
+///|
+fn run_b5_named(name : String, opts : RunOptions) -> Option[ScenarioResult] {
+  for c in b5_cases() {
+    if name == c.0 || name == "B5_recv_during_drag" && c.1 == 3000 && c.2 == 351 && c.3 == "page" {
+      return Some(b5_run(name, opts, c.1, c.2, c.3))
+    }
+  }
+  None
+}
+
+///|
+/// Build the core's input once. Old rows retain identity across snapshots.
+fn b5_json(v : codec::Json) -> base_codec::Json {
+  match base_codec::json_parse(v.stringify()) {
+    .Ok(j) => j
+    .Err(e) => panic(e)
+  }
+}
+
+///|
+fn b5_values(n : Int, mode : String, chat : Int64, marks : Int64) -> Array[core_bus::CoreFrameKind] {
+  let values : Array[core_bus::CoreFrameKind] = []
+  let memo = core_bus::ChatMemo::new()
+  let who = jobj([("name",jstr("Ana")),("email",jstr("ana@example.com"))])
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<n {
+    rows.push(b5_json(bench_msg(i+400,if i % 2 == 1 {"person"} else {"agent"},who,if i % 2 == 1 {"请分析滚动的性能。"} else {rich_markdown_turn(i % 8 + 1)},false)))
+  }
+  rows.push(b5_json(bench_msg(n+400,"agent",who,"最后一条回复 **进度** 0",false)))
+  let extra : Array[base_codec::Json] = []
+  let history = mode == "page" || mode == "top"
+  if history {
+    for i in 0..<400 {
+      extra.push(b5_json(bench_msg(i+1,"person",who,"历史消息 "+i.to_string(),false)))
+    }
+  } else if mode == "new" {
+    for i in 0..<20 {
+      extra.push(b5_json(bench_msg(n+401+i,"person",who,"新消息 "+i.to_string(),false)))
+    }
+  }
+  guard b5_json(rich_100_turn_chat("")) is base_codec::Json::Obj(fields) else { panic("B5 chat fixture") }
+  for j in 0..<21 {
+    let all : Array[base_codec::Json] = []
+    if history {
+      for i in (400-j*20)..<400 { all.push(extra[i]) }
+    }
+    all.extend(rows)
+    if mode == "new" {
+      for i in 0..<j { all.push(extra[i]) }
+    }
+    let fs = fields.copy()
+    if mode == "page" { base_codec::json_obj_set(fs,"more",b5_json(codec::Json::True)) }
+    base_codec::json_obj_set(fs,"messages",base_codec::Json::Arr(all))
+    let snap = core_bus::typed_chat_from_base(base_codec::Json::Obj(fs),memo)
+    values.push(core_bus::CoreFrameKind::Typed(chat,core_bus::TypedView::Chat(snap)))
+    if mode == "marks" {
+      for i in 0..<21 {
+        values.push(core_bus::CoreFrameKind::Value(marks,core_bus::from_base(base_codec::json_obj([("badge",base_codec::json_int(i)),("unread",base_codec::json_int(i))]))))
+      }
+      break
+    }
+  }
+  values
+}
+
+///|
+fn b5_send(kind : core_bus::CoreFrameKind) -> String {
+  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{kind,conn:Some(7L),auth_gen:Some(2),vault_gen:None})
+}
+
+///|
+fn b5_receive(s : String) -> Unit {
+  if !core::receive_said(s,None) { core::receive(s,None) }
+}
+
+///|
+fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String) -> ScenarioResult {
+  let w = width.to_double()
+  let h = if width == 351 {805.0} else {763.0}
+  let x = if width == 351 {175.0} else {516.0}
+  let y = 220.0
+  let scale = 3.25
+  let platform = 1
+  let fps = 120.0
+  let path = fbuf_file_for(opts,name)
+  let rec = recorder_new(path,w,h,scale)
+  let use_native = opts.mode == "native"
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let clock = signals::ref_new(1000.0)
+  let mut feed : Option[(core::Sub, core::Sub, Array[core_bus::CoreFrameKind])] = None
+  let current = fn() {
+    guard feed is Some(f) else { panic("B5 source read before Tester startup") }
+    f
+  }
+  let old_lookup = sfbase::chats_typed_lookup.v
+  let old_messages = sfbase::chat_typed_beside.v
+  let old_decode = sfbase::chat_typed_decode.v
+  let old_decode_prev = sfbase::chat_typed_decode_prev.v
+  sfbase::chats_typed_lookup.v = core::typed_of
+  sfbase::chat_typed_beside.v = core::typed_messages_beside
+  sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
+  let src = sfbase::Source::{..base,topic_read:fn(tname,params){
+    if mode=="marks" && tname=="workspaceMarks" {
+      let s = current().1.followed()
+      sfbase::Topic::{value:s.value,error:s.error,version:s.version}
+    } else if tname=="chat" {
+      let s = current().0.followed()
+      sfbase::Topic::{value:s.value,error:s.error,version:s.version}
+    } else { base.topic(tname,params).get().snapshot() }
+  },topic_keyed:fn(tname,params,field,keys){
+    if tname=="chat" && field=="messages" {Some(current().0.keyed("messages",["seq","outgoing"]))} else {(base.topic_keyed)(tname,params,field,keys)}
+  }}
+  sfbase::open_chat(bench_chat_ref())
+  let t = ui::Tester::new(fn(c){sfapp::view(c,src)},tree=sfapp::app_tree(src),w=w,h=h,scale=scale,platform=platform,corners_held=false,presses_held=false,words_over_held=false,begun=fn(){
+    patch_host_for_bench(hostapi::host(),use_native,rec,w,h,scale)
+    // The fixture ends the previous core on Tester reset. Create the bus,
+    // subscriptions and markers together after that reset.
+    core::typed_views(true)
+    core::serve(fn(_) {},bus=true,clock=fn(){clock.v}) |> ignore
+    b5_receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}")
+    let sub = core::subscribe("chat",params=sfbase::core_topic_params("chat",sfbase::chat_params(bench_chat_ref())))
+    let marks = core::subscribe("workspaceMarks",params=sfbase::core_topic_params("workspaceMarks",sfbase::marks_asked()))
+    let values = b5_values(n,mode,sub.id.to_int64(),marks.id.to_int64())
+    feed = Some((sub, marks, values))
+    b5_receive(b5_send(values[0]))
+    if mode=="marks" { b5_receive(b5_send(values[1])) }
+    ui::set_prefetch_budget_ms(0.0)
+    ui::set_work_clock(Some(fn(){clock.v}))
+    ui::on_message("core",core::receive)
+    ui::on_message_said("core",core::receive_said)
+    ui::on_messages_supersede("core",core::receive_supersede)
+    ui::touch_moves_told(Some(core::set_wire_moving))
+    core::set_drag_flush_scheduler(Some(fn(ms,run){ui::runtime().after(ms,run,who="core: drag flush")}))
+  },loc="src/sfbench/b5.pion:1@stillfail")
+  t.check_looks(false)
+  t.corners_look(false)
+  if use_native {t.set_rows_on_pixels(true)}
+  t.run_for(ui::move_most_ms)
+  if width == 692 {
+    t.touch_raw(0,1,x,300.0,t.time())
+    t.touch_raw(2,1,x,300.0,t.time())
+    t.run_for(800.0)
+  }
+  // Two pushes during each drag. Track actual subscription changes since the
+  // core can coalesce the two values and apply them after the finger lifts.
+  let (sub, marks, values) = current()
+  let target = if mode == "marks" { marks } else { sub }
+  let mut version = target.version
+  let applied : Array[Int] = []
+  let mut k = if mode == "marks" { 1 } else { 0 }
+  let drawn = bench_frames(t,rec,fps,390,fn(tt,j){
+    if version != target.version {
+      version = target.version
+      applied.push(j-1)
+    }
+    clock.v=1000.0+j.to_double()*1000.0/fps
+    let p = j % 39
+    if p==0 {tt.touch_raw(0,1,x,y,tt.time())}
+    if p<8 {tt.touch_raw(1,1,x,y+420.0*(p+1).to_double()/8.0,tt.time()+1000.0/fps)}
+    if p==8 {tt.touch_raw(2,1,x,y+420.0,tt.time()+1000.0/fps)}
+    if p==2 || p==6 {
+      k += 1
+      tt.post("core",b5_send(values[k]))
+    }
+  })
+  if version != target.version { applied.push(389) }
+  let updates : Array[FrameSample] = []
+  for pair in drawn {
+    if applied.contains(pair.0) { updates.push(pair.1) }
+  }
+  recorder_close(rec)
+  core::set_drag_flush_scheduler(None)
+  ui::set_work_clock(None)
+  t.dispose()
+  core::serve_end()
+  core::typed_views(false)
+  sfbase::chats_typed_lookup.v = old_lookup
+  sfbase::chat_typed_beside.v = old_messages
+  sfbase::chat_typed_decode.v = old_decode
+  sfbase::chat_typed_decode_prev.v = old_decode_prev
+  summarize_samples(name,opts.mode,w,h,scale,platform,fps,samples_of(drawn),path,[summarize_phase("apply",updates)])
+}

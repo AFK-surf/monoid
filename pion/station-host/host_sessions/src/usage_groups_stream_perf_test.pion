@@ -1,0 +1,114 @@
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "readops_core"
+import "readops_local"
+import "readops_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Same wire order as rpl_rows, including the separate long cache writes.
+fn streamed_usage_rows(groups : Array[readops_local::Group]) -> String {
+  let sb = StringBuilder::new()
+  for g in groups {
+    for v in [base_codec::json_str(g.day), g.session, g.thread, g.person, g.profile, g.runtime, g.model,
+      base_codec::json_int(if g.fast { 1 } else { 0 }), base_codec::json_num(g.calls), base_codec::json_num(g.input),
+      base_codec::json_num(g.cache_read), base_codec::json_num(g.cache_write), base_codec::json_num(g.cache_write_long), base_codec::json_num(g.output)] {
+      sb.write_string(sql_db::stringify_json(v))
+      sb.write_byte(44 as Byte)
+    }
+    sb.write_byte(10 as Byte)
+  }
+  sb.to_string()
+}
+
+test "usage groups: quarters and edges match SQLite dates, nulls, binary order and outflow JSON" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/usage-stream-" + clock_monotonic_us().to_string()
+  rop_assert(station_sys::mkdir_p(base), "mkdir")
+  rop_assert(host_native::acquire_shell(base), "shell")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  rop_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  rop_assert(station_store::install_usage_15m(db, 1L).is_ok(), "quarters")
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  let threads = [base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(-2), base_codec::json_int(3)]
+  let fields = [base_codec::json_null(), base_codec::json_str(""), base_codec::json_str("a:b"), base_codec::json_str("Ｚ"), base_codec::json_str("😀")]
+  let viewers : Array[Option[readops_local::Viewer]] = [None, Some(readops_local::Viewer::{ workspace: "W", home: true }), Some(readops_local::Viewer::{ workspace: "W", home: false })]
+  // 1900-03-01, the epoch, 2000-02-29 and 2024-02-29 at midnight UTC.
+  for t in [-2203891200000L, 0L, 951782400000L, 1709164800000L] {
+    let stamps = [-2220001L, -2220000L, -900001L, -1L, 0L, 999L, 900001L]
+    for i in 0..<70 {
+      rop_assert(db.run(
+        "INSERT INTO usage (id,at,session,runtime,thread,person,profile,model,fast,input,cache_read,cache_write,cache_write_long,output) VALUES (?1,?2,?3,'codex',?4,?5,?6,?7,?8,?9,1,2,3,4)",
+        [base_codec::json_str(t.to_string() + ":" + i.to_string()), sql_db::int64_to_json(t + stamps[i % 7]),
+          base_codec::json_str(if i % 3 == 0 { "home" } else { "work" }), threads[i % 4], fields[i % 5],
+          fields[(i / 5) % 5], fields[(i / 10) % 5], base_codec::json_int(i % 3), base_codec::json_int(i)],
+      ).is_ok(), "seed usage")
+    }
+    rop_assert(db.exec("UPDATE usage_15m SET scope='W' WHERE session='work'").is_ok(), "scope")
+    for v in viewers {
+      for off in [0L, 480L, -300L, 330L, 345L, 37L] {
+        for sp in [(t, t), (t - 1L, t + 1000L), (t + 1L, t + 1000L), (t - 3000001L, t + 900002L), (t - 3600000L, t + 1800000L), (t, readops_local::i64_top())] {
+          let want = match readops_local::usage_15m_query(sp.0, sp.1, off, v) {
+            Some((sql, args)) => rpl_rows(db, sql, args)
+            None => ""
+          }
+          let scans : Array[(String, Array[base_codec::Json])] = []
+          db.set_query_observer(Some(fn(sql : String, args : Array[base_codec::Json], _n : Int, _steps : Int) -> Unit {
+            if sql.starts_with("SELECT") { scans.push((sql, args)) }
+          }))
+          let groups = match readops_local::usage_groups(db, sp.0, sp.1, off, v) { Ok(gs) => gs; Err(e) => panic(read_err(e)) }
+          db.set_query_observer(None)
+          let got = streamed_usage_rows(groups)
+          if got != want { panic(rop_first_diff(got, want)) }
+          if t == 0L && sp.0 == -3000001L {
+            rop_assert(scans.length() == (if off == 37L { 4 } else { 3 }), "whole and raw scans")
+            for scan in scans {
+              let plan = rpl_plan(db, scan.0, scan.1)
+              rop_assert(!plan.contains("TEMP B-TREE") && !scan.0.contains("strftime"), plan)
+              if scan.0.starts_with("SELECT c.quarter") {
+                rop_assert(plan.contains(match v { None => "usage_15m_quarter"; Some(_) => "PRIMARY KEY" }), plan)
+              } else {
+                rop_assert(plan.contains("usage_session"), plan)
+              }
+            }
+          }
+          match v {
+            Some(viewer) => {
+              let ask = base_codec::json_obj([("args", base_codec::json_obj([
+                ("from", sql_db::int64_to_json(sp.0)), ("to", sql_db::int64_to_json(sp.1)), ("tz", sql_db::int64_to_json(off)),
+                ("ws", base_codec::json_obj([("workspace", base_codec::json_str(viewer.workspace)), ("home", base_codec::json_bool(viewer.home))])),
+              ]))])
+              let wire = match readops_usage::outflow_usage_json(db, state, base, ask) { Ok(s) => s; Err(e) => panic(read_err(e)) }
+              let obj = match readops_usage::outflow_usage(db, state, base, ask) { Ok(j) => sql_db::stringify_json(j); Err(e) => panic(read_err(e)) }
+              if wire != obj { panic(rop_first_diff(wire, obj)) }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  db.close()
+  host_native::release_shell()
+  let _ = station_sys::rmdir(base)
+}
+
+test "usage groups: a day of quarters takes less than half the VM steps" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  rop_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  rop_assert(db.exec("WITH RECURSIVE quarters(q) AS (VALUES(0) UNION ALL SELECT q+1 FROM quarters WHERE q<95) INSERT INTO usage_15m(scope,quarter,session,thread,person,profile,runtime,model,fast,records,calls,input,cache_read,cache_write,cache_write_long,output) SELECT 'W',q,'s',0,'','','codex','m',0,1,1,10,2,3,4,5 FROM quarters").is_ok(), "seed")
+  let v = Some(readops_local::Viewer::{ workspace: "W", home: false })
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_sql : String, _args : Array[base_codec::Json], _n : Int, n : Int) -> Unit { steps = steps + n }))
+  let (sql, args) = match readops_local::usage_15m_query(0L, 86400000L, 0L, v) { Some(q) => q; None => panic("query") }
+  let want = rpl_rows(db, sql, args)
+  let before = steps
+  steps = 0
+  let groups = match readops_local::usage_groups(db, 0L, 86400000L, 0L, v) { Ok(gs) => gs; Err(e) => panic(read_err(e)) }
+  db.set_query_observer(None)
+  rop_assert(groups.length() == 1 && streamed_usage_rows(groups) == want, "one daily total")
+  rop_assert(steps > 0 && steps * 2 <= before, "VM steps " + before.to_string() + " -> " + steps.to_string())
+  db.close()
+}

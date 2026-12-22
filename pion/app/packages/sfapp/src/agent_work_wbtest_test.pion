@@ -71,7 +71,7 @@ fn work_source(mode : String, on? : signals::Signal[Bool], running? : Bool) -> s
         step("读 claude.ts 里的 task 帧", "completed"),
         step("station 推送 tasks 和 plan", "completed"),
         step("core 的 agentCard 加上后台和清单", "in_progress"),
-        step("web 和 mbui 画出来", "pending"),
+        step("web 和 Pion 画出来", "pending"),
         step("截图", "pending"),
         step("跑检查并提交", "pending"),
       ]
@@ -243,6 +243,35 @@ test "the mark of an agent's work: at work's spokes before it while something ru
 }
 
 ///|
+test "the mark of an agent's work in comma look: static 12pt busy icon with zero resident wakeups" {
+  new_run()
+  let src = work_source("chat-history-side", running=true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=40.0, time=0.0)
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(row) {
+      row.row(.Is(true)) |> ignore
+      sfpages::work_mark_node(row, src, "ws1/st1", "s-c1", sfdesk::side_tab_words, sfdesk::side_tab_words, lead=" · ")
+    }) |> ignore
+  })
+  t.frame_at(0.0)
+  t.run_for(ui::move_most_ms)
+  let before = t.drawlist()
+  let pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 12.0).abs() < 0.05 && (a[3] - 12.0).abs() < 0.05 })
+  let mut err = ""
+  if pics.length() != 1 { err = "expected 1 static 12pt busy icon in work_mark_node, got \{pics.length()}" }
+  else if !t.drawn_lines().is_empty() { err = "work_mark_node drew spokes lines in comma look" }
+  else {
+    t.run_for(8.0 * sf::spoke_step_ms)
+    if t.drawlist() != before { err = "work_mark_node redrew during spoke cycle in comma look" }
+  }
+  t.dispose()
+  sf::set_comma_look(false)
+  if err != "" { panic(err) }
+}
+
+///|
 test "the history's details on a phone: each tile's figure on a line as high as its box, over nothing of its name, at the default size of words and at 1.3" {
   match collections::arr_search_by(corner_windows, fn(w) { w.0 == "phone" }) {
     Some(i) => {
@@ -327,7 +356,7 @@ pub struct AwCard {
 fn aw_card() -> AwCard {
   AwCard::{
     tasks: signals::signal([aw_task("a1", "子代理", "审阅 live.ts 的改动", 252_000.0), aw_task("b1", "命令", "pnpm test --watch", 95_000.0), aw_task("b2", "命令", "gh run watch 18820431", 31_000.0), aw_task("b3", "命令", "vite --config web/vite.demo.config.ts", 720_000.0)]),
-    plan: signals::signal([("读 claude.ts 里的 task 帧", "completed"), ("station 推送 tasks 和 plan", "completed"), ("core 的 agentCard 加上后台和清单", "in_progress"), ("web 和 mbui 画出来", "pending"), ("截图", "pending"), ("跑检查并提交", "pending")]),
+    plan: signals::signal([("读 claude.ts 里的 task 帧", "completed"), ("station 推送 tasks 和 plan", "completed"), ("core 的 agentCard 加上后台和清单", "in_progress"), ("web 和 Pion 画出来", "pending"), ("截图", "pending"), ("跑检查并提交", "pending")]),
     answered: signals::signal(true),
   }
 }
@@ -531,7 +560,7 @@ test "its panel on each screen, at the default size of words and at 1.3: what ru
       let plan = one("清单")
       if !(plan.2 > y) { panic("assertion failed at agent_work_wbtest.mbt:514: \{at}: the checklist under the tasks") }
       if !(aw_word(t, "已完成 2/6").length() == 1) { panic("assertion failed at agent_work_wbtest.mbt:515: " + at) }
-      for s in ["读 claude.ts 里的 task 帧", "station 推送 tasks 和 plan", "core 的 agentCard 加上后台和清单", "web 和 mbui 画出来", "截图", "跑检查并提交"] {
+      for s in ["读 claude.ts 里的 task 帧", "station 推送 tasks 和 plan", "core 的 agentCard 加上后台和清单", "web 和 Pion 画出来", "截图", "跑检查并提交"] {
         let w = one(s)
         if !(w.2 > y) { panic("assertion failed at agent_work_wbtest.mbt:518: \{at}: \{s} in its order") }
         y = w.2

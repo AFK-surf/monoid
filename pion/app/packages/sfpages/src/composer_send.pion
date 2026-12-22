@@ -17,6 +17,16 @@ enum SendTo {
 }
 
 ///|
+/// Only a thread local to the page's station can be paired with it. After a move the core
+/// follows the original session to the current station for sends, retries and discards.
+fn message_target(v : sfbase::ChatView, session : String) -> SendTo {
+  match v.thread {
+    Some(th) if !v.thread_moved => ToThread(th)
+    _ => ToSession(session)
+  }
+}
+
+///|
 /// What the core said of a message sent (`chat.send`): taken; refused before its chat's outbox had it (`why`: the core's
 /// words; `@sfbase.send_refused_code`: invalid_params, core_restarted, closed, auth_stale, storage_failed, bad_message);
 /// kept in the outbox, which says it did not go yet and sends it once its station is reached (`why`).

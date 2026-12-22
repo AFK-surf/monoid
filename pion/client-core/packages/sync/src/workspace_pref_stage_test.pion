@@ -1,0 +1,208 @@
+import "base_codec"
+import "present"
+import "shell"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "staged workspace mirrors survive released nested and borrowed savepoints" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "mirror-savepoints")
+  let db = core.db
+  for mode in ["lazy", "write", "delete", "released", "borrowed", "drop"] {
+    wpk_ok(store::put_workspace_pref(db, "ws", "links", "1"), "seed")
+    wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "2"), "stage")
+    let outer = sql::Burst::new(db)
+    if mode != "lazy" {
+      wpk_ok(store::put_meta_in_burst(outer, "other-key", "1"), "write another row first")
+    }
+    let inner = if mode == "released" { sql::Burst::new(db) } else { outer }
+    if mode == "released" { wpk_ok(inner.begin(), "open nested") }
+    if mode == "drop" {
+      wpk_ok(exec_drop_workspace_sql(db, "ws", []), "nested drop")
+    } else if mode == "borrowed" {
+      wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "3"), "borrow")
+    } else if mode == "delete" {
+      wpk_ok(store::delete_workspace_pref_in_burst(inner, "ws", "links"), "delete")
+    } else {
+      wpk_ok(store::put_workspace_pref_in_burst(inner, "ws", "links", "3"), "overwrite")
+    }
+    if mode == "released" { wpk_ok(inner.commit(), "release nested") }
+    outer.rollback()
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", "links"), mode) == Some("2"), mode)
+    wpk_ok(db.flush_soon(), "commit restored value")
+    db.invalidate_caches()
+    wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", "links"), mode) == Some("2"), mode)
+  }
+  sh.dispose()
+}
+
+test "staged mirrors follow store reads, batch loss, workspace removal and reopen" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "mirror-reads")
+  let db = core.db
+  wpk_ok(store::put_workspace_pref(db, "ws", "links", "1"), "seed")
+  let vault = store::vault_pref_gen(db)
+  let usual = store::choice_usual_pref_gen(db)
+  for raw in ["2", "3"] { wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", raw), "stage") }
+  wpk_ok(store::preload_workspace_prefs(db, "ws", ["links", "missing"]), "preload")
+  wpk_must(wpk_ok(store::get_workspace_pref_pair(db, "ws", "links", "missing"), "pair") == (Some("3"), None), "pair")
+  let rows = wpk_ok(store::list_workspace_prefs_prefix(db, "ws", "link", "linl"), "prefix")
+  wpk_must(rows.length() == 1 && rows[0].json == "3", "prefix sees staged value")
+  wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "4"), "stage again")
+  let all = wpk_ok(store::list_workspace_prefs(db, "ws"), "list")
+  let mut seen = false
+  for p in all { if p.key == "links" && p.json == "4" { seen = true } }
+  wpk_must(seen && store::vault_pref_gen(db) == vault && store::choice_usual_pref_gen(db) == usual, "list preserves logical generations")
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "forced batch loss")
+  wpk_must(store::pref_pending_count(db) == 0 && wpk_ok(store::get_workspace_pref(db, "ws", "links"), "lost") == Some("1"), "rolled back")
+  wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "5"), "stage")
+  wpk_ok(store::put_workspace_pref(db, "ws", "links", "6"), "replace")
+  let _ = wpk_ok(db.run("UPDATE workspace_pref SET json = '7' WHERE key = 'links'"), "raw")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", "links"), "after raw") == Some("7"), "raw invalidates")
+  wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "8"), "stage")
+  wpk_ok(store::delete_workspace_pref(db, "ws", "links"), "supersede")
+  wpk_ok(core.put_workspace_pref_soon_staged("ws", "links", "9"), "stage before drop")
+  wpk_ok(core.put_workspace_pref_soon_staged("other", "links", "10"), "other workspace")
+  wpk_ok(exec_drop_workspace_sql(db, "ws", []), "drop workspace")
+  wpk_ok(db.flush_soon(), "commit")
+  db.close()
+  let reopened = css_real_db(sh, "mirror-reads")
+  wpk_must(wpk_ok(store::get_workspace_pref(reopened, "ws", "links"), "dropped") == None, "no resurrection")
+  wpk_must(wpk_ok(store::get_workspace_pref(reopened, "other", "links"), "durable") == Some("10"), "other survived")
+  reopened.close()
+  sh.dispose()
+}
+
+fn pref_bench_sample(scene : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("pref-bench")
+  let bytes = [0L]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.run" {
+      if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
+        for p in params {
+          if let base_codec::Json::Str(s) = p { bytes[0] += s.length().to_int64() }
+        }
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "pref-bench"), "open").db
+  let core = ch_core_db(rt, ChStation::new(), db)
+  let ids : Array[String] = []
+  let stations : Array[String] = []
+  let peers : Array[HeldStation] = []
+  let n = if scene == 1 { 20 } else { 23 }
+  for i in 0..<n {
+    let id = "peer" + i.to_string()
+    ids.push(id)
+    stations.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\"}")
+    let st = HeldStation::new()
+    peers.push(st)
+    if scene == 0 { core.attach_station_transport(ch_st(id), st.transport(), workspace=CH_WS) }
+  }
+  wpk_ok(store::upsert_workspace(db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"role\":\"owner\",\"stations\":[" + stations.join(",") + "]}", confirmed=Some(1000L)), "workspace")
+  let _ = rt.run_ready()
+  let mut text = "x"
+  while text.length() < 20000 { text = text + text }
+  let records : Array[String] = []
+  let fields : Array[String] = []
+  for i in 0..<3 {
+    let id = "p" + i.to_string()
+    let head = "{\"id\":\"" + id + "\",\"name\":\"Example\",\"dirs\":[],\"instructions\":\""
+    let tail = "\",\"createdBy\":\"lin@example.com\",\"createdAt\":1,\"updatedAt\":1,\"owner\":\"u-alice\",\"rev\":1,\"home\":\"peer0\"}"
+    let empty = "\"" + id + "\":" + head + tail
+    let n = if i < 2 { 18000 } else { 55296 - "{\"records\":{}}".length() - fields.join(",").length() - 1 - empty.length() }
+    let record = head + text.slice(0, n) + tail
+    records.push(record)
+    fields.push("\"" + id + "\":" + record)
+  }
+  let raw = "{\"records\":{" + fields.join(",") + "}}"
+  let reply = "{\"records\":[" + records.join(",") + "]}"
+  wpk_must(raw.length() == 55296, "54 KiB preference")
+  let other = raw + " "
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "presetRecords", raw), "seed")
+  wpk_ok(db.flush_soon(), "setup")
+  let from = sh.ran.length()
+  let before = bytes[0]
+  let start = clock_monotonic_us()
+  if scene == 0 {
+    for i in 0..<ids.length() {
+      let address = ch_st(ids[i])
+      core.carry_presets(address)
+      core.carry_stars(address)
+      let _ = rt.run_ready()
+      sr_answer(peers[i], "GET /presets/kept", 200, reply)
+      sr_answer(peers[i], "GET /stars", 200, "{\"stars\":{}}")
+      let _ = rt.run_ready()
+    }
+  } else if scene == 1 {
+    core.carry_all_presets(CH_WS)
+  } else if scene == 2 {
+    for _ in 0..<20 {
+      wpk_ok(sql::Burst::new(db).in_tx(fn(b) { store::put_workspace_pref_in_burst(b, CH_WS, "presetRecords", raw) }), "burst")
+    }
+  } else if scene == 3 {
+    for v in [other, raw] { wpk_ok(core.put_workspace_pref_soon_staged(CH_WS, "presetRecords", v), "round trip") }
+  } else {
+    for k in ["progressPrefs", "lock", "choice:usual:model"] { wpk_ok(core.put_workspace_pref_soon(CH_WS, k, "1"), "immediate") }
+  }
+  wpk_ok(db.flush_soon(), "flush")
+  let us = clock_monotonic_us() - start
+  let mut steps = 0L
+  for i in from..<sh.ran.length() { steps += sh.ran_steps[i] }
+  let writes = hb_count(sh, from, "INSERT INTO workspace_pref")
+  cw_say("W140 " + scene.to_string() + " " + (sh.ran.length() - from).to_string() + " " + (bytes[0] - before).to_string() + " " + steps.to_string() + " " + us.to_string() + " " + writes.to_string())
+  if scene == 0 || scene == 1 {
+    let held = core.stars_held_record(CH_WS)
+    let key = if scene == 0 { "metStars" } else { "owed" }
+    wpk_must(present::cj_arr(held, key).length() == n, "every station processed")
+    if scene == 0 { wpk_must(present::cj_arr(held, "met").length() == n, "preset meetings") }
+  }
+  db.close()
+  sh.dispose()
+}
+
+test "workspace preference SQLite benchmark" {
+  let enabled = cw_getenv(str_data_ptr("WORKSPACE_PREF_BENCH\u{0}"))
+  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" {
+    for _ in 0..<5 { for scene in 0..<5 { pref_bench_sample(scene) } }
+  }
+}
+
+test "late preset and star replies leave a removed workspace empty" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("late-carry")
+  let db = css_real_db(sh, "late-carry")
+  let core = ch_core_db(rt, ChStation::new(), db)
+  let peer = HeldStation::new()
+  let address = ch_st("st2")
+  core.attach_station_transport(address, peer.transport(), workspace=CH_WS)
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "presetRecords", "{}"), "seed")
+  core.carry_presets(address)
+  core.carry_stars(address)
+  let _ = rt.run_ready()
+  wpk_must(sr_count(peer, "GET /presets/kept") == 1 && sr_count(peer, "GET /stars") == 1, "both requests in flight")
+  // Leave the transport readable so each response reaches its carry callback.
+  core.membership.clear_role(CH_WS)
+  wpk_ok(exec_drop_workspace_sql(db, CH_WS, []), "drop")
+  wpk_must(!core.choose_ws_held(CH_WS) && core.station_read_open(address), "workspace gone while transport remains readable")
+  for path in ["GET /presets/kept", "GET /stars"] {
+    sr_answer(peer, path, 200, if path == "GET /stars" { "{\"stars\":{}}" } else { "{\"records\":[]}" })
+    let _ = rt.run_ready()
+    wpk_must(store::pref_pending_count(db) == 0 && wpk_ok(store::get_workspace_pref(db, CH_WS, "presetRecords"), path).is_none(), path)
+  }
+  wpk_ok(db.flush_soon(), "flush")
+  db.close()
+  let reopened = css_real_db(sh, "late-carry")
+  wpk_must(wpk_ok(store::get_workspace_pref(reopened, CH_WS, "presetRecords"), "reopen").is_none(), "no durable resurrection")
+  reopened.close()
+  sh.dispose()
+}

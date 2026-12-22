@@ -27,6 +27,7 @@ fn failure(f : HubFailure) -> String {
     HubFailure::Tell => "tell"
     HubFailure::Other => "other"
     HubFailure::IrohThenTell => "iroh+tell"
+    HubFailure::TimedOut => "timedout"
   }
 }
 
@@ -142,24 +143,33 @@ test "requests go by the hub, iroh or the mirror as hub-transport.ts sends them"
   check(failure(hub_failure_route("no_link", "session.message", false)) == "tell", "a tell with no fallback: the mailbox")
   check(failure(hub_failure_route("sleeping", "session.message", true)) == "tell", "tell to the mailbox")
   check(failure(hub_failure_route("sleeping", "session.read", true)) == "nolink", "ask to one asleep")
+  // Contract C: typed `code: "too_large"` only; never guess English error strings (missing code stays Other).
+  check(failure(hub_failure_route("too_large", "session.read", true)) == "iroh", "typed too_large falls back to iroh for read-only method")
   check(failure(hub_failure_route("too_large", "session.read", false)) == "nolink", "too large, no fallback")
+  check(failure(hub_failure_route("too_large", "sync.manifest", true)) == "iroh", "typed too_large falls back to iroh for sync.manifest")
+  // Mutating RPCs must NEVER replay over iroh on too_large (even with fallback=true).
+  check(failure(hub_failure_route("too_large", "session.message", true)) == "other", "too_large never replays session.message")
+  check(failure(hub_failure_route("too_large", "connect.event", true)) == "other", "too_large never replays connect.event")
+  check(failure(hub_failure_route("too_large", "task.run", true)) == "other", "too_large never replays task.run")
+  check(failure(hub_failure_route("too_large", "file.put", true)) == "other", "too_large never replays file.put")
+  check(failure(hub_failure_route("too_large", "comma.say", true)) == "other", "too_large never replays comma.say")
+  check(failure(hub_failure_route("too_large", "comma.task", true)) == "other", "too_large never replays comma.task")
+  // (a timeout: the station may have taken it, so neither iroh nor the mailbox is asked again, fallback or not)
+  check(failure(hub_failure_route("timeout", "session.read", true)) == "timedout", "timeout, fallback")
+  check(failure(hub_failure_route("timeout", "session.read", false)) == "timedout", "timeout, no fallback")
+  check(failure(hub_failure_route("timeout", "session.message", true)) == "timedout", "a tell's timeout, fallback")
+  check(failure(hub_failure_route("timeout", "session.message", false)) == "timedout", "a tell's timeout, no fallback")
   check(
-    hub_is_reply_too_large("a reply of 524308 bytes is past the hub's 262144"),
-    "recognizes oversized reply message",
-  )
-  check(!hub_is_reply_too_large("some other peer failure"), "ordinary error is not oversized reply")
-  check(
-    failure(hub_failure_route("error", "sync.manifest", true, why="a reply of 524308 bytes is past the hub's 262144")) == "iroh",
-    "oversized reply error falls back to iroh when fallback is on",
+    failure(hub_failure_route("error", "sync.manifest", true)) == "other",
+    "untyped error with no too_large code stays other",
   )
   check(
-    failure(hub_failure_route("error", "sync.manifest", false, why="a reply of 524308 bytes is past the hub's 262144")) == "nolink",
-    "oversized reply error becomes nolink when fallback is off",
+    failure(hub_failure_route("", "sync.manifest", true)) == "other",
+    "missing code stays other",
   )
-  check(
-    failure(hub_failure_route("error", "sync.manifest", true, why="unexpected error")) == "other",
-    "ordinary error stays other",
-  )
+  let typed_reply = hub_reply("r1", Err(("a reply of 524308 bytes is past the hub's 262144", false)), code="too_large")
+  check(station_common::json_str_field(typed_reply, "code") == Some("too_large"), "hub_reply encodes typed too_large")
+  check(station_common::json_bool_field(typed_reply, "refused") == None, "too_large reply is not refused")
 }
 
 test "frames: checked as the hub sends them, refused past their caps" {
@@ -218,15 +228,53 @@ test "the mailbox: each message handled once, acknowledged once every one before
   // 2 done before 1: nothing acknowledged yet.
   check(inbox.handled(2L, "m2") == None, "2 waits on 1")
   check(inbox.handled(1L, "m1") == Some(2L), "both acknowledged")
+  check(inbox.acked == 0L, "candidate ack does not mutate acked before commit_acked")
+  inbox.commit_acked(2L)
   check(!inbox.busy(), "idle")
   check(step(inbox.take(2L, "m2")) == "skip", "acknowledged")
   // The hub gave the same msgId again with a new seq (past its dedupe): taken as done, acknowledged.
   check(step(inbox.take(3L, "m1")) == "ack 3", "seen msgId")
+  inbox.commit_acked(3L)
   // The connection lost while one was being handled: if it finishes after disconnect, msgId is still remembered.
   check(step(inbox.take(4L, "m4")) == "handle", "4")
   inbox.lost()
   check(inbox.handled(4L, "m4") == None, "4 done after disconnect")
   check(step(inbox.take(4L, "m4")) == "ack 4", "4 replayed after reconnect is deduped as seen")
+}
+
+test "the mailbox: ordered 7/10/12 prefix ACK, transient holdback across lost, and empty msg_id never folds" {
+  let inbox = HubInbox::new(HubCursor::empty())
+  check(step(inbox.take(7L, "m7")) == "handle", "take 7")
+  check(step(inbox.take(10L, "m10")) == "handle", "take 10")
+  check(step(inbox.take(12L, "m12")) == "handle", "take 12")
+  // 12 finishes first, 7 finishes second, 10 fails transiently -> candidate ACK is strictly 7.
+  check(inbox.record_done(12L, "m12") == None, "12 waits behind 7 and 10")
+  check(inbox.record_done(7L, "m7") == Some(7L), "7 proposes ACK=7")
+  // Before commit_acked, acked must remain 0 and done entry 7 is still retained for retry.
+  check(inbox.acked == 0L, "record_done must not advance acked before commit_acked")
+  check(inbox.peek_ack_top() == Some(7L), "peek_ack_top keeps candidate 7 until committed")
+  inbox.commit_acked(7L)
+  inbox.failed_transient(10L)
+  check(inbox.acked == 7L && !inbox.busy(), "transient 10 does not hold busy() and keeps acked=7")
+  // Even after disconnect and reconnect, if 12 arrives before 10 it MUST NOT jump over 10.
+  inbox.lost()
+  check(step(inbox.take_durable(12L, true)) == "ack", "replayed 12 stays blocked behind unresolved 10")
+  check(inbox.acked == 7L, "ACK remains 7 while 10 is unresolved")
+  // Replayed 10 succeeds -> candidate cumulative ACK advances straight to 12, only committed via commit_acked.
+  check(step(inbox.take_durable(10L, false)) == "handle", "10 retried")
+  check(inbox.record_done(10L, "m10") == Some(12L), "10 resolved proposes ACK=12")
+  check(inbox.acked == 7L, "record_done keeps acked=7 until commit_acked(12)")
+  inbox.commit_acked(12L)
+  check(inbox.acked == 12L, "commit_acked advances acked to 12")
+
+  // Empty msg_id never folds distinct messages.
+  let unnamed = HubInbox::new(HubCursor::empty())
+  check(step(unnamed.take(1L, "")) == "handle", "empty msg_id seq 1")
+  check(unnamed.handled(1L, "") == Some(1L), "empty msg_id seq 1 candidate ack")
+  unnamed.commit_acked(1L)
+  check(step(unnamed.take(2L, "")) == "handle", "empty msg_id seq 2 must not fold into seq 1")
+  check(unnamed.handled(2L, "") == Some(2L), "empty msg_id seq 2 candidate ack")
+  unnamed.commit_acked(2L)
 }
 
 test "a serverless station sleeps once idle, stays awake when refused, and is never awake by itself after a lost answer" {
@@ -270,6 +318,15 @@ test "streams-v1 client signature message and direct iroh paths" {
   check(hub_client_iroh_only_path("/admin/api/lock/person"), "lock stays on iroh")
   check(hub_client_iroh_only_path("/admin/api/drive/read?path=a"), "bulk remains on iroh")
   check(!hub_client_iroh_only_path("/admin/api/chats?shared=1"), "Hub carries chats")
+  for path in ["/admin/api/vault/boxes", "/admin/api/vault/asks?x=1", "/vault/joins", "/admin/api/vault/joins/dismiss"] {
+    check(hub_client_iroh_only_path(path, method="PUT"), "a device-proved vault write stays on iroh: " + path)
+    check(hub_client_iroh_only_path(path, method="put"), "a lower-case write stays on iroh: " + path)
+    check(!hub_client_iroh_only_path(path, method="GET"), "Hub carries the vault read: " + path)
+    check(!hub_client_iroh_only_path(path, method="HEAD"), "Hub carries the vault head: " + path)
+    check(!hub_client_iroh_only_path(path), "no method named is no write: " + path)
+  }
+  check(!hub_client_iroh_only_path("/admin/api/vault/vaults", method="PUT"), "Hub carries vault versions")
+  check(!hub_client_iroh_only_path("/admin/api/vault/boxesx", method="PUT"), "no prefix match")
 
 }
 

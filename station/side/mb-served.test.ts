@@ -150,7 +150,7 @@ test("a routed request is answered by the reader as the admin API answers it; th
   // third, in that order, the second never waited for
   const first = await theirs.openBi();
   await first.write(Buffer.from('{"hello":1}\n'));
-  const routedHead = { method: "GET", path: "/admin/api/chats?shared=1", headers: { "stillfail-build": "0.1.9200", "stillfail-runtimes": RUNTIME_KINDS.join(","), "accept-encoding": "zstd", "stillfail-lang": "en" } };
+  const routedHead = { method: "GET", path: "/admin/api/chats?shared=1", headers: { "stillfail-build": "0.1.12200", "stillfail-runtimes": RUNTIME_KINDS.join(","), "accept-encoding": "zstd", "stillfail-lang": "en" } };
   const routed = ask(theirs, routedHead);
   const third = await theirs.openBi();
   await third.write(Buffer.from('{"method":"GET","path":"/admin/api/host"}\n'));

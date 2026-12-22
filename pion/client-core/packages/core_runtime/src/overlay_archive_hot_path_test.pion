@@ -1,0 +1,118 @@
+import "protocol"
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+
+test "a sliced chats refresh finishes the remaining readers with multiple slots" {
+  let sess = rtc_session(Harness::new(), 30)
+  sess.live_sync_enabled = true
+  for id in [20L,21L] { let _ = runtime_subscribe(sess, id, overlay_reader(IT_WS1), false, None, None) }
+  let (call, _) = overlay_plan(sess)
+  let other = rtc_session(Harness::new(), 1)
+  sess.slots.others.push(other)
+  let sliced = match call.sliced_chats(sess) { Some(s) => s; None => panic("no pass") }
+  for sub in sliced.readers { sub.last_val = None }
+  refresh_later(sess, "chats", sliced=Some(sliced))
+  let q = sess.refreshes
+  q.waiting[0] = match run_frame_refresh(sess, q.waiting[0], None, may_yield=Some(fn() { true })) {
+    Some(r) => r
+    None => panic("no continuation")
+  }
+  rtc_must(sliced.readers[0].last_val.is_some() && sliced.readers[1].last_val.is_none(), "one made")
+  sliced.readers[0].last_val = None
+  rtc_must(call.finish_sliced_chats(sess) && q.left() == 0, "resumed once")
+  rtc_must(sliced.readers[0].last_val.is_none() && sliced.readers[1].last_val.is_some(), "only second made")
+  let _ = sess.core.auth.bump_aggregate()
+  rtc_must(!call.finish_sliced_chats(sess), "permission changed")
+  sess.slots.others.clear()
+  other.core.stop()
+  sess.core.stop()
+}
+
+test "settling or restoring a decision refreshes workspace marks" {
+  let sess = rtc_session(Harness::new(), 30)
+  let st = IT_WS1 + "/" + IT_ST1
+  for kind in ["decision.dismiss","decision.close"] {
+    for ev in [sync::CoreEvent::OverlayApplied(st,"thread:42",kind), sync::CoreEvent::OverlayRolledBack(st,"thread:42",kind,"offline","offline")] {
+      let t = sync::ChatTally::new()
+      let _ = sess.core.tally_station_event(sync::StationTally::new(), t, ev)
+      rtc_must(t.marks, kind)
+    }
+  }
+  sess.core.stop()
+}
+
+// Run the same archive turn with its real marks projection and with a counting
+// router. The real pass measures SQL and time. The counting pass isolates the
+// router's evaluations while the runtime still projects both lists normally.
+fn archive_bench(count_marks : Bool) -> (Int, Int64, Int64, Int, Int) {
+  let (sess, ran) = refresh_scene_with_ran(true)
+  let core = sess.core
+  let st = IT_WS1 + "/" + IT_ST1
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<1201 {
+    let n = i.to_string()
+    let opener = if i == 7 { ",\"opener\":{\"station\":\"" + st + "\",\"session\":\"chat:c-42\",\"title\":\"Parent\"}" } else { "" }
+    rows.push(rh_json("{\"id\":\"c-" + n + "\",\"session\":\"chat:c-" + n + "\",\"thread\":" + n + ",\"title\":\"Chat " + n +
+      "\",\"mine\":" + (i%7 == 0).to_string() + ",\"lastActiveAt\":" + (1700000000000L-i.to_int64()).to_string() + opener + "}"))
+  }
+  rtc_must(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "1200 chats")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let counts : Map[Int64, Int] = Map::new()
+  if count_marks { frd_install_counter(sess, counts, []) }
+  for p in [(30,false),(31,true)] {
+    pf_send("{\"id\":" + p.0.to_string() + ",\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"mine\":" + p.1.to_string() + "}}")
+  }
+  pf_send("{\"id\":32,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  fsl_wakes(sess)
+  rtc_must(core.rows_memo.lists_have_openers(), "visible opener")
+  rtc_must(sess.runtime_subs.named("chats").length() == 2, "two list readers")
+  counts.clear()
+  core.rows_memo.reset_counters()
+  let _ = sql::meter(sess.sh, take=true)
+  let from = ran.length()
+  let start = store::md_now_us()
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":96,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":42,\"session\":\"chat:c-42\",\"archived\":true}}")
+  pion_rt_test_set_queued(0L, 0L)
+  fsl_wakes(sess)
+  let us = store::md_now_us() - start
+  let calls = ran.length() - from
+  let mut steps = 0L
+  let meter = match sql::meter(sess.sh, take=true) { sql::SqlResult::Ok(v) => v; _ => panic("meter") }
+  if base_codec::json_get(meter, "entries") is Some(base_codec::Json::Arr(entries)) {
+    for entry in entries { if base_codec::json_get(entry, "steps") is Some(base_codec::Json::Num(n,_)) { steps += n.to_int64() } }
+  }
+  let builds = core.rows_memo.listed_prefix_builds
+  rtc_must(builds%2 == 0 && steps > 0L, "two station prefixes per list")
+  let marks = frd_count(counts, 32L)
+  set_current_session(None)
+  (calls, steps, us, builds/2, marks)
+}
+
+test "online archive turn with two list filters, workspace marks and an opener" {
+  let (calls, steps, us, lists, _) = archive_bench(false)
+  let (_, _, _, _, marks) = archive_bench(true)
+  srp_say("archive calls=" + calls.to_string() + " steps=" + steps.to_string() + " us=" + us.to_string() + " lists=" + lists.to_string() + " marks=" + marks.to_string())
+  rtc_must(lists == 2 && marks == 1, "one evaluation per subscribed list and marks")
+}
+
+test "online archive pushes scoped search immediately and leaves frame readers for the drain" {
+  let sess = refresh_scene(true)
+  let st = IT_WS1 + "/" + IT_ST1
+  let counts : Map[Int64, Int] = Map::new()
+  frd_install_counter(sess, counts, [])
+  let names = ["chats","chat","chatRow","workspaceMarks","archive","search","chatSearch"]
+  for i in 0..<names.length() {
+    let topic = tr_topic(names[i], [("scope",base_codec::json_str(IT_WS1)),("station",base_codec::json_str(st)),("thread",base_codec::json_int(42))])
+    let _ = sess.core.handle_request(protocol::CoreRequest::Subscribe(i.to_int64()+20L,topic,false,None,None,protocol::SubGen::none()))
+  }
+  counts.clear()
+  let params = rh_json("{\"station\":\"" + st + "\",\"thread\":42,\"session\":\"chat:c-42\",\"archived\":true}")
+  let _ = sess.core.handle_request(pfn_call("chat.archive",params),defer_overlay_push=true)
+  for i in 0..<names.length() { rtc_must(frd_count(counts,20L+i.to_int64()) == (if i < 4 { 0 } else { 1 }), names[i]) }
+  set_current_session(None)
+}

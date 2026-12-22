@@ -1,0 +1,146 @@
+// Handover with the roster the plane gives (host_mesh `Plane::rosters`: each workspace's stations without this one), as
+// copies.ts `#handEligible` reads its own roster (this station in it): this station is one of the stations a copy may
+// stay with while it takes copies of others, whether the roster names it or not, never while it does not; and the
+// handover a `replica.hello` sets going is asked through its own ask, not leveling's.
+
+import "base_codec"
+import "host_mesh"
+import "station_common"
+import "station_replica"
+import "station_sys"
+
+fn hrt_count(xs : Array[String], s : String) -> Int {
+  let mut n = 0
+  for x in xs { if x == s { n += 1 } }
+  n
+}
+
+fn hrt_no_accept_others(cp : Copies) -> Unit {
+  cp.backup = station_replica::read_backup_config(match base_codec::json_parse("{\"backup\":{\"acceptOthers\":false}}") { Ok(j) => j; Err(e) => panic(e) })
+}
+
+test "handover rosters: a roster leaving this station out keeps a copy here it is one of the keepers of, while it takes copies of others" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  // (C is one of A's copy's keepers beside X)
+  let ids = hlt_pick(1, fn(xs : Array[String]) -> Bool { station_common::str_array_contains(keepers_for_origin(ws, a, [a, c, xs[0]]), c) })
+  let x = ids[0]
+  let (parent, base) = hlt_dir("rosters-self")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/x"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  // (as `Plane::rosters` says it: no C)
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, x])
+  let roster = cp.of.get(ws).unwrap_or([])
+  let eligible = cp.hand_eligible(roster)
+  debug_assert(hrt_count(eligible, c) == 1, "C eligible once: " + eligible.join(","))
+  // (a roster naming C counts it once too)
+  debug_assert(hrt_count(cp.hand_eligible([a, c, x]), c) == 1, "C eligible once from a roster naming it")
+  let roots : Map[String, String] = Map::new()
+  roots.set(x, kept_root(base + "/x"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(x, true)
+  let asks : Array[Int] = [0]
+  let base_ask = rsc_mesh_ask(roots, online, asks)
+  let to_x : Array[Int] = [0]
+  let ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if p2 == x { to_x[0] = to_x[0] + 1 }
+    base_ask(w2, p2, r, b)
+  }
+  let t0 = 100000L
+  debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { t0 }), "nothing to hand over: C is one of its keepers")
+  debug_assert(to_x[0] == 0, "X not asked: " + to_x[0].to_string())
+  debug_assert(hlt_kept(c_root, ws, a), "C keeps A's copy")
+  debug_assert(cp.hand_backoff.get(ws + "\n" + a) is None, "no backoff")
+
+  // (with acceptOthers off C is none of them, even where the roster names it: the copy goes to X)
+  hrt_no_accept_others(cp)
+  debug_assert(hrt_count(cp.hand_eligible(roster), c) == 0, "C not eligible")
+  debug_assert(hrt_count(cp.hand_eligible([a, c, x]), c) == 0, "C not eligible from a roster naming it")
+  debug_assert(!cp.run_hand_over_on(ask, fn() -> Int64 { t0 + 1L }), "handed over in the one pass")
+  debug_assert(to_x[0] > 0, "X asked")
+  debug_assert(!hlt_kept(c_root, ws, a), "C let its copy go")
+  debug_assert(rsc_same_set(rsc_holders(roots, [x], ws, a), [x]), "X holds it")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover rosters: a station up again clears a backoff only where it is a keeper counting this station, with a roster leaving it out" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  // (C and P keep A's copy; without C, P and Q do)
+  let ids = hlt_pick(2, fn(xs : Array[String]) -> Bool {
+    let with_c = keepers_for_origin(ws, a, [a, c, xs[0], xs[1]])
+    station_common::str_array_contains(with_c, c) && station_common::str_array_contains(with_c, xs[0])
+  })
+  let p = ids[0]
+  let q = ids[1]
+  let (parent, base) = hlt_dir("rosters-reset")
+  debug_assert(station_sys::mkdir_p(base + "/c"), "mkdir")
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, p, q])
+  let key = ws + "\n" + a
+  cp.hand_backoff.set(key, (3, 999999L, p + "," + c))
+  // (Q is no keeper of A's copy: its backoff stays)
+  cp.reset_hand_backoff_for_peer(ws, q, false)
+  debug_assert(match cp.hand_backoff.get(key) { Some((t, _, _)) => t == 3; None => false }, "backoff kept for Q")
+  // (P is one: it goes)
+  cp.reset_hand_backoff_for_peer(ws, p, false)
+  debug_assert(cp.hand_backoff.get(key) is None, "backoff cleared for P")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "handover rosters: a replica.hello levels through the sync ask and hands over through the handover ask" (w : World) {
+  station_sys::set_world(w)
+  let ws = "wshome"
+  let a = hlt_id(0)
+  let c = hlt_id(1)
+  let x = hlt_id(2)
+  let (parent, base) = hlt_dir("rosters-heard")
+  debug_assert(station_sys::mkdir_p(base + "/c") && station_sys::mkdir_p(base + "/x"), "mkdir")
+  let c_root = kept_root(base + "/c")
+  hlt_keep(c_root, ws, a)
+  let cp = rsc_make_copies(base + "/c", c, ws, [a, x])
+  hrt_no_accept_others(cp)
+  // (C's own copy, to level at X)
+  cp.heads.set(ws, station_replica::Head::{
+    light_files: None,
+    v: 1, origin: c, workspace: ws, gen: "1000-55667788", name: "c", data_dir: "/d",
+    made: 20L, to: 20L, batches: ["0000000001-0000000020-11223344.ndjson.zst"], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],
+  })
+  let sync_origins : Array[String] = []
+  let ask = fn(_w2 : String, _p2 : String, r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    sync_origins.push(jstr(r, "origin"))
+    Err(Failed::{ refused: false, why: "not asked", unreached: false })
+  }
+  let roots : Map[String, String] = Map::new()
+  roots.set(x, kept_root(base + "/x"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(x, true)
+  let asks : Array[Int] = [0]
+  let base_ask = rsc_mesh_ask(roots, online, asks)
+  let hand_origins : Array[String] = []
+  let hand_ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    hand_origins.push(jstr(r, "origin"))
+    base_ask(w2, p2, r, b)
+  }
+  cp.heard_on(
+    x, ws, true, ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { 100000L },
+    fn(_m : String) -> Unit { () },
+    fn(_w : String, p : String) -> String { p },
+    fn() -> Option[Array[String]] { None },
+    rsc_probe_peer(cp),
+    hand_ask=Some(hand_ask),
+  )
+  debug_assert(sync_origins.length() > 0, "leveled through the sync ask")
+  debug_assert(hrt_count(sync_origins, a) == 0, "no handover through the sync ask: " + sync_origins.join(","))
+  debug_assert(hand_origins.length() > 0, "handed over through the handover ask")
+  debug_assert(hrt_count(hand_origins, c) == 0, "no leveling through the handover ask: " + hand_origins.join(","))
+  debug_assert(!hlt_kept(c_root, ws, a), "C let A's copy go to X")
+  let _ = remove_tree_under_root(parent, base)
+}

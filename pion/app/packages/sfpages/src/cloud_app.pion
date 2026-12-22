@@ -122,6 +122,8 @@ fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : 
     match r {
       Ok(v) => sfbase::pick_workspace(src, settings::text(Some(v), "id"))
       Err(e) => {
+        // (made beside this device's own chats, no landing to say it on)
+        if sfbase::local_space_opened() { sfbase::toast_later(landing_error_words(e)) }
         landing.create_code.set(settings::text(Some(e), "code"))
         landing.create_error.set(landing_error_words(e))
         // once asked for a code, the form stays while codes are tried
@@ -140,9 +142,10 @@ fn accept_invitation(src : sfbase::Source, account : Option[codec::Json], id : S
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  landing.accepting.set(id)
+  let sub = settings::text(account, "sub")
+  landing.accepting.set(sub + ":" + id)
   landing.accept_error.set("")
-  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(settings::text(account, "sub"))), ("id", codec::Json::String(id))])), fn(r) {
+  (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub)), ("id", codec::Json::String(id))])), fn(r) {
     landing.accepting.set("")
     match r {
       Ok(v) => {

@@ -13,8 +13,10 @@ import "locate"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
-test "parity(cold-shared-transcripts): single locator lookup reuse on pack, post-pack zst rediscovery, and vanished dir skip" {
+test "parity(cold-shared-transcripts): single locator lookup reuse on pack, post-pack zst rediscovery, and vanished dir skip" (w : World) {
+  host_shim::set_world(w)
   let root = cab_tmp("cold-shared-loc")
   let shell_dir = root + "/shell"
   let home = root + "/homes/cc"

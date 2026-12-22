@@ -78,17 +78,28 @@ const fs = require("node:fs");
 const readline = require("node:readline");
 const finishFlag = ${JSON.stringify(finishFlag)};
 const rl = readline.createInterface({ input: process.stdin });
+let inTurn = false;
+let sid;
+const emit = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+function finish() {
+  if (!inTurn || !fs.existsSync(finishFlag)) return;
+  inTurn = false;
+  emit({ type: "result", subtype: "success", is_error: false, duration_ms: 1, num_turns: 1, result: "", session_id: sid });
+}
 rl.on("line", (line) => {
-  process.stdout.write('{"type":"system","subtype":"status","status":"requesting"}\\n');
-  if (line.includes("FSHARE")) {
-    process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "11111111-1111-4111-8111-111111111111" }) + "\\n");
-  } else if (line.includes("Accept")) {
-    process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "22222222-2222-4222-8222-222222222222" }) + "\\n");
+  if (JSON.parse(line).type === "control_request") return;
+  inTurn = true;
+  emit({ type: "system", subtype: "status", status: "requesting" });
+  const init = line.includes("FSHARE") ? "11111111-1111-4111-8111-111111111111"
+    : line.includes("Accept") ? "22222222-2222-4222-8222-222222222222" : undefined;
+  if (init) {
+    sid = init;
+    emit({ type: "system", subtype: "init", session_id: sid });
   }
+  finish();
 });
-const timer = setInterval(() => {
-  if (fs.existsSync(finishFlag)) { clearInterval(timer); rl.close(); process.exit(0); }
-}, 50);
+const timer = setInterval(finish, 50);
+rl.on("close", () => clearInterval(timer));
 `,
   );
   chmodSync(join(fakeBin, "claude"), 0o755);
@@ -268,6 +279,9 @@ const timer = setInterval(() => {
     return calls.some((c) => c.url.endsWith("/agents.sessions.setStatus") && c.form.get("channel_id") === "CROUTE" && c.form.get("status") === "active") &&
       body.includes(`[Execution history](`) && body.includes(`/o/w1/${b.id}/`);
   }, () => JSON.stringify({ slack: calls.filter((c) => c.url.includes("setStatus")).map((c) => [c.form.get("channel_id"), c.form.get("status")]), feishu: fakeFeishu.seen.map((s) => [s.method, s.path, s.body?.card?.data ?? null]) }));
+  const completedTurns = (key: string) => rows<{ n: number }>(b.data,
+    "SELECT count(*) AS n FROM turns WHERE session_key=? AND outcome='completed'", key)[0]!.n;
+  const beforeAccept = completedTurns(fBound.key);
   const fBtn = JSON.parse(fOut.body.content).body.elements.find((e: any) => e.tag === "button");
   const fCard = rows<{ ts: string }>(b.data, "SELECT e.ts FROM pending_cards p JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE e.thread=?", fBound.id)[0]!;
   const fEvId = fakeFeishu.event("card.action.trigger", { operator: { open_id: "ou_ada" }, context: { open_message_id: fCard.ts, open_chat_id: fCh }, action: { tag: "button", value: fBtn.behaviors[0].value } }, "press-review");
@@ -283,6 +297,7 @@ const timer = setInterval(() => {
     rows<{ n: number }>(b.data, "SELECT count(*) AS n FROM entries WHERE thread=? AND author='ou_ada' AND text='Accept'", fBound.id)[0]!.n === 1 &&
     rows<{ n: number }>(b.data, "SELECT count(*) AS n FROM pending_cards WHERE thread=?", fBound.id)[0]!.n === 0,
   () => "Feishu card not closed");
+  await given("B finished the Accept turn", () => completedTurns(fBound.key) > beforeAccept, () => "Accept turn did not complete");
   fakeFeishu.message({ id: "om_picture", chat: fCh, p2p: true, at: true, type: "post", content: { title: "", content: [[{ tag: "text", text: "picture here" }, { tag: "img", image_key: "ik_fixture" }, { tag: "media", file_key: "fk_review", image_key: "cover_review" }]] } });
   const fPic = await given("Feishu inbound post reaches B", () => rows<{ thread: number; n: number }>(b.data, "SELECT thread, n FROM entries WHERE ts='om_picture'")[0], () => "om_picture missing");
   assert.deepEqual(rows<{ file_id: string }>(b.data, "SELECT file_id FROM deferred_files WHERE thread=? AND n=? ORDER BY file_id", fPic.thread, fPic.n).map((d) => d.file_id), ["fk_review", "ik_fixture"]);
@@ -306,6 +321,7 @@ const timer = setInterval(() => {
   const pending2 = () => rows<{ n: number }>(b.data, "SELECT count(*) AS n FROM pending_cards p JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE e.ts=?", cardTs2)[0]!.n;
   assert.equal(pending2(), 1);
   writeFileSync(finishFlag, "1");
+  await given("B finished the offline card turn", () => completedTurns(bound2.key) > 0, () => "offline card turn did not complete");
   await stations[1]!.stop();
   const beforeOfflineClick = calls.length;
   client.send(JSON.stringify({
@@ -315,4 +331,10 @@ const timer = setInterval(() => {
   const offlineAction = await given("platform handled offline click", () => calls.slice(beforeOfflineClick).find((c) => c.url.endsWith("chat.postEphemeral") || c.url.endsWith("chat.update")), () => calls.slice(beforeOfflineClick).map((c) => c.url).join(","));
   assert.equal(offlineAction.url.endsWith("chat.update"), false);
   assert.equal(pending2(), 1);
+  for (const data of [a.data, b.data]) {
+    assert.deepEqual(rows(data, "SELECT text FROM entries WHERE text LIKE '%agent disconnected before the turn ended%'"), []);
+  }
+  for (const station of [stations[0]!, stations[1]!]) {
+    assert.doesNotMatch(station.said(), /failover_recheck:193/);
+  }
 });

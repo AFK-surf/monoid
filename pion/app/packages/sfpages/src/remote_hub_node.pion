@@ -1,0 +1,470 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// 远程's machines (`Place("remote")`'s canvas while no tab is shown, beside its list: remote_arc_node): 在线机器, a line
+// each pressed whole to connect (remote_launcher_node's remote_connect_machines_node), as few or as many as they are;
+// words to find them by only past a few machines. What is open and what runs on them is the list's, never listed here again. What is opened
+// from here goes to 远程's tabs.
+
+///|
+/// Whether station row `r` is open now (远程's list's 已打开), so it is listed there alone.
+fn remote_hub_open_now(r : RemoteRow, open : Array[sfbase::Page]) -> Bool {
+  collections::arr_any(open, fn(p) {
+    match p {
+      sfbase::Page::Screen(at) => r.kind != "terminal" && at.station == r.station && at.screen == r.id
+      sfbase::Page::Terminal(at) => r.kind == "terminal" && at.station == r.station && at.terminal == r.id
+      _ => false
+    }
+  })
+}
+
+///|
+/// What is open now, as pages (已打开's tabs' and windows' lines): the windows' of their own and 远程's tabs'.
+fn remote_hub_open_pages() -> Array[sfbase::Page] {
+  let out : Array[sfbase::Page] = []
+  for w in sfbase::open_remote_windows() {
+    out.push(w.1)
+  }
+  for x in sfbase::remote_space_all() {
+    out.push(x.1.page)
+  }
+  out
+}
+
+///|
+/// 远程's machines as a page in `v` (a desktop's canvas while no tab is shown: remote_arc_canvas_node), over `src`, its
+/// frame `frame` (`width`: the pane's), `on_back` where it is gone back from, `said` what it says of itself told (a
+/// frame's bar), `shown` whether it shows (none: what holds it says, else as shown): 在线机器 alone, a line each, past a
+/// few the filter's line; what is open and what runs is the list's beside it (remote_arc_node), never here again.
+pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, shown? : () -> Bool) -> Unit {
+  match shown {
+    Some(f) => v.lends(sfbase::page_shows_lent, f) |> ignore
+    Option::None => ()
+  }
+  let tips = match tips {
+    Some(t) => t
+    Option::None => sf::TipLayer::new(fn() { Option::None })
+  }
+  let field = ui::Field::new(text="")
+  let query : signals::Computed[String] = signals::computed(fn(_) { sf::lower(utf16::trim(field.text(), chars=" \t\n\r\u{3000}")) }, same=fn(a : String, b : String) { a == b }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+  let m = RemoteMachines::new(src, ws, query)
+  // (where the page is wide, the filter's line at its title's end; else a line of its own over the machines)
+  let head_holds = fn() {
+    match width {
+      Some(w) => w() >= remote_hub_head_room
+      Option::None => false
+    }
+  }
+  // (an agent driving a screen anywhere in it: the bar's and the rail's dot, remote_agent_lit)
+  v.reacts(fn() {
+    let cur_ws = ws()
+    let mut any_agent = false
+    let by_station : Array[(String, Bool)] = []
+    for st in remote_online_stations(src, cur_ws) {
+      let sval = src.topic("screens", collections::ordered_map_from_array([("station", settings::str(st.0))])).get().value
+      if sval is Some(_) {
+        let driven = collections::arr_any(settings::items(sval, "screens"), fn(sc) { settings::flag(Some(sc), "agent") })
+        by_station.push((st.0, driven))
+        if driven {
+          any_agent = true
+        }
+      }
+    }
+    (cur_ws, any_agent, by_station)
+  }, fn(t) {
+    remote_agent_seen.set(t.0, t.1)
+    remote_agent_last.set(t.0, t.1)
+    for p in t.2 {
+      remote_agent_station.set(p.0, p.1)
+    }
+  })
+  let blocks = fn() {
+    let out : Array[String] = []
+    if m.filters() && !head_holds() {
+      out.push("find")
+    }
+    if m.stations.get().is_empty() || m.listed().is_empty() {
+      out.push("empty")
+    }
+    if !m.listed().is_empty() {
+      out.push("machines")
+    }
+    out
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.remote.connect") }, blocks, fn(b, key) {
+    if key == "find" {
+      b.box(fn(f) {
+        f.padding(.Is((0.0, 0.0, 0.0, remote_hub_find_under)), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+        sf::search_input_node(f, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+      |> ignore
+    } else if key == "empty" {
+      remote_hub_empty_node(b, ws, fn() { m.stations.get().is_empty() })
+    } else {
+      // (its lines' grounds reaching past the page's words' line, their words on it)
+      b.box(fn(c) {
+        c.margin(.Is((-remote_connect_panel_in, 0.0, -remote_connect_panel_in, 0.0)), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+        remote_connect_machines_node(c, src, m, fn() { }, inset=remote_connect_panel_in)
+      }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+      |> ignore
+    }
+  }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) {
+    // (wide: past a few machines the filter's line at its title's end)
+    a.show(fn() { head_holds() && m.filters() }, fn(h) {
+      h.width(.Is(Some(remote_hub_find_w)), loc="src/sfpages/remote_hub_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_hub_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+      sf::search_input_node(h, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+  })
+}
+
+///|
+/// `s` made as wide and high as a row's × around a ring in its place (`row_icon`), while its end is on its way.
+fn remote_ring_box(s : view::View) -> view::View {
+  let pad = (row_key_side - row_icon) / 2.0
+  s.padding(.Is((pad, pad, pad, pad)), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+  s
+}
+
+///|
+/// A view's row in a block of 远程 (a group's card's row: sf's link_row_node), as `item` says it now: its mark beside
+/// its first line (an agent driving it or a sign-in, in the accent), its name (a dot after it while an agent drives
+/// it), what it is under it (`one_line`: at its end, on its line, cut short first); pressed, opened (remote_row_open); right clicked or held by a finger, its menu; its × at
+/// its end where it can be closed, under the pointer, with the keyboard's focus in it, and always under a finger.
+fn remote_hub_row_node(row : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, item : () -> RemoteRow, on_pick? : () -> Unit, one_line? : () -> Bool) -> Unit {
+  let on_pick = on_pick.unwrap_or(fn() { })
+  let one_line = one_line.unwrap_or(fn() { false })
+  let t = fn() { sf::theme() }
+  let finger = !sf::pointer_rests()
+  let first = signals::untracked(item)
+  row.box(fn(holder) {
+    let key_shows = fn() {
+      let r = item()
+      r.closable && (finger || sf::lit_in_node(holder) || holder.focus_within())
+    }
+    let open_menu = fn(x : Double, y : Double) {
+      let menu = remote_row_menu_items(src, signals::untracked(ws), signals::untracked(item))
+      if !menu.is_empty() {
+        sf::menu(menu, from=sf::at_point(x, y))
+      }
+    }
+    holder.on_menu(fn(m) { open_menu(m.wx, m.wy) }) |> ignore
+    sf::link_row_node(holder, fn() { item().title }, fn() {
+      remote_row_open(src, signals::untracked(item))
+      on_pick()
+    }, note=fn() { if one_line() { "" } else { item().under } }, value=fn() { if one_line() { item().under } else { "" } }, value_cut=true, title_cut=true, lead=.LeadLine(fn(l) {
+      // (in a mark's box, as a machine's mark under it is: their marks on one line down the page, their words on another)
+      l.box(fn(b) {
+        sf::style_node(b, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/remote_hub_node.pion@stillfail")
+        sf::icon_node(b, first.icon, remote_row_mark, .By(fn() { if item().agent || item().lit { t().p.primary } else { t().p.muted } }), name_now=fn() { item().icon }, loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+      |> ignore
+    }), title_after=fn(a) {
+      // (its machine's name after its own, quieter: a slot of its own, never joined to how it stands)
+      remote_machine_slot(a, fn() { item().status }, fn() { ui::text_style(size=.Caption, color=.Fg, w=.Cut, wrap=false) })
+      remote_machine_slot(a, fn() { item().machine }, fn() { ui::text_style(size=.Caption, color=.Muted, w=.Cut, wrap=false) })
+      a.show(fn() { item().agent }, fn(s) {
+        s.says(.By(fn() { Some(view::said(.Image, label=sf::t("web-pages.remote.agentDriving"))) }), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+        s.box(fn(dot) {
+          dot.width(.Is(Some(remote_dot)), loc="src/sfpages/remote_hub_node.pion@stillfail").height(.Is(Some(remote_dot)), loc="src/sfpages/remote_hub_node.pion@stillfail").radius(.Is(remote_dot / 2.0), loc="src/sfpages/remote_hub_node.pion@stillfail").ground(.By(fn() { t().p.primary }), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+    }, chevron=false, control=fn(c) {
+      // (on one line: as high as its × whether it shows or not, so the line keeps its height under the pointer)
+      c.min_height(.By(fn() { if one_line() { Some(row_key_side) } else { Option::None } }), loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore
+      // (its end on its way: a ring in the ×'s place, seen whether or not it is pointed at)
+      let doing = fn() { remote_row_doing(src, item()) }
+      c.show(doing, fn(s) { sf::spinner_node(remote_ring_box(s), size=row_icon, loc="src/sfpages/remote_hub_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+      c.show(fn() { key_shows() && !doing() }, fn(k) {
+        remote_close_key_node(k, fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips, disabled=doing)
+      }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+    }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+  }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What 远程 says where it lists no machine: none online (the stations to add one from), else none its words find.
+fn remote_hub_empty_node(b : view::View, ws : () -> String, none_online : () -> Bool) -> Unit {
+  b.pick(fn() { none_online() }, fn(e, none) {
+    if none {
+      remote_empty_node(e, ws, .Whole)
+    } else {
+      sf::group_node(e, fn(g) {
+        sf::link_row_node(g, fn() { sf::t("web-pages.remote.hub.noMatch") }, fn() { }, goes=false, chevron=false, lacks=true, loc="src/sfpages/remote_hub_node.pion@stillfail")
+      }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+    }
+  }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+}
+
+///|
+/// The room under 远程's filter's line, over what it filters (as little as keeps them apart: many machines seen).
+let remote_hub_find_under : Double = 4.0
+
+///|
+/// How wide the filter's line is at 远程's title's end on the wide frame.
+let remote_hub_find_w : Double = 260.0
+
+///|
+/// How wide 远程's page is for 与我有关 / 全部 to stand at its title's end, and for a machine's keys to say their words.
+let remote_hub_head_room : Double = 640.0
+
+///|
+/// What is open now that a line over the pages says (the sidebar's foot: a sign-in waited for, an agent driving; a
+/// phone's strip: the tabs not on top), as `rows` has them: one, its name (a sign-in's 登录中); more, how many (N 个进行中).
+/// Followed.
+pub fn remote_live_words(rows : () -> Array[RemoteRow]) -> String {
+  let rs = rows()
+  // (never none: what names the foot's line and the strip, as a press of them does)
+  let words = match rs.length() {
+    0 => ""
+    1 => if rs[0].lit && rs[0].icon == "key" { sf::t("web-pages.remote.live.signingIn") } else { rs[0].title }
+    n => sf::t("web-pages.remote.live.count", args=[("count", n.to_string())])
+  }
+  if words != "" { words } else { sf::t("web-pages.remote.live.heading") }
+}
+
+///|
+/// What a phone's tag over the pages is read out as of `rows` (sfapp's active_float_node), saying what it is: one,
+/// 远程 and its name (a sign-in's 远程等待登录); more, how many are open. Followed.
+pub fn remote_float_label(rows : () -> Array[RemoteRow]) -> String {
+  let rs = rows()
+  match rs.length() {
+    0 => sf::t("web-pages.remote.live.heading")
+    1 => {
+      let name = if rs[0].title != "" { rs[0].title } else { sf::t("web-pages.remote.live.screen") }
+      sf::t(if rs[0].lit && rs[0].icon == "key" { "web-pages.remote.strip.signingIn" } else { "web-pages.remote.strip.one" }, args=[("name", name)])
+    }
+    n => sf::t("web-pages.remote.strip.many", args=[("count", n.to_string())])
+  }
+}
+
+///|
+/// The few words on that tag: a sign-in's 等待登录; one, its name (cut short on the tag); more, 远程 N. Followed.
+pub fn remote_float_words(rows : () -> Array[RemoteRow]) -> String {
+  let rs = rows()
+  match rs.length() {
+    0 => sf::t("web-pages.remote.live.heading")
+    1 =>
+    if rs[0].lit && rs[0].icon == "key" {
+      sf::t("web-pages.remote.live.signIn")
+    } else if rs[0].title != "" {
+      rs[0].title
+    } else {
+      sf::t("web-pages.remote.live.screen")
+    }
+    n => sf::t("web-pages.remote.float.many", args=[("count", n.to_string())])
+  }
+}
+
+///|
+/// The mark the one line stands by: the one's, else a display's.
+pub fn remote_live_icon(rows : () -> Array[RemoteRow]) -> String {
+  let rs = rows()
+  if rs.length() == 1 { rs[0].icon } else { "monitor" }
+}
+
+///|
+/// Whether the one the line says is a sign-in's or driven by an agent (its mark in the accent).
+pub fn remote_live_lit(rows : () -> Array[RemoteRow]) -> Bool {
+  let rs = rows()
+  rs.length() == 1 && rs[0].lit
+}
+
+///|
+/// How many are open now (workspace `ws`'s tabs when given, else every workspace's, plus windows of their own showing a
+/// station's screen or a terminal): the rail's count. Followed.
+pub fn remote_live_count(ws? : String) -> Int {
+  let tabs = match ws {
+    Some(id) => sfbase::remote_space_tabs(id).length()
+    Option::None => sfbase::remote_space_all().length()
+  }
+  sfbase::open_remote_windows().length() + tabs
+}
+
+///|
+/// The one the line says come back to (its window to the front, its tab shown): where only one is.
+pub fn remote_live_open_one(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Unit {
+  let rs = signals::untracked(rows)
+  if rs.length() == 1 {
+    remote_row_open(src, rs[0])
+  }
+}
+
+///|
+/// Whether the one the line says is being closed (its end on its way: its × a ring meanwhile), where only one is.
+pub fn remote_live_ending(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Bool {
+  let rs = rows()
+  rs.length() == 1 && remote_row_doing(src, rs[0])
+}
+
+///|
+/// The one the line says closed (its ×): where only one is.
+pub fn remote_live_end_one(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Unit {
+  let rs = signals::untracked(rows)
+  if rs.length() == 1 {
+    remote_row_close(src, "", rs[0])
+  }
+}
+
+///|
+/// Whether the single row in `rows` is a remote screen tab whose station confirms it can be closed (`screen.close`).
+pub fn remote_live_closable_screen(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Bool {
+  let rs = rows()
+  if rs.length() != 1 || rs[0].kind != "tab" {
+    return false
+  }
+  let (ws, id) = remote_tab_of_row(rs[0])
+  match sfbase::remote_space_tab(ws, id) {
+    Some(t) if t.page is sfbase::Page::Screen(at) => remote_screen_info(src, at.station, at.screen).2
+    _ => false
+  }
+}
+
+///|
+/// Closes the single browser tab in `rows` on its station (`screen.close`) and removes its local tab from `remote_space`.
+pub fn remote_live_close_tab(src : sfbase::Source, rows : () -> Array[RemoteRow]) -> Unit {
+  let rs = signals::untracked(rows)
+  guard rs.length() == 1 && rs[0].kind == "tab" else { return }
+  let (ws, id) = remote_tab_of_row(rs[0])
+  guard signals::untracked(fn() { sfbase::remote_space_tab(ws, id) }) is Some(t) else { return }
+  guard t.page is sfbase::Page::Screen(at) else { return }
+  guard signals::untracked(fn() { remote_screen_info(src, at.station, at.screen).2 }) else { return }
+  let station = at.station
+  let screen = at.screen
+  let on : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("station", codec::Json::String(station)),
+    ("screen", codec::Json::String(screen)),
+  ])
+  (src.call)("screen.close", codec::Json::Object(on), fn(res) {
+    match res {
+      Ok(_) => sfbase::remote_space_evict_screen(station, screen)
+      Err(_) => failed_said(sf::t("web-pages.screen.closeTabWhat"))(res)
+    }
+  })
+  sfbase::remote_space_close(ws, id)
+}
+
+///|
+/// Watches `remote_space_all()` screens against confirmed non-outdated `screens` topics, evicting only screens that were
+/// previously observed live (not `opening`) and have since disappeared. An Android screen keeps its tab: its view
+/// waits for the device.
+pub fn watch_remote_screens_gone(v : view::View, src : sfbase::Source) -> Unit {
+  let seen_live : Map[String, Bool] = Map::new()
+  v.reacts(fn() {
+    let gone : Array[(String, String)] = []
+    let keep : Map[String, Bool] = Map::new()
+    for x in sfbase::remote_space_all() {
+      if x.1.page is sfbase::Page::Screen(at) && at.screen != "desktop" && !at.screen.starts_with("android:") {
+        let key = at.station + "\n" + at.screen
+        keep.set(key, true)
+        let sr = src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(at.station))])).get()
+        if !sr.is_confirmed_known() {
+          continue
+        }
+        let mut live = false
+        for sc in settings::items(sr.value, "screens") {
+          let sv = Some(sc)
+          if settings::text(sv, "id") == at.screen && !settings::flag(sv, "opening") {
+            live = true
+            break
+          }
+        }
+        if live {
+          seen_live.set(key, true)
+        } else if seen_live.contains(key) {
+          gone.push((at.station, at.screen))
+        }
+      }
+    }
+    let drop : Array[String] = []
+    for k in seen_live.keys() {
+      if !keep.contains(k) {
+        drop.push(k)
+      }
+    }
+    for k in drop {
+      seen_live.remove(k)
+    }
+    gone
+  }, fn(gone) {
+    if gone.is_empty() {
+      return
+    }
+    for pair in gone {
+      seen_live.remove(pair.0 + "\n" + pair.1)
+    }
+    ui::after_frame(fn() {
+      for pair in gone {
+        sfbase::remote_space_evict_screen(pair.0, pair.1)
+      }
+    })
+  })
+}
+
+///|
+/// The words the one the line says is closed by (its ×'s name).
+pub fn remote_live_end_label(rows : () -> Array[RemoteRow]) -> String {
+  let rs = rows()
+  if rs.length() == 1 && rs[0].title != "" { remote_close_label(rs[0]) + " " + rs[0].title } else if rs.length() == 1 { remote_close_label(rs[0]) } else { sf::t("web-pages.remote.arc.close") }
+}
+
+///|
+/// What the line says as rows on a group's card in `v` (a panel's from the sidebar's foot or a phone's strip): each
+/// pressed comes back (then `on_pick`), its × closes it.
+pub fn remote_live_list_node(v : view::View, src : sfbase::Source, rows : () -> Array[RemoteRow], tips : sf::TipLayer, on_pick : () -> Unit) -> Unit {
+  sf::group_node(v, fn(g) {
+    g.each(rows, fn(r) { r.key }, fn(row, item) {
+      remote_hub_row_node(row, src, fn() { "" }, tips, fn() { item.get() }, on_pick=on_pick)
+    }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+  }, loc="src/sfpages/remote_hub_node.pion@stillfail")
+}
+
+///|
+/// What the chats' sidebar's foot says (sfdesk's lists_foot_node): a sign-in waited for, a screen an agent drives,
+/// alone; the rail's count says the rest. Followed.
+pub fn remote_urgent_rows(src : sfbase::Source) -> Array[RemoteRow] {
+  collections::arr_filter(remote_active_rows_now(src), fn(r) { r.lit })
+}
+
+///|
+/// How many the chats' sidebar's foot says. Followed.
+pub fn remote_urgent_count(src : sfbase::Source) -> Int {
+  remote_urgent_rows(src).length()
+}
+
+///|
+/// What a phone's strip says (sfapp's active_strip_node): 远程's tabs but the one on top of the stack. Followed.
+pub fn remote_strip_rows(src : sfbase::Source) -> Array[RemoteRow] {
+  let top = sfbase::app.nav.top()
+  collections::arr_filter(remote_active_rows_now(src), fn(r) {
+    guard r.kind == "tab" else { return false }
+    let (ws, id) = remote_tab_of_row(r)
+    match sfbase::remote_space_tab(ws, id) {
+      Some(t) => t.page != top
+      Option::None => false
+    }
+  })
+}
+
+///|
+/// What is open now as rows, its station's name before how it stands.
+fn remote_active_rows_now(src : sfbase::Source) -> Array[RemoteRow] {
+  remote_active_rows(src, name_of=fn(st) { remote_station_name(src, st) })
+}
+
+///|
+/// The name station `address` is shown by (its workspace's online stations'), "" where it is not online.
+fn remote_station_name(src : sfbase::Source, address : String) -> String {
+  match collections::arr_find_first(remote_online_stations(src, settings::workspace_of(address)), fn(s) { s.0 == address }) {
+    Some(s) => s.1
+    Option::None => ""
+  }
+}

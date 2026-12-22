@@ -12,6 +12,10 @@ pub let verified_here_most : Int = 4096
 /// and stations, so the table is bounded by this and not by what they send. A verdict let go of is only checked again.
 pub let verified_kept_most : Int = 4096
 
+/// The most ML-DSA-87 key ids, and the most ML-DSA-87 checks by their texts, held in memory to skip decoding them
+/// again (each table let go of whole past it): far fewer than `verified_here_most`, as each holds a signature's text.
+pub let verified_texts_most : Int = 512
+
 /// The order the device's kept verdicts were first written in (`verified.ts` `boundedKept`, the order a JavaScript
 /// object keeps its keys in): a key written again keeps its place, and past `most` the oldest are let go of as one more
 /// is written. A table read over `most` stays whole until its next write.
@@ -83,9 +87,22 @@ pub struct HostCheck {
   check : (String, Bytes, Bytes, Bytes) -> Option[Bool]
 }
 
+/// An ML-DSA-87 check found before by its texts as the lock carries them: the key's id, the bytes signed and the key
+/// its verdict is kept by in `here` (`verified_key` of the decoded bytes, never another).
+struct VerifiedText {
+  key_id : String
+  msg : Bytes
+  key : String
+}
+
 /// What was found this run, what keeps it past the run, the host's check, and how many signatures were checked in
-/// fact (`verifies.count`).
+/// fact (`verifies.count`). In memory alone, beside `here`: the `ml-dsa-87:` key ids that decoded strictly
+/// (`key_ids`) and the ML-DSA-87 checks by their signature's text (`texts`), so a signature asked again is found
+/// without decoding 9.6 KB of base64url, writing 14.5 KB of hex and hashing it; let go of with `here`, a new store
+/// and a new verifier. `text_decodes` counts the texts decoded.
 pub struct VerifiedCache {
+  mut gen : Int64
+  mut uncached_refusals : Int64
   here : Map[String, (Bool, Bool)]
   mut order : Array[String]
   mut head : Int
@@ -93,15 +110,31 @@ pub struct VerifiedCache {
   mut host_check : Option[HostCheck]
   mut count : Int
   mut host_kem : Option[HostKem]
+  key_ids : Map[String, Bool]
+  texts : Map[String, Array[VerifiedText]]
+  mut texts_held : Int
+  mut text_decodes : Int
 }
 
 pub fn VerifiedCache::new() -> VerifiedCache {
-  VerifiedCache::{ here: Map::new(), order: [], head: 0, kept: None, host_check: None, count: 0, host_kem: None }
+  VerifiedCache::{ gen: 0L, uncached_refusals: 0L, here: Map::new(), order: [], head: 0, kept: None, host_check: None, count: 0, host_kem: None, key_ids: Map::new(), texts: Map::new(), texts_held: 0, text_decodes: 0 }
+}
+
+/// A change to the verifier or store, or a reset of local checks, invalidates derived views.
+pub fn VerifiedCache::generation(self : VerifiedCache) -> Int64 {
+  self.gen
+}
+
+/// A view built while the verifier could not answer must not outlive that call.
+pub fn VerifiedCache::uncached_refusals(self : VerifiedCache) -> Int64 {
+  self.uncached_refusals
 }
 
 /// Sets where what is found is kept (`keepVerified`).
 pub fn VerifiedCache::keep_with(self : VerifiedCache, kept : Option[VerifiedKept]) -> Unit {
+  self.gen += 1L
   self.kept = kept
+  self.forget_texts()
   // Any entry cached before a new backing store is attached must check/persist to the new store once.
   for key in self.here.keys() {
     match self.here.get(key) {
@@ -113,7 +146,9 @@ pub fn VerifiedCache::keep_with(self : VerifiedCache, kept : Option[VerifiedKept
 
 /// Sets the host's own check (`checkWith`).
 pub fn VerifiedCache::check_with(self : VerifiedCache, check : Option[HostCheck]) -> Unit {
+  self.gen += 1L
   self.host_check = check
+  self.forget_texts()
 }
 
 /// Calls the host verifier directly (e.g. for `"ML-DSA-87"` release manifest verification), none when unset.
@@ -136,9 +171,27 @@ pub fn VerifiedCache::kem(self : VerifiedCache) -> Option[HostKem] {
 
 /// Lets go of what was found this run (`forgetVerifiedHere`); what is kept stays.
 pub fn VerifiedCache::forget_here(self : VerifiedCache) -> Unit {
+  self.gen += 1L
   self.here.clear()
   self.order = []
   self.head = 0
+  self.forget_texts()
+}
+
+fn VerifiedCache::forget_texts(self : VerifiedCache) -> Unit {
+  self.key_ids.clear()
+  self.texts.clear()
+  self.texts_held = 0
+}
+
+/// How many texts were decoded for an ML-DSA-87 check (`mldsa87_text_ok`): none for one found by its texts.
+pub fn VerifiedCache::text_decodes(self : VerifiedCache) -> Int {
+  self.text_decodes
+}
+
+/// How many ML-DSA-87 key ids and checks are held by their texts.
+pub fn VerifiedCache::texts_held(self : VerifiedCache) -> (Int, Int) {
+  (self.key_ids.length(), self.texts_held)
 }
 
 /// How many are held this run.
@@ -175,7 +228,11 @@ fn put_here(self : VerifiedCache, key : String, ok : Bool, persisted : Bool) -> 
 /// Whether `check` holds, checked once for that signature over those bytes (`once`): `None` refuses without caching
 /// or writing storage (used when a host verifier is temporarily unavailable).
 fn once_opt(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : Bytes, check : () -> Option[Bool]) -> Bool {
-  let key = verified_key(alg, pub_key, sig, msg)
+  once_key(self, verified_key(alg, pub_key, sig, msg), check)
+}
+
+/// `once_opt` by the key a check is kept by (`verified_key`), made already.
+fn once_key(self : VerifiedCache, key : String, check : () -> Option[Bool]) -> Bool {
   match self.here.get(key) {
     Some((b, persisted)) => {
       if persisted || self.kept.is_none() {
@@ -208,7 +265,10 @@ fn once_opt(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, ms
   }
   let ok = match check() {
     Some(b) => b
-    None => return false
+    None => {
+      self.uncached_refusals += 1L
+      return false
+    }
   }
   self.count += 1
   let persisted = match self.kept {
@@ -274,4 +334,86 @@ pub fn VerifiedCache::mldsa87_ok(self : VerifiedCache, sig : Bytes, msg : Bytes,
   once_opt(self, "ML-DSA-87-v2", pub_key, sig, msg, fn() {
     self.verify_host("ML-DSA-87", pub_key, sig, msg)
   })
+}
+
+/// Whether `id` is an `ml-dsa-87:` key id (`mldsa87_pubkey`), one that decoded strictly before found in memory.
+pub fn VerifiedCache::mldsa87_key_ok(self : VerifiedCache, id : String) -> Bool {
+  if self.key_ids.contains(id) {
+    return true
+  }
+  if mldsa87_pubkey(id) is None {
+    return false
+  }
+  if self.key_ids.length() >= verified_texts_most {
+    self.key_ids.clear()
+  }
+  self.key_ids.set(id, true)
+  true
+}
+
+fn same_bytes(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// The key `mldsa87_text_ok` found the texts kept by, where found before and its verdict held.
+fn VerifiedCache::text_key(self : VerifiedCache, key_id : String, sig_b64 : String, msg : Bytes) -> Option[String] {
+  match self.texts.get(sig_b64) {
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i].key_id == key_id && same_bytes(xs[i].msg, msg) {
+          return Some(xs[i].key)
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// The host's ML-DSA-87 check of the texts decoded (`mldsa87_ok`'s): none where they do not decode or it has none.
+fn VerifiedCache::text_check(self : VerifiedCache, key_id : String, sig_b64 : String, msg : Bytes) -> Option[Bool] {
+  self.text_decodes += 1
+  match (mldsa87_pubkey(key_id), mldsa87_sig_bytes(sig_b64)) {
+    (Some(pk), Some(raw)) => self.verify_host("ML-DSA-87", pk, raw, msg)
+    _ => None
+  }
+}
+
+/// `mldsa87_ok` of an `ml-dsa-87:` key id and a signature's strict base64url as the lock carries them, both refused
+/// where they do not decode (`mldsa87_pubkey`, `mldsa87_sig_bytes`). Kept by the same key (`ML-DSA-87-v2`), so what
+/// is kept on the device is the same; texts found before, their verdict still held, decode nothing again.
+pub fn VerifiedCache::mldsa87_text_ok(self : VerifiedCache, key_id : String, sig_b64 : String, msg : Bytes) -> Bool {
+  match self.text_key(key_id, sig_b64, msg) {
+    Some(key) => return once_key(self, key, fn() { self.text_check(key_id, sig_b64, msg) })
+    None => ()
+  }
+  self.text_decodes += 1
+  let (pub_key, sig) = match (mldsa87_pubkey(key_id), mldsa87_sig_bytes(sig_b64)) {
+    (Some(pk), Some(raw)) => (pk, raw)
+    _ => return false
+  }
+  let key = verified_key("ML-DSA-87-v2", pub_key, sig, msg)
+  let ok = once_key(self, key, fn() { self.verify_host("ML-DSA-87", pub_key, sig, msg) })
+  // (only a verdict held is found by its texts: a refusal for want of a verifier is asked again)
+  if self.here.contains(key) {
+    if self.texts_held >= verified_texts_most {
+      self.texts.clear()
+      self.texts_held = 0
+    }
+    let x = VerifiedText::{ key_id: key_id, msg: slice_of(msg, 0, msg.length()), key: key }
+    match self.texts.get(sig_b64) {
+      Some(xs) => xs.push(x)
+      None => self.texts.set(sig_b64, [x])
+    }
+    self.texts_held += 1
+  }
+  ok
 }

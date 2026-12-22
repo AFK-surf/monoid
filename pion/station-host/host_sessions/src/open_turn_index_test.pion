@@ -1,0 +1,82 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn open_turn_steps(db : sql_db::Db, expected : Option[String], indexed~ : Bool = true) -> (Int, Int, Int) {
+  let empty = ClaimedHandover::none("")
+  let handed = ClaimedHandover::{ ..empty, has_snapshot: true }
+  handed.turns.set("chat", "stale")
+  let plain_sql = "SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1"
+  let args = [base_codec::json_str("chat")]
+  let mut plain_steps = 0
+  let mut join_sql = ""
+  let mut join_steps = 0
+  let mut lookup_sql = ""
+  let mut lookup_steps = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("SELECT t.id FROM turns t ") {
+      join_sql = sql
+      join_steps += vm
+    }
+    if sql == plain_sql {
+      plain_steps += vm
+    } else if sql.starts_with("SELECT id FROM turns ") {
+      lookup_sql = sql
+      lookup_steps += vm
+    }
+  }))
+  let found = match db.first(plain_sql, args) {
+    Ok(Some(row)) => Some(text_column(row, "id"))
+    Ok(None) => None
+    Err(e) => panic(e.message)
+  }
+  reconcile_claimed_handover(db, handed)
+  let settled = settle_cut_off_open_turn_in_db(db, "chat", 30000L)
+  db.set_query_observer(None)
+  debug_assert(found == expected, "open turn")
+  debug_assert(handed.turns.get("chat") == expected, "handover replacement")
+  debug_assert(settled == Ok(expected), "settled turn")
+  debug_assert(plain_steps > 0 && join_steps > 0 && lookup_steps > 0, "missing open turn query")
+  if indexed {
+    let join_plan = sch_plan(db, join_sql, args)
+    debug_assert(join_plan.contains("SEARCH t USING INDEX turns_by_end (session_key=? AND ended_at=?)") && !join_plan.contains("turns_by_session"), join_plan)
+    for sql in [plain_sql, lookup_sql] {
+      let plan = sch_plan(db, sql, args)
+      debug_assert(plan.contains("SEARCH turns USING INDEX turns_by_end (session_key=? AND ended_at=?)") && !plan.contains("turns_by_session"), plan)
+    }
+  }
+  (plain_steps, join_steps, lookup_steps)
+}
+
+test "handover and recovery seek open turns regardless of closed history" {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running) VALUES('chat','ember','thread','claude','cc','/w','chat',1,1,1)").is_ok(), "session")
+  let mut first = 1
+  let mut miss = (0, 0, 0)
+  let mut hit = (0, 0, 0)
+  for last in [1000, 3000, 10000] {
+    let sql = "WITH RECURSIVE seq(n) AS (VALUES(" + first.to_string() +
+    ") UNION ALL SELECT n+1 FROM seq WHERE n<" + last.to_string() + ") " +
+    "INSERT INTO turns(id,session_key,kind,started_at,ended_at) SELECT 'closed-'||n,'chat','run',n,n+1 FROM seq"
+    match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+    debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='chat'").is_ok(), "restart session")
+    let absent = open_turn_steps(db, None)
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('live','chat','run',20000)").is_ok(), "open turn")
+    let present = open_turn_steps(db, Some("live"))
+    if first == 1 {
+      miss = absent
+      hit = present
+    }
+    debug_assert(absent == miss && present == hit, "lookup cost at " + last.to_string())
+    debug_assert(db.exec("DELETE FROM turns WHERE id='live'").is_ok(), "remove settled turn")
+    first = last + 1
+  }
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('first','chat','run',20000),('tie','chat','run',20000),('older','chat','run',19000)").is_ok(), "tied turns")
+  debug_assert(settle_cut_off_open_turn_in_db(db, "chat", 30000L) == Ok(Some("tie")), "latest start then highest rowid")
+  // A legacy store can lack the index. The two remaining turns have distinct start times.
+  debug_assert(db.exec("DROP INDEX turns_by_end").is_ok(), "legacy store")
+  debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='chat'").is_ok(), "restart legacy session")
+  let _ = open_turn_steps(db, Some("first"), indexed=false)
+  store.close()
+}

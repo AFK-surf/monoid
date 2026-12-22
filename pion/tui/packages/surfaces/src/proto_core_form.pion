@@ -2,6 +2,7 @@ import "codec"
 import "cellbuf"
 import "input"
 import "qrcode"
+import "tui_words"
 
 pub enum FieldType { Text; Number; Secret; MultilineSecret; Toggle; Choice(Array[String]); Multiple(Array[String]); JsonValue }
 
@@ -117,12 +118,12 @@ fn CoreForm::save(self : CoreForm) -> Array[SurfaceEffect] {
   if self.pending { return [] }
   let command = match self.submit { Some(cmd) => cmd; None => return [] }
   if !self.valid {
-    self.message = "Resolve the form errors before saving."
+    self.message = tui_words::tr("tui.ui.form.errInvalid")
     return []
   }
   for item in self.fields {
     if item.required && words(self.value(item)) == "" {
-      self.message = item.label + " is required."
+      self.message = tui_words::fill("tui.ui.form.errRequired", [("label", item.label)])
       return []
     }
   }
@@ -188,7 +189,7 @@ pub fn CoreForm::handle(self : CoreForm, event : input::Event, rows : Int) -> Ar
         self.active = None
         return self.put(item, value)
       }
-      self.message = "Check the value for " + item.label + "."
+      self.message = tui_words::fill("tui.ui.form.errCheckValue", [("label", item.label)])
     } else if self.fields[self.selected].kind is FieldType::MultilineSecret && event is input::Event::Paste(bytes) {
       self.active = Some(bytes.to_string())
     } else if edit_text(raw, event) is Some(next) { self.active = Some(next) }
@@ -215,15 +216,39 @@ pub fn CoreForm::handle(self : CoreForm, event : input::Event, rows : Int) -> Ar
 }
 
 fn masked(value : String) -> String {
+  // one dot per character (not per UTF-8 byte, which would show a CJK password as three dots a character and tell its byte length)
+  let bytes = value.to_bytes()
+  let mut characters = 0
+  for i in 0..<bytes.length() {
+    if (bytes[i].to_int() & 0xC0) != 0x80 { characters += 1 }
+  }
   let out = StringBuilder::new()
-  for _ in 0..<min(value.length(), 16) { out.write_string("•") }
+  for _ in 0..<min(characters, 16) { out.write_string("•") }
   out.to_string()
+}
+
+/// Option values the settings forms offer are stored ids; show them in words and fall back to the raw value.
+fn choice_label(value : String) -> String {
+  match value {
+    "single-session" => tui_words::tr("tui.ui.form.choiceSingleSession")
+    "multi-session" => tui_words::tr("tui.ui.form.choiceMultiSession")
+    "terminal" => tui_words::tr("tui.ui.form.choiceTerminal")
+    "dark" => tui_words::tr("tui.ui.form.choiceDark")
+    "light" => tui_words::tr("tui.ui.form.choiceLight")
+    "auto" => tui_words::tr("tui.ui.form.choiceAuto")
+    "mono" => tui_words::tr("tui.ui.form.choiceMono")
+    "remind" => tui_words::tr("tui.ui.form.choiceRemind")
+    "require" => tui_words::tr("tui.ui.form.choiceRequire")
+    "manual" => tui_words::tr("tui.ui.form.choiceManual")
+    _ => value
+  }
 }
 
 fn display_field(kind : FieldType, value : codec::Json) -> String {
   match kind {
     FieldType::Secret | FieldType::MultilineSecret => masked(text(value))
-    FieldType::Toggle => if value is codec::Json::True { "[x] On" } else { "[ ] Off" }
+    FieldType::Toggle => if value is codec::Json::True { tui_words::tr("tui.ui.form.toggleOn") } else { tui_words::tr("tui.ui.form.toggleOff") }
+    FieldType::Choice(_) => choice_label(words(value))
     FieldType::Multiple(_) => multi_text(value)
     _ => words(value)
   }
@@ -278,7 +303,9 @@ fn draw_qr(buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, modules : Array[Strin
 }
 
 pub fn CoreForm::render(self : CoreForm, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
-  let help = if self.pending { "Saving…" } else if self.submit is Some(_) { "↑↓ select   Enter edit   Ctrl+S save   Esc back" } else { "↑↓ select   Enter edit or run   Esc back" }
+  let help = if self.pending { tui_words::tr("tui.ui.form.saving") }
+  else if self.submit is Some(_) { footer([tui_words::tr("tui.ui.hint.formSelect"), tui_words::tr("tui.ui.hint.formEdit"), tui_words::tr("tui.ui.hint.formSave"), tui_words::tr("tui.ui.hint.back")], area.w) }
+  else { footer([tui_words::tr("tui.ui.hint.formSelect"), tui_words::tr("tui.ui.hint.formEditOrRun"), tui_words::tr("tui.ui.hint.back")], area.w) }
   let body = panel(buf, area, self.title, help, light=light)
   row(buf, body, 0, self.note, muted, light=light)
   let qr_width = self.qr.length() + 8
@@ -293,7 +320,7 @@ pub fn CoreForm::render(self : CoreForm, buf : cellbuf::ScreenBuf, area : cellbu
   } else { (body, cellbuf::Rect::new(body.x, body.y, 0, 0)) }
   draw_qr(buf, qr_box, self.qr)
   if !self.qr.is_empty() && (qr_box.w < qr_width || qr_box.h < (qr_width + 1) / 2) {
-    row(buf, form, 1, "Enlarge the terminal to show the QR code.", muted, light=light)
+    row(buf, form, 1, tui_words::tr("tui.ui.form.qrTooSmall"), muted, light=light)
   }
   let count = self.fields.length() + self.actions.length()
   let capacity = max(0, form.h - 4)

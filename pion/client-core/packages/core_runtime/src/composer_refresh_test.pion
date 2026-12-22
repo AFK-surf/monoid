@@ -1,0 +1,145 @@
+// Follow the same subscriptions across edits, delayed saves and a failed draft read.
+import "base_codec"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+test "composer refresh: keep warm lists and repair only the missing draft after a move" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  let core = sess.core
+  sess.live_sync_enabled = true
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, ["st-1", "st-2"])
+  core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let a = IT_WS1 + "/st-1"
+  let b = IT_WS1 + "/st-2"
+  for st in [a, b] {
+    core.attach_station_transport(st, frd_noop_transport(), workspace=IT_WS1)
+    core.note_station_link(st, sync::ConnectionState::Connected)
+    sess.station_online.set(st, true)
+    for n in 1..<5 {
+      let k = "c-" + n.to_string()
+      cold_put(db, "INSERT INTO chat(station,id,archived,ord,thread,session,title,json) VALUES (?,?,0,?,?,?,?,?)",
+        [cs(st), cs(k), ci(n), ci(n), cs(k), cs(k), cs("{\"id\":\"" + k + "\",\"session\":\"" + k + "\",\"thread\":" + n.to_string() + ",\"title\":\"" + k + "\"}")])
+    }
+  }
+  cold_put(db, "INSERT INTO moved(station,session,there_station) VALUES (?,'c-3',?)", [cs(a), cs(b)])
+  cold_put(db, "INSERT INTO pending(key,station,json) VALUES ('new:alias',?,?)", [cs(a), cs("{\"station\":\"" + a + "\",\"made\":[\"c-2\",2],\"queue\":[],\"listed\":true}")])
+  rgn_settle(h, sess)
+  let sub = fn(i : Int, t : String) {
+    send(h, sess, "{\"id\":" + i.to_string() + ",\"subscribe\":{" + t + "}}")
+  }
+  let lists = ["chats", "fleet", "projects"]
+  for i in 0..<lists.length() {
+    sub(i + 1, "\"topic\":\"" + lists[i] + "\",\"scope\":\"" + IT_WS1 + "\"")
+  }
+  sub(4, "\"topic\":\"chatRow\",\"station\":\"" + a + "\",\"session\":\"c-1\"")
+  let pair = fn(i : Int, st : String, ch : String) {
+    sub(10 + i, "\"topic\":\"composer\",\"key\":\"" + sync::draft_key_for(st, ch) + "\"")
+    sub(20 + i, "\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"" + ch + "\"")
+  }
+  pair(1, a, "c-1")
+  pair(2, a, "new:alias")
+  pair(3, a, "c-3")
+  pair(4, IT_WS1, "new")
+  pair(5, b, "c-4")
+  rgn_settle(h, sess)
+  let read = fn() -> Array[String] {
+    let at = sqlite.ran.length()
+    core.rows_memo.reset_counters()
+    for name in ["chats", "chatRow", "fleet", "projects"] { emit_topic_refresh(sess, name) }
+    h.rt.advance(50)
+    rgn_settle(h, sess)
+    let queries : Array[String] = []
+    for i in at..<sqlite.ran.length() {
+      let q = sqlite.ran[i]
+      frd_must(!q.contains("FROM draft"), q)
+      queries.push(q)
+    }
+    queries
+  }
+  let _ = read()
+  let hot = read()
+  let check_hot = fn() {
+    let after = read()
+    frd_must(after == hot && core.rows_memo.rows_made == 0 && core.rows_memo.json_reads == 0, "lists read again: " + after.join(" / "))
+  }
+  let call = fn(name : String, p : String) -> String {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":90,\"call\":\"" + name + "\",\"params\":{" + p + "}}")
+    rgn_settle(h, sess)
+    emitted_text()
+  }
+  let edit = fn(key : String, text : String) {
+    call("composer.text", "\"key\":\"" + key + "\",\"text\":\"" + text + "\"")
+  }
+  let order = fn(frames : String, expected : Array[Int]) {
+    let ids : Array[Int] = []
+    for line in frames.split("\n") {
+      if line != "" { ids.push(match base_codec::json_get(rh_json(line), "id") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }) }
+    }
+    frd_must(ids == expected, "frame order: " + frames)
+  }
+  let key = a + ":c-1"
+  order(edit(key, "one"), [11, 21, 90])
+  check_hot()
+  let start = sqlite.ran.length()
+  order(edit(key, "one"), [90])
+  // The call can read its own key. A broadcast would also resolve new:alias.
+  for i in start..<sqlite.ran.length() {
+    frd_must(sqlite.ran[i] != store::sql_pending_one(), "no-op read another draft")
+  }
+  let before_bad = sqlite.ran.length()
+  frd_must(call("composer.text", "").contains("bad_params") && sqlite.ran.length() == before_bad, "missing key")
+  order(call("composer.text", "\"key\":\"" + key + "\",\"text\":\"old\",\"ifContentRev\":-1"), [11, 21, 90])
+  let target = "\"key\":\"" + key + "\""
+  order(call("composer.text", target + ",\"text\":\"checked\",\"encoding\":1"), [11, 21, 90])
+  order(call("composer.append", target + ",\"words\":\"more\""), [11, 21, 90])
+  order(call("composer.quote", target + ",\"id\":\"q1\",\"quote\":{\"text\":\"quote\"}"), [11, 21, 90])
+  order(call("composer.take", target), [11, 21, 90])
+  order(call("draft.put", "\"key\":\"" + key + "\",\"text\":\"later\""), [11, 21, 90])
+  check_hot()
+  core.composers.flush_draft_saves()
+  check_hot()
+  order(edit(a + ":new:alias", "alias"), [12, 22, 90])
+  order(edit(b + ":c-3", "moved"), [13, 90, 23])
+  order(edit("new:" + IT_WS1, "fresh"), [14, 24, 90])
+
+  // Waiting kept no value. Even a no-op on a different key must retry it.
+  let _ = store::put_draft(db, a, "retry", "{\"text\":\"recovered\"}")
+  db.trace_reads = Some(fn(q : String) {
+    sqlite.refuse.remove("sql.all")
+    if q == store::sql_draft_one() { sqlite.refuse.set("sql.all", "read failed") }
+  })
+  sub(26, "\"topic\":\"draft\",\"station\":\"" + a + "\",\"chat\":\"retry\"")
+  db.trace_reads = None
+  sqlite.refuse.remove("sql.all")
+  frd_must(core.router.active_sub_value(26L).is_none(), "draft must wait")
+  frd_must(edit(key, "later").contains("recovered"), "lost the retry")
+  for pair0 in core.router.active_subs_snapshot() {
+    let (id, topic) = pair0
+    if topic.name != "composer" && topic.name != "draft" { continue }
+    let was = core.router.active_sub_value(id)
+    match core.router.refresh_sub_force(id) {
+      Some((_, protocol::CoreEvent::Value(_, v, _))) => frd_must(was is Some(prev) && base_codec::json_eq(prev, v), "missed update for " + id.to_string())
+      _ => panic("draft did not answer")
+    }
+  }
+  send(h, sess, "{\"id\":110,\"call\":\"client.syncAuth\"}")
+  frd_must(edit(key, "denied").contains("auth_stale"), "protected edit")
+  order(emitted_text(), [90])
+  sqlite.dispose()
+}

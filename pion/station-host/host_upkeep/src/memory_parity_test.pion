@@ -72,15 +72,15 @@ test "memory-sync & history parity: rec_of validation, rec_descends, rec_after 1
   debug_assert(rec_newer(tie_b2, tie_b) && !rec_newer(tie_b, tie_b2), "hash breaks by tie")
 
   // Kept::word is deterministic regardless of insertion order
-  let k1 = Kept::{ clock: 10L, files: Map::new(), dir: Some("agent") }
+  let k1 = Kept::{ clock: 10L, files: Map::new(), dir: KeptDir::At("agent") }
   k1.files.set("MEMORY.md", r1)
   k1.files.set("skills/team/SKILL.md", r_edit)
-  let k2 = Kept::{ clock: 10L, files: Map::new(), dir: Some("agent") }
+  let k2 = Kept::{ clock: 10L, files: Map::new(), dir: KeptDir::At("agent") }
   k2.files.set("skills/team/SKILL.md", r_edit)
   k2.files.set("MEMORY.md", r1)
   debug_assert(k1.word() == k2.word() && k1.word().length() == 64, "Kept::word order-independent")
   let round = kept_of(k1.to_json())
-  debug_assert(round.clock == 10L && round.dir == Some("agent") && round.files.length() == 2, "kept_of roundtrip")
+  debug_assert(round.clock == 10L && kept_dir_is(round.dir, "agent") && round.files.length() == 2, "kept_of roundtrip")
 
   // skills_of groups skill files and total_size sums their sizes; is_held guards held paths
   let grouped = skills_of(k1.files)
@@ -92,7 +92,8 @@ test "memory-sync & history parity: rec_of validation, rec_descends, rec_after 1
   debug_assert(!is_held(["skills/team/"], "skills/team2/SKILL.md"), "held prefix does not match sibling")
 }
 
-test "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones" {
+test "memory-follow parity: memory_followed and followed_dirs skip builtins, .git, node_modules, and clones" (w : World) {
+  station_sys::set_world(w)
   debug_assert(memory_followed("skills"), "skills followed")
   debug_assert(memory_followed("skills/team-a"), "team skill followed")
   debug_assert(memory_followed("workspaces"), "workspaces followed")
@@ -107,7 +108,7 @@ test "memory-follow parity: memory_followed and followed_dirs skip builtins, .gi
   debug_assert(!memory_followed("repos/my-clone"), "arbitrary clone dir not followed")
   debug_assert(!memory_followed("workspaces/../escape"), "traversal workspace id rejected")
 
-  let dir = "/tmp/sf-mem-follow-" + station_sys::random_hex(6).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-mem-follow-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(dir + "/skills/alpha/sub"), "mkdir alpha")
   debug_assert(station_sys::mkdir_p(dir + "/skills/alpha/node_modules/pkg"), "mkdir node_modules")
   debug_assert(station_sys::mkdir_p(dir + "/skills/alpha/.git/objects"), "mkdir .git")
@@ -121,7 +122,8 @@ test "memory-follow parity: memory_followed and followed_dirs skip builtins, .gi
   debug_assert(!dirs.contains("skills/alpha/node_modules") && !dirs.contains("skills/alpha/.git") && !dirs.contains("skills/stillfail-chats") && !dirs.contains("clones"), "excluded dirs never watched")
 }
 
-test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard" {
+test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_memory, and symlink directory guard" (w : World) {
+  station_sys::set_world(w)
   // editable_path & memory_path rules
   debug_assert(editable_path("MEMORY.md"), "MEMORY.md editable")
   debug_assert(editable_path("skills/ember/SKILL.md"), "SKILL.md editable")
@@ -146,12 +148,27 @@ test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_mem
   debug_assert(!is_empty_memory("# still.fail memory\n- rule 1\n"), "content is not empty memory")
 
   // is_link_or_not_dir rejects symlinked workspace directory while accepting real directory
-  let dir = "/tmp/sf-mem-link-" + station_sys::random_hex(6).unwrap_or("x")
-  let target = "/tmp/sf-mem-link-target-" + station_sys::random_hex(6).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-mem-link-" + station_sys::random_hex(6).unwrap_or("x")
+  let target = station_sys::tmpdir() + "/sf-mem-link-target-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(dir + "/workspaces"), "mkdir workspaces")
   debug_assert(station_sys::mkdir_p(target), "mkdir target")
   debug_assert(!is_link_or_not_dir(dir + "/workspaces"), "real dir allowed")
   let _ = station_sys::symlink(target, dir + "/workspaces/ws2")
   debug_assert(is_link_or_not_dir(dir + "/workspaces/ws2"), "symlinked joined workspace dir refused")
   debug_assert(sha_hex("hello".to_bytes()) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "sha_hex matches NIST SHA-256 vector")
+}
+
+test "memory-sync parity: before() takes a station from before or of another workspace as level, never a missing blob" {
+  for why in [
+    "unsupported peer method",
+    "unsupported peer request",
+    "unknown memory method",
+    "session and task key are required (at most 256 / 128 bytes)",
+    "memory.get is not open to other workspaces: only reading and writing in the chats shared with them",
+  ] {
+    debug_assert(before(why), "level with: " + why)
+  }
+  for why in ["blob not found", "not found", "peer request timed out", "cas_mismatch"] {
+    debug_assert(!before(why), "tried again: " + why)
+  }
 }

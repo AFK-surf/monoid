@@ -1,4 +1,4 @@
-// Seeded chaos over the real Hub wire (HubClientPool / SharedHubLink / HubWrappedStation): a scripted Hub on the
+// Seeded chaos over the real Hub wire (HubClientPool / SharedHubLink / Transport): a scripted Hub on the
 // shell's stand-in answers handshakes, rosters and streams while acks are held and reordered, sockets drop, RSTs and
 // 401s arrive and the virtual clock jumps. Invariants are checked with panics (kept under --release).
 import "base_codec"
@@ -58,7 +58,7 @@ struct Cx {
   rt : effect::Runtime
   sh : shell::Shell
   pool : HubClientPool
-  station : HubWrappedStation
+  station : Transport
   calls : Array[CxCall]
   mut scanned : Int
   socks : Map[Int64, CxSock]
@@ -192,7 +192,7 @@ fn Cx::new(seed : Int, hold_events : Bool = false, slow_tokens : Bool = false) -
       }
     },
   }
-  let station = HubWrappedStation::new(pool, "a", "s", fn() -> Bool { true },
+  let station = Transport::new(pool, "a", "s", fn() -> Bool { true },
     fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(if fresh { "fresh" } else { "cred" }))
     }, tr, streams_over(tr), events)

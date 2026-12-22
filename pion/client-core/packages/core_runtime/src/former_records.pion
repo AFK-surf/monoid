@@ -2,6 +2,7 @@
 // each destination account's import and its completion mark in the same transaction.
 import "base_codec"
 import "effect"
+import "session_state"
 import "shell"
 import "sql"
 import "store"
@@ -25,13 +26,22 @@ fn FormerRecords::copy_rows(self : FormerRecords, query : String, put : String, 
       for row in rows {
         if chat {
           let record = match base_codec::json_parse(sql::col_text(row, 15)) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::json_null() }
-          let agents = match base_codec::json_get(record, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-          row.push(match store::row_state(agents) { Some(state) => base_codec::json_str(state); None => base_codec::json_null() })
-          row.push(base_codec::json_int(if store::has_active_watch(agents) { 1 } else { 0 }))
-          row.push(base_codec::json_int(if store::row_waiting(agents) { 1 } else { 0 }))
+          let agents = session_state::raw_sessions_of_row(record)
+          row.push(match session_state::row_state(agents) { Some(state) => base_codec::json_str(state); None => base_codec::json_null() })
+          row.push(base_codec::json_int(if session_state::has_active_watch(agents) { 1 } else { 0 }))
+          row.push(base_codec::json_int(if session_state::row_waiting(agents) { 1 } else { 0 }))
         }
         match self.account.run(put, params=row) {
           sql::SqlResult::Err(e) => { self.failed = Some(e.message); return }
+          sql::SqlResult::Ok(n) if chat && n > 0 && sql::col_text(row, 15).contains("\"opened\"") => {
+            match base_codec::json_parse(sql::col_text(row, 15)) {
+              base_codec::JsonParseResult::Ok(doc) => match sync::rewrite_split_chat(sql::Burst::in_step(self.account), sql::col_text(row, 0), sql::col_text(row, 1), sql::col_int(row, 2), doc) {
+                sql::SqlResult::Err(e) => { self.failed = Some(e.message); return }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
           sql::SqlResult::Ok(_) => ()
         }
       }

@@ -491,7 +491,7 @@ pub fn item_field_set_shown(instance_id : Int, field_key : String, shown : Bool)
 /// ask for it, how (`mode`, its hosts, its variable), its longest grant (`lasts`: "default" its vault's), its about, and
 /// whether one approval is shared by the chats its owner starts on a station (`mine`, where the viewer may change it: said
 /// each time there, false clearing it, so an edit of any of the rest never drops it; none elsewhere).
-pub fn vault_put_params(vault : String, row : Option[codec::Json], was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String, mine? : Bool) -> Array[(String, codec::Json)] {
+pub fn vault_put_params(vault : String, id : Option[String], was : Option[codec::Json], k : String, words : collections::OrderedMap[String, String], agent : Bool, mode : String, lasts : String, mine? : Bool) -> Array[(String, codec::Json)] {
   let got = fn(f : String) { utf16::trim(collections::ordered_map_get_mapkey(words, f).unwrap_or(""), chars=" \n") }
   let name = utf16::trim(collections::ordered_map_get_mapkey(words, "name").unwrap_or(""), chars=" ")
   // (an editor without the field keeps the notes it had)
@@ -509,8 +509,8 @@ pub fn vault_put_params(vault : String, row : Option[codec::Json], was : Option[
   }
   let plain_item = obj([("kind", str(k)), ("name", str(name)), ("fields", obj(fields)), ("domains", codec::Json::Array(collections::arr_map(strings(was, "domains"), str))), ("notes", str(about))])
   let params = [("vault", str(vault)), ("plain", plain_item)]
-  match row {
-    Some(r) => params.push(("id", str(text(Some(r), "id"))))
+  match id {
+    Some(i) => params.push(("id", str(i)))
     Option::None => ()
   }
   if agent {

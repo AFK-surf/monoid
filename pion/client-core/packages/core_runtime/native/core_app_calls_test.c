@@ -10,7 +10,7 @@
 //   of them); an answer
 //   to a call made before pion_core_secure_close dropped;
 // - picked.*: answered `unsupported` (no picked file is held on Linux).
-// cc -Wall -Wextra -Werror -I<client/hermes-host> core_app_calls_test.c <invar>/packages/host/native/linux_listen.c -lpthread
+// cc -Wall -Wextra -Werror -I<pion/client-core/packages/core_abi/native> core_app_calls_test.c <invar>/packages/host/native/linux_listen.c -lpthread
 // (add -fsanitize=address,undefined or -fsanitize=thread)
 #define PION_CORE_IN_PION_APP 1
 #include "core_secure_posix.c"
@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <time.h>
 
@@ -149,9 +150,14 @@ static size_t heard(int s, char *out, size_t cap) {
 }
 
 static void kept_read(void) {
-  char dir[] = "/tmp/core_app_calls_test.XXXXXX";
+  const char *tmp = getenv("TMPDIR");
+  struct stat info;
+  if (!tmp || !*tmp || stat(tmp, &info) != 0 || !S_ISDIR(info.st_mode)) tmp = "/tmp";
+  char dir[512];
+  int n = snprintf(dir, sizeof dir, "%s/core_app_calls_test.XXXXXX", tmp);
+  CHECK(n >= 0 && (size_t)n < sizeof dir, "temporary path too long");
   CHECK(mkdtemp(dir) != NULL, "mkdtemp");
-  char path[256];
+  char path[sizeof dir + sizeof "/saved.bin"];
   snprintf(path, sizeof path, "%s/saved.bin", dir);
   FILE *f = fopen(path, "wb");
   fputs("0123456789", f);

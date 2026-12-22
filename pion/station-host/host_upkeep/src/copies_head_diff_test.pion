@@ -12,6 +12,7 @@ fn hdt_head(to : Int64, run : String) -> station_replica::Head {
   let files : Map[String, Int64] = Map::new()
   for i in 0..<(800 + to.to_int()) { files.set(crypto::sha256_hex(("file " + i.to_string()).to_bytes()), 1000L + i.to_int64()) }
   station_replica::Head::{
+    light_files: None,
     v: 1, origin: CP_ORIGIN, workspace: "ws1", gen: "1-00000001", name: "alpha", data_dir: "/d", made: 1000L + to, to: to,
     batches: ["0000000001-" + "0000000000".slice(0, 10 - to.to_string().length()) + to.to_string() + "-aaaaaaaa.ndjson.zst"], files: files,
     transcript_files: None, transcript_manifest: None, partial: false, chats: 1, messages: to.to_int(), bytes: 100L,
@@ -51,7 +52,7 @@ fn hdt_keeper(root : String, kinds : Array[String], digest~ : Bool = true) -> (b
         if digest { fields.push(("digest", base_codec::json_str(d))) }
         Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fields), None))
       }
-      Err(e) => Err(Failed::{ why: e, unreached: false })
+      Err(e) => Err(Failed::{ refused: true, why: e, unreached: false })
     }
   }
 }
@@ -60,7 +61,8 @@ fn hdt_known() -> Known {
   Known::{ gen: "1-00000001", batches: Map::new(), files: Map::new(), others: Map::new(), unverified: false, unverified_gens: Map::new(), to: -1L, made: -1L, kept: Map::new(), manifest: None, head_digest: "", head: None }
 }
 
-test "a keeper applies a head patch to the head it holds, and refuses one of another base" {
+test "a keeper applies a head patch to the head it holds, and refuses one of another base" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = hdt_root("keeper")
   let a = hdt_head(1L, "11111111")
   let b = hdt_head(2L, "11111111")
@@ -84,7 +86,8 @@ test "a keeper applies a head patch to the head it holds, and refuses one of ano
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "a pass's head goes as a patch, and a keeper holding another head stops the levelling" {
+test "a pass's head goes as a patch, and a keeper holding another head stops the levelling" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = hdt_root("sender")
   let kinds : Array[String] = []
   let ask = hdt_keeper(root, kinds)
@@ -102,7 +105,7 @@ test "a pass's head goes as a patch, and a keeper holding another head stops the
   debug_assert(station_sys::write_file_atomic(root + "/ws1/" + CP_ORIGIN + "/" + other.gen + "/head.json", station_replica::head_to_bytes(other)), "other run")
   hdt_batch(root, hdt_head(4L, "11111111"))
   match put_head_known(ask, "ws1", hdt_head(4L, "11111111"), k, patch_ok, fn(p : Bool) -> Unit { patch_ok = p }) {
-    Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
+    Err(f) => debug_assert(f.refused && f.why.starts_with("head moved"), f.why)
     Ok(_) => panic("put over another run")
   }
   debug_assert(k.head is None, "base gone")
@@ -110,7 +113,8 @@ test "a pass's head goes as a patch, and a keeper holding another head stops the
   let _ = remove_tree_under_root(parent, root)
 }
 
-test "a whole head given a base goes only onto that head, and a place taking patches must answer a digest" {
+test "a whole head given a base goes only onto that head, and a place taking patches must answer a digest" (w : World) {
+  station_sys::set_world(w)
   let (parent, root) = hdt_root("whole-base")
   let kinds : Array[String] = []
   let ask = hdt_keeper(root, kinds)
@@ -126,7 +130,7 @@ test "a whole head given a base goes only onto that head, and a place taking pat
   k.head_digest = crypto::sha256_hex(junk)
   k.head = Some(junk)
   match put_head_known(ask, "ws1", hdt_head(12L, "11111111"), k, true, fn(_) { () }) {
-    Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
+    Err(f) => debug_assert(f.refused && f.why.starts_with("head moved"), f.why)
     Ok(_) => panic("put over another run")
   }
   debug_assert(kinds.length() == 1 && kinds[0] == "head-on", "one whole put onto the base")
@@ -185,7 +189,8 @@ fn hd_str(o : base_codec::Json, key : String) -> String {
   }
 }
 
-test "SFP1 golden vectors: valid patches give their bytes, malformed ones are refused" {
+test "SFP1 golden vectors: valid patches give their bytes, malformed ones are refused" (w : World) {
+  station_sys::set_world(w)
   let doc = hd_golden()
   for c in hd_cases(doc, "valid") {
     let target = hd_hex(hd_str(c, "target"))

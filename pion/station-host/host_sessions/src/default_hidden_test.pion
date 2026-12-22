@@ -112,7 +112,8 @@ test "a new session's listing as model_tiers.pion takes it: by its deadline what
   dh_check(parse_decision_many(c, [(TIER_QUESTION, tier_question())], ok("listed")).is_err(), "none reading: fails")
 }
 
-test "default-visibility parity: joining existing chat skips begun/listing, and dropped tier still applies listing before deadline" {
+test "default-visibility parity: joining existing chat skips begun/listing, and dropped tier still applies listing before deadline" (w : World) {
+  station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-dh-join-" + host_shim::pid().to_string()
   dh_check(station_sys::mkdir_p(data), "mkdir")
   let cfg_text = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"runtime\":\"codex\"}],\"connects\":[{\"id\":\"sl\",\"kind\":\"slack\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}},{\"id\":\"gpt\",\"kind\":\"slack\",\"defaultVisibility\":\"hide\",\"bind\":{\"runtime\":\"codex\",\"profile\":\"cx\"}}]}"

@@ -1,0 +1,390 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+// md_piece_prewarm_specs is what markdown_node draws, field for field: each paragraph's, heading's and block of code's
+// words laid out ahead (ui::RichPrewarmer) are found in rich_kept by the very paragraph the node lays out (its runs,
+// look, runs look, scale, face and width), lists' and quotes' at their own narrower widths, so the node comes in shaping
+// nothing; what it leaves out (images, lone links, tables) it leaves out, and it never gives more than it is told.
+
+///|
+fn mp_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn mp_s(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+/// A long answer `i` (its words its own, so no two runs share shapes): a heading, a paragraph with bold, a link and
+/// inline code, a long mixed one, and a block of code.
+fn mp_message(i : Int) -> (String, codec::Json) {
+  let h = "第 \{i} 条：预排版的小结"
+  let p1 = "Paragraph \{i} keeps its words laid out ahead, so a row scrolled back into view finds them and shapes nothing at all."
+  let p2 = "第 \{i} 段混排 English words 和中文，带一个很长的路径 pion/ui/packages/sf/src/markdown_node.pion 让它折好几行，再折一行。"
+  let code = "fn row_\{i}() {\n  let rows = list.rows()\n  for r in rows { draw(r) }\n}"
+  let text = "## \{h}\n\n**粗体 \{i}** \{p1} 见 [说明 \{i}](https://example.com/\{i}) 和 `code_\{i}`\n\n\{p2}\n\n```rust\n\{code}\n```"
+  let md = codec::Json::Array([
+    codec::Json::Array([mp_s("h"), codec::Json::Array([mp_s(h)]), mp_obj([("depth", codec::Json::Number(2.0, Option::None))])]),
+    codec::Json::Array([
+      mp_s("p"),
+      codec::Json::Array([
+        codec::Json::Array([mp_s("b"), codec::Json::Array([mp_s("粗体 \{i}")])]),
+        mp_s(" \{p1} 见 "),
+        codec::Json::Array([mp_s("a"), codec::Json::Array([mp_s("说明 \{i}")]), mp_obj([("href", mp_s("https://example.com/\{i}"))])]),
+        mp_s(" 和 "),
+        codec::Json::Array([mp_s("code"), mp_obj([("content", mp_s("code_\{i}"))])]),
+      ]),
+    ]),
+    codec::Json::Array([mp_s("p"), codec::Json::Array([mp_s(p2)])]),
+    codec::Json::Array([mp_s("pre"), mp_obj([("code", mp_s(code)), ("lang", mp_s("rust")), ("ink", mp_s(""))])]),
+  ])
+  (text, md)
+}
+
+///|
+/// A Tester `w` wide holding message `m` in a markdown_node 16 in from each side, shown once `on` says so; its host
+/// shaping off its frames' thread too (Tester::detached_shaper), a frame drawn.
+fn mp_tester(w : Double, m : (String, codec::Json), on : signals::Signal[Bool], chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)]) -> ui::Tester {
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=1200.0, platform=0, loc="src/controls/md_prewarm_specs_wbtest.pion:1@ui")
+  t.detached_shaper(true)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.lines_up(.Is(Option::None), loc="src/controls/md_prewarm_specs_wbtest.pion:2@ui") |> ignore
+    root.show(fn() { on.get() }, fn(slot) {
+      slot.box(fn(b) {
+        b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/md_prewarm_specs_wbtest.pion:3@ui") |> ignore
+        markdown_node(b, fn() { m.0 }, tree=fn() { Some(m.1) }, chat_title?=chat_title, chat_agents?=chat_agents, loc="src/controls/md_prewarm_specs_wbtest.pion:4@ui") |> ignore
+      }, loc="src/controls/md_prewarm_specs_wbtest.pion:5@ui")
+      |> ignore
+    }, loc="src/controls/md_prewarm_specs_wbtest.pion:6@ui")
+  })
+  t.draw()
+  t
+}
+
+///|
+/// Each words node drawn now, as the paragraph it lays out (RichPrewarmSpec::of_words of what it draws): its words,
+/// whether it wraps, its width.
+fn mp_drawn_specs() -> Array[(String, Bool, Double, ui::RichPrewarmSpec)] {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let out : Array[(String, Bool, Double, ui::RichPrewarmSpec)] = []
+  for d in tree.drawn() {
+    guard !d.runs.is_empty() else { continue }
+    let words = collections::arr_map(d.runs, fn(r) { r.text }).join("")
+    out.push((words, d.words_look.wrap, d.w, ui::RichPrewarmSpec::of_words(d.runs, max_w=d.w, look=d.words_look, set=d.runs_look, scale=tree.words_scale_of(d.id), kept=d.words_breaks, tabular=d.words_tabular, rtl=d.words_rtl, face=d.words_face)))
+  }
+  out
+}
+
+///|
+test "md_piece_prewarm_specs laid out ahead is what markdown_node lays out: each paragraph found in rich_kept, none shaped as it comes" {
+  for w in [390.0, 1024.0] {
+    let col = w - 32.0
+    // (cold: message 1 drawn with nothing ahead; what its words nodes lay out, and what it shapes as it comes)
+    let cold_m = mp_message(1)
+    let cold_on = signals::signal(false)
+    let cold = mp_tester(w, cold_m, cold_on)
+    let c0 = hostapi::test_shape_detached_calls()
+    cold_on.set(true)
+    cold.draw()
+    let cold_shapes = hostapi::test_shape_detached_calls() - c0
+    let cold_specs = md_piece_prewarm_specs(cold_m.0, Some(cold_m.1), max_w=col)
+    if cold_shapes <= 0 { panic("\{w}: a cold message shapes as it comes: \{cold_shapes}") }
+    if cold_specs.length() != 4 { panic("\{w}: a heading, two paragraphs and a block of code given: \{cold_specs.length()}") }
+    // (message 2: what its nodes will lay out, read of a Tester of its own; then a fresh one, laid out ahead first)
+    let m = mp_message(2)
+    let probe_on = signals::signal(true)
+    mp_tester(w, m, probe_on) |> ignore
+    let drawn = mp_drawn_specs()
+    if drawn.length() != 4 { panic("\{w}: four words nodes drawn: \{drawn.length()}") }
+    for d in drawn {
+      // (a paragraph's and a heading's as wide as the column; a block of code's on its lines as written)
+      if d.1 && d.2 != col { panic("\{w}: \{d.0}: laid out \{d.2} wide, not the column's \{col}") }
+    }
+    let on = signals::signal(false)
+    let t = mp_tester(w, m, on)
+    let specs = md_piece_prewarm_specs(m.0, Some(m.1), max_w=col)
+    let p = ui::RichPrewarmer::new_inline()
+    if p.submit(specs) <= 0 { panic("\{w}: a batch asked") }
+    let mut k = 0
+    while p.pending() > 0 && k < 16 {
+      p.drain() |> ignore
+      k = k + 1
+    }
+    if p.stats().laid != specs.length() || p.stats().submitted != specs.length() { panic("\{w}: all laid out ahead: \{p.stats().laid} of \{specs.length()}") }
+    // (each paragraph the node will lay out, at its width, kept already: given again it is left alone)
+    let q = ui::RichPrewarmer::new_inline()
+    let again = q.submit(collections::arr_map(drawn, fn(d) { d.3 }))
+    if again != 0 || q.stats().already_kept != drawn.length() {
+      panic("\{w}: the nodes' own paragraphs found in rich_kept: \{q.stats().already_kept} of \{drawn.length()} (batch \{again})")
+    }
+    // (the node coming in shapes nothing)
+    let s0 = hostapi::test_shape_detached_calls()
+    on.set(true)
+    t.draw()
+    let warm_shapes = hostapi::test_shape_detached_calls() - s0
+    if warm_shapes != 0 { panic("\{w}: laid out ahead, it comes in shaping nothing: \{warm_shapes} (cold \{cold_shapes})") }
+    let faults = t.audit()
+    if !faults.is_empty() { panic("\{w}: " + faults.join(" | ")) }
+    p.close()
+    q.close()
+  }
+}
+
+///|
+test "md_piece_prewarm_specs leaves out what is not words alone, keeps to its range and its most, and gives nothing unread" {
+  let t = mp_tester(390.0, mp_message(3), signals::signal(false))
+  ignore(t)
+  let s = mp_s
+  let p = fn(xs : Array[codec::Json]) { codec::Json::Array([s("p"), codec::Json::Array(xs)]) }
+  let link = fn(words : String, href : String) { codec::Json::Array([s("a"), codec::Json::Array([s(words)]), mp_obj([("href", s(href))])]) }
+  let img = codec::Json::Array([s("img"), mp_obj([("src", s("a.png")), ("alt", s("图"))])])
+  let tree = codec::Json::Array([
+    p([s("只有文字的一段。")]),
+    p([link("一个链接", "https://example.com/x")]),
+    p([s("带图的一段 "), img]),
+    codec::Json::Array([s("list"), codec::Json::Array([codec::Json::Array([s("li"), codec::Json::Array([p([s("列表里的")])])])])]),
+    p([s("又一段文字。")]),
+  ])
+  let text = "只有文字的一段。\n\n[一个链接](https://example.com/x)\n\n带图的一段 ![图](a.png)\n\n- 列表里的\n\n又一段文字。"
+  let all = md_piece_prewarm_specs(text, Some(tree), max_w=300.0)
+  if all.length() != 3 { panic("three paragraphs of words alone, a list's among them: \{all.length()}") }
+  if md_piece_prewarm_specs(text, Some(tree), max_w=300.0, from=1, upto=4).length() != 1 { panic("the list's alone of words alone among blocks 1 to 3") }
+  if md_piece_prewarm_specs(text, Some(tree), max_w=300.0, most=1).length() != 1 { panic("no more than most") }
+  if md_piece_prewarm_specs(text, Option::None, max_w=300.0).length() != 0 { panic("nothing where it is not read yet") }
+  if md_piece_prewarm_specs(text, Some(tree), max_w=0.0).length() != 0 { panic("nothing in no width") }
+  let code_tree = codec::Json::Array([codec::Json::Array([s("pre"), mp_obj([("code", s("graph TD; A-->B")), ("lang", s("mermaid")), ("ink", s(""))])])])
+  if md_piece_prewarm_specs("```mermaid\ngraph TD; A-->B\n```", Some(code_tree), max_w=300.0, code_drawn=fn(l) { l == "mermaid" }).length() != 0 {
+    panic("a block of code drawn another way left out")
+  }
+}
+
+///|
+test "md_piece_prewarm_specs read as a box is made is no untracked-read fault" {
+  let made : Array[ui::RichPrewarmSpec] = []
+  let m = mp_message(4)
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=600.0, platform=0, loc="src/controls/md_prewarm_specs_wbtest.pion:7@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(b : view::View) {
+      for s in md_piece_prewarm_specs(m.0, Some(m.1), max_w=358.0) {
+        made.push(s)
+      }
+    }, loc="src/controls/md_prewarm_specs_wbtest.pion:8@ui")
+    |> ignore
+  })
+  t.draw()
+  if made.length() != 4 { panic("given as the box is made: \{made.length()}") }
+  let faults = t.audit()
+  if !faults.is_empty() { panic(faults.join(" | ")) }
+}
+
+///|
+/// A message `i` of lists and quotes (its words its own): a loose bulleted list, an ordered one from 9 (its last
+/// number two digits wide), a task list, a list with a list and a quote in an item, and a quote holding a heading, a
+/// paragraph and a list. Every paragraph long enough to wrap.
+fn mq_message(i : Int) -> (String, codec::Json) {
+  let s = mp_s
+  let p = fn(t : String) { codec::Json::Array([s("p"), codec::Json::Array([s(t)])]) }
+  let li = fn(kids : Array[codec::Json]) { codec::Json::Array([s("li"), codec::Json::Array(kids)]) }
+  let task = fn(done : Bool, t : String) { codec::Json::Array([s("li"), codec::Json::Array([s(t)]), mp_obj([("checked", if done { codec::Json::True } else { codec::Json::False })])]) }
+  let list = fn(items : Array[codec::Json], attrs : codec::Json) { codec::Json::Array([s("list"), codec::Json::Array(items), attrs]) }
+  let long = fn(tag : String) { "\{tag} \{i}：列表和引用里的段落比栏窄，marker 和引用条占掉一截，所以按它们自己的宽度折行 wraps on its own width \{tag}。" }
+  let tree = codec::Json::Array([
+    list([li([p(long("无序一"))]), li([p(long("无序二"))])], mp_obj([])),
+    list([li([s(long("有序九"))]), li([s(long("有序十"))]), li([s(long("有序十一"))])], mp_obj([("ordered", codec::Json::True), ("start", codec::Json::Number(9.0, Option::None))])),
+    list([task(true, long("任务甲")), task(false, long("任务乙"))], mp_obj([])),
+    list([li([p(long("外层")), list([li([s(long("内层"))])], mp_obj([])), codec::Json::Array([s("quote"), codec::Json::Array([p(long("项里引用"))])])])], mp_obj([])),
+    codec::Json::Array([
+      s("quote"),
+      codec::Json::Array([
+        codec::Json::Array([s("h"), codec::Json::Array([s("引用 \{i} 的标题")]), mp_obj([("depth", codec::Json::Number(3.0, Option::None))])]),
+        p(long("引用段")),
+        list([li([s(long("引用里的列表"))])], mp_obj([("ordered", codec::Json::True)])),
+      ]),
+    ]),
+  ])
+  // (its text only told, the tree read)
+  ("lists and quotes \{i}", tree)
+}
+
+///|
+/// mp_tester's, of `m`'s piece `piece` where one is told (markdown_node's `piece`).
+fn mq_tester(w : Double, m : (String, codec::Json), on : signals::Signal[Bool], piece : Option[MdPiece], scale~ : Double = 1.0) -> ui::Tester {
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=2400.0, scale~, platform=0, loc="src/controls/md_prewarm_specs_wbtest.pion:9@ui")
+  t.detached_shaper(true)
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.lines_up(.Is(Option::None), loc="src/controls/md_prewarm_specs_wbtest.pion:10@ui") |> ignore
+    root.show(fn() { on.get() }, fn(slot) {
+      slot.box(fn(b) {
+        b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/md_prewarm_specs_wbtest.pion:11@ui") |> ignore
+        markdown_node(b, fn() { m.0 }, tree=fn() { Some(m.1) }, piece=piece, loc="src/controls/md_prewarm_specs_wbtest.pion:12@ui") |> ignore
+      }, loc="src/controls/md_prewarm_specs_wbtest.pion:13@ui")
+      |> ignore
+    }, loc="src/controls/md_prewarm_specs_wbtest.pion:14@ui")
+  })
+  t.draw()
+  t
+}
+
+///|
+/// Message `m` (or its piece) laid out ahead as md_piece_prewarm_specs gives it, then drawn: the paragraphs its words
+/// nodes lay out (each found in rich_kept already, panics where one is not), how many were given, and the shapes the
+/// frames' thread asked of the host as it came.
+fn mq_warm(label : String, w : Double, m : (String, codec::Json), piece : Option[MdPiece]) -> (Int, Int, Int) {
+  let col = w - 32.0
+  let (from, upto, rows) = match piece {
+    Some(pc) => (pc.from, pc.upto, if pc.table { Option::None } else { pc.rows })
+    Option::None => (0, 1 << 30, Option::None)
+  }
+  // (what its nodes will lay out, read of a Tester of its own; then a fresh one, laid out ahead first)
+  mq_tester(w, m, signals::signal(true), piece) |> ignore
+  // (its paragraphs' words nodes: its numbers' are words of their own, not in pieces)
+  let drawn = mp_drawn_specs()
+  let on = signals::signal(false)
+  let t = mq_tester(w, m, on, piece)
+  let specs = md_piece_prewarm_specs(m.0, Some(m.1), max_w=col, from~, upto~, rows~, most=1000)
+  let p = ui::RichPrewarmer::new_inline()
+  p.submit(specs) |> ignore
+  let mut k = 0
+  while p.pending() > 0 && k < 64 {
+    p.drain() |> ignore
+    k = k + 1
+  }
+  let q = ui::RichPrewarmer::new_inline()
+  let again = q.submit(collections::arr_map(drawn, fn(d) { d.3 }))
+  if again != 0 || q.stats().already_kept != drawn.length() {
+    let missed = collections::arr_filter(drawn, fn(d) { let r = ui::RichPrewarmer::new_inline(); let n = r.submit([d.3]); r.close(); n != 0 })
+    panic("\{label} at \{w}: each words node's paragraph found laid out ahead: \{q.stats().already_kept} of \{drawn.length()}; not: " + collections::arr_map(missed, fn(d) { "\{d.2} wide: \{d.0}" }).join(" | "))
+  }
+  let s0 = hostapi::test_shape_detached_calls()
+  on.set(true)
+  t.draw()
+  let shapes = hostapi::test_shape_detached_calls() - s0
+  let faults = t.audit()
+  if !faults.is_empty() { panic("\{label}: " + faults.join(" | ")) }
+  p.close()
+  q.close()
+  (drawn.length(), specs.length(), shapes)
+}
+
+///|
+test "md_piece_prewarm_specs gives lists' and quotes' words at the width each is drawn in: none shaped as they come" {
+  for w in [390.0, 1024.0] {
+    // (cold: nothing laid out ahead, the frames' thread shapes them as they come)
+    let cold_m = mq_message(100 + w.to_int())
+    let cold_on = signals::signal(false)
+    let cold = mq_tester(w, cold_m, cold_on, Option::None)
+    let c0 = hostapi::test_shape_detached_calls()
+    cold_on.set(true)
+    cold.draw()
+    let cold_shapes = hostapi::test_shape_detached_calls() - c0
+    if cold_shapes <= 0 { panic("\{w}: a cold message of lists shapes as it comes: \{cold_shapes}") }
+    // (bulleted 2, ordered 3, tasks 2, outer + inner + quoted in an item 3, the quote's heading, paragraph and item 3;
+    // given with them the ordered lists' 4 numbers)
+    let (drawn, given, shapes) = mq_warm("whole", w, mq_message(200 + w.to_int()), Option::None)
+    if drawn != 13 || given != 17 { panic("\{w}: thirteen paragraphs drawn, given with four numbers: \{drawn} drawn, \{given} given") }
+    if shapes != 0 { panic("\{w}: laid out ahead, lists and quotes come in shaping nothing: \{shapes} (cold \{cold_shapes})") }
+  }
+}
+
+///|
+test "md_piece_prewarm_specs gives a piece of a list or a quote its own items alone, each found as the piece is drawn" {
+  let m = mq_message(300)
+  let pieces = collections::opt_unwrap(markdown_pieces(m.0, Some(m.1)))
+  // (each list and the quote a piece of their items (at most md_list_piece_items, md_quote_piece_blocks), drawn as a row
+  // of a chat draws it)
+  let mut lists = 0
+  let mut quotes = 0
+  for i, pc in pieces {
+    let (drawn, given, shapes) = mq_warm("piece \{i}", 390.0, mq_message(400 + i), Some(pc))
+    // (its paragraphs, and an ordered list's numbers as many)
+    if given < drawn || given > 2 * drawn { panic("piece \{i}: what it draws given, no more: \{drawn} drawn, \{given} given") }
+    if shapes != 0 { panic("piece \{i}: laid out ahead, it comes in shaping nothing: \{shapes}") }
+    if pc.kind == 3 { lists = lists + 1 }
+    if pc.kind == 2 { quotes = quotes + 1 }
+  }
+  if lists < 4 || quotes < 1 { panic("the lists and the quote each a piece: \{lists} lists, \{quotes} quotes") }
+  // (an item range gives those items alone)
+  let one = md_piece_prewarm_specs(m.0, Some(m.1), max_w=358.0, from=1, upto=2, rows=Some((1, 2)))
+  if one.length() != 2 { panic("the ordered list's second item and its number alone: \{one.length()}") }
+}
+
+///|
+test "markdown glyph origins match the drawn words at fractional display density" {
+  for sample in [(mp_message(501), 4), (mq_message(502), 17)] {
+    let (m, expected) = sample
+    let on = signals::signal(false)
+    // Display density differs from the words scale, which stays at its default.
+    let t = mq_tester(351.0, m, on, Option::None, scale=3.077)
+    let specs = md_piece_prewarm_specs(m.0, Some(m.1), max_w=319.0, origin_x=16.0)
+    if specs.length() != expected { panic("expected \{expected} paragraphs and markers, got \{specs.length()}") }
+    let p = ui::RichPrewarmer::new_inline()
+    p.submit(specs) |> ignore
+    for _ in 0..<64 {
+      if p.pending() == 0 { break }
+      p.drain() |> ignore
+    }
+    let before = hostapi::test_shape_detached_calls()
+    on.set(true)
+    t.draw()
+    let shapes = hostapi::test_shape_detached_calls() - before
+    let drawn = collections::opt_unwrap(ui::view_tree()).drawn()
+    for spec in specs {
+      let words = collections::arr_map(spec.runs, fn(r) { r.text }).join("")
+      let mut found = false
+      for d in drawn {
+        let actual = if d.runs.is_empty() { d.words } else { collections::arr_map(d.runs, fn(r) { r.text }).join("") }
+        guard actual == words else { continue }
+        let delta = spec.origin_x - d.x
+        if !spec.origin_known || delta <= -0.01 || delta >= 0.01 { panic("\{words}: warmed at \{spec.origin_x}, drawn at \{d.x}") }
+        found = true
+      }
+      if !found { panic("missing drawn words: \{words}") }
+    }
+    if shapes != 0 { panic("shaped \{shapes} times after prewarm") }
+    p.close()
+    t.dispose()
+  }
+}
+
+///|
+test "bare and labeled chat links in prose reuse the paragraph drawn with the chat title and agents" {
+  let a = "https://app.still.fail/o/workspace/station/c-a"
+  let b = "https://app.still.fail/o/workspace/station/c-b"
+  let link = fn(href : String, label : String, bare : Bool) {
+    codec::Json::Array([mp_s("a"), codec::Json::Array([mp_s(label)]), mp_obj([
+      ("href", mp_s(href)), ("bare", if bare { codec::Json::True } else { codec::Json::False }),
+      ("to", mp_obj([("chat", codec::Json::True)])),
+    ])])
+  }
+  let tree = codec::Json::Array([codec::Json::Array([mp_s("p"), codec::Json::Array([
+    mp_s("See "), link(a, a, true), mp_s(" and "), link(b, "release notes", false),
+  ])])])
+  let title = fn(_ : String) { Some("Build report") }
+  let agents = fn(_ : String) { [("anthropic", "claude"), ("gemini", "agy")] }
+  let on = signals::signal(false)
+  let t = mp_tester(390.0, ("See both reports", tree), on, chat_title=title, chat_agents=agents)
+  if !md_piece_prewarm_specs("See both reports", Some(tree), max_w=358.0).is_empty() {
+    panic("chat links without metadata must still skip prewarm")
+  }
+  let specs = md_piece_prewarm_specs("See both reports", Some(tree), max_w=358.0, chat_title=title, chat_agents=agents)
+  let p = ui::RichPrewarmer::new_inline()
+  if specs.length() != 1 || p.submit(specs) <= 0 { panic("expected one chat paragraph") }
+  for _ in 0..<16 { if p.pending() == 0 { break }; p.drain() |> ignore }
+  let before = hostapi::test_shape_detached_calls()
+  on.set(true)
+  t.draw()
+  let drawn = mp_drawn_specs()
+  if drawn.length() != 1 || !drawn[0].0.contains("Build report") || !drawn[0].0.contains("release notes") { panic("chat links drawn with their labels") }
+  if hostapi::test_shape_detached_calls() != before || p.pending() != 0 { panic("chat paragraph shaped again on display") }
+  p.close()
+  t.dispose()
+}

@@ -1,0 +1,269 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+
+// What runs, by the chat it runs for: a chat is what a person started it in and what they come back to, so the
+// sidebar foot's 运行中 list (sfdesk's open_jobs_alone_node) and 后台任务 (jobs_page.pion) both show the core's `longJobs`
+// rows under their chats, never a chat's jobs scattered across the core's kinds (网页服务, 后台任务, 模拟器). A job of
+// no chat (a simulator, a view of a screen, a terminal of none) stands under 独立运行 at the end. The chats at work
+// first, then the archived ones still holding something up (left behind), then the rest (the troubled or still
+// first), each chat's jobs the troubled first, else as the core lists them: the same input, the same order, nothing
+// moving as a row's time ticks.
+
+///|
+/// What a chat holding running jobs is doing: its agent at work, archived (what runs is left behind), neither; or none
+/// (`Alone`: the jobs of no chat together).
+#derive(Eq)
+pub enum JobChatState {
+  Working
+  Archived
+  Idle
+  Alone
+}
+
+///|
+/// A chat and what runs for it (job_chats'). `key`: its station's and its id (`<station>|<id>`), `alone` for the jobs
+/// of no chat. `host`: the station most of its jobs run on, as the core names it (none in a workspace of one station);
+/// a job on another says its own under its name. `station`, `session`: where it is opened (none alone).
+#derive(Eq)
+pub struct JobChat {
+  key : String
+  title : String
+  state : JobChatState
+  host : String
+  station : String
+  session : String
+  jobs : Array[codec::Json]
+}
+
+///|
+/// The key of the jobs of no chat (job_chats').
+pub let job_chats_alone : String = "alone"
+
+///|
+/// The jobs of `groups` (the core's `longJobs` groups, of one whose: the viewer's own or the others') by their chats,
+/// in the order the head of this file says; the jobs of no chat last, together.
+pub fn job_chats(groups : Array[codec::Json]) -> Array[JobChat] {
+  let order : Array[String] = []
+  let by : collections::OrderedMap[String, Array[codec::Json]] = collections::ordered_map_new()
+  let alone : Array[codec::Json] = []
+  for g in groups {
+    // (what waits for room (the core's `queued` group) said so on itself, as it no longer stands under that group)
+    let queued = settings::text(Some(g), "key") == "queued"
+    for j0 in settings::items(Some(g), "jobs") {
+      let j = if queued { job_said_queued(j0) } else { j0 }
+      let jv = Some(j)
+      let chat = settings::field(jv, "chat")
+      let id = settings::text(chat, "id")
+      if id == "" {
+        alone.push(j)
+        continue
+      }
+      let station = match settings::text(chat, "station") {
+        "" => settings::text(jv, "station")
+        s => s
+      }
+      let key = station + "|" + id
+      match collections::ordered_map_get_mapkey(by, key) {
+        Some(list) => list.push(j)
+        Option::None => {
+          by.set(key, [j])
+          order.push(key)
+        }
+      }
+    }
+  }
+  let working : Array[JobChat] = []
+  let archived : Array[JobChat] = []
+  let troubled : Array[JobChat] = []
+  let idle : Array[JobChat] = []
+  for key in order {
+    let jobs = collections::ordered_map_get_mapkey(by, key).unwrap_or([])
+    let c = job_chat_of(key, jobs)
+    match c.state {
+      .Working => working.push(c)
+      .Archived => archived.push(c)
+      _ => if collections::arr_iter(c.jobs).any(fn(j) { job_needs_look(Some(j)) }) { troubled.push(c) } else { idle.push(c) }
+    }
+  }
+  let out = collections::arr_concat(collections::arr_concat(working, archived), collections::arr_concat(troubled, idle))
+  if alone.length() > 0 {
+    out.push(JobChat::{ key: job_chats_alone, title: sf::t("web-main.jobs.standalone"), state: .Alone, host: "", station: "", session: "", jobs: job_chat_order(alone) })
+  }
+  out
+}
+
+///|
+/// Whether a job waits for room to begin (its group's the core's `queued`: job_chats says it on it), not yet running.
+pub fn job_is_queued(job : Option[codec::Json]) -> Bool {
+  settings::flag(job, "queued")
+}
+
+///|
+/// Job `j` said to wait for room (`queued`), a copy; as it is where it says so already.
+fn job_said_queued(j : codec::Json) -> codec::Json {
+  match j {
+    codec::Json::Object(m) if !settings::flag(Some(j), "queued") => {
+      let m = m.copy()
+      m.set("queued", codec::Json::True)
+      codec::Json::Object(m)
+    }
+    _ => j
+  }
+}
+
+///|
+pub fn job_is_paused(job : Option[codec::Json]) -> Bool {
+  job_kind_of(job) == "schedule" && settings::text(job, "state") == "paused"
+}
+
+///|
+/// A job's dot's state: one waiting for room quiet and still (`waiting`), never as one running; else its tone's
+/// (job_dot_tone).
+pub fn job_dot_of(job : Option[codec::Json]) -> String {
+  if job_is_queued(job) || job_is_paused(job) {
+    "waiting"
+  } else {
+    job_dot_tone(settings::text(job, "tone"))
+  }
+}
+
+///|
+/// What a job's row is read out as: its name, and 排队中 where it waits for room.
+pub fn job_said_as(job : Option[codec::Json]) -> String {
+  let name = settings::text(job, "name")
+  if job_is_queued(job) {
+    name + " " + sf::t("web-main.jobs.queued")
+  } else if job_is_paused(job) {
+    name + " " + sf::t("core-logic.jobs.word.paused")
+  } else {
+    name
+  }
+}
+
+///|
+/// One chat of `jobs` (all of one chat), keyed `key`.
+fn job_chat_of(key : String, jobs : Array[codec::Json]) -> JobChat {
+  let mut title = ""
+  let mut working = false
+  let mut archived = false
+  let mut station = ""
+  let mut session = ""
+  for j in jobs {
+    let jv = Some(j)
+    let chat = settings::field(jv, "chat")
+    if title == "" {
+      title = settings::text(chat, "title")
+    }
+    working = working || settings::flag(chat, "working")
+    archived = archived || settings::flag(chat, "archived")
+    if session == "" {
+      session = settings::text(chat, "id")
+      station = match settings::text(chat, "station") {
+        "" => settings::text(jv, "station")
+        s => s
+      }
+    }
+  }
+  let state : JobChatState = if working { .Working } else if archived { .Archived } else { .Idle }
+  JobChat::{ key, title: if title == "" { sf::t("web-main.jobs.untitled") } else { title }, state, host: job_chat_host(jobs), station, session, jobs: job_chat_order(jobs) }
+}
+
+///|
+/// The station most of `jobs` run on, by the core's name for it (the first met where two run as many); none where the
+/// core names none (a workspace of one station).
+fn job_chat_host(jobs : Array[codec::Json]) -> String {
+  let counts : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for j in jobs {
+    let name = settings::text(Some(j), "stationName")
+    if name != "" {
+      counts.set(name, collections::ordered_map_get_mapkey(counts, name).unwrap_or(0) + 1)
+    }
+  }
+  let mut best = ""
+  let mut most = 0
+  for name in counts.keys() {
+    let n = collections::ordered_map_get_mapkey(counts, name).unwrap_or(0)
+    if n > most {
+      best = name
+      most = n
+    }
+  }
+  best
+}
+
+///|
+/// `jobs` the troubled first (job_troubled), each part as the core lists it.
+fn job_chat_order(jobs : Array[codec::Json]) -> Array[codec::Json] {
+  collections::arr_concat(collections::arr_filter(jobs, fn(j) { job_troubled(Some(j)) }), collections::arr_filter(jobs, fn(j) { !job_troubled(Some(j)) }))
+}
+
+///|
+/// Whether a job asks to be looked at: not doing well, or a job (not a web service, idle by nature) still a long while.
+fn job_needs_look(job : Option[codec::Json]) -> Bool {
+  job_troubled(job) || (settings::flag(job, "outputStale") && !settings::flag(job, "service"))
+}
+
+///|
+/// How many of `chats` are in `state` (the jobs of no chat: how many jobs they are).
+pub fn job_chats_in(chats : Array[JobChat], state : JobChatState) -> Int {
+  collections::arr_fold(chats, 0, fn(n, c) {
+    if c.state != state {
+      n
+    } else if state is .Alone {
+      n + c.jobs.length()
+    } else {
+      n + 1
+    }
+  })
+}
+
+///|
+/// What a chat's state is said as at its head's end (its agent at work in green, the second), none where it is
+/// neither at work nor archived.
+pub fn job_chat_state_said(state : JobChatState) -> (String, Bool) {
+  match state {
+    .Working => (sf::t("web-main.jobs.working"), true)
+    .Archived => (sf::t("web-main.jobs.archived"), false)
+    _ => ("", false)
+  }
+}
+
+///|
+/// The icon a chat's head is marked by: a chat's, an archived one's, the jobs of no chat's (a screen).
+pub fn job_chat_icon(state : JobChatState) -> String {
+  match state {
+    .Archived => "archive"
+    .Alone => "monitor"
+    _ => "chat"
+  }
+}
+
+///|
+/// Whether a chat's jobs are stopped together from its head: two or more of them, or one an archived chat left behind.
+pub fn job_chat_stops_all(c : JobChat) -> Bool {
+  !(c.state is .Alone) && (c.jobs.length() >= 2 || (c.state is .Archived && c.jobs.length() >= 1))
+}
+
+///|
+/// A chat's state chips' words (the 运行中 list's and the page's): 进行中, 已归档, 独立运行, by its key.
+pub fn job_chat_bucket_said(key : String) -> String {
+  match key {
+    "working" => sf::t("web-main.jobs.working")
+    "archived" => sf::t("web-main.jobs.archived")
+    "alone" => sf::t("web-main.jobs.standalone")
+    _ => sf::t("web-main.jobs.all")
+  }
+}
+
+///|
+/// The chip's key of a chat's state (job_chat_bucket_said's), `idle` for a chat neither at work nor archived.
+pub fn job_chat_bucket(state : JobChatState) -> String {
+  match state {
+    .Working => "working"
+    .Archived => "archived"
+    .Alone => "alone"
+    .Idle => "idle"
+  }
+}

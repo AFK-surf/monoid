@@ -1,17 +1,20 @@
 // The agent's request for help at the end of its chat (views.ts's state line and asks).
 import "base_codec"
 import "i18n"
+import "session_state"
 
 fn push_chat_need(
   fields : Array[(String, base_codec::Json)],
   row : base_codec::Json,
-  agents : Array[base_codec::Json],
-  shown_agents : Array[base_codec::Json],
+  agents : Array[session_state::RawSession],
+  shown_agents : Array[ShownChatAgent],
   messages : Array[base_codec::Json],
   outbox : Array[base_codec::Json],
   dismissed : Array[Int],
   lang : String,
   archived : Bool,
+  // (each of `outbox` as its outbox keeps it: only words sent after the need answer it, `outbox_answers`)
+  outbox_raw : Array[base_codec::Json] = [],
 ) -> Unit {
   if archived || card_of_row(row).is_some() {
     return
@@ -29,24 +32,23 @@ fn push_chat_need(
   let mut busy = false
   let mut latest_turn = 0L
   for agent in agents {
-    let turn = base_codec::json_get(agent, "lastTurn").unwrap_or(base_codec::Json::Null)
+    let turn = base_codec::json_get(agent.as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
     let start = j_opt_int64(turn, "startedAt").unwrap_or(0L)
     let end = j_opt_int64(turn, "endedAt").unwrap_or(0L)
     if start > latest_turn { latest_turn = start }
     if end > latest_turn { latest_turn = end }
-    if shown_status(agent) == "block" && waiting_words.length() == 0 {
+    if session_state::shown_status(agent) == "block" && waiting_words.length() == 0 {
       waiting_words = j_str(turn, "need").trim()
     }
   }
   for agent in shown_agents {
-    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
-    let status = j_str(agent, "status")
-    if status == "queued" || (status == "running" && !session_waiting(session)) {
+    if agent.at_work() {
       busy = true
     }
   }
-  for message in outbox {
-    if j_str(message, "state") != "failed" { busy = true }
+  let need_ts = j_str(base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null), "ts")
+  for i, message in outbox {
+    if j_str(message, "state") != "failed" && (i >= outbox_raw.length() || outbox_answers(outbox_raw[i], seq, need_ts)) { busy = true }
   }
   for message in messages {
     if j_opt_str(message, "outgoing").is_some() && j_opt_int64(message, "createdAt").unwrap_or(0L) > latest_turn {

@@ -1086,7 +1086,7 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
 
   // disk_total = 100 bytes -> budget = 15 bytes -> adopted_old (older than ROOM_RECENT_MS) evicted!
   let sz_old = tree_bytes(fs, "/data/remote/sessions/adopted_old")
-  let sw = rm.sweep(1300.to_int64() + TASKS_KEPT_MS + 1000.to_int64(), false, Some(100.to_int64()))
+  let sw = rm.sweep(5000000L, false, Some(100L))
   expect(
     sw.budget_evicted_rooms.length() >= 1,
     "budget evicted old room (sz_old="
@@ -1103,7 +1103,8 @@ test "RemoteManager keeps mirror locked while Stopping, adopts existing rooms, e
     + ")",
   )
   expect(!(fs.exists)("/data/remote/sessions/adopted_old"), "adopted_old deleted by budget")
-  expect(sw.tasks_expired.length() == 1 && rm.task_keys.length() == 0 && !rm.job_to_task.contains(jid), "sweep compacted task_keys and job_to_task")
+  let expired = rm.sweep(1300L + TASKS_KEPT_MS + 1000L, false, None)
+  expect(expired.tasks_expired.length() == 1 && rm.task_keys.length() == 0 && !rm.job_to_task.contains(jid), "sweep compacted task_keys and job_to_task")
 }
 
 // ---------------------------------------------------------------------------
@@ -1532,6 +1533,20 @@ test "step_sweep atomically renames to tombstone before yielding so concurrent p
   }
   expect(flat_done && flat_yields >= 3, "RemoveTreeCursor yielded mid-flat-dir per file budget")
   expect(!(fs.exists)("/flat"), "flat dir completely deleted")
+
+  // More child directories than the cap. Restarting from the root would never reach their files.
+  for i in 0..<8 { mfs.put_file("/wide/" + i.to_string() + "/file", "x") }
+  let capped = RemoveTreeCursor::new(fs, "/wide", max_entries=3)
+  expect(capped.step() is Done(false), "bounded callers still stop at their cap")
+  let worker = RemoveTreeCursor::new(fs, "/wide", max_entries=3)
+  let mut batches = 0
+  for _ in 0..<32 {
+    match worker.step(continue_at_limit=true) {
+      RemoveTreeStep::Yielded(n) => { expect(n == 3, "a bounded batch"); batches += 1 }
+      RemoveTreeStep::Done(ok) => { expect(ok, "resumed removal succeeded"); break }
+    }
+  }
+  expect(batches > 2 && !(fs.exists)("/wide"), "the cursor kept the pending subdirectories")
 }
 
 test "w17b2_shared_clone_packs_and_preview_frame_reader" {
@@ -2072,7 +2087,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
     p : DedicatedCachePorts,
   ) -> DedicatedCacheCleanResult {
     match begin_dedicated_mbc_cursor(f, data_dir, is_ded, tier, at, ng, p) {
-      None => DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
+      None => DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, cache_entries_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
       Some(cur) => {
         for _ in 0..<200 {
           match step_dedicated_mbc_cursor(f, data_dir, cur, ng, max_buckets=64, max_units=256) {
@@ -2080,7 +2095,7 @@ test "clean_dedicated_caches and cooperative step_dedicated_caches enforce perso
             None => ()
           }
         }
-        DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
+        DedicatedCacheCleanResult::{ tier: tier, mbc_units_removed: 0, cache_entries_removed: 0, logical_bytes_removed: 0L, no_gain_backoff_triggered: false }
       }
     }
   }
@@ -2474,8 +2489,7 @@ test "w17j R2: unified reconciliation order, pushed/DB-error/live-Pass2/relaunch
   let (backend, _killed, _opts, _alive) = make_test_backend()
   let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
   // Seed relaunch-failed job in `jm.jobs` for `k-relaunch`
-  jm.jobs.set(
-    jid_rel,
+  let _ = jm.load_from_store(
     JobRecord::{
       id: jid_rel,
       session: "remote:ws1:peer1:sess-r2",
@@ -2503,8 +2517,7 @@ test "w17j R2: unified reconciliation order, pushed/DB-error/live-Pass2/relaunch
     },
   )
   // Seed LIVE running job in `jm.jobs` for Pass 2 `k-live-meta`
-  jm.jobs.set(
-    jid_live_meta,
+  let _ = jm.load_from_store(
     JobRecord::{
       id: jid_live_meta,
       session: "remote:ws1:peer1:sess-r2",
@@ -3696,8 +3709,7 @@ test "spawn_job_record preserves original started_at while updating ran_at on ti
     next_restart_at: None,
     stop_deadline_at: None,
   }
-  jm.jobs.set(queued_job.id, queued_job)
-  jm.job_ids.push(queued_job.id)
+  let _ = jm.load_from_store(queued_job)
   expect(jm.spawn_job_record(queued_job, 5000L, false, restarted=false).is_ok(), "queued non-restart spawn succeeds")
   expect(queued_job.started_at == 5000L, "non-restart queued job updates started_at to spawn time: got " + queued_job.started_at.to_string())
   expect(!queued_job.queued, "non-restart queued job clears queued flag")
@@ -3729,8 +3741,7 @@ test "spawn_job_record preserves original started_at while updating ran_at on ti
     next_restart_at: None,
     stop_deadline_at: None,
   }
-  jm.jobs.set(pre_ran_job.id, pre_ran_job)
-  jm.job_ids.push(pre_ran_job.id)
+  let _ = jm.load_from_store(pre_ran_job)
   expect(jm.spawn_job_record(pre_ran_job, 5000L, false, restarted=false).is_ok(), "pre-ran non-restart spawn succeeds")
   expect(pre_ran_job.started_at == 1000L, "non-restart non-queued job preserves started_at")
   expect(pre_ran_job.ran_at == Some(2500L), "non-restart job preserves existing ran_at via COALESCE: got " + match pre_ran_job.ran_at { Some(v) => v.to_string(); None => "None" })
@@ -3814,4 +3825,348 @@ test "parity(load): the CPUs said are those the station may run on (load.ts take
   expect(parse_machine_stats(four + ",\"parallelism\":2}").cpus == Some(2), "2 of 4 CPUs by the affinity mask")
   expect(parse_machine_stats(four + "}").cpus == Some(4), "none said: every CPU listed")
   expect(parse_machine_stats(four + ",\"parallelism\":0}").cpus == Some(4), "below 1: every CPU listed")
+}
+
+test "FB-188: finalize_job_exit preserves running state during closing or system stopping (SIGTERM 143), while finalizing stop/remote/normal 143" {
+  let mfs = MemFs::new(100000L)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let notices : Array[(String, String)] = []
+  let jm = JobManager::new("/data", fs, backend, "", fn(s : String, t : String) -> Unit { notices.push((s, t)) }, fn(_j : JobRecord) -> Unit {})
+
+  // 1) System stopping + non-remote non-stopping job exiting 143 -> stays Running, no notice, exit file removed.
+  jm.is_system_stopping = fn() -> Bool { true }
+  let j1 = match jm.start(JobStartRequest::{ session: "s1", name: "watch", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_sysstop_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j1: " + e)
+  }
+  let ev1 = jm.next_event_id - 1L
+  mfs.put_file("/data/jobs/exit/job_sysstop_143", "143")
+  expect(jm.handle_sys_event(ev1, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 101000L), "handled ev1")
+  expect(job_state_to_str(j1.state) == "running", "system stopping 143 keeps job running")
+  expect(j1.exit_code is None, "system stopping 143 clears exit_code")
+  expect(notices.length() == 0, "system stopping 143 emits no notice")
+  expect(!(fs.exists)("/data/jobs/exit/job_sysstop_143"), "system stopping 143 removes exit file")
+
+  // 2) Explicit stop while system is stopping -> still finalized as Stopped.
+  let j2 = match jm.start(JobStartRequest::{ session: "s1", name: "stopped", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_sysstop_stop"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j2: " + e)
+  }
+  let ev2 = jm.next_event_id - 1L
+  let _ = jm.stop("job_sysstop_stop", 101000L)
+  expect(jm.handle_sys_event(ev2, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 102000L), "handled ev2")
+  expect(job_state_to_str(j2.state) == "stopped", "explicit stop still finalizes as stopped")
+
+  // 3) Remote task exiting 143 while system is stopping -> still finalized as Exited (143).
+  let j3 = match jm.start(JobStartRequest::{ session: "remote:ws:peer:s", name: "rem", command: "sleep 60", cwd: "/data", port: None, watch: false, id: Some("remote_sysstop_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j3: " + e)
+  }
+  let ev3 = jm.next_event_id - 1L
+  expect(jm.handle_sys_event(ev3, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 102000L), "handled ev3")
+  expect(job_state_to_str(j3.state) == "exited" && j3.exit_code == Some(143), "remote job still exits 143")
+
+  // 4) Non-stopping normal 143 when system is NOT stopping -> finalized as Exited (143) with notice.
+  jm.is_system_stopping = fn() -> Bool { false }
+  let j4 = match jm.start(JobStartRequest::{ session: "s1", name: "manual", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_manual_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j4: " + e)
+  }
+  let ev4 = jm.next_event_id - 1L
+  expect(jm.handle_sys_event(ev4, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 143, signal: 15, signal_name: "SIGTERM" }), 102000L), "handled ev4")
+  expect(job_state_to_str(j4.state) == "exited" && j4.exit_code == Some(143), "manual 143 exits normally")
+  expect(notices.length() == 1, "manual 143 notifies session")
+
+  // 5) Station closing (`detach_all_for_handover`) prevents finalizing followed job exits and unfollows them.
+  let unfollowed : Array[String] = []
+  jm.on_unfollowed = fn(id : String) -> Unit { unfollowed.push(id) }
+  let j5 = match jm.start(JobStartRequest::{ session: "s1", name: "closing", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_closing_143"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start j5: " + e)
+  }
+  jm.followed_jobs.set("job_closing_143", 55555)
+  jm.detach_all_for_handover()
+  expect(jm.closing, "detach_all_for_handover sets closing=true")
+  jm.finalize_job_exit(j5, Some(143), false, 103000L)
+  expect(job_state_to_str(j5.state) == "running", "closing prevents finalizing running job")
+  expect(!jm.followed_jobs.contains("job_closing_143"), "closing removes job from followed_jobs")
+  expect(unfollowed.length() == 1 && unfollowed[0] == "job_closing_143", "closing notifies on_unfollowed")
+  expect(notices.length() == 1, "closing emits no new notice")
+
+  // 6) Followed job hitting system stopping is unfollowed so subsequent poll_followed ticks do not re-invoke is_system_stopping.
+  let jm_f = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let mut stop_checks = 0
+  jm_f.is_system_stopping = fn() -> Bool {
+    stop_checks = stop_checks + 1
+    true
+  }
+  let unfollowed_f : Array[String] = []
+  jm_f.on_unfollowed = fn(id : String) -> Unit { unfollowed_f.push(id) }
+  let jf = match jm_f.start(JobStartRequest::{ session: "s1", name: "followed", command: "sleep 60", cwd: "/data", port: None, watch: true, id: Some("job_followed_sysstop"), queued: false, screen: false, small: false, pipe_stdio: false }, 100000L) {
+    Ok(j) => j
+    Err(e) => panic("start jf: " + e)
+  }
+  jm_f.followed_jobs.set("job_followed_sysstop", 66666)
+  mfs.put_file("/data/jobs/exit/job_followed_sysstop", "143")
+  let _ = jm_f.poll_followed(104000L)
+  let _ = jm_f.poll_followed(104250L)
+  expect(job_state_to_str(jf.state) == "running", "followed job stays running during system stopping")
+  expect(!jm_f.followed_jobs.contains("job_followed_sysstop"), "followed job removed from followed_jobs")
+  expect(unfollowed_f.length() == 1 && unfollowed_f[0] == "job_followed_sysstop", "on_unfollowed invoked once")
+  expect(stop_checks == 1, "is_system_stopping not polled repeatedly after unfollow: got " + stop_checks.to_string())
+}
+
+test "FB-188: relaunch discards stale pre-boot 143 exit files and relaunches non-remote jobs, keeping post-boot 143, non-143, and remote jobs terminal" {
+  expect(parse_proc_stat_btime_ms("cpu  1 2 3\nbtime 1797590000\nprocesses 12\n") == Some(1797590000000L), "parse btime")
+  expect(parse_proc_stat_btime_ms("cpu  1 2 3\n") is None, "missing btime")
+
+  let boot_ms = 200000L
+  let pre_boot_ms = 150000L
+  let post_boot_ms = 250000L
+  let mfs = MemFs::new(300000L)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+
+  let mk_job = fn(id : String, session : String, state : JobState) -> JobRecord {
+    JobRecord::{
+      id: id, session: session, name: id, command: "echo run", cwd: "/data", port: None,
+      token: "tok_" + id + "_0123456789abcdef012345", state: state, pgid: Some(99999),
+      start_time_ms: Some(100000L), exit_code: None, started_at: 100000L, ended_at: None,
+      restarts: 0, log_path: "/data/jobs/logs/" + id + ".log", watch: true,
+      queued: false, screen: false, small: false, ran_at: Some(100000L),
+      notices: [], next_restart_at: None, stop_deadline_at: None,
+    }
+  }
+
+  mfs.put_file("/data/jobs/state/job_stale_143.json", job_state_persist_json(mk_job("job_stale_143", "s1", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/job_stale_143", "143", mtime_ms=pre_boot_ms)
+
+  mfs.put_file("/data/jobs/state/job_fresh_143.json", job_state_persist_json(mk_job("job_fresh_143", "s1", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/job_fresh_143", "143", mtime_ms=post_boot_ms)
+
+  mfs.put_file("/data/jobs/state/job_stale_137.json", job_state_persist_json(mk_job("job_stale_137", "s1", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/job_stale_137", "137", mtime_ms=pre_boot_ms)
+
+  mfs.put_file("/data/jobs/state/job_stopping_143.json", job_state_persist_json(mk_job("job_stopping_143", "s1", JobState::Stopping)))
+  mfs.put_file("/data/jobs/exit/job_stopping_143", "143", mtime_ms=pre_boot_ms)
+
+  mfs.put_file("/data/jobs/state/remote_stale_143.json", job_state_persist_json(mk_job("remote_stale_143", "remote:ws:peer:s", JobState::Running)))
+  mfs.put_file("/data/jobs/exit/remote_stale_143", "143", mtime_ms=pre_boot_ms)
+
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  jm.boot_time_ms = fn() -> Option[Int64] { Some(boot_ms) }
+  let report = jm.relaunch(300000L)
+
+  expect(report.relaunched.length() == 1 && report.relaunched[0] == "job_stale_143", "only stale pre-boot non-remote 143 relaunched")
+  expect(!(fs.exists)("/data/jobs/exit/job_stale_143"), "stale 143 exit file deleted before relaunch")
+
+  match jm.get("job_stale_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "running" && j.restarts == 1, "stale 143 relaunched with restarts=1")
+    None => panic("missing job_stale_143")
+  }
+  match jm.get("job_fresh_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "exited" && j.exit_code == Some(143) && j.restarts == 0, "post-boot 143 finalized as exited")
+    None => panic("missing job_fresh_143")
+  }
+  match jm.get("job_stale_137") {
+    Some(j) => expect(job_state_to_str(j.state) == "exited" && j.exit_code == Some(137) && j.restarts == 0, "pre-boot 137 finalized as exited")
+    None => panic("missing job_stale_137")
+  }
+  match jm.get("job_stopping_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "stopped" && j.restarts == 0, "stopping job finalized as stopped")
+    None => panic("missing job_stopping_143")
+  }
+  match jm.get("remote_stale_143") {
+    Some(j) => expect(job_state_to_str(j.state) == "exited" && j.exit_code == Some(143) && j.restarts == 0, "remote pre-boot 143 never relaunched")
+    None => panic("missing remote_stale_143")
+  }
+}
+
+test "build_env on Windows matches Path/port/stillfail_* case-insensitively without duplicating PATH" {
+  let mfs = MemFs::new()
+  let base_fs = mfs.to_port()
+  let win_fs = FsPort::{ ..base_fs, sep: "\\" }
+  let (backend, _, _, _) = make_test_backend([
+    "Path=C:\\Program Files\\nodejs;C:\\Windows\\System32",
+    "PATH=C:\\duplicate\\should_be_dropped",
+    "port=9999",
+    "stillfail_job_id=stale",
+    "STILLFAIL_PEER_HTTP=http://stale",
+    "HOME=C:\\Users\\alice",
+  ])
+  let jm = JobManager::new(
+    "C:\\data",
+    win_fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : JobRecord) -> Unit {},
+  )
+  let rec = JobRecord::{
+    id: "job_win1",
+    session: "chat:s1",
+    name: "svc",
+    command: "node app.js",
+    cwd: "C:\\work",
+    port: Some(18765),
+    token: "tok1",
+    state: JobState::Running,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "C:\\data\\jobs\\logs\\job_win1.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  let env = jm.build_env(rec)
+  let mut path_count = 0
+  let mut got_path = ""
+  let mut port_count = 0
+  let mut got_port = ""
+  let mut job_id_count = 0
+  for i in 0..<env.length() {
+    let e = env[i]
+    let eq = e.index_of("=")
+    if eq > 0 {
+      let kl = station_common::ascii_lower(station_common::slice_bytes_str(e.to_bytes(), 0, eq))
+      if kl == "path" {
+        path_count = path_count + 1
+        got_path = e
+      } else if kl == "port" {
+        port_count = port_count + 1
+        got_port = e
+      } else if kl == "stillfail_job_id" {
+        job_id_count = job_id_count + 1
+      }
+    }
+  }
+  expect(path_count == 1, "exactly one PATH entry on Windows, got " + path_count.to_string())
+  expect(got_path == "PATH=C:\\data\\jobs\\bin;C:\\Program Files\\nodejs;C:\\Windows\\System32", "PATH keeps Windows Path entries with ; separator: " + got_path)
+  expect(port_count == 1 && got_port == "PORT=18765", "port= replaced by PORT=18765: " + got_port)
+  expect(job_id_count == 1, "stale stillfail_job_id stripped")
+
+  // Missing PATH on Windows uses bin_dir alone without POSIX /usr/local/bin fallback.
+  let (empty_backend, _, _, _) = make_test_backend(["HOME=C:\\Users\\alice"])
+  let jm2 = JobManager::new("C:\\data", win_fs, empty_backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let env2 = jm2.build_env(rec)
+  let mut got_path2 = ""
+  for i in 0..<env2.length() {
+    if station_common::str_has_prefix(env2[i], "PATH=") { got_path2 = env2[i] }
+  }
+  expect(got_path2 == "PATH=C:\\data\\jobs\\bin", "Windows missing-PATH fallback omits POSIX dirs: " + got_path2)
+}
+
+test "remote rooms expire after 72 idle hours" {
+  expect(REMOTE_IDLE_MS == 259200000L, "remote idle TTL")
+}
+
+test "cache roots without mbc share pressure, respect producer contracts and yield" {
+  let now = 1800000000000L
+  let old = now - 8L * DAY_MS
+  let warm = now - 7L * HOUR_MS
+  let m = MemFs::new(now)
+  let cache = "/home/u/.cache"
+  let native = cache + "/stillfail-native"
+  let part = native + "/reader/"
+  let access = native + "/.access/reader/"
+  let a = "linux-x64-aaaaaaaaaaaaaaaaaaaaaaaa"
+  let b = "linux-x64-bbbbbbbbbbbbbbbbbbbbbbbb"
+  let latest = "linux-x64-cccccccccccccccccccccccc"
+  let locked = "linux-x64-dddddddddddddddddddddddd"
+  let cold = "linux-x64-eeeeeeeeeeeeeeeeeeeeeeee"
+  m.put_dir("/data", 1L, now)
+  m.put_dir("/other", 2L, now)
+  for name in [a, b, latest, locked, cold] {
+    m.put_dir(part + name, 1L, old)
+    m.put_file(part + name + "/bin", "x", old)
+  }
+  m.put_file(access + a, "", old)
+  m.put_file(access + b, "", warm)
+  m.put_file(access + latest, "", now)
+  m.put_file(access + cold, "", now - HOUR_MS)
+  m.put_dir(part + locked + ".lock", 1L, old)
+  m.put_dir(native + "/.prune.lock", 1L, old)
+  let go = "/home/u/Library/Caches/go-build/ab/"
+  let hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  m.put_file(go + hash + "-a", "a", warm)
+  m.put_file(go + hash + "-d", "d", now)
+  m.put_file(go + "trim.txt", "", old)
+  m.put_file(go + "README", "", old)
+  m.put_file(go + "z" + hash.slice(1, 64) + "-d", "", old)
+  m.put_link(go + "f" + hash.slice(1, 64) + "-d", "/data")
+  for name in ["cargo-target-idle", "cargo-target-partial", "vf-foo-target", "Vesperforge-target", "app-target", "bad-target"] {
+    let dir = cache + "/" + name
+    m.put_dir(dir, 1L, now - 13L * HOUR_MS)
+    m.put_file(dir + "/CACHEDIR.TAG", if name == "bad-target" { "wrong" } else { "Signature: 8a477f597d28d172789f06886806bc55" }, old)
+    if name != "app-target" { m.put_file(dir + "/.cargo-lock", "", old) }
+    m.put_dir(dir + "/debug", 1L, old)
+    m.put_file(dir + "/debug/obj", "obj", old)
+  }
+  let target = cache + "/cargo-target-idle"
+  m.put_file(target + "/debug/incremental/crate/s-1.lock", "", old)
+  m.put_file(target + "/debug/deps/vf-object", "", old)
+  let partial = cache + "/cargo-target-partial/debug"
+  m.put_file(partial + "/foreign", "", old, 2L)
+  let base = m.to_port()
+  let lock_inode = fn() -> Int64 {
+    match (base.lstat)(target + "/.cargo-lock") { Some(s) => s.ino; None => -1L }
+  }
+  let before = lock_inode()
+  let fs = FsPort::{ ..base, lstat: fn(path : String) -> Option[FsStat] {
+    let st = (base.lstat)(path)?
+    if path == cache + "/cargo-target-idle/debug/obj" || path == go + hash + "-a" {
+      Some(FsStat::{ ..st, size: 32L * MIB })
+    } else if path == part + latest + "/bin" {
+      Some(FsStat::{ ..st, size: 9L * 1073741824L })
+    } else { Some(st) }
+  } }
+  let calls = [0]
+  let ports = DedicatedCachePorts::{
+    homedir: fn() -> Option[String] { calls[0] = calls[0] + 1; Some("/home/u") },
+    current_uid: fn() -> Int { 1 },
+    lstat_uid: fn(_ : String) -> Option[Int] { Some(1) },
+    disk_free: fn(_ : String) -> Option[Int64] { Some(1L) },
+    try_flock: fn(_ : String, create : Bool) -> FlockProbeOutcome {
+      expect(!create, "never create Cargo locks")
+      FlockProbeOutcome::Acquired(fn() -> Unit { () })
+    },
+  }
+  let ng = [0L]
+  expect(begin_dedicated_mbc_cursor(fs, "/data", false, "low", now, ng, ports) is None && calls[0] == 0, "personal")
+  let run = fn(data : String, tier : String) -> Int {
+    let c = match begin_dedicated_mbc_cursor(fs, data, true, tier, now, ng, ports) { Some(c) => c; None => return -1 }
+    for _ in 0..<100 {
+      match step_dedicated_mbc_cursor(fs, data, c, ng, max_buckets=1, max_units=1) {
+        Some(r) => return r.cache_entries_removed
+        None => ()
+      }
+    }
+    -1
+  }
+  expect(run("/other", "low") == 0, "cross-volume clamp and prune lock")
+  expect((fs.rmdir)(native + "/.prune.lock"), "release producer")
+  expect(run("/data", "soft") == 2, "idle and over-budget native versions")
+  expect(!(fs.exists)(access + a) && !(fs.exists)(part + b), "native access and LRU")
+  for name in [latest, locked, cold] { expect((fs.exists)(part + name), "protected " + name) }
+  expect(run("/data", "low") == 3, "count partial Cargo cleanup too")
+  expect((fs.exists)(partial + "/foreign") && !(fs.exists)(partial + "/obj"), "skip cross-device child")
+  expect(ng[0] == now + EXTERNAL_NO_GAIN_BACKOFF_MS, "combined 64 MiB backoff")
+  expect(!(fs.exists)(go + hash + "-a") && (fs.exists)(go + hash + "-d"), "go age")
+  expect((fs.exists)(go + "README") && (fs.exists)(go + "trim.txt") && (fs.exists)(go + "z" + hash.slice(1, 64) + "-d"), "go metadata")
+  expect((fs.lstat)(go + "f" + hash.slice(1, 64) + "-d") is Some(_), "go link")
+  for name in ["vf-foo-target", "Vesperforge-target", "app-target", "bad-target"] {
+    expect((fs.exists)(cache + "/" + name + "/debug/obj"), "protected cargo " + name)
+  }
+  expect(!(fs.exists)(target + "/debug"), "remove incremental locks with the build")
+  expect(before >= 0L && lock_inode() == before && (fs.exists)(target + "/CACHEDIR.TAG"), "keep lock inode and tag")
 }

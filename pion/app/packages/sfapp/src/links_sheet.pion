@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfnoel"
 import "sfpages"
 import "signals"
 import "ui"
@@ -414,7 +415,11 @@ fn open_login(station : String, id : String) -> Unit {
 fn close_overlays() -> Unit {
   lower_sheet()
   sfbase::app.menu = false
+  clear_notice_drawer_state()
   sf::close_all_presented()
   sfbase::close_now()
   sfpages::publish_close()
+  sfbase::viz_close_full()
+  sfnoel::noel_close(restore_focus=false)
+  sfnoel::recap_close(mark_seen=false)
 }

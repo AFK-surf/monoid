@@ -35,6 +35,7 @@ struct LfReq {
 }
 
 struct LfNet {
+  clock : Option[Array[Int64]]
   rt : effect::Runtime
   sh : shell::Shell
   calls : Array[(String, base_codec::Json)]
@@ -142,8 +143,11 @@ fn LfNet::request_came(self : LfNet, r : LfReq) -> Unit {
   }
 }
 
-fn lf_net(relays : Array[String] = []) -> LfNet {
-  let rt = effect::Runtime::new()
+fn lf_net(relays : Array[String] = [], clock : Option[Array[Int64]] = None) -> LfNet {
+  let rt = match clock {
+    Some(now) => effect::Runtime::live(fn() -> Int64 { now[0] })
+    None => effect::Runtime::new()
+  }
   let holder : Array[LfNet] = []
   let next : Array[Int] = [2]
   let ctrl : Map[Int, Bool] = Map::new()
@@ -308,6 +312,7 @@ fn lf_net(relays : Array[String] = []) -> LfNet {
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
   let net = LfNet::{
+    clock,
     rt,
     sh,
     calls: [],
@@ -337,7 +342,13 @@ fn LfNet::settle(self : LfNet, ms : Int = 100) -> Unit {
   let mut left = ms
   while left > 0 {
     let _ = self.rt.run_ready()
-    self.rt.advance(10)
+    match self.clock {
+      Some(now) => {
+        now[0] = now[0] + 10L
+        self.rt.tick()
+      }
+      None => self.rt.advance(10)
+    }
     left -= 10
   }
   let _ = self.rt.run_ready()

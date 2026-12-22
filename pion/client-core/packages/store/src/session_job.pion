@@ -1,0 +1,52 @@
+import "sql"
+
+// REPLACE does not run delete triggers with recursive_triggers off. A legacy
+// insert must discard the old slots too, even when it replaced the marker.
+fn session_job_defs() -> Array[(String, String)] {
+  let clear = " BEGIN DELETE FROM session_job WHERE station = new.station AND key = new.key; END"
+  [
+    ("session_job", "CREATE TABLE IF NOT EXISTS session_job (station TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, jid TEXT, json TEXT NOT NULL, PRIMARY KEY (station, key, ord)) WITHOUT ROWID"),
+    ("session_job_jid", "CREATE INDEX IF NOT EXISTS session_job_jid ON session_job (station, key, jid) WHERE jid IS NOT NULL"),
+    ("session_job_drop", "CREATE TRIGGER session_job_drop AFTER DELETE ON session_detail_jobs BEGIN DELETE FROM session_job WHERE station = old.station AND key = old.key; END"),
+    ("session_job_legacy_upd", "CREATE TRIGGER session_job_legacy_upd AFTER UPDATE OF jobs ON session_detail_jobs WHEN new.jobs <> 's'" + clear),
+    ("session_job_legacy_ins", "CREATE TRIGGER session_job_legacy_ins AFTER INSERT ON session_detail_jobs WHEN new.jobs <> 's'" + clear),
+  ]
+}
+
+fn has_session_job(db : sql::Sql) -> Bool {
+  match db.verified_tables.get("session_job") {
+    Some(v) => v
+    None => match db.all("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_job'") {
+      sql::SqlResult::Ok(rows) => {
+        db.verified_tables.set("session_job", !rows.is_empty())
+        !rows.is_empty()
+      }
+      _ => false
+    }
+  }
+}
+
+fn ensure_session_job(db : sql::Sql, seen : Map[String, String]) -> sql::SqlResult[Unit] {
+  let todo : Array[String] = []
+  for pair in session_job_defs() {
+    if seen.get(pair.0) == Some(pair.1.replace(" IF NOT EXISTS", "")) { continue }
+    if pair.0 != "session_job" {
+      todo.push((if pair.0 == "session_job_jid" { "DROP INDEX IF EXISTS " } else { "DROP TRIGGER IF EXISTS " }) + pair.0)
+    }
+    todo.push(pair.1)
+  }
+  if !todo.is_empty() {
+    todo.push("DELETE FROM session_job WHERE station >= '' AND NOT EXISTS (SELECT 1 FROM session_detail_jobs d WHERE d.station=session_job.station AND d.key=session_job.key AND d.jobs='s')")
+    match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      for stmt in todo {
+        match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+      }
+      sql::SqlResult::Ok(())
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  db.verified_tables.set("session_job", true)
+  sql::SqlResult::Ok(())
+}

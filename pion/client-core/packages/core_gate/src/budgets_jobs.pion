@@ -1,0 +1,146 @@
+// A job can name its chat directly, through a session or a sub-agent, or on
+// another station. Seed all six cases at each scale before measuring changes.
+import "base_codec"
+
+fn ba_job_list(d : BudgetDb,s : Int,count : Int) -> Result[base_codec::Json,String] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<count {
+    let suffix = s.to_string()+"-"+i.to_string()
+    let id = "c-"+suffix
+    let key = if i%12 == 0 { id } else { "k-"+suffix }
+    let sub = "sub-"+suffix
+    let other = ((s+1)%12).to_string()
+    let session = match i%6 {
+      0 | 3 => id
+      1 => key
+      2 => sub
+      4 => "remote:ws:jc-"+other+":"+(if i%12 == 4 { "c-"+other+"-0" } else { "sub-"+other+"-2" })
+      _ => "gone-"+suffix
+    }
+    if i%6 < 4 {
+      let agents = [jobj([("key",js(key)),("process",js("cold"))])]
+      if i%6 == 2 { agents.push(jobj([("key",js(sub)),("process",js("cold"))])) }
+      let title = js("Chat "+id)
+      let doc = jobj([("id",js(id)),("session",js(key)),("title",title),("lastActiveAt",ji(i)),("mine",jb(i%2 == 0)),("agents",jarr(agents))])
+      d.put("INSERT INTO chat (station,id,archived,ord,session,mine,title,json) VALUES (?,?,?,?,?,?,?,?)",
+        [js("ws/"+d.places[s]),js(id),ji(if i%6 == 3 { 1 } else { 0 }),ji(-i),js(key),ji(if i%2 == 0 { 1 } else { 0 }),title,js(encoded(doc))])?
+    }
+    out.push(jobj([("id",js("j-"+suffix)),("session",js(session)),("name",js("job "+i.to_string())),("command",js("run "+i.to_string())),
+      ("state",js("running")),("port",base_codec::Json::Null),("startedAt",ji64(BA_NOW-10800000L)),("notices",jarr([]))]))
+  }
+  Ok(jarr(out))
+}
+
+// Exclude JSON functions. A bare json column reads the entire chat.
+fn ba_whole_chat(q : String) -> Bool {
+  if gs_first_word(q) != "SELECT" { return false }
+  let lower = ba_lower(gs_norm_ws(q))
+  if !ba_word(lower,"from chat") { return false }
+  let b = StringBuilder::new()
+  let mut i = 0
+  while i < lower.length() {
+    if lower.code_unit_at(i) == 106 && lower.slice(i,lower.length()).starts_with("json_") {
+      let mut end = i+5
+      while end < lower.length() && gs_is_word(lower.code_unit_at(end)) { end += 1 }
+      if end > i+5 && end < lower.length() && lower.code_unit_at(end) == 40 {
+        let close = lower.slice(end,lower.length()).index_of(")")
+        if close >= 0 { i = end+close+1; continue }
+      }
+    }
+    b.write_byte(lower.code_unit_at(i).to_byte())
+    i += 1
+  }
+  let cleaned = b.to_string()
+  let parts = cleaned.split("json")
+  for j in 1..<parts.length() {
+    let prev = parts[j-1]
+    let rest = parts[j].trim()
+    if (prev == "" || prev.ends_with(" ") || prev.ends_with(",") || prev.ends_with("(") || prev.ends_with(".")) && (rest.starts_with(",") || rest.starts_with("from")) { return true }
+  }
+  false
+}
+
+fn ba_job_reads(d : BudgetDb) -> Result[base_codec::Json,String] {
+  let mut named = 0
+  let mut agent = 0
+  let mut whole = 0
+  let missing : Array[base_codec::Json] = []
+  for item in d.log {
+    if ba_whole_chat(item.sql) { whole += 1 }
+    if item.sql.contains("AS req_id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1)") {
+      named += 1
+      ensure(missing.length() == 0,"unresolved keys before named lookup")?
+      let hits : Map[String,Bool] = Map::new()
+      let seen : Map[String,Bool] = Map::new()
+      // Replay with the actual bindings. Matching both lookup arms returns one row.
+      for row in d.gs.all(item.sql,item.params)? {
+        ensure_eq_int(ba_len(row),8,"named row columns")?
+        let key = encoded(ba_range(row,0,stop=4))
+        ensure(!seen.get(key).is_some(),"duplicate named row "+key)?
+        seen.set(key,true)
+        hits.set(encoded(jarr([ba_at(row,0),ba_at(row,3)])),true)
+      }
+      for pair in ba_array(ba_json(ba_text(item.params[0]))) {
+        if !hits.get(encoded(pair)).is_some() { missing.push(pair) }
+      }
+    } else if item.sql.starts_with("SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1)") {
+      agent += 1
+      ensure(missing.length() > 0,"unexpected agent lookup")?
+      ba_eq(ba_json(ba_text(item.params[0])),jarr(missing),"only missing keys reach agent lookup")?
+      missing.clear()
+    }
+  }
+  ensure(missing.length() == 0,"unresolved keys after agent lookup")?
+  Ok(jobj([("statements",ji(d.log.length())),("named",ji(named)),("agent",ji(agent)),("chatWhole",ji(whole))]))
+}
+
+fn ba_moving(g : Budgets,count : Int) -> Result[base_codec::Json,String] {
+  let d = ba_workspace(g,"jobs-"+count.to_string(),"jc-",12,true)?
+  let jobs : Array[base_codec::Json] = []
+  d.exec("BEGIN")?
+  for s in 0..<12 { jobs.push(ba_job_list(d,s,count)?) }
+  d.exec("COMMIT")?
+  for s,id in d.places {
+    let addr = "ws/"+id
+    if s > 0 { ba_attach_empty(d,addr) }
+    let _ = d.batch(addr,[],live=true,jobs=Some(jobs[s]))?
+  }
+  let shown = encoded(d.value(900,jobj([("topic",js("longJobs")),("scope",js("ws")),("every",jb(true))]))?)
+  ensure(shown.contains("Chat c-3-0") && shown.contains("Chat c-3-3"),"missing jobs' chats")?
+  let fleet = d.value(901,jobj([("topic",js("fleet")),("scope",js("ws"))]))?
+  ba_eq(ba_get(fleet,"devices"),ji(12),"fleet devices")?
+  ba_eq(ba_get(fleet,"chats"),ji(24),"remote owner chats")?
+  let _ = d.advance_frames(60,live=true)?
+  let moved = patch(ba_at(jobs[3],2),[("name",js("job 2 moved"))])
+  let result = jobj([])
+  for i,label in ["moved","again","snapSame"] {
+    d.log.clear()
+    let now = if i == 2 { d.batch("ws/jc-2",[],live=true,jobs=Some(jobs[2]))? }
+    else { d.publish("job",moved,station="ws/jc-3",live=true)? }
+    // Include the fleet view coalesced behind VIEW_COALESCE_MS (50 ms).
+    let later = d.advance_frames(60,live=true)?
+    put_field(result,label,ba_job_reads(d)?)
+    if i == 0 {
+      ensure(ba_truth(ba_some(now,fn(f : base_codec::Json) -> Bool { j_i(f,"id") == 900 })),"job move was not sent")?
+    } else {
+      for frames in [now,later] {
+        for f in ba_array(frames) { ensure(j_i(f,"id") != 900 && j_i(f,"id") != 901,label+" emitted "+encoded(f))? }
+      }
+    }
+  }
+  d.close()
+  Ok(result)
+}
+
+fn budget_moving_jobs(g : Budgets,world : World) -> Result[Unit,String] {
+  let once = ba_moving(g,12)?
+  let triple = ba_moving(g,36)?
+  let tenfold = ba_moving(g,120)?
+  if g.print { io_println(world,encoded(jobj([("once",once),("triple",triple),("tenfold",tenfold)]))) }
+  ba_eq(triple,once,"same statements at 3x")?
+  ba_eq(tenfold,once,"same statements at 10x")?
+  for label in ["moved","again","snapSame"] {
+    for k in ["named","agent","chatWhole"] { ba_eq(ba_get(ba_get(once,label),k),ji(0),label+" "+k)? }
+  }
+  Ok(())
+}

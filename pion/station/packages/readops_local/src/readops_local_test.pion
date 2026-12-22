@@ -267,3 +267,36 @@ test "memory helpers and machine helpers" {
     None => assert(false)
   }
 }
+
+test "usageworkload session visibility matches what its SQL said" {
+  let ws1 : Option[String] = Some("ws1")
+  let ws2 : Option[String] = Some("ws2")
+  let none : Option[String] = None
+  // `(s.ws = ?v OR s.ws IS NULL)`, `(s.ws = ?v)`, `(s.ws IS NULL)` and `(0)`.
+  assert(wl_sees_ws(ws1, ws1, true) && !wl_sees_ws(ws2, ws1, true) && wl_sees_ws(none, ws1, true))
+  assert(wl_sees_ws(ws1, ws1, false) && !wl_sees_ws(ws2, ws1, false) && !wl_sees_ws(none, ws1, false))
+  assert(!wl_sees_ws(ws1, none, true) && wl_sees_ws(none, none, true))
+  assert(!wl_sees_ws(ws1, none, false) && !wl_sees_ws(none, none, false))
+  // A local job's session: a row as its workspace says, none as the home workspace's.
+  assert(wl_sess_visible_local(true, ws1, ws1, false, false))
+  assert(!wl_sess_visible_local(true, ws2, ws1, true, true))
+  assert(wl_sess_visible_local(false, none, ws1, true, true))
+  assert(!wl_sess_visible_local(false, none, ws1, false, false))
+  assert(!wl_sess_visible_local(false, none, none, false, false))
+  // A turn's session: only one with a row.
+  let ws_of : Map[String, Option[String]] = Map::new()
+  ws_of.set("s-null", None)
+  ws_of.set("s-1", ws1)
+  assert(wl_turn_visible(ws_of, "s-null", ws1, true))
+  assert(!wl_turn_visible(ws_of, "s-null", ws1, false))
+  assert(wl_turn_visible(ws_of, "s-1", ws1, false))
+  assert(!wl_turn_visible(ws_of, "gone", ws1, true))
+}
+
+test "usageworkload ended reads touch no sessions, turns, jobs or remote_runs" {
+  assert(TURN_WORKLOAD_ENDED_SQL.contains(TURN_WORKLOAD_ENDED_FROM_SQL) && !TURN_WORKLOAD_ENDED_SQL.contains("JOIN"))
+  assert(JOB_WORKLOAD_ENDED_SQL.contains(JOB_WORKLOAD_ENDED_FROM_SQL) && !JOB_WORKLOAD_ENDED_SQL.contains("JOIN"))
+  assert(TURNS_ENDED_SQL.contains("FROM turns t INDEXED BY turns_ended") && !TURNS_ENDED_SQL.contains("JOIN"))
+  assert(SESSIONS_WS_OF_SQL.contains("INDEXED BY sessions_ws") && !SESSIONS_WS_OF_FALLBACK_SQL.contains("INDEXED BY"))
+  assert(REMOTE_RUNS_OF_SQL.contains("rr.job = k.value"))
+}

@@ -367,7 +367,7 @@ pub fn install_incremental_usage_totals(db : sql_db::Db) -> Result[Unit, sql_db:
         "  session TEXT NOT NULL, runtime TEXT NOT NULL, model TEXT NOT NULL, fast INTEGER NOT NULL," +
         "  calls INTEGER NOT NULL, input INTEGER NOT NULL, cache_read INTEGER NOT NULL," +
         "  cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL," +
-        "  PRIMARY KEY (session, runtime, model, fast)" +
+        " compact_context TEXT,  PRIMARY KEY (session, runtime, model, fast)" +
         ") WITHOUT ROWID;",
       )?
       if has_old {

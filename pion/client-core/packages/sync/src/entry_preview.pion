@@ -1,0 +1,120 @@
+// The same entry and originals as client/core-ts/src/inline-previews.ts, in one Burst.
+import "base_codec"
+import "crypto"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+fn preview_name(name : String) -> Bool {
+  let lower = ascii_lower(name)
+  lower.ends_with(".html") || lower.ends_with(".htm") || lower.ends_with(".mbui")
+}
+
+fn preview_path(path : String) -> Bool {
+  path != "" && path.length() <= 1022 && !path.contains("\u{0}") && path != "__proto__" && path != "constructor" && path != "prototype" &&
+  present::js_trim(path) != "" && pa_utf8(path.to_bytes())
+}
+
+// Only validated strings get a marker. Its number follows an edit through merge; its digest
+// distinguishes two different versions even when the path, entry number and byte count agree.
+fn split_entry(e : base_codec::Json, n : Int) -> (base_codec::Json, Option[String]) {
+  guard base_codec::json_get(e, "attachments") is Some(base_codec::Json::Arr(files)) else { return (e, None) }
+  let mut marked = files
+  let mut changed = false
+  let mut left = 16384
+  let sources : Array[(String, base_codec::Json)] = []
+  for i in 0..<files.length() {
+    let file = files[i]
+    guard base_codec::json_get(file, "inlinePreview") is Some(value) else { continue }
+    if !changed { marked = files.copy(); changed = true }
+    marked[i] = present::cj_without(file, "inlinePreview")
+    guard value is base_codec::Json::Str(text) else { continue }
+    let kind = j_str(e, "kind")
+    if kind != "edit" && (kind != "message" || j_str(e, "authorKind") != "agent") { continue }
+    guard base_codec::json_get(file, "size") is Some(base_codec::Json::Num(size, _)) else { continue }
+    if text == "" || text.length() > left || text.length().to_double() != size || text.contains("\u{0}") { continue }
+    let path = j_str(file, "path")
+    if !preview_name(j_str(file, "name")) || !preview_path(path) || protocol::json_length(base_codec::json_str(path)) > 1024 { continue }
+    let bytes = text.to_bytes()
+    if !pa_utf8(bytes) { continue }
+    left -= text.length()
+    sources.push((i.to_string(), value))
+    let marker = base_codec::json_arr([base_codec::json_int(n), base_codec::json_str(crypto::sha256_hex(bytes))])
+    marked[i] = present::cj_with(file, "inlinePreview", marker)
+  }
+  if !changed { return (e, None) }
+  let raw = if sources.length() > 0 { Some(base_codec::json_stringify(base_codec::json_obj(sources))) } else { None }
+  (present::cj_with(e, "attachments", base_codec::json_arr(marked)), raw)
+}
+
+fn put_entry(b : sql::Burst, station : String, thread : Int, n : Int, raw : String, sources : Option[String]) -> sql::SqlResult[Unit] {
+  if b.run_typed(sql_entry_put(), params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) is sql::SqlResult::Err(e) {
+    return sql::SqlResult::Err(e)
+  }
+  put_preview(b, station, thread, n, sources)
+}
+
+fn put_preview(b : sql::Burst, station : String, thread : Int, n : Int, sources : Option[String]) -> sql::SqlResult[Unit] {
+  if sources is Some(text) {
+    if b.run_typed("INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Int(n), sql::SqlParam::Text(text)]) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// Each entry insert drops the previous original. Restore originals only after all entries have been written.
+fn put_entries_in_burst(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+  if rows.length() == 0 { return sql::SqlResult::Ok(0) }
+  let entries : Array[(String, Int, Int, String)] = []
+  for r in rows { entries.push((r.0, r.1, r.2, r.3)) }
+  let writes = match store::log_put_rows_in_burst(b, "entry", entries) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
+  }
+  for r in rows {
+    if put_preview(b, r.0, r.1, r.2, r.4) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(writes)
+}
+
+/// A page or snapshot can repeat a key. Compare only its final value and keep the order of those final occurrences.
+fn put_page_rows(b : sql::Burst, rows : Array[(String, Int, Int, String, Option[String])]) -> sql::SqlResult[Int] {
+  if rows.length() == 0 { return sql::SqlResult::Ok(0) }
+  let by_thread : Map[Int, Map[Int, Int]] = Map::new()
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    match by_thread.get(r.1) {
+      Some(last) => last.set(r.2, i)
+      None => {
+        let last : Map[Int, Int] = Map::new()
+        last.set(r.2, i)
+        by_thread.set(r.1, last)
+      }
+    }
+  }
+  let changed : Map[Int, Bool] = Map::new()
+  for th in by_thread.keys() {
+    if by_thread.get(th) is Some(last) {
+      let ns = last.keys()
+      match store::log_held(b, "entry", rows[0].0, th, ns) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(held) => {
+          for n in ns {
+            if last.get(n) is Some(i) && held.get(n) != Some(rows[i].3) { changed.set(i, true) }
+          }
+        }
+      }
+    }
+  }
+  let pending : Array[(String, Int, Int, String, Option[String])] = []
+  for i in 0..<rows.length() { if changed.contains(i) { pending.push(rows[i]) } }
+  put_entries_in_burst(b, pending)
+}
+
+fn StationEvents::notify_entry_numbers(self : StationEvents, before : Int64, after : Int64, pairs : Array[(Int, Int)], removed : Array[Int], writes : Int) -> Unit {
+  self.last_entry_write_stmts = writes
+  (self.on_entry_numbers)(before, after, pairs, removed)
+  self.last_entry_write_stmts = -1
+}

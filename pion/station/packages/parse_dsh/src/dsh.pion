@@ -308,10 +308,17 @@ pub struct Said {
 }
 
 /// dsh.ts `classifyFailure`: what failed a turn, from dsh's error (its code first).
+/// dsh maps every HTTP 401 and 403 to code "AUTH"; when the body carries 403, drop the coarse "auth" code so
+/// `failure_of` classifies the 403 from its body (auth vs refused vs blocked vs denied).
 pub fn classify_failure(code : String, text : String) -> String {
+  let auth_codes : Array[String] = if parse_claude::has_failure_word(text, "403") {
+    ["missing_credential", "invalid_credential"]
+  } else {
+    ["auth", "missing_credential", "invalid_credential"]
+  }
   parse_claude::failure_of(
     code + " " + text,
-    auth_codes=["auth", "missing_credential", "invalid_credential"],
+    auth_codes=auth_codes,
     limit=["insufficient balance"],
   )
 }

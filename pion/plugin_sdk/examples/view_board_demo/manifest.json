@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "monoid.example.view-board",
+  "version": "0.1.0",
+  "name": "Daily board",
+  "summary": "Pins a station static file or web service dashboard as a full-width main_page view.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.main_page": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "f79af47310b0c29fe62e2b79a948f03567105c261a4ab61f9fa56e218d321a72", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [{ "slot": "main_page", "id": "daily_board", "title": "Daily Board", "icon": "chart" }]
+  },
+  "capabilities": {
+    "uiServices": [{ "station": "winbox", "jobName": "daily-board" }],
+    "uiFiles": [{ "station": "winbox", "root": "workspace", "path": "boards/daily.html" }]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

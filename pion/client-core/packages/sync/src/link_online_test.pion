@@ -21,6 +21,9 @@ fn lo_told(core : ClientCore, sid : String, state : String) -> Unit {
     misses: if state == "online" { 0 } else { 1 },
     retry_at: None,
     down_at: Some(1000000L),
+    let_go: false,
+    net_only: false,
+    opening: false,
   })
 }
 

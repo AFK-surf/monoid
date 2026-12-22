@@ -4,6 +4,7 @@ import "input"
 import "surfaces"
 import "tty"
 import "tui_host"
+import "tui_words"
 
 fn install_modes(parser : input::Parser, options : app_core::Options) -> Bool {
   if options.inline { tty::activate_inline(!options.no_kitty && parser.kitty, parser.enable_grapheme) }
@@ -142,7 +143,12 @@ fn earlier(a : Int64, b : Int64) -> Int64 {
 }
 
 pub fn main(world : World) -> Int {
-  let options = match app_core::parse_args(world_args(world)) {
+  // (the language, before anything is said: parse errors, stderr and the first frame are in it)
+  let locale = cstr_to_str(c_locale())
+  let _ = tui_words::set_lang(tui_words::lang_of_posix(locale))
+  let argv = world_args(world)
+  if argv.length() > 1 && argv[1] == "exec" { return run_exec(argv) }
+  let options = match app_core::parse_args(argv) {
     app_core::Invocation::Help(help) => { io_println(world, help); return 0 }
     app_core::Invocation::Version => { io_println(world, "monoid-tui " + cstr_to_str(c_version())); return 0 }
     app_core::Invocation::Invalid(error) => { io_eprintln(world, error); return 2 }
@@ -150,20 +156,20 @@ pub fn main(world : World) -> Int {
   }
   let n = c_read_pipe()
   if n < 0 {
-    io_eprintln(world, "Unable to read stdin. Pipe at most 4 MiB of text into Monoid.")
+    io_eprintln(world, tui_words::tr("tui.ui.main.stdinUnreadable"))
     return 2
   }
   let paste = if n > 0 { bytes_from_ptr(c_buffer(), n).to_string() } else { "" }
   c_free_buffer()
   if !tty::open() {
-    io_eprintln(world, "Open Monoid TUI from an interactive terminal with a controlling tty.")
+    io_eprintln(world, tui_words::tr("tui.ui.main.needTty"))
     return 1
   }
   let origin = "https://app.monoid.build"
   if !options.demo {
     if c_capture_diagnostics() < 0 {
       tty::restore()
-      io_eprintln(world, "Cannot set up terminal diagnostics. Redirect stderr to a writable file and retry.")
+      io_eprintln(world, tui_words::tr("tui.ui.main.diagnosticsFailed"))
       return 1
     }
     match tui_host::start(data_dir=options.data_dir, cloud=origin, beta=options.beta) {
@@ -172,7 +178,7 @@ pub fn main(world : World) -> Int {
     }
   }
   let view = "tui-" + c_process_id().to_string() + "-" + tty::now_ms().to_string()
-  let host = Host::new(app_core::App::new(options, view, origin))
+  let host = Host::new(app_core::App::new(options, view, origin, locale=locale, user_agent=cstr_to_str(c_user_agent())))
   let ok = loop(host, paste)
   host.enqueue(host.app.close())
   host.dispatch()
@@ -180,7 +186,7 @@ pub fn main(world : World) -> Int {
   tty::restore()
   c_restore_diagnostics()
   if host.draft_error != "" { io_eprintln(world, host.draft_error); return 1 }
-  if !ok { io_eprintln(world, "Terminal I/O stopped. Reopen Monoid TUI from an active terminal."); return 1 }
+  if !ok { io_eprintln(world, tui_words::tr("tui.ui.main.terminalStopped")); return 1 }
   0
 }
 

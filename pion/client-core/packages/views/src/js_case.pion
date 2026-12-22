@@ -1,42 +1,8 @@
-// What JavaScript's `String.prototype.toLowerCase()` (as V8 makes it: U+0130 to i + U+0307, U+03A3 a final sigma by
-// its context) and `String.prototype.trim()` (JS `\s`) make of a name, for what the TypeScript core folds so
-// (`projects.ts`'s searches, `drive-browse.ts`'s names). The same steps and tables as `pion/station/packages/jscase`
-// (whose tables node v24.21.0 made: V8, ICU 78.3, Unicode 17.0), kept here as this workspace builds without the
-// station's.
+// What JavaScript's `String.prototype.toLowerCase()` and `String.prototype.trim()` make of a name, for what the TypeScript
+// core folds so (`projects.ts`'s searches, `drive-browse.ts`'s names), as `ecma_string` makes them (Unicode 17.0, as
+// V8), and which characters lower to one, for SQL's prefilters.
 
-fn jc_in_ranges(ranges : Array[Int], c : Int) -> Bool {
-  let mut lo = 0
-  let mut hi = ranges.length() / 2
-  while lo < hi {
-    let mid = (lo + hi) / 2
-    if c < ranges[mid * 2] {
-      hi = mid
-    } else if c > ranges[mid * 2 + 1] {
-      lo = mid + 1
-    } else {
-      return true
-    }
-  }
-  false
-}
-
-fn jc_lowered(c : Int) -> Int {
-  let mut lo = 0
-  let mut hi = jc_lower_from.length()
-  while lo < hi {
-    let mid = (lo + hi) / 2
-    if jc_lower_from[mid] < c {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  if lo < jc_lower_from.length() && jc_lower_from[lo] == c {
-    jc_lower_to[lo]
-  } else {
-    c
-  }
-}
+import "ecma_string"
 
 fn jc_is_utf8_cont(b : Int) -> Bool {
   (b & 0xC0) == 0x80
@@ -101,19 +67,6 @@ fn jc_decode_utf8_at(raw : Bytes, i : Int, end : Int) -> (Int, Int) {
   (0xFFFD, i + 1)
 }
 
-fn jc_points(s : String) -> Array[Int] {
-  let raw = s.to_bytes()
-  let end = raw.length()
-  let out : Array[Int] = []
-  let mut i = 0
-  while i < end {
-    let (cp, next) = jc_decode_utf8_at(raw, i, end)
-    out.push(cp)
-    i = next
-  }
-  out
-}
-
 fn jc_write_point(out : StringBuilder, cp : Int) -> Unit {
   if cp < 0x80 {
     out.write_byte(cp as Byte)
@@ -143,159 +96,46 @@ fn jc_slice_bytes_str(raw : Bytes, start : Int, end : Int) -> String {
   sb.to_string()
 }
 
-fn jc_is_cased(c : Int) -> Bool {
-  jc_in_ranges(jc_cased_ranges, c)
-}
-
-fn jc_is_ignorable(c : Int) -> Bool {
-  jc_in_ranges(jc_ignorable_ranges, c)
-}
-
-/// Unicode's Final_Sigma: a cased letter before (case-ignorables between), none after.
-fn jc_final_sigma(cs : Array[Int], at : Int) -> Bool {
-  let mut i = at - 1
-  while i >= 0 && jc_is_ignorable(cs[i]) {
-    i = i - 1
+/// `s` with each maximal malformed part of it as one U+FFFD (WHATWG), itself where it is whole: `ecma_string` keeps
+/// malformed bytes as they are, and a JavaScript string holds none.
+fn jc_well_formed(s : String) -> String {
+  let n = s.length()
+  let mut i = 0
+  while i < n && s.code_unit_at(i) < 0x80 {
+    i += 1
   }
-  if i < 0 || !jc_is_cased(cs[i]) {
-    return false
+  if i == n {
+    return s
   }
-  let mut j = at + 1
-  while j < cs.length() && jc_is_ignorable(cs[j]) {
-    j = j + 1
+  let raw = s.to_bytes()
+  let mut whole = true
+  while i < n && whole {
+    let (cp, next) = jc_decode_utf8_at(raw, i, n)
+    // (U+FFFD itself is three bytes from 0xEF; no malformed part from 0xEF is as long)
+    whole = cp != 0xFFFD || (next - i == 3 && (raw[i].to_int() & 0xFF) == 0xEF)
+    i = next
   }
-  j >= cs.length() || !jc_is_cased(cs[j])
+  if whole {
+    return s
+  }
+  let out = StringBuilder::with_capacity(n + 16)
+  let mut at = 0
+  while at < n {
+    let (cp, next) = jc_decode_utf8_at(raw, at, n)
+    jc_write_point(out, cp)
+    at = next
+  }
+  out.to_string()
 }
 
 /// `s.toLowerCase()` as V8 makes it.
 pub fn js_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut plain = true
-  let mut ascii_only = true
-  for i in 0..<n {
-    let c = raw[i].to_int() & 0xFF
-    if c >= 0x80 {
-      plain = false
-      ascii_only = false
-      break
-    }
-    if c >= 0x41 && c <= 0x5A {
-      plain = false
-    }
-  }
-  if plain {
-    return s
-  }
-  if ascii_only {
-    let out = StringBuilder::new()
-    for i in 0..<n {
-      let c = raw[i].to_int() & 0xFF
-      if c >= 0x41 && c <= 0x5A {
-        out.write_byte((c | 0x20) as Byte)
-      } else {
-        out.write_byte(c as Byte)
-      }
-    }
-    return out.to_string()
-  }
-  // Stream directly without allocating `Array[Int]` unless context-sensitive Final_Sigma (U+03A3) appears.
-  let out = StringBuilder::new()
-  let mut i = 0
-  let mut has_sigma = false
-  while i < n {
-    let b0 = raw[i].to_int() & 0xFF
-    if b0 < 0x80 {
-      if b0 >= 0x41 && b0 <= 0x5A {
-        out.write_byte((b0 | 0x20) as Byte)
-      } else {
-        out.write_byte(b0 as Byte)
-      }
-      i = i + 1
-    } else {
-      let (c, next) = jc_decode_utf8_at(raw, i, n)
-      if c == 0x3A3 {
-        has_sigma = true
-        break
-      } else if c == 0x130 {
-        out.write_byte(0x69 as Byte) // 'i'
-        jc_write_point(out, 0x0307)
-      } else if c >= 0x3000 && c <= 0xA4CF {
-        // CJK / Kana / Yi block has no entries in `jc_lower_from`; copy original UTF-8 bytes verbatim.
-        for k in i..<next {
-          out.write_byte(raw[k])
-        }
-      } else {
-        jc_write_point(out, jc_lowered(c))
-      }
-      i = next
-    }
-  }
-  if !has_sigma {
-    return out.to_string()
-  }
-  let cs = jc_points(s)
-  let fallback = StringBuilder::new()
-  for idx in 0..<cs.length() {
-    let c = cs[idx]
-    if c == 0x130 {
-      fallback.write_byte(0x69 as Byte) // 'i'
-      jc_write_point(fallback, 0x0307)
-    } else if c == 0x3A3 {
-      jc_write_point(fallback, if jc_final_sigma(cs, idx) { 0x03C2 } else { 0x03C3 })
-    } else {
-      jc_write_point(fallback, jc_lowered(c))
-    }
-  }
-  fallback.to_string()
-}
-
-/// Whether a code point is white space as JS RegExp `\s` has it (WhiteSpace and LineTerminator).
-fn jc_is_space(c : Int) -> Bool {
-  c == 0x09 ||
-  c == 0x0A ||
-  c == 0x0B ||
-  c == 0x0C ||
-  c == 0x0D ||
-  c == 0x20 ||
-  c == 0xA0 ||
-  c == 0x1680 ||
-  (c >= 0x2000 && c <= 0x200A) ||
-  c == 0x2028 ||
-  c == 0x2029 ||
-  c == 0x202F ||
-  c == 0x205F ||
-  c == 0x3000 ||
-  c == 0xFEFF
-}
-
-fn jc_trim_by(s : String, space : (Int) -> Bool) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let mut start = 0
-  while start < n {
-    let (cp, next) = jc_decode_utf8_at(raw, start, n)
-    if space(cp) {
-      start = next
-    } else {
-      break
-    }
-  }
-  let mut last_non_space_end = start
-  let mut cur = start
-  while cur < n {
-    let (cp, next) = jc_decode_utf8_at(raw, cur, n)
-    if !space(cp) {
-      last_non_space_end = next
-    }
-    cur = next
-  }
-  jc_slice_bytes_str(raw, start, last_non_space_end)
+  jc_well_formed(ecma_string::to_lower_case(s))
 }
 
 /// `s.trim()` as JavaScript trims (`\s`: its WhiteSpace and LineTerminator, U+3000 and U+FEFF among them).
 pub fn js_trim(s : String) -> String {
-  jc_trim_by(s, jc_is_space)
+  ecma_string::trim(s)
 }
 
 fn jc_point_str(cp : Int) -> String {
@@ -304,8 +144,8 @@ fn jc_point_str(cp : Int) -> String {
   sb.to_string()
 }
 
-/// Every Unicode scalar value whose `js_lower` output equals or contains `cp` (at most 3 items), derived directly from
-/// `jc_lower_from`/`jc_lower_to` so SQL prefilters share the exact same single source of truth as `js_lower`.
+/// Every Unicode scalar value whose `js_lower` output equals or contains `cp` (at most 3 items), read from
+/// `jc_lower_from`/`jc_lower_to`, which a test holds to `js_lower` over every code point.
 pub fn unicode_lower_preimages(cp : Int) -> Array[String] {
   let cps : Array[Int] = [cp]
   let add = fn(c : Int) {

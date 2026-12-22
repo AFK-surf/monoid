@@ -1,0 +1,512 @@
+import "base_codec"
+import "form"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+// Regression tests for host_mesh sync tick spin bugs across `peer_lock_sync`, `peer_person_sync`, and `ways_sync`:
+// 1. In-flight peers with a due retry do not wake rescan ticks; reply failure still doubles backoff.
+// 2. Reaching concurrency caps (ways global 32; lock/person rig 8 and global 32) clears `dirty`, arms
+//    `rescan_on_free`, does not spin on due retries of capped peers, still fires due retries of uncapped
+//    non-rig peers while rigs are capped, and rescans immediately when a slot frees.
+// 3. Stale due retries on already-level peers are pruned after one scan so subsequent ticks stay idle.
+
+let SCR_SECS : Int64 = 1800000000L
+
+fn scr_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("sync cap retry spin: " + what) }
+}
+
+fn scr_cloud_store(dir : String, me : String, peers : Array[String], ws : String) -> station_cloud::CloudStore {
+  let fs = FaultFs::new()
+  let listed : Array[String] = ["{\"id\":\"" + me + "\",\"name\":\"me\",\"ips\":[]}"]
+  for i in 0..<peers.length() {
+    listed.push("{\"id\":\"" + peers[i] + "\",\"name\":\"p" + i.to_string() + "\",\"ips\":[]}")
+  }
+  fs.files.set(
+    dir + "/mesh/cloud.json",
+    "{\"origin\":\"http://127.0.0.1\",\"provider\":\"comma\",\"station\":\"" +
+    me +
+    "\",\"workspace\":\"" +
+    ws +
+    "\",\"workspace_name\":\"Team\",\"name\":\"me\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[" +
+    listed.join(",") +
+    "],\"revocations\":[]}",
+  )
+  let store = station_cloud::CloudStore::open(dir, fs.as_fs())
+  store.peers_current = true
+  store
+}
+
+fn scr_pin_lock(store : station_cloud::CloudStore, ws : String, stations : Array[String], owner_tag : Int) -> Unit {
+  let owner = lp_seed(owner_tag)
+  let gen = match make_signed_genesis(ws, "alice", "alice@example.com", stations, owner) {
+    Ok(g) => g
+    Err(e) => panic("genesis: " + e)
+  }
+  match store.keep_lock([lo_entry(gen.raw_json)], Some(SCR_SECS.to_double()), fork=true) {
+    Ok(_) => ()
+    Err(e) => panic("keep_lock: " + e)
+  }
+}
+
+fn scr_fail_one_active(p : Plane, only_peer : Option[String] = None) -> Option[String] {
+  for id in p.net.active.keys() {
+    let q = match p.net.active.get(id) {
+      Some(x) => x
+      None => continue
+    }
+    match only_peer {
+      Some(want) if q.peer != want => continue
+      _ => ()
+    }
+    let _ = p.net.active.remove(id)
+    match q.answer {
+      Some(r) => {
+        q.answer = None
+        deliver(r, Err("unreached"))
+      }
+      None => ()
+    }
+    return Some(q.peer)
+  }
+  None
+}
+
+fn scr_fail_one_active_in_set(p : Plane, targets : Map[String, Bool]) -> Option[String] {
+  for id in p.net.active.keys() {
+    let q = match p.net.active.get(id) {
+      Some(x) => x
+      None => continue
+    }
+    if !targets.contains(q.peer) { continue }
+    let _ = p.net.active.remove(id)
+    match q.answer {
+      Some(r) => {
+        q.answer = None
+        deliver(r, Err("unreached"))
+      }
+      None => ()
+    }
+    return Some(q.peer)
+  }
+  None
+}
+
+// ── 1. In-flight due retry does not spin ──
+
+test "lock_sync: in-flight due retry does not spin and reply failure doubles backoff" {
+  let ws = "ws-scr-lock-inflight"
+  let me = lp_pub_hex(lp_seed(401))
+  let peer = lp_pub_hex(lp_seed(402))
+  let store = scr_cloud_store("/scr-li", me, [peer], ws)
+  scr_pin_lock(store, ws, [me, peer], 403)
+  let p = lo_plane(store, 401, me, true)
+  let k = lock_sync_key(ws, peer)
+
+  // Initial scan fails on reply and arms 5 s retry.
+  p.sync_locks_look(1000L, SCR_SECS)
+  scr_must(scr_fail_one_active(p).is_some(), "fail initial ask")
+  p.drain_lock_sync_replies(1000L, SCR_SECS)
+  scr_must(p.lock_sync.retries.get(k) == Some((5000L, 6000L)), "first backoff 5s")
+  scr_must(!p.lock_sync.dirty, "dirty cleared")
+
+  // Trigger due retry at 6000 ms.
+  p.sync_locks_tick(6000L, SCR_SECS)
+  scr_must(p.lock_sync.inflight.contains(k), "peer now in flight")
+  scr_must(p.lock_sync.retries.get(k) == Some((5000L, 6000L)), "due retry still present while in flight")
+  let serial_before = p.lock_sync.serial
+  scr_must(p.net.active.length() == 1, "one active RPC")
+
+  // 20 ticks while in flight: never wakes, never reissues.
+  for i in 0..<20 {
+    let at = 6000L + i.to_int64() * 100L
+    scr_must(!p.lock_sync.dirty && !p.has_due_lock_sync_retry(at), "no wake while in flight at " + at.to_string())
+    p.sync_locks_tick(at, SCR_SECS)
+  }
+  scr_must(p.lock_sync.serial == serial_before && p.net.active.length() == 1, "no duplicate RPCs during spin window")
+
+  // Reply failure doubles backoff to 10 s and clears in-flight.
+  scr_must(scr_fail_one_active(p).is_some(), "delivered failure")
+  p.drain_lock_sync_replies(7000L, SCR_SECS)
+  scr_must(!p.lock_sync.inflight.contains(k), "cleared from inflight")
+  scr_must(p.lock_sync.retries.get(k) == Some((10000L, 17000L)), "backoff doubled to 10s")
+  scr_must(!p.has_due_lock_sync_retry(16999L), "not due before 17000ms")
+  scr_must(p.has_due_lock_sync_retry(17000L), "due at 17000ms")
+  p.sync_locks_tick(17000L, SCR_SECS)
+  scr_must(p.lock_sync.serial == serial_before + 1L && p.lock_sync.inflight.contains(k), "reissued on due")
+}
+
+test "person_sync: in-flight due retry does not spin and reply failure doubles backoff" {
+  let ws = "ws-scr-person-inflight"
+  let me = lp_pub_hex(lp_seed(411))
+  let peer = lp_pub_hex(lp_seed(412))
+  let store = scr_cloud_store("/scr-pi", me, [peer], ws)
+  let p = lo_plane(store, 411, me, true)
+  let k = ws + "|" + peer
+
+  p.sync_persons_look(1000L, SCR_SECS)
+  scr_must(scr_fail_one_active(p).is_some(), "fail initial ask")
+  p.drain_persons_replies(1000L, SCR_SECS)
+  scr_must(p.lock_sync.persons.retries.get(k) == Some((5000L, 6000L)), "first backoff 5s")
+  scr_must(!p.lock_sync.persons.dirty, "dirty cleared")
+
+  p.sync_persons_tick(6000L, SCR_SECS)
+  scr_must(p.lock_sync.persons.jobs.contains(k), "peer job now in flight")
+  scr_must(p.lock_sync.persons.retries.get(k) == Some((5000L, 6000L)), "due retry still present while in flight")
+  let serial_before = p.lock_sync.persons.serial
+  scr_must(p.net.active.length() == 1, "one active RPC")
+
+  for i in 0..<20 {
+    let at = 6000L + i.to_int64() * 100L
+    p.sync_persons_tick(at, SCR_SECS)
+  }
+  scr_must(!p.lock_sync.persons.dirty && p.lock_sync.persons.serial == serial_before && p.net.active.length() == 1, "no rescan or reissue while job in flight")
+
+  scr_must(scr_fail_one_active(p).is_some(), "delivered failure")
+  p.drain_persons_replies(7000L, SCR_SECS)
+  scr_must(!p.lock_sync.persons.jobs.contains(k), "cleared from jobs")
+  scr_must(p.lock_sync.persons.retries.get(k) == Some((10000L, 17000L)), "backoff doubled to 10s")
+  p.sync_persons_tick(16999L, SCR_SECS)
+  scr_must(p.lock_sync.persons.serial == serial_before, "not reissued before due")
+  p.sync_persons_tick(17000L, SCR_SECS)
+  scr_must(p.lock_sync.persons.serial == serial_before + 1L && p.lock_sync.persons.jobs.contains(k), "reissued on due")
+}
+
+test "ways_sync: in-flight due retry does not spin and reply failure doubles backoff" {
+  let ws = "ws-scr-ways-inflight"
+  let me = lp_pub_hex(lp_seed(421))
+  let peer = lp_pub_hex(lp_seed(422))
+  let store = scr_cloud_store("/scr-wi", me, [peer], ws)
+  let p = lo_plane(store, 421, me, true)
+  let k = ways_sync_key(ws, peer)
+
+  p.sync_ways_look(1000L, SCR_SECS)
+  scr_must(scr_fail_one_active(p).is_some(), "fail initial ask")
+  p.drain_ways_sync_replies(1000L, SCR_SECS)
+  scr_must(p.ways_sync.retries.get(k) == Some((5000L, 6000L)), "first backoff 5s")
+  scr_must(!p.ways_sync.dirty, "dirty cleared")
+
+  p.sync_ways_tick(6000L, SCR_SECS)
+  scr_must(p.ways_sync.inflight.contains(k), "peer now in flight")
+  scr_must(p.ways_sync.retries.get(k) == Some((5000L, 6000L)), "due retry still present while in flight")
+  let serial_before = p.ways_sync.serial
+  scr_must(p.net.active.length() == 1, "one active RPC")
+
+  for i in 0..<20 {
+    let at = 6000L + i.to_int64() * 100L
+    p.sync_ways_tick(at, SCR_SECS)
+  }
+  scr_must(!p.ways_sync.dirty && p.ways_sync.serial == serial_before && p.net.active.length() == 1, "no rescan or reissue while in flight")
+
+  scr_must(scr_fail_one_active(p).is_some(), "delivered failure")
+  p.drain_ways_sync_replies(7000L, SCR_SECS)
+  scr_must(!p.ways_sync.inflight.contains(k), "cleared from inflight")
+  scr_must(p.ways_sync.retries.get(k) == Some((10000L, 17000L)), "backoff doubled to 10s")
+  p.sync_ways_tick(16999L, SCR_SECS)
+  scr_must(p.ways_sync.serial == serial_before, "not reissued before due")
+  p.sync_ways_tick(17000L, SCR_SECS)
+  scr_must(p.ways_sync.serial == serial_before + 1L && p.ways_sync.inflight.contains(k), "reissued on due")
+}
+
+// ── 2. Concurrency caps (global 32 and rig 8) do not spin and drain on free ──
+
+test "ways_sync: global cap 32 with due retry does not spin and drains next peer on free" {
+  let ws = "ws-scr-ways-cap"
+  let me = lp_pub_hex(lp_seed(430))
+  let peers : Array[String] = []
+  for i in 0..<35 {
+    peers.push(lp_pub_hex(lp_seed(431 + i)))
+  }
+  let store = scr_cloud_store("/scr-wc", me, peers, ws)
+  let p = lo_plane(store, 430, me, true)
+
+  p.sync_ways_look(1000L, SCR_SECS)
+  scr_must(p.ways_sync.inflight.length() == WAYS_SYNC_MAX_INFLIGHT, "inflight at global cap 32")
+  scr_must(!p.ways_sync.dirty && p.ways_sync.rescan_on_free, "dirty false and rescan_on_free true at cap")
+  let serial_at_cap = p.ways_sync.serial
+  scr_must(serial_at_cap == 32L, "issued 32 ways.get RPCs")
+
+  // Arm a due retry on a peer outside inflight.
+  let mut waiting_key = ""
+  for pid in peers {
+    let k = ways_sync_key(ws, pid)
+    if !p.ways_sync.inflight.contains(k) {
+      waiting_key = k
+      break
+    }
+  }
+  scr_must(waiting_key != "", "found capped waiting peer")
+  p.ways_sync.retries.set(waiting_key, (5000L, 1000L))
+
+  for i in 0..<20 {
+    p.sync_ways_tick(1000L + i.to_int64() * 100L, SCR_SECS)
+  }
+  scr_must(!p.ways_sync.dirty && p.ways_sync.rescan_on_free && p.ways_sync.serial == serial_at_cap, "no spin while capped with due retry")
+
+  // Even if rescan_on_free was false while at cap, a due retry arms rescan_on_free without rescanning.
+  p.ways_sync.rescan_on_free = false
+  p.sync_ways_tick(3500L, SCR_SECS)
+  scr_must(!p.ways_sync.dirty && p.ways_sync.rescan_on_free && p.ways_sync.serial == serial_at_cap, "re-armed rescan_on_free without rescan")
+
+  // Freeing 1 slot immediately rescans and launches the next waiting peer.
+  scr_must(scr_fail_one_active(p).is_some(), "free one slot")
+  p.drain_ways_sync_replies(3600L, SCR_SECS)
+  scr_must(p.ways_sync.serial == serial_at_cap + 1L, "launched next peer immediately on free")
+  scr_must(p.ways_sync.inflight.length() == WAYS_SYNC_MAX_INFLIGHT, "refilled cap to 32")
+  scr_must(!p.ways_sync.dirty && p.ways_sync.rescan_on_free, "still capped with dirty false and rescan_on_free true")
+}
+
+test "lock_sync and person_sync: global cap 32 with due retry does not spin and drains next peer on free" {
+  let ws = "ws-scr-global-cap"
+  let me = lp_pub_hex(lp_seed(500))
+  let peers : Array[String] = []
+  let all_stations : Array[String] = [me]
+  for i in 0..<34 {
+    let pid = lp_pub_hex(lp_seed(501 + i))
+    peers.push(pid)
+    all_stations.push(pid)
+  }
+  let store = scr_cloud_store("/scr-gc", me, peers, ws)
+  scr_pin_lock(store, ws, all_stations, 550)
+
+  // (a) lock_sync global cap 32
+  let pl = lo_plane(store, 500, me, true)
+  pl.sync_locks_look(1000L, SCR_SECS)
+  scr_must(pl.lock_sync.inflight.length() == LOCK_SYNC_MAX_INFLIGHT, "lock_sync at global cap 32")
+  scr_must(pl.lock_sync.capped_keys.length() == 2, "2 peers recorded in lock_sync.capped_keys")
+  scr_must(!pl.lock_sync.dirty && pl.lock_sync.rescan_on_free, "lock_sync dirty false and rescan_on_free true")
+  let lock_serial = pl.lock_sync.serial
+  let mut capped_lock_key = ""
+  for k in pl.lock_sync.capped_keys.keys() {
+    capped_lock_key = k
+    break
+  }
+  pl.lock_sync.retries.set(capped_lock_key, (5000L, 1000L))
+  for i in 0..<20 {
+    let at = 1000L + i.to_int64() * 100L
+    scr_must(!pl.has_due_lock_sync_retry(at), "lock_sync global cap suppresses due retry wake")
+    pl.sync_locks_tick(at, SCR_SECS)
+  }
+  scr_must(pl.lock_sync.serial == lock_serial && !pl.lock_sync.dirty && pl.lock_sync.rescan_on_free, "lock_sync did not spin at global cap")
+
+  // Even with rescan_on_free cleared and capped_keys empty, global cap check arms rescan_on_free without rescan.
+  pl.lock_sync.rescan_on_free = false
+  pl.lock_sync.capped_keys.clear()
+  scr_must(!pl.has_due_lock_sync_retry(3500L), "global cap returns false on due retry")
+  scr_must(pl.lock_sync.rescan_on_free, "global cap armed rescan_on_free")
+  pl.sync_locks_tick(3500L, SCR_SECS)
+  scr_must(pl.lock_sync.serial == lock_serial, "no rescan while at global cap")
+
+  scr_must(scr_fail_one_active(pl).is_some(), "free one lock_sync slot")
+  pl.drain_lock_sync_replies(3600L, SCR_SECS)
+  scr_must(pl.lock_sync.serial == lock_serial + 1L, "lock_sync launched next peer on free")
+  scr_must(pl.lock_sync.inflight.length() == LOCK_SYNC_MAX_INFLIGHT && !pl.lock_sync.dirty && pl.lock_sync.rescan_on_free, "lock_sync refilled cap cleanly")
+
+  // (b) person_sync global cap 32
+  let pp = lo_plane(store, 500, me, true)
+  pp.sync_persons_look(1000L, SCR_SECS)
+  scr_must(pp.lock_sync.persons.jobs.length() == PERSON_SYNC_MAX_INFLIGHT, "person_sync at global cap 32")
+  scr_must(pp.lock_sync.persons.capped_keys.length() == 2, "2 peers recorded in persons.capped_keys")
+  scr_must(!pp.lock_sync.persons.dirty && pp.lock_sync.persons.rescan_on_free, "person_sync dirty false and rescan_on_free true")
+  let person_serial = pp.lock_sync.persons.serial
+  let mut capped_person_key = ""
+  for k in pp.lock_sync.persons.capped_keys.keys() {
+    capped_person_key = k
+    break
+  }
+  pp.lock_sync.persons.retries.set(capped_person_key, (5000L, 1000L))
+  for i in 0..<20 {
+    pp.sync_persons_tick(1000L + i.to_int64() * 100L, SCR_SECS)
+  }
+  scr_must(pp.lock_sync.persons.serial == person_serial && !pp.lock_sync.persons.dirty && pp.lock_sync.persons.rescan_on_free, "person_sync did not spin at global cap")
+
+  pp.lock_sync.persons.rescan_on_free = false
+  pp.lock_sync.persons.capped_keys.clear()
+  pp.sync_persons_tick(3500L, SCR_SECS)
+  scr_must(pp.lock_sync.persons.rescan_on_free && pp.lock_sync.persons.serial == person_serial, "person_sync global cap armed rescan_on_free without rescan")
+
+  scr_must(scr_fail_one_active(pp).is_some(), "free one person_sync slot")
+  pp.drain_persons_replies(3600L, SCR_SECS)
+  scr_must(pp.lock_sync.persons.serial == person_serial + 1L, "person_sync launched next peer on free")
+  scr_must(pp.lock_sync.persons.jobs.length() == PERSON_SYNC_MAX_INFLIGHT && !pp.lock_sync.persons.dirty && pp.lock_sync.persons.rescan_on_free, "person_sync refilled cap cleanly")
+}
+
+test "lock_sync and person_sync: rig cap 8 with due retry does not spin, non-rig retry fires immediately, and free slot drains next rig" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("cap-spin")
+  let st = match t.s0_store.state { Some(s) => s; None => panic("missing state") }
+  let mut full_peer = ""
+  match t.s0_store.locked(RM_SECS.to_double()) {
+    Some(eff) => match eff.state {
+      Some(ls) => {
+        for sk in ls.stations.keys() {
+          if sk != t.st0 { full_peer = sk; break }
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  scr_must(full_peer != "", "workspace lock admits a second full station")
+
+  // Vouch 10 rigs (> rig cap 8).
+  let rig_ids : Array[String] = [t.rig_id]
+  let rig_set : Map[String, Bool] = Map::new()
+  rig_set.set(t.rig_id, true)
+  rm_vouch_rig(t)
+  for i in 1..<10 {
+    let rid = lp_pub_hex(lp_seed(600 + i))
+    rig_ids.push(rid)
+    rig_set.set(rid, true)
+    let body = form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("sub", form::Json::Str("alice")),
+      ("ws", form::Json::Str(t.ws)),
+      ("rig", form::Json::Str(rid)),
+      ("at", form::Json::Num(RM_SECS.to_double())),
+      ("lock", form::Json::Str(t.first_hash)),
+    ])
+    let signed = rvp_sign_add(body, t.alice_s)
+    match take_rig_add_in_store(t.s0_store, t.ws, rid, "alice", form::json_stringify(signed), None, RM_SECS) {
+      Ok(_) => ()
+      Err((_, why)) => panic("vouch rig " + i.to_string() + ": " + why)
+    }
+  }
+  let base_rig = st.rigs[0]
+  let new_rigs : Array[station_cloud::Rig] = []
+  for i in 0..<rig_ids.length() {
+    new_rigs.push(station_cloud::Rig::{ ..base_rig, id: rig_ids[i], name: "rig-" + i.to_string() })
+  }
+  let new_peers : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str(t.st0)), ("name", base_codec::json_str("s0"))]),
+    base_codec::json_obj([("id", base_codec::json_str(full_peer)), ("name", base_codec::json_str("full-1"))]),
+  ]
+  t.s0_store.state = Some(station_cloud::CloudState::{ ..st, peers: new_peers, rigs: new_rigs })
+  t.s0_store.home_plane = None
+
+  let full_key = t.ws + "|" + full_peer
+
+  // (a) lock_sync rig cap 8
+  t.s0_plane.lock_sync.retries.set(full_key, (5000L, 5000L))
+  t.s0_plane.sync_locks_look(1000L, RM_SECS)
+  scr_must(t.s0_plane.lock_sync.rig_inflight.length() == LOCK_SYNC_RIG_CONCURRENCY, "lock rig cap 8 reached")
+  scr_must(!t.s0_plane.lock_sync.inflight.contains(full_key), "full peer still waiting on 5000ms retry")
+  scr_must(t.s0_plane.lock_sync.capped_keys.length() == 2, "2 rigs in lock_sync.capped_keys")
+  scr_must(!t.s0_plane.lock_sync.dirty && t.s0_plane.lock_sync.rescan_on_free, "lock dirty false, rescan_on_free true")
+  let lock_serial_8 = t.s0_plane.lock_sync.serial
+  let mut capped_rig_lock_key = ""
+  for k in t.s0_plane.lock_sync.capped_keys.keys() {
+    capped_rig_lock_key = k
+    break
+  }
+  t.s0_plane.lock_sync.retries.set(capped_rig_lock_key, (5000L, 1000L))
+  for i in 0..<20 {
+    let at = 1000L + i.to_int64() * 100L
+    scr_must(!t.s0_plane.has_due_lock_sync_retry(at), "capped rig due retry does not wake lock_sync")
+    t.s0_plane.sync_locks_tick(at, RM_SECS)
+  }
+  scr_must(t.s0_plane.lock_sync.serial == lock_serial_8, "no lock_sync spin while rigs capped")
+
+  // Non-rig full peer's retry becomes due at 5000 ms and fires immediately despite rig cap!
+  scr_must(t.s0_plane.has_due_lock_sync_retry(5000L), "non-rig full peer retry wakes lock_sync while rigs capped")
+  t.s0_plane.sync_locks_tick(5000L, RM_SECS)
+  scr_must(t.s0_plane.lock_sync.inflight.contains(full_key), "full peer launched immediately")
+  scr_must(t.s0_plane.lock_sync.serial == lock_serial_8 + 1L, "one new lock_sync RPC for full peer")
+  scr_must(!t.s0_plane.lock_sync.dirty && t.s0_plane.lock_sync.rescan_on_free && t.s0_plane.lock_sync.capped_keys.length() == 2, "rigs still capped cleanly")
+
+  // Freeing 1 rig slot drains the next capped rig immediately.
+  scr_must(scr_fail_one_active_in_set(t.s0_plane, rig_set).is_some(), "free one rig lock_sync slot")
+  t.s0_plane.drain_lock_sync_replies(5200L, RM_SECS)
+  scr_must(t.s0_plane.lock_sync.serial == lock_serial_8 + 2L, "launched 9th rig immediately on free")
+  scr_must(t.s0_plane.lock_sync.rig_inflight.length() == LOCK_SYNC_RIG_CONCURRENCY, "rig cap refilled to 8")
+  scr_must(!t.s0_plane.lock_sync.dirty && t.s0_plane.lock_sync.rescan_on_free, "lock_sync still clean")
+
+  // Clear active exchanges from lock_sync before testing person_sync on the same store.
+  t.s0_plane.net.active.clear()
+
+  // (b) person_sync rig cap 8
+  t.s0_plane.lock_sync.persons.retries.set(full_key, (5000L, 9000L))
+  t.s0_plane.sync_persons_look(6000L, RM_SECS)
+  scr_must(t.s0_plane.lock_sync.persons.rig_jobs.length() == PERSON_SYNC_RIGS_MOST, "person rig cap 8 reached")
+  scr_must(!t.s0_plane.lock_sync.persons.jobs.contains(full_key), "full peer still waiting on 9000ms retry")
+  scr_must(t.s0_plane.lock_sync.persons.capped_keys.length() == 2, "2 rigs in persons.capped_keys")
+  scr_must(!t.s0_plane.lock_sync.persons.dirty && t.s0_plane.lock_sync.persons.rescan_on_free, "person dirty false, rescan_on_free true")
+  let person_serial_8 = t.s0_plane.lock_sync.persons.serial
+  let mut capped_rig_person_key = ""
+  for k in t.s0_plane.lock_sync.persons.capped_keys.keys() {
+    capped_rig_person_key = k
+    break
+  }
+  t.s0_plane.lock_sync.persons.retries.set(capped_rig_person_key, (5000L, 6000L))
+  for i in 0..<20 {
+    t.s0_plane.sync_persons_tick(6000L + i.to_int64() * 100L, RM_SECS)
+  }
+  scr_must(t.s0_plane.lock_sync.persons.serial == person_serial_8 && !t.s0_plane.lock_sync.persons.dirty && t.s0_plane.lock_sync.persons.rescan_on_free, "no person_sync spin while rigs capped")
+
+  // Non-rig full peer's retry becomes due at 9000 ms and fires immediately despite rig cap!
+  t.s0_plane.sync_persons_tick(9000L, RM_SECS)
+  scr_must(t.s0_plane.lock_sync.persons.jobs.contains(full_key), "full peer person_sync launched immediately")
+  scr_must(t.s0_plane.lock_sync.persons.serial == person_serial_8 + 1L, "one new person_sync RPC for full peer")
+  scr_must(!t.s0_plane.lock_sync.persons.dirty && t.s0_plane.lock_sync.persons.rescan_on_free && t.s0_plane.lock_sync.persons.capped_keys.length() == 2, "person rigs still capped cleanly")
+
+  // Freeing 1 rig slot (via failure, so dirty stays false and rescan_on_free drives it) drains the next rig immediately.
+  scr_must(scr_fail_one_active_in_set(t.s0_plane, rig_set).is_some(), "free one rig person_sync slot")
+  t.s0_plane.drain_persons_replies(9200L, RM_SECS)
+  scr_must(t.s0_plane.lock_sync.persons.serial == person_serial_8 + 2L, "launched 9th rig person_sync immediately on free")
+  scr_must(t.s0_plane.lock_sync.persons.rig_jobs.length() == PERSON_SYNC_RIGS_MOST, "person rig cap refilled to 8")
+  scr_must(!t.s0_plane.lock_sync.persons.dirty && t.s0_plane.lock_sync.persons.rescan_on_free, "person_sync still clean")
+
+  rm_cleanup_dir(t.s0_dir)
+}
+
+// ── 3. Already-level peer with stale due retry is pruned after one scan ──
+
+test "lock_sync, person_sync, and ways_sync: stale due retry on already-level peer is pruned after one scan" {
+  let ws = "ws-scr-level-prune"
+  let me = lp_pub_hex(lp_seed(701))
+  let peer = lp_pub_hex(lp_seed(702))
+  let store = scr_cloud_store("/scr-lp", me, [peer], ws)
+  scr_pin_lock(store, ws, [me, peer], 703)
+  let p = lo_plane(store, 701, me, true)
+  let k = ws + "|" + peer
+
+  // (a) lock_sync
+  let kept_fp = match lock_kept_fingerprint(store, None) { Some(fp) => fp; None => panic("missing kept_fp") }
+  p.lock_sync.dirty = false
+  p.lock_sync.level.set(k, kept_fp)
+  p.lock_sync.retries.set(k, (5000L, 1000L))
+  p.sync_locks_tick(1000L, SCR_SECS)
+  scr_must(!p.lock_sync.retries.contains(k) && p.lock_sync.serial == 0L, "lock_sync pruned stale retry without issuing RPC")
+  for i in 0..<20 {
+    let at = 1001L + i.to_int64() * 100L
+    scr_must(!p.has_due_lock_sync_retry(at), "lock_sync stays idle after prune")
+    p.sync_locks_tick(at, SCR_SECS)
+  }
+  scr_must(p.lock_sync.serial == 0L, "lock_sync never reissued")
+
+  // (b) person_sync
+  let word = persons_word(store, ws, SCR_SECS.to_double())
+  p.lock_sync.persons.dirty = false
+  p.lock_sync.persons.level.set(k, word)
+  p.lock_sync.persons.retries.set(k, (5000L, 1000L))
+  p.sync_persons_tick(1000L, SCR_SECS)
+  scr_must(!p.lock_sync.persons.retries.contains(k) && p.lock_sync.persons.serial == 0L, "person_sync pruned stale retry without issuing RPC")
+  for i in 0..<20 {
+    p.sync_persons_tick(1001L + i.to_int64() * 100L, SCR_SECS)
+  }
+  scr_must(p.lock_sync.persons.serial == 0L, "person_sync never reissued")
+
+  // (c) ways_sync
+  let wfp = ways_fingerprint(p.ways, ws)
+  p.ways_sync.dirty = false
+  p.ways_sync.level.set(k, wfp)
+  p.ways_sync.retries.set(k, (5000L, 1000L))
+  p.sync_ways_tick(1000L, SCR_SECS)
+  scr_must(!p.ways_sync.retries.contains(k) && p.ways_sync.serial == 0L, "ways_sync pruned stale retry without issuing RPC")
+  for i in 0..<20 {
+    p.sync_ways_tick(1001L + i.to_int64() * 100L, SCR_SECS)
+  }
+  scr_must(p.ways_sync.serial == 0L, "ways_sync never reissued")
+}

@@ -111,7 +111,7 @@ test "runtime: 4H-27 a sign-ins' read answered after the account signed in again
 test "runtime: 4H-27 a sign-ins' answer that cannot be kept is said as storage, not an older refusal, and read again as shown" {
   let h = Harness::new()
   let (sess, _, _) = rgn_session(h)
-  h.fail_sql.push("INSERT OR REPLACE INTO account_doc")
+  h.fail_sql.push("INSERT INTO account_doc (")
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
   rgn_settle(h, sess)

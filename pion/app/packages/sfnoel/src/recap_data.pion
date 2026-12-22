@@ -1,0 +1,591 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sf"
+import "sfbase"
+import "utf16"
+import "words"
+
+// Real-data aggregation for the 2026 Christmas Recap overlay (personal full-year scope).
+// Reads `workspaces`/`accounts` for viewer identity and personal full-year `usageRecap`
+// (2026-01-01 through today / 2026-12-31) without falling back to team-wide totals.
+// When the viewer has no real activity yet, returns `is_example: true` so the scene and the card
+// show their built-in example data.
+
+///|
+pub struct RecapSummary {
+  pub name : String
+  pub workspace_name : String
+  pub machines_online : Int
+  pub machines_total : Int
+  pub top_model : String
+  pub top_model_pct : Double
+  pub total_tokens_label : String
+  pub total_calls_label : String
+  pub estimated_cost : String
+  pub busiest_date : String
+  pub busiest_cost : String
+  pub work_hours_label : String
+  pub earliest_prompt : String
+  pub latest_prompt : String
+  pub models : Array[(String, Double, String)]
+  pub top_chats : Array[(String, String)]
+  pub daily_bars : Array[Double]
+  pub monthly_bars : Array[Double]
+  pub year : Int
+  pub start_weekday : Int
+  pub year_days : Int
+  pub ends_today : Bool
+  pub active_days : Int
+  pub streak_days : Int
+  pub people_count : Int
+  pub longest_title : String
+  pub longest_meta : String
+  pub has_usage : Bool
+  pub is_example : Bool
+  pub viewer_scope_key : String
+  pub usage_reading : Bool
+  pub usage_partial : Bool
+  pub first_day_label : String
+  pub json : String
+  pub render_sig : String
+}
+
+///|
+fn recap_ascii_lower(raw : String) -> String {
+  utf16::to_lower(raw)
+}
+
+///|
+fn recap_clean_label(raw : String, limit : Int) -> String {
+  let s = words::js_space_trim(raw)
+  if s == "" || s.contains("@") {
+    return ""
+  }
+  if utf16::len(s) <= limit {
+    s
+  } else {
+    utf16::clamped_view(s, end=limit)
+  }
+}
+
+///|
+fn recap_email_local_label(raw : String, limit : Int) -> String {
+  let s = words::js_space_trim(raw)
+  if s == "" {
+    return ""
+  }
+  let n = utf16::len(s)
+  let mut at_idx = -1
+  for i in 0..<n {
+    if s[i].to_int() == 64 {
+      at_idx = i
+      break
+    }
+  }
+  if at_idx <= 0 {
+    return ""
+  }
+  recap_clean_label(utf16::clamped_view(s, end=at_idx), limit)
+}
+
+///|
+fn recap_round1(v : Double) -> Double {
+  (v * 10.0 + 0.5).floor() / 10.0
+}
+
+///|
+fn recap_build_render_sig(
+  is_example : Bool,
+  viewer_scope_key : String,
+  usage_reading : Bool,
+  usage_partial : Bool,
+  first_day_label : String,
+  year : Int,
+  start_weekday : Int,
+  year_days : Int,
+  ends_today : Bool,
+  name : String,
+  workspace_name : String,
+  estimated_cost : String,
+  total_tokens_label : String,
+  total_calls_label : String,
+  active_days : Int,
+  streak_days : Int,
+  top_model : String,
+  top_model_pct : Double,
+  busiest_date : String,
+  busiest_cost : String,
+  longest_title : String,
+  longest_meta : String,
+  models : Array[(String, Double, String)],
+  top_chats : Array[(String, String)],
+  daily_bars : Array[Double],
+  monthly_bars : Array[Double],
+  json : String,
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(if is_example { "1" } else { "0" })
+  sb.write_string(if usage_reading { "1" } else { "0" })
+  sb.write_string(if usage_partial { "1" } else { "0" })
+  sb.write_string(if ends_today { "1" } else { "0" })
+  for s in [
+    viewer_scope_key,
+    first_day_label,
+    recap_format_count(year),
+    recap_format_count(start_weekday),
+    recap_format_count(year_days),
+    name,
+    workspace_name,
+    estimated_cost,
+    total_tokens_label,
+    total_calls_label,
+    recap_format_count(active_days),
+    recap_format_count(streak_days),
+    top_model,
+    dmath::format_double_shortest(top_model_pct),
+    busiest_date,
+    busiest_cost,
+    longest_title,
+    longest_meta,
+  ] {
+    sb.write_char('\u{1}')
+    sb.write_string(s)
+  }
+  sb.write_char('\u{2}')
+  for m in models {
+    sb.write_string(m.0)
+    sb.write_char('\u{3}')
+    sb.write_string(dmath::format_double_shortest(m.1))
+    sb.write_char('\u{3}')
+    sb.write_string(m.2)
+    sb.write_char('\u{1}')
+  }
+  sb.write_char('\u{2}')
+  for c in top_chats {
+    sb.write_string(c.0)
+    sb.write_char('\u{3}')
+    sb.write_string(c.1)
+    sb.write_char('\u{1}')
+  }
+  sb.write_char('\u{2}')
+  for b in daily_bars {
+    sb.write_string(recap_format_count((b * 1000.0 + 0.5).floor().to_int()))
+    sb.write_char(',')
+  }
+  sb.write_char('\u{2}')
+  for mb in monthly_bars {
+    sb.write_string(recap_format_count((mb * 1000.0 + 0.5).floor().to_int()))
+    sb.write_char(',')
+  }
+  sb.write_char('\u{2}')
+  sb.write_string(json)
+  sb.to_string()
+}
+
+///|
+/// Resolves the active viewer account (`{ sub, id?, email, name }`) from client-core's
+/// `workspaces` and `accounts` topics for the workspace in view.
+/// Strict multi-account guard: returns `Option::None` whenever `ws_id == ""` (never borrows
+/// a sole signed-in account), and otherwise only matches the group owning `ws_id` or an account
+/// matching `ws_email`.
+fn recap_viewer_account(src : sfbase::Source, ws_id : String, ws_email : String) -> Option[codec::Json] {
+  if ws_id == "" {
+    return Option::None
+  }
+  let empty_args = collections::ordered_map_new()
+  match src.topic("workspaces", empty_args).get().value {
+    Some(codec::Json::Array(groups)) => {
+      for g in groups {
+        let acct = settings::field(Some(g), "account")
+        if acct is Some(_) {
+          for w in settings::items(Some(g), "workspaces") {
+            if settings::text(Some(w), "id") == ws_id {
+              return acct
+            }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let want_email = recap_ascii_lower(words::js_space_trim(ws_email))
+  if want_email != "" {
+    match src.topic("accounts", empty_args).get().value {
+      Some(codec::Json::Array(accts)) => {
+        for a in accts {
+          if recap_ascii_lower(words::js_space_trim(settings::text(Some(a), "email"))) == want_email {
+            return Some(a)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Option::None
+}
+
+///|
+/// Collects a snapshot of personal 30-day statistics from `src` for the 2026 Christmas Recap.
+pub fn recap_data_of(src : sfbase::Source) -> RecapSummary {
+  let (ws_opt, _, ws_answered, _) = sfbase::workspace_in_view(src)
+  let (ws_id, workspace_name, ws_email) = match ws_opt {
+    Some(w) => (w.id, recap_clean_label(w.name, 36), words::js_space_trim(w.email))
+    Option::None => ("", "", "")
+  }
+  let empty_args = collections::ordered_map_new()
+  let prefs_t = src.topic("prefs", empty_args).get()
+  let ws_t = src.topic("workspaces", empty_args).get()
+  let prefs_pending = prefs_t.value is Option::None && prefs_t.error is Option::None
+  let ws_topic_pending = ws_t.value is Option::None && ws_t.error is Option::None
+  let ws_confirmed_empty = match ws_t.value {
+    Some(codec::Json::Array(arr)) => arr.is_empty()
+    _ => false
+  }
+  let workspace_pending = ws_id == "" && (prefs_pending || ws_topic_pending || (!ws_answered && !ws_confirmed_empty) || sfbase::window_workspace_pin() != "")
+  let me = recap_viewer_account(src, ws_id, ws_email)
+  let raw_me_name = settings::text(me, "name")
+  let acct_email = words::js_space_trim(settings::text(me, "email"))
+  let trimmed_email = if acct_email != "" { acct_email } else { ws_email }
+  let raw_id = words::js_space_trim(settings::text(me, "id"))
+  let trimmed_id = if raw_id != "" { raw_id } else { words::js_space_trim(settings::text(me, "sub")) }
+  let me_key = if trimmed_email != "" {
+    recap_ascii_lower(trimmed_email)
+  } else {
+    recap_ascii_lower(trimmed_id)
+  }
+  let name = {
+    let cleaned = recap_clean_label(raw_me_name, 40)
+    if cleaned != "" {
+      cleaned
+    } else {
+      let from_name = recap_email_local_label(raw_me_name, 40)
+      if from_name != "" { from_name } else { recap_email_local_label(trimmed_email, 40) }
+    }
+  }
+
+  let mut top_model = ""
+  let mut top_model_pct = 0.0
+  let mut total_tokens_label = ""
+  let mut total_calls_label = ""
+  let mut estimated_cost = ""
+  let mut busiest_date = ""
+  let mut busiest_cost = ""
+  let mut longest_title = ""
+  let mut longest_meta = ""
+  let models : Array[(String, Double, String)] = []
+  let top_chats : Array[(String, String)] = []
+  let daily_bars : Array[Double] = []
+  let monthly_bars : Array[Double] = []
+  let mut year = 2026
+  let mut start_weekday = 4
+  let mut year_days = 365
+  let mut ends_today = true
+  let mut active_days = 0
+  let mut streak_days = 0
+  let mut first_day_label = ""
+
+  let viewer_scope_key = if ws_id != "" && me_key != "" { ws_id + "\u{1}" + me_key } else { "" }
+  let identity_pending = workspace_pending || (ws_id != "" && me_key == "")
+  let mut usage_reading = identity_pending
+  let mut usage_partial = false
+
+  // Hard anti-leak gate: never subscribe before `ws_id` and `me_key` are resolved.
+  if ws_id != "" && me_key != "" {
+    let recap_args = collections::ordered_map_from_array([
+      ("scope", codec::Json::String(ws_id)),
+      ("year", codec::Json::Number(2026.0, Option::None)),
+    ])
+    let recap = src.topic("usageRecap", recap_args).get().value
+    let view_reading = settings::flag(recap, "reading")
+    let view_partial = settings::flag(recap, "partial")
+    usage_reading = identity_pending || recap is Option::None || view_reading
+    usage_partial = !usage_reading && view_partial
+    if !usage_reading && recap is Some(_) && !settings::flag(recap, "empty") {
+      let y_num = settings::number(recap, "year").to_int()
+      if y_num >= 2000 && y_num <= 2100 {
+        year = y_num
+      }
+      let wd_num = settings::number(recap, "startWeekday").to_int()
+      if wd_num >= 0 && wd_num <= 6 {
+        start_weekday = wd_num
+      }
+      let yd_num = settings::number(recap, "yearDays").to_int()
+      if yd_num == 365 || yd_num == 366 {
+        year_days = yd_num
+      }
+      ends_today = settings::flag(recap, "endsToday")
+      let sd = words::js_space_trim(settings::text(recap, "startDay"))
+      if sd != "" {
+        first_day_label = sd
+      }
+
+      let ct = words::js_space_trim(settings::text(recap, "costText"))
+      if ct != "" && ct != "$0" && ct != "0" && (ct.contains("$") || ct.contains("¥")) {
+        estimated_cost = recap_clean_label(ct, 24)
+      }
+      let kt = words::js_space_trim(settings::text(recap, "callsText"))
+      if kt != "" && kt != "0" {
+        total_calls_label = recap_clean_label(kt, 32)
+      }
+      let tt = words::js_space_trim(settings::text(recap, "tokensText"))
+      if tt != "" && tt != "0" {
+        total_tokens_label = recap_clean_label(tt, 32)
+      }
+      active_days = settings::number(recap, "activeDays").to_int()
+      streak_days = settings::number(recap, "streakDays").to_int()
+      busiest_date = words::js_space_trim(settings::text(recap, "busiestLabel"))
+      busiest_cost = words::js_space_trim(settings::text(recap, "busiestValue"))
+
+      for item in sfbase::usage_recap_models_of(recap) {
+        if models.length() >= 5 {
+          break
+        }
+        let title = recap_clean_label(item.title, 40)
+        let share = item.share
+        let cost_text = words::js_space_trim(item.cost_text)
+        if title != "" && share > 0.0 {
+          let pct = recap_round1(share * 100.0)
+          if pct > 0.0 {
+            models.push((title, pct, cost_text))
+            if top_model == "" {
+              top_model = title
+              top_model_pct = pct
+            }
+          }
+        }
+      }
+
+      for item in sfbase::usage_recap_top_chats_of(recap) {
+        let title = recap_clean_label(item.title, 80)
+        if title != "" {
+          let tok = words::js_space_trim(item.tokens_text)
+          let cost = words::js_space_trim(item.cost_text)
+          let vtext = words::js_space_trim(item.value_text)
+          if longest_title == "" {
+            longest_title = title
+            longest_meta = if tok != "" && cost != "" {
+              tok + " / " + cost
+            } else if tok != "" {
+              tok
+            } else if cost != "" {
+              cost
+            } else {
+              vtext
+            }
+          }
+          if top_chats.length() < 3 {
+            top_chats.push((title, if vtext != "" { vtext } else if cost != "" { cost } else { tok }))
+          }
+        }
+      }
+
+      for n in sfbase::usage_recap_daily_bars_of(recap) {
+        daily_bars.push(if n > 0.0 { n } else { 0.0 })
+      }
+      for n in sfbase::usage_recap_monthly_bars_of(recap) {
+        monthly_bars.push(if n > 0.0 { n } else { 0.0 })
+      }
+    }
+  }
+
+  let has_usage = !models.is_empty() || estimated_cost != "" || total_tokens_label != "" || busiest_date != "" || longest_title != "" || active_days > 0
+  if !has_usage {
+    let sig = recap_build_render_sig(
+      true,
+      viewer_scope_key,
+      usage_reading,
+      usage_partial,
+      first_day_label,
+      year,
+      start_weekday,
+      year_days,
+      ends_today,
+      name,
+      workspace_name,
+      "",
+      "",
+      "",
+      0,
+      0,
+      "",
+      0.0,
+      "",
+      "",
+      "",
+      "",
+      [],
+      [],
+      [],
+      [],
+      "",
+    )
+    return RecapSummary::{
+      name: name,
+      workspace_name: workspace_name,
+      machines_online: 0,
+      machines_total: 0,
+      top_model: "",
+      top_model_pct: 0.0,
+      total_tokens_label: "",
+      total_calls_label: "",
+      estimated_cost: "",
+      busiest_date: "",
+      busiest_cost: "",
+      work_hours_label: "",
+      earliest_prompt: "",
+      latest_prompt: "",
+      models: [],
+      top_chats: [],
+      daily_bars: [],
+      monthly_bars: [],
+      year: year,
+      start_weekday: start_weekday,
+      year_days: year_days,
+      ends_today: ends_today,
+      active_days: 0,
+      streak_days: 0,
+      people_count: 0,
+      longest_title: "",
+      longest_meta: "",
+      has_usage: false,
+      is_example: true,
+      viewer_scope_key: viewer_scope_key,
+      usage_reading: usage_reading,
+      usage_partial: usage_partial,
+      first_day_label: first_day_label,
+      json: "",
+      render_sig: sig,
+    }
+  }
+
+  let fields : Array[(String, codec::Json)] = []
+  if name != "" {
+    fields.push(("name", codec::Json::String(name)))
+  }
+  if has_usage {
+    fields.push(("usagePeriod", codec::Json::String("year")))
+    fields.push(("year", codec::Json::Number(year.to_double(), Option::None)))
+  }
+  if usage_partial {
+    fields.push(("partial", codec::Json::True))
+  }
+  if busiest_date != "" {
+    fields.push(("busiestDate", codec::Json::String(busiest_date)))
+  }
+  if !models.is_empty() {
+    let arr : Array[codec::Json] = []
+    for m in models {
+      arr.push(
+        codec::Json::Object(
+          collections::ordered_map_from_array([
+            ("name", codec::Json::String(m.0)),
+            ("pct", codec::Json::Number(m.1, Option::None)),
+          ]),
+        ),
+      )
+    }
+    fields.push(("models", codec::Json::Array(arr)))
+  }
+  if top_model != "" {
+    fields.push(("favoriteModel", codec::Json::String(top_model)))
+  }
+  if total_tokens_label != "" || estimated_cost != "" {
+    let uf : Array[(String, codec::Json)] = []
+    if total_tokens_label != "" {
+      uf.push(("totalTokensLabel", codec::Json::String(total_tokens_label)))
+    }
+    if estimated_cost != "" {
+      uf.push(("estimatedCost", codec::Json::String(estimated_cost)))
+    }
+    fields.push(("usage", codec::Json::Object(collections::ordered_map_from_array(uf))))
+  }
+  if longest_title != "" {
+    let hf : Array[(String, codec::Json)] = [
+      (
+        "longest",
+        codec::Json::Object(
+          collections::ordered_map_from_array([
+            ("title", codec::Json::String(longest_title)),
+            ("meta", codec::Json::String(longest_meta)),
+          ]),
+        ),
+      ),
+    ]
+    fields.push(("highlights", codec::Json::Object(collections::ordered_map_from_array(hf))))
+  }
+
+  let json = codec::Json::Object(collections::ordered_map_from_array(fields)).stringify()
+  let render_sig = recap_build_render_sig(
+    false,
+    viewer_scope_key,
+    usage_reading,
+    usage_partial,
+    first_day_label,
+    year,
+    start_weekday,
+    year_days,
+    ends_today,
+    name,
+    workspace_name,
+    estimated_cost,
+    total_tokens_label,
+    total_calls_label,
+    active_days,
+    streak_days,
+    top_model,
+    top_model_pct,
+    busiest_date,
+    busiest_cost,
+    longest_title,
+    longest_meta,
+    models,
+    top_chats,
+    daily_bars,
+    monthly_bars,
+    json,
+  )
+  RecapSummary::{
+    name: name,
+    workspace_name: workspace_name,
+    machines_online: 0,
+    machines_total: 0,
+    top_model: top_model,
+    top_model_pct: top_model_pct,
+    total_tokens_label: total_tokens_label,
+    total_calls_label: total_calls_label,
+    estimated_cost: estimated_cost,
+    busiest_date: busiest_date,
+    busiest_cost: busiest_cost,
+    work_hours_label: "",
+    earliest_prompt: "",
+    latest_prompt: "",
+    models: models,
+    top_chats: top_chats,
+    daily_bars: daily_bars,
+    monthly_bars: monthly_bars,
+    year: year,
+    start_weekday: start_weekday,
+    year_days: year_days,
+    ends_today: ends_today,
+    active_days: active_days,
+    streak_days: streak_days,
+    people_count: 0,
+    longest_title: longest_title,
+    longest_meta: longest_meta,
+    has_usage: has_usage,
+    is_example: false,
+    viewer_scope_key: viewer_scope_key,
+    usage_reading: usage_reading,
+    usage_partial: usage_partial,
+    first_day_label: first_day_label,
+    json: json,
+    render_sig: render_sig,
+  }
+}
+
+///|
+pub fn recap_format_count(n : Int) -> String {
+  dmath::format_double_shortest(n.to_double())
+}

@@ -1,0 +1,69 @@
+import "base_codec"
+
+fn emit_again(c : ChatEmitCache, md : base_codec::Json, mode : Int, identified : Bool = false) -> BusJson {
+  let fields = [("md", base_codec::json_int(3)), ("text", base_codec::json_str("same")), ("md", md)]
+  if identified {
+    fields.push(("seq", base_codec::json_int(42)))
+    fields.push(("ts", base_codec::json_str("9.042")))
+  }
+  if mode == 0 { fields.push(("mine", base_codec::Json::Bool(true))) }
+  if mode == 2 { fields.push(("notice", base_codec::Json::Null)) }
+  if mode == 1 { fields.push(("system", base_codec::Json::Bool(true))) }
+  let m = base_codec::json_obj(fields)
+  let a = typed_chat_from_base(tch_chat([m]), ChatMemo::new(), cache=Some(c)).messages[0]
+  let b = typed_chat_msg(m)
+  tch_must(bus_json_equal(a.raw, b.raw) && a.bytes == b.bytes && a.md_slices == b.md_slices && a.opening_links_maybe == b.opening_links_maybe, "same tree and scan")
+  tch_must(a.seq == b.seq && a.ts == b.ts && a.outgoing == b.outgoing && a.mine == b.mine && a.system == b.system && a.said == b.said && a.author_kind == b.author_kind && a.by_agent == b.by_agent && a.ending == b.ending && a.has_card == b.has_card && a.elsewhere_keys.length() == 0 && b.elsewhere_keys.length() == 0, "same envelope")
+  tch_must(a.notice_foldable == b.notice_foldable && a.notice_count == b.notice_count && a.notice_last_seq == b.notice_last_seq && a.notice_failed == b.notice_failed && a.in_place_card == b.in_place_card && a.has_plugin_ask == b.has_plugin_ask && a.opening_face == b.opening_face && a.opening_login == b.opening_login, "same summary")
+  match a.raw { BusJson::Obj(fs) => fs[2].1; _ => panic("message") }
+}
+
+test "reopening shares only the final Markdown field of the same immutable tree and scan mode" {
+  let c = ChatEmitCache::new()
+  let tree = tch_parse("[[\"a\",[],{\"to\":{\"station\":\"s\"}}],[\"p\"]]")
+  for mode in 0..<4 {
+    let first = emit_again(c, tree, mode)
+    tch_must(physical_equal(first, emit_again(c, tree, mode)), "shared")
+    tch_must(c.md_trees[mode].contains("same"), "independent mode")
+  }
+  tch_must(c.md_order.length() == 4, "one slot per mode")
+  let before = emit_again(c, tree, 0)
+  let copy = tch_parse(base_codec::json_stringify(tree))
+  tch_must(!physical_equal(before, emit_again(c, copy, 0)), "equal content, different tree")
+  let after = emit_again(c, tch_parse("[[\"p\"]]"), 0)
+  tch_must(!physical_equal(before, after) && !bus_json_equal(before, after), "changed tree")
+  c.clear()
+  for trees in c.md_trees { tch_must(trees.length() == 0, "empty partition") }
+  tch_must(c.md_head == 0 && c.md_bytes == 0 && c.md_order.length() == 0, "cleared")
+}
+
+test "Markdown FIFO bounds retained bytes and trees even after compaction" {
+  let c = ChatEmitCache::new()
+  let tree = tch_parse("[1]")
+  let entry = CachedMd::{ source: tree, bus: from_base(tree), bytes: 3, md_slices: 1, md_link: false }
+  for i in 0..<(EMIT_CACHE_MD_TREES * 2) { c.md_put(i % 4, i.to_string(), None, entry) }
+  tch_must(c.md_order.length() == EMIT_CACHE_MD_TREES && c.md_head == 0, "compacted")
+  for i in 0..<EMIT_CACHE_MD_TREES {
+    let trees = c.md_trees[i % 4]
+    tch_must(!trees.contains(i.to_string()) && trees.contains((i + EMIT_CACHE_MD_TREES).to_string()), "shared FIFO")
+  }
+  c.md_put(3, "x", None, CachedMd::{ source: tree, bus: entry.bus, bytes: EMIT_CACHE_MD_BYTES - 1, md_slices: 1, md_link: false })
+  tch_must(c.md_order.length() - c.md_head == 1 && c.md_bytes == EMIT_CACHE_MD_BYTES, "bytes")
+  for mode in 0..<3 { tch_must(c.md_trees[mode].length() == 0, "other partitions evicted") }
+  c.md_put(3, "x", c.md_trees[3].get("x"), entry)
+  tch_must(c.md_bytes == 4, "replacement")
+}
+
+test "a reopened message uses the short key but a different tree for that key is scanned again" {
+  let c = ChatEmitCache::new()
+  let tree = tch_parse("[[\"p\"],[\"p\"]]")
+  let first = emit_again(c, tree, 3, identified=true)
+  tch_must(physical_equal(first, emit_again(c, tree, 3, identified=true)), "reopened")
+  let key = "42\u{1}\u{1}9.042"
+  tch_must(c.md_order.length() == 1 && c.md_order[0].1 == key && c.md_trees[3].contains(key), "message key")
+  let copy = tch_parse(base_codec::json_stringify(tree))
+  let second = emit_again(c, copy, 3, identified=true)
+  tch_must(!physical_equal(first, second) && bus_json_equal(first, second), "same content, new tree")
+  let changed = emit_again(c, tch_parse("[[\"p\"]]"), 3, identified=true)
+  tch_must(!bus_json_equal(second, changed) && c.md_order.length() == 1, "key collision replaces one entry")
+}

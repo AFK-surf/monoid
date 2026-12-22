@@ -1,0 +1,221 @@
+// The items of a workspace's 待处理 a summary of `workspaceMarks` takes out of its counts (`marks.ts` `needDetails`),
+// found by the keys the inbox keeps dismissed or snoozed alone: no statement, no station's rows put in order, no
+// `MarkItem` made, read of what `project_workspace_marks` just kept (`MarksMemo`). Each is said as the full list would
+// say it (`build_station_mark_slice`): its kind, the key it is dismissed by (`inbox-marks.ts` `dismissKeyOf`), its
+// failure and its seq, so the inbox's overlay counts them out alike.
+
+import "base_codec"
+
+/// One item of 待处理 as the inbox's overlay reads it: its `kind`, `dismissKey` (as `inbox-marks.ts` makes it of an
+/// item that says none), `failure` ("" where it says none) and `seq` (none where it says none).
+pub struct MarksSummaryItem {
+  pub kind : String
+  pub dismiss_key : String
+  pub failure : String
+  pub seq : Option[Int64]
+}
+
+/// The items of workspace `ws`, as its marks were last made, that `dismiss_keys` (each dismissed, its own key or a
+/// failure's as an older app kept it) or `snooze_keys` (each snoozed) may name: every item either names is among them,
+/// each once, whatever else; a key naming none finds none. `prefs_opt` is what the marks were made with.
+pub fn MarksMemo::summary_inbox_items(
+  self : MarksMemo,
+  ws : String,
+  prefs_opt : Option[base_codec::Json],
+  dismiss_keys : Array[String],
+  snooze_keys : Array[String],
+) -> Array[MarksSummaryItem] {
+  let out : Array[MarksSummaryItem] = []
+  let rank = match self.station_rank.get(ws) {
+    Some(m) => m
+    None => return out
+  }
+  let addrs = rank.keys()
+  addrs.sort()
+  let probe = MarksSummaryProbe::{
+    memo: self,
+    fails_gone: parse_fails_gone(prefs_opt, ws),
+    seen_rows: Map::new(),
+    seen_unsent: Map::new(),
+    out,
+  }
+  for k in dismiss_keys {
+    probe.key(addrs, k, true)
+  }
+  for k in snooze_keys {
+    probe.key(addrs, k, false)
+  }
+  out
+}
+
+/// What one search of `summary_inbox_items` carries: the items found, and the rows and unsent chats already said.
+struct MarksSummaryProbe {
+  memo : MarksMemo
+  fails_gone : Map[String, Bool]
+  seen_rows : Map[String, Bool]
+  seen_unsent : Map[String, Bool]
+  out : Array[MarksSummaryItem]
+}
+
+/// Every row or unsent chat of the workspace's stations `k` may name: a failure's (`fail:<key>`, or the bare key a
+/// dismissal kept), a chat's by its id (`chat:<station>/<id>`) or by its thread (`chat:<station>/thread:<n>`).
+fn MarksSummaryProbe::key(self : MarksSummaryProbe, addrs : Array[String], k : String, dismissed : Bool) -> Unit {
+  let fk = if k.starts_with("fail:") { Some(k.slice(5, k.length())) } else { None }
+  let chat_rest = if k.starts_with("chat:") { Some(k.slice(5, k.length())) } else { None }
+  for st_addr in addrs {
+    let st_opt = self.memo.stations.get(st_addr)
+    match st_opt {
+      Some(st) => {
+        match fk {
+          Some(f) => match st.by_failure.get(f) {
+            Some(rows) => { for row in rows { self.row(st_addr, row) } }
+            None => ()
+          }
+          None => ()
+        }
+        // (a failure dismissed as an older app kept it: its key alone)
+        if dismissed {
+          match st.by_failure.get(k) {
+            Some(rows) => { for row in rows { self.row(st_addr, row) } }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    let rest = match chat_rest {
+      Some(r) => r
+      None => continue
+    }
+    // (a station's address may itself say `/`: the key is of this station only where the rest follows it whole)
+    if !rest.starts_with(st_addr + "/") { continue }
+    let tail = rest.slice(st_addr.length() + 1, rest.length())
+    match st_opt {
+      Some(st) => {
+        match st.rows.get(tail) {
+          Some(row) => self.row(st_addr, row)
+          None => ()
+        }
+        // (a row of no id is named by its thread)
+        if tail.starts_with("thread:") {
+          match st.rows.get("") {
+            Some(row) => self.row(st_addr, row)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    match self.memo.unsent_chats_by_station.get(st_addr) {
+      Some(us) => {
+        match us.by_chat_id.get(tail) {
+          Some(th) => self.unsent(st_addr, th)
+          None => ()
+        }
+        if tail.starts_with("thread:") {
+          let digits = tail.slice(7, tail.length())
+          if digits.length() == 0 {
+            // (a chat of no id and no thread of its own: a thread below 0, said as none)
+            for th in us.by_thread.keys() {
+              if th < 0 { self.unsent(st_addr, th) }
+            }
+          } else {
+            match marks_summary_thread_of(digits) {
+              Some(th) => self.unsent(st_addr, th)
+              None => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// A row of station `st_addr` said as the full list says it, where it lists it, once.
+fn MarksSummaryProbe::row(self : MarksSummaryProbe, st_addr : String, row : MarkedRow) -> Unit {
+  let seen_key = st_addr + "\u{0}" + row.id
+  if self.seen_rows.contains(seen_key) { return }
+  self.seen_rows.set(seen_key, true)
+  self.memo.summary_rows_touched += 1
+  let memo = self.memo
+  let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
+  if changing.being_archived(row.id, row.session, row.change_thread) { return }
+  let st_unsent = memo.outbox_by_station.get(st_addr).unwrap_or(memo.empty_unsent)
+  let st_active = memo.active_outbox_by_station.get(st_addr).unwrap_or(memo.empty_active_outbox)
+  let st_sent_in = memo.sent_in_by_station.get(st_addr).unwrap_or(memo.empty_sent_in)
+  let st_reach = memo.active_reach_by_station.get(st_addr).unwrap_or(memo.empty_reach)
+  let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(self.memo, row, st_unsent, st_active, st_sent_in, changing, self.fails_gone, st_reach)
+  let (tone_opt, failure_opt) = row_effective_tone(row, unsent_opt.is_some(), has_active_outbox, settled, is_fg)
+  let tone = match tone_opt {
+    Some(t) => t
+    None => return
+  }
+  if !(tone == "alert" || tone == "wait" || (row.unread && tone == "done")) { return }
+  let failure = match failure_opt {
+    Some(fk) if tone == "alert" => fk
+    _ => ""
+  }
+  let dismiss_key = if failure.length() > 0 {
+    "fail:" + failure
+  } else if row.id.length() > 0 {
+    "chat:" + st_addr + "/" + row.id
+  } else {
+    "chat:" + st_addr + "/thread:" + (match row.thread { Some(th) if th >= 0 => th.to_string(); _ => "" })
+  }
+  let seq : Option[Int64] = match marks_item_seq(tone, row) {
+    Some(sq) if sq >= 0 => Some(sq.to_int64())
+    _ => None
+  }
+  self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })
+}
+
+/// Station `st_addr`'s chat of thread `th` whose message did not go, said as the full list says it where it lists it
+/// (no row of it listed there, its chat as its record is now), once.
+fn MarksSummaryProbe::unsent(self : MarksSummaryProbe, st_addr : String, th : Int) -> Unit {
+  let seen_key = st_addr + "\u{0}" + th.to_string()
+  if self.seen_unsent.contains(seen_key) { return }
+  self.seen_unsent.set(seen_key, true)
+  let memo = self.memo
+  let st_unsent = memo.outbox_by_station.get(st_addr).unwrap_or(memo.empty_unsent)
+  if !st_unsent.contains(th) { return }
+  match memo.stations.get(st_addr) {
+    Some(st) => {
+      let changing = memo.changing_by_station.get(st_addr).unwrap_or(memo.empty_changing)
+      match st.by_thread.get(th) {
+        Some(rows) => {
+          for row in rows {
+            if row.thread == Some(th) && !changing.being_archived(row.id, row.session, row.change_thread) { return }
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  let chat = match memo.unsent_chats_by_station.get(st_addr) {
+    Some(us) => match us.by_thread.get(th) {
+      Some(c) => c
+      None => return
+    }
+    None => return
+  }
+  let dismiss_key = if chat.id.length() > 0 {
+    "chat:" + st_addr + "/" + chat.id
+  } else {
+    "chat:" + st_addr + "/thread:" + (if th >= 0 { th.to_string() } else { "" })
+  }
+  self.out.push(MarksSummaryItem::{ kind: "alert", dismiss_key, failure: "", seq: None })
+}
+
+/// A thread said in a key (`thread:<n>`): its digits alone, as `Int` says it.
+fn marks_summary_thread_of(digits : String) -> Option[Int] {
+  if digits.length() == 0 || digits.length() > 10 { return None }
+  let mut n : Int64 = 0L
+  for i in 0..<digits.length() {
+    let u = digits.code_unit_at(i)
+    if u < 48 || u > 57 { return None }
+    n = n * 10L + (u - 48).to_int64()
+  }
+  if n > 2147483647L { None } else { Some(n.to_int()) }
+}

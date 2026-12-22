@@ -71,7 +71,7 @@ import "view"
 
 ///|
 /// Registers a chat list's selection resolver `(canonical_share_keys, single_message_actions)` for the lifetime of `v`.
-fn excerpt_share_register(v : view::View, resolve : () -> Option[(Array[String], Option[(() -> Unit, () -> Unit)])]) -> Unit {
+fn excerpt_share_register(v : view::View, resolve : () -> Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])]) -> Unit {
   excerpt_resolver_seq.v += 1
   let id = excerpt_resolver_seq.v
   excerpt_resolvers.set(id, resolve)
@@ -81,8 +81,8 @@ fn excerpt_share_register(v : view::View, resolve : () -> Option[(Array[String],
 ///|
 /// Returns `(canonical_share_keys, single_message_actions)` for the currently active chat selection, if any.
 /// Called by `sfdesk/context_menu.mbt` to verify the right-clicked message is part of the selected text.
-pub fn excerpt_share_for_picked() -> Option[(Array[String], Option[(() -> Unit, () -> Unit)])] {
-  let mut found : Option[(Array[String], Option[(() -> Unit, () -> Unit)])] = Option::None
+pub fn excerpt_share_for_picked() -> Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])] {
+  let mut found : Option[(Array[String], Option[(() -> Unit, Option[() -> Unit])])] = Option::None
   excerpt_resolvers.each(fn(_, f) {
     if found is Option::None {
       found = f()
@@ -104,6 +104,7 @@ pub fn excerpt_share_reset() -> Unit {
   excerpt_resolvers.clear()
   excerpt_resolver_seq.v = 0
   context_menu_window.set(Option::None)
+  context_menu_window.dispose()
 }
 
 // ── product branding helpers ───────────────────────────────────────────────
@@ -614,11 +615,12 @@ fn ex_words_node(parent : view::View, runs : Array[text::Run], look : view::Word
     } else {
       w.fills_across(.Is(true), loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
     }
-    // (inline code at 0.9 in its face, no box: a message's table_runs_look)
+    // (inline code as a message's light theme sets it: a message's table_runs_look, sf::md_light_inline_code)
+    let (code_ground, code_scale) = sf::md_light_inline_code()
     w
     .words_runs(.Is(runs), loc="src/sfpages/share_excerpt_card.pion@stillfail")
     .words_look(.Is(look), loc="src/sfpages/share_excerpt_card.pion@stillfail")
-    .runs_look(.Is(view::RunsLook::{ ..view::runs_plain, words: true, code_scale: 0.9, code_ground: 0L }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+    .runs_look(.Is(view::RunsLook::{ ..view::runs_plain, words: true, code_scale: code_scale, code_ground: code_ground }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
     .ink(.Is(ex_ink), loc="src/sfpages/share_excerpt_card.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
@@ -831,6 +833,11 @@ fn ex_block_node(parent : view::View, d : ExDrawn, set : ExSet, base : Double, t
           .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           .gap(.Is(6.0), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
+          // (in Comma's look outlined as a message's code block is: sf::code_block_node's surface_outline)
+          if sf::comma_look_now() {
+            let (er, eg, eb) = ex_rgb_of(p.line)
+            c.edge(.Is((sf::comma_surface_edge_w, ex_rgba(er, eg, eb, (p.line & 0xFFL).to_double() / 255.0 * frame))), loc="src/sfpages/share_excerpt_card.pion@stillfail") |> ignore
+          }
           if lang != "" && !continued {
             ex_words_node(c, [text::span(lang, color=ex_rgba(lr, lg, lb, d.alpha))], view::WordsLook::of(dmath::round_half_up(10.0 * set.k * 2.0) / 2.0, weight=400, line=dmath::round_half_up(14.0 * set.k), wrap=false), false)
           }
@@ -879,7 +886,9 @@ fn ex_table_node(parent : view::View, drawn : Array[ExDrawn], from : Int, to : I
     for i in from..<to {
       let cells = drawn[i].block.cells
       if c < cells.length() {
-        let u = measure_excerpt_units(excerpt_spans_text(cells[c]))
+        // (and a unit for each piece of code's chip where inline code has one: sf::md_light_inline_code)
+        let chips = if sf::md_light_inline_code().0 != 0L { collections::arr_filter(cells[c], fn(sp) { sp.code }).length().to_double() } else { 0.0 }
+        let u = measure_excerpt_units(excerpt_spans_text(cells[c])) + chips
         if u > w {
           w = u
         }
@@ -1261,14 +1270,14 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
               ex_pad2(cur + 1) + " / " + ex_pad2(p.cards.length())
             }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
             .words_look(.Is(view::WordsLook::of(12.0, weight=500, line=16.0, wrap=false)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
-            .ink(.Is(sf::share_ink), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+            .ink(.By(sf::stage_ink), loc="src/sfpages/share_excerpt_card.pion@stillfail")
             .words_tabular(.Is(Some(true)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
           sf::button_node(pager, fn() { "›" }, fn() { step_page(1) }, on_night=true, disabled=fn() { page_idx.get() >= active_plan().cards.length() - 1 }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
-          sf::button_node(pager, fn() { sf::t("web-main.chat.shareExcerpt.savePage") }, fn() { do_save_one(page_idx.untracked()) }, icon="download", on_night=true, disabled=busy, loc="src/sfpages/share_excerpt_card.pion@stillfail")
+          sf::button_node(pager, fn() { sf::t("web-main.chat.shareExcerpt.savePage") }, fn() { do_save_one(page_idx.untracked()) }, icon="download", on_night=true, busy=fn() { saving.get() }, disabled=fn() { copying.get() }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
         // Length summary notice on night.
@@ -1288,7 +1297,7 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
             }
           }), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           .words_look(.Is(view::WordsLook::of(11.5, weight=400, line=16.0, wrap=true)), loc="src/sfpages/share_excerpt_card.pion@stillfail")
-          .ink(.Is(sf::share_dim), loc="src/sfpages/share_excerpt_card.pion@stillfail")
+          .ink(.By(sf::stage_dim), loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
         |> ignore

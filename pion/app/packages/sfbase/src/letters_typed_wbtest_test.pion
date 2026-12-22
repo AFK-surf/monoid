@@ -1,0 +1,63 @@
+import "core_bus"
+
+// A chat's letters read typed (letters_typed.pion) as their JSON reads: each chat's fields, how many letters, and each
+// letter as its message, the same; none of them read into JSON till one is asked for (`letter_at`), that one alone.
+
+///|
+fn lt_text() -> String {
+  "{\"title\":\"T\",\"chats\":[],\"chats\":[" +
+  "{\"key\":\"old\",\"key\":\"k1\",\"title\":\"A\",\"link\":\"https://x/k1\",\"last\":\"hi\",\"lastActiveAt\":100," +
+  "\"time\":{\"lastActiveAt\":{\"at\":100,\"ago\":\"1m\",\"full\":\"10/6\"}},\"letters\":[" +
+  "{\"seq\":1,\"thread\":1001,\"ts\":\"1001.L1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"text\":\"first\",\"md\":[[\"p\",[[0,5]]]]," +
+  "\"attachments\":[{\"name\":\"a.png\",\"size\":3}],\"createdAt\":1791181200000,\"mine\":false,\"by\":{\"name\":\"B\",\"from\":\"https://x/k1\"}," +
+  "\"waiting\":false,\"time\":{\"createdAt\":{\"ago\":\"y\",\"full\":\"10/5\"}},\"way\":\"in\"}," +
+  "{\"seq\":2,\"ts\":\"1001.L2\",\"text\":\"second\",\"mine\":true,\"way\":\"out\"}]}," +
+  "{\"key\":\"k2\",\"title\":\"B\",\"time\":7,\"letters\":{}}," +
+  "{\"key\":\"k3\",\"time\":{\"lastActiveAt\":3},\"letters\":[5,null]}," +
+  "5," +
+  "{\"key\":\"k4\",\"link\":3,\"time\":{\"lastActiveAt\":{\"ago\":1}},\"letters\":[{\"seq\":9,\"text\":\"x\"}]}" +
+  "],\"whole\":true}"
+}
+
+///|
+test "a chat's letters read typed agree with JSON field for field, each letter read into JSON as it is asked for alone" {
+  let text = lt_text()
+  let snap = core_bus::typed_chat_letters_from_base(tt_base(text))
+  let head = tt_codec("{\"title\":\"T\",\"whole\":true}")
+  let was = chats_typed_lookup.v
+  let was_decode = chat_typed_decode.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::ChatLetters(snap)) } else { Option::None } }
+  chat_typed_decode.v = ctw_codec
+  let found = letters_typed_of(head) is Some(s) && physical_equal(s, snap)
+  let decoded0 = chat_typed_decoded.v
+  let typed = letters_chats_of(Some(head))
+  let read = chat_typed_decoded.v - decoded0
+  let plain = letters_chats_of(Some(tt_codec(text)))
+  if letters_count_of(Some(head)) != typed.length() || letters_count_of(Some(tt_codec(text))) != plain.length() || letters_count_of(Option::None) != 0 { panic("count") }
+  if !found || read != 0 { panic("typed lookup, read: " + read.to_string()) }
+  if typed.length() != 5 || plain.length() != 5 { panic("chats") }
+  for i in 0..<typed.length() {
+    let a = typed[i]
+    let b = plain[i]
+    if a.key != b.key || a.title != b.title || a.link != b.link || a.last != b.last || a.ago != b.ago { panic("chat " + i.to_string()) }
+    if !(a.messages is Typed(_)) || !(b.messages is Json(_)) { panic("how read") }
+    if a.letter_count() != b.letter_count() { panic("count of " + i.to_string()) }
+    for k in 0..<a.letter_count() {
+      let before = chat_typed_decoded.v
+      guard a.letter_at(k) is Some(x) && b.letter_at(k) is Some(y) else { panic("letter") }
+      if chat_typed_decoded.v - before != 1 { panic("one letter read alone") }
+      if message_of(x) != message_of(y) { panic("letter " + i.to_string() + "/" + k.to_string()) }
+    }
+    if a.letter_at(a.letter_count()) is Some(_) || b.letter_at(-1) is Some(_) { panic("past its letters") }
+  }
+  if typed[0].key != "k1" || typed[0].ago != "1m" || typed[0].letter_count() != 2 || typed[3].key != "" || typed[4].link != "" { panic("fields") }
+  guard typed[0].letter_at(0) is Some(m) else { panic("first") }
+  let msg = message_of(m)
+  if msg.text != "first" || msg.seq != 1.0 { panic("its message") }
+  // (the same view read again: the same chats, as a page's reading of it tells)
+  if letters_chats_of(Some(head)) != typed || letters_chats_of(Some(head)) == plain { panic("same view") }
+  chats_typed_lookup.v = was
+  chat_typed_decode.v = was_decode
+  if letters_typed_of(head) is Some(_) { panic("typed lookup gone") }
+  if letters_chats_of(Some(head)).length() != 0 || letters_chats_of(Option::None).length() != 0 { panic("no chats") }
+}

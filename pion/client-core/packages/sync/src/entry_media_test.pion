@@ -1,0 +1,817 @@
+// `entry_media` and `imageNear` on real SQLite: its triggers against every way `entry` is written, a chat's pictures
+// read cold of it alone (none of the messages with only a link, none of the letters' log) and the same field for field as
+// all of its entries merged, kept after and read again only for what came, `chatThings`' read taken where whole, an older
+// database read through `entry_thing` till `entry.media` fills it a page a step under writes, `cache.clearAll`, a
+// database that may not be written, and the plan of what reads it. With `ENTRY_MEDIA_BENCH=1`, paired A/B of the cold
+// read and of what a write of `entry` costs with its triggers and without.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+let EM_N : Int = 2000
+
+fn em_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("entry media: " + msg)
+  }
+}
+
+fn em_run(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("entry media: " + q + ": " + e.message)
+  }
+}
+
+fn em_rows(db : sql::Sql, q : String) -> Array[Array[base_codec::Json]] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("entry media: " + q + ": " + e.message)
+  }
+}
+
+fn em_count(db : sql::Sql, q : String) -> Int {
+  sql::col_int(em_rows(db, q)[0], 0)
+}
+
+fn em_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("entry media: open: " + e.message)
+  }
+}
+
+/// `entry_media` held to what its predicate finds of the log, row for row.
+fn em_oracle(db : sql::Sql, step : String) -> Unit {
+  let want = em_rows(db, "SELECT station, thread, n FROM entry WHERE " + store::ENTRY_MEDIA_PRED + " ORDER BY station, thread, n")
+  let kept = em_rows(db, "SELECT station, thread, n FROM entry_media ORDER BY station, thread, n")
+  let a : Array[String] = []
+  for r in want { a.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  let b : Array[String] = []
+  for r in kept { b.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  em_must(a.join(";") == b.join(";"), step + ": entry_media " + b.join(";") + " vs " + a.join(";"))
+}
+
+let EM_PIC : String = "[{\"name\":\"shot.png\",\"path\":\"/w/k1/shot.png\",\"size\":10}]"
+
+/// Entry `n` of a 2,000-entry chat: 15 pictures (every 100th to 1500, 700's the one `imageNear` opens), a link alone in
+/// 3 of 5 and 1 of 25 more (1,200 or so), plain words else; four edits: 1990 gives plain 13 a picture, 1992 takes 400's
+/// away, 1994 makes 800 a letter's head (its picture kept), 1996 changes plain 14's words alone.
+fn em_entry(n : Int) -> String {
+  let head = "{\"thread\":7,\"n\":" + n.to_string() + ",\"at\":" + (1_790_000_000_000L + n.to_int64() * 1000L).to_string()
+  if n == 1990 {
+    return head + ",\"kind\":\"edit\",\"target\":13,\"text\":\"now with a picture\",\"attachments\":[{\"name\":\"late.png\",\"path\":\"/w/k1/late.png\",\"size\":10}]}"
+  }
+  if n == 1992 { return head + ",\"kind\":\"edit\",\"target\":400,\"text\":\"no picture\",\"attachments\":[]}" }
+  if n == 1994 {
+    return head + ",\"kind\":\"edit\",\"target\":800,\"text\":\"From [Other chat](https://example.com/c/1):\\n\\nhello\",\"attachments\":" + EM_PIC.replace("shot.png", "shot800.png") + "}"
+  }
+  if n == 1996 { return head + ",\"kind\":\"edit\",\"target\":14,\"text\":\"other words\"}" }
+  let said = head + ",\"kind\":\"message\",\"ts\":\"" + n.to_string() + ".0\",\"authorKind\":\"agent\",\"author\":\"parent-0\""
+  if n % 100 == 0 && n <= 1500 {
+    let path = if n == 700 { EM_PIC } else { EM_PIC.replace("shot.png", "shot" + n.to_string() + ".png") }
+    return said + ",\"text\":\"shot " + n.to_string() + "\",\"attachments\":" + path + "}"
+  }
+  if n % 5 < 3 || n % 25 == 4 { return said + ",\"attachments\":[],\"text\":\"see https://example.com/p/" + n.to_string() + "\"}" }
+  said + ",\"attachments\":[],\"text\":\"line " + n.to_string() + "\"}"
+}
+
+fn em_seed(db : sql::Sql, from : Int, to : Int) -> Unit {
+  em_run(db, "BEGIN")
+  for n in from..=to {
+    match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(n), base_codec::json_str(em_entry(n))]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  em_run(db, "COMMIT")
+}
+
+/// A core on real SQLite whose chat (`parent-0`, thread 7) holds `em_entry`'s 2,000 entries.
+fn em_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = ms_core(rt, s, name)
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", EM_N)
+  em_seed(core.db, 1, EM_N)
+  core
+}
+
+/// Compare every file, location, sequence and both neighbours. The oracle
+/// uses the full page projection and the candidate uses the image-only path.
+fn em_pictures(ms : Array[base_codec::Json], full : Bool = false) -> String {
+  let out : Array[base_codec::Json] = []
+  let agents = [base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("k1"))]))])]
+  let members = views::Members::none()
+  let order = present::ImageOrder::new()
+  if full {
+    let people = present::PagePeople::{ viewer: base_codec::json_null(), slack_users: [], members, bots: [], creator: base_codec::json_null() }
+    for m in present::things_shown(ms, agents, people, fn(_ : String) -> base_codec::Json { base_codec::json_null() }, "en", "") { order.append(m) }
+  } else {
+    order.append_messages(ms, agents, members)
+  }
+  let outgoing : Map[Int, String] = Map::new()
+  for item in order.files {
+    let (file, row, suffix, seq) = item
+    let path = present::cj_text(file, "path").unwrap_or("")
+    out.push(base_codec::json_arr([file, base_codec::json_str(row + suffix), base_codec::json_int(seq)]))
+    out.push(order.near(path, Some(row + suffix), outgoing, [], fn(_ : String) -> Option[String] { None }))
+    outgoing.set(seq, "sent")
+    out.push(order.near(path, Some("o:sent" + suffix), outgoing, [], fn(_ : String) -> Option[String] { None }))
+    outgoing.clear()
+  }
+  base_codec::json_stringify(base_codec::json_arr(out))
+}
+
+/// What all of a chat's entries `1..latest` merged make of its pictures.
+fn em_truth(core : ClientCore, summary : base_codec::Json, latest : Int) -> String {
+  let all : Array[(Int, base_codec::Json)] = []
+  match store::log_range(core.db, "entry", CO_ST, 7, 1, latest) {
+    sql::SqlResult::Ok(rows) => things_parsed(rows, all)
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  em_pictures(present::things_merged(summary, all, core.lang), full=true)
+}
+
+fn em_summary(core : ClientCore) -> (base_codec::Json, Int) {
+  match core.page_entries_ask(CO_ST, 7) {
+    Some((summary, latest, _, _)) => (summary, latest)
+    None => panic("entry media: no summary")
+  }
+}
+
+fn em_read(core : ClientCore, summary : base_codec::Json, latest : Int) -> ThingsKept {
+  match core.page_things_read(CO_ST, 7, summary, latest, images=true) {
+    Some(c) => c
+    None => panic("entry media: no pictures read")
+  }
+}
+
+fn em_append(core : ClientCore, raw : String, n : Int) -> Unit {
+  let e = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic("entry media: entry")
+  }
+  match core.events.apply_thread_entries(7, base_codec::json_obj([("last", base_codec::json_int(n)), ("entries", base_codec::json_arr([e]))])) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(err) => panic(err.message)
+  }
+}
+
+/// The statements run since `from` that read a chat's items, by which set they read.
+fn em_reads(s : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int) {
+  let mut media = 0
+  let mut things = 0
+  let mut at = 0
+  let mut letters = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("SELECT n, media FROM entry_media WHERE") { media += 1 }
+    if q.contains("FROM entry_thing AS t") || (q.contains("SELECT n, json FROM entry") && q.contains("BETWEEN")) { things += 1 }
+    if q.contains("FROM json_each") && q.contains("FROM entry") { at += 1 }
+    if q.contains("FROM letter") { letters += 1 }
+  }
+  (media, things, at, letters)
+}
+
+test "entry_media triggers keep a chat's messages with attachments and its edits through every write of entry" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("em-triggers")
+  let db = em_open(s, "em-triggers")
+  em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(db), "an empty database is read of at once")
+  let pic = "'{\"kind\":\"message\",\"text\":\"a\",\"attachments\":[{\"name\":\"p.png\"}]}'"
+  let link = "'{\"kind\":\"message\",\"text\":\"https://example.com\",\"attachments\":[]}'"
+  let plain = "'{\"kind\":\"message\",\"text\":\"words\"}'"
+  let edit = "'{\"kind\":\"edit\",\"target\":1,\"text\":\"x\"}'"
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, " + pic + "), ('s', 1, 2, " + link + "), ('s', 1, 3, " + plain + "), ('s', 1, 4, " + edit + "), ('t', 2, 1, " + pic + ")")
+  em_oracle(db, "inserted")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media") == 3, "a picture, an edit and another's picture")
+  em_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('s', 1, 1, " + link + ")")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE station = 's' AND n = 1") == 0, "a picture replaced by a link alone leaves")
+  em_oracle(db, "replaced away")
+  em_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('s', 1, 2, " + pic + ")")
+  em_oracle(db, "replaced into")
+  em_run(db, "UPDATE entry SET json = " + plain + " WHERE station = 's' AND thread = 1 AND n = 2")
+  em_oracle(db, "json updated away")
+  em_run(db, "UPDATE entry SET json = " + pic + " WHERE station = 's' AND thread = 1 AND n = 3")
+  em_oracle(db, "json updated into")
+  em_run(db, "UPDATE entry SET n = 30 WHERE station = 's' AND thread = 1 AND n = 3")
+  em_run(db, "UPDATE entry SET station = 'u', thread = 9 WHERE station = 't'")
+  em_oracle(db, "numbers moved")
+  em_run(db, "DELETE FROM entry WHERE station = 's' AND thread = 1 AND n = 4")
+  em_oracle(db, "edit deleted")
+  em_run(db, "BEGIN IMMEDIATE")
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 50, " + pic + ")")
+  em_run(db, "DELETE FROM entry WHERE station = 'u'")
+  em_run(db, "ROLLBACK")
+  em_oracle(db, "rolled back")
+  // (what JSON says, not its spelling: an attachments object, an empty one, a link with no attachments field)
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 3, 1, '{\"kind\":\"message\",\"attachments\":{}}'), ('s', 3, 2, '{\"kind\":\"message\",\"text\":\"attachments https://x\"}'), ('s', 3, 3, '{\"kind\":\"edit\"}')")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE station = 's' AND thread = 3") == 0, "no edit with text")
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 3, 4, " + edit + ")")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE station = 's' AND thread = 3") == 1, "only the edit with text")
+  em_run(db, "DELETE FROM entry")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media") == 0, "all deleted")
+  db.close()
+  s.dispose()
+}
+
+test "entry_media checks the first file and later files, ignoring malformed attachments" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("em-files")
+  let db = em_open(s, "em-files")
+  let files = [
+    "[{\"name\":\"a.PNG\"}]",
+    "[{\"name\":\"a.html\"},{\"name\":\"a.png\"}]",
+    "[null,{\"name\":\"b.png\"}]",
+    "[\"a.png\",{\"name\":\"a.AviF\"}]",
+    "[{\"name\":\".JpEg\"}]",
+    "[\"a.png\"]",
+    "[{\"name\":33}]",
+    "[{\"name\":null},{\"name\":false}]",
+    "[{\"name\":[\"a.png\"]},{\"name\":{\"name\":\"a.png\"}}]",
+    "[{\"name\":\"a.png.bak\"}]",
+    "[\"a.png\",null]",
+  ]
+  for i in 0..<files.length() {
+    let raw = "{\"kind\":\"message\",\"attachments\":" + files[i] + "}"
+    em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, " + (i + 1).to_string() + ", '" + raw + "')")
+  }
+  for step in ["insert", "update"] {
+    if step == "update" { em_run(db, "UPDATE entry SET json = json") }
+    em_oracle(db, step)
+    em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n BETWEEN 1 AND 5") == 5, step + " pictures")
+    em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n > 5") == 0, step + " invalid files")
+  }
+  db.close()
+  s.dispose()
+}
+
+test "imageNear cold: 2,000 entries read only the pictures and edits of entry_media, none of the links or letters, the same as all merged, kept after" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = em_core(rt, s, "em-cold")
+  em_must(core.db.verified_tables.contains(store::ENTRY_MEDIA_READY), "ready")
+  let links = em_count(core.db, "SELECT count(*) FROM entry WHERE json_array_length(json, '$.attachments') = 0 AND instr(json_extract(json, '$.text'), '://') > 0")
+  em_must(links >= 1200, "links alone: " + links.to_string())
+  let (summary, latest) = em_summary(core)
+  em_must(latest == EM_N, "latest")
+  let things = em_count(core.db, "SELECT count(*) FROM entry_thing")
+  let media = em_count(core.db, "SELECT count(*) FROM entry_media")
+  em_must(media == 19 && things > 1200, "entry_media " + media.to_string() + " of entry_thing " + things.to_string())
+  let work : Map[String, Int] = Map::new()
+  core.chat_page_reads.work = Some(work)
+  let from = s.ran.length()
+  let kept = em_read(core, summary, latest)
+  let (m, t, at, l) = em_reads(s, from)
+  em_must(m == 1 && t == 0 && l == 0, "of entry_media alone: " + m.to_string() + "/" + t.to_string() + "/" + l.to_string())
+  // (13 gets a picture by 1990: read; 14's edit gives none: not read)
+  em_must(at == 2 && work.get("history") == Some(20) && work.get("candidates") == Some(19), "read 19 + 1: " + work.get("history").unwrap_or(-1).to_string())
+  let truth = em_truth(core, summary, latest)
+  em_must(em_pictures(kept.some) == truth, "the same as all merged: " + em_pictures(kept.some) + " vs " + truth)
+  em_must(truth.contains("late.png") && !truth.contains("shot400.png") && !truth.contains("shot800.png") && truth.contains("shot1500.png"), "the edits applied")
+  // (shown again: nothing read)
+  let again = s.ran.length()
+  let same = em_read(core, summary, latest)
+  em_must(s.ran.length() == again && same.latest == kept.latest && same.some.length() == kept.some.length(), "kept: " + (s.ran.length() - again).to_string())
+  // (a link alone came: its read finds nothing)
+  em_append(core, em_entry(1).replace("\"n\":1,", "\"n\":2001,"), 2001)
+  work.clear()
+  let (summary, latest) = em_summary(core)
+  let one = em_read(core, summary, latest)
+  em_must(work.get("candidates").unwrap_or(0) == 0 && work.get("history").unwrap_or(0) == 0, "a link alone reads no row")
+  em_must(em_pictures(one.some) == em_truth(core, summary, latest), "after a link")
+  // (a picture came: one row)
+  em_append(core, em_entry(100).replace("\"n\":100,", "\"n\":2002,"), 2002)
+  work.clear()
+  let (summary, latest) = em_summary(core)
+  let two = em_read(core, summary, latest)
+  em_must(work.get("candidates") == Some(1) && work.get("history") == Some(1), "a picture reads its row alone")
+  em_must(em_pictures(two.some) == em_truth(core, summary, latest), "after a picture")
+  // (an edit came giving link 2001 a picture: read again whole, as all merged)
+  em_append(core, "{\"thread\":7,\"n\":2003,\"at\":1,\"kind\":\"edit\",\"target\":2001,\"text\":\"pic\",\"attachments\":" + EM_PIC.replace("shot.png", "z.png") + "}", 2003)
+  work.clear()
+  let (summary, latest) = em_summary(core)
+  let three = em_read(core, summary, latest)
+  let truth3 = em_truth(core, summary, latest)
+  em_must(em_pictures(three.some) == truth3 && truth3.contains("z.png"), "after an edit")
+  // (the edit read after what was kept, then all 21 again)
+  em_must(work.get("candidates") == Some(22), "an edit reads whole again: " + work.get("candidates").unwrap_or(-1).to_string())
+  core.stop()
+  s.dispose()
+}
+
+test "imageNear topic: of entry_media the same as of entry_thing field for field, and chatThings' read whole taken without a statement" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = em_core(rt, s, "em-topic")
+  page_test_sub(core, 10, "imageNear", CO_ST, 7)
+  page_test_frame(core)
+  let media = page_test_full(core, 10L)
+  // (15 pictures, 400's taken away, 800 a letter, 13 given one: 14, the one opened between 600's and 900's)
+  let near = base_codec::json_stringify(media)
+  em_must(near.contains("shot600.png") && near.contains("shot900.png") && near.contains("\"count\":14"), "a picture near: " + near)
+  em_must(core.chat_page_reads.media_kept.length() == 1 && core.chat_page_reads.things_kept.length() == 0, "kept apart")
+  // (entry_media not read: what entry_thing's read makes)
+  core.db.verified_tables.remove(store::ENTRY_MEDIA_READY)
+  core.chat_page_reads.clear()
+  let from = s.ran.length()
+  let topic = match core.router.active_sub_topic(10L) { Some(t) => t; None => panic("topic") }
+  let things = match core.evaluate_view_topic(998L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("no value")
+  }
+  let (m, t, _, _) = em_reads(s, from)
+  em_must(m == 0 && t == 1, "read of entry_thing: " + m.to_string() + "/" + t.to_string())
+  em_must(protocol::json_equal(media, things), "the same: " + base_codec::json_stringify(things))
+  core.db.verified_tables.set(store::ENTRY_MEDIA_READY, true)
+  // (chatThings shown first: its read whole is the pictures', no statement)
+  core.chat_page_reads.clear()
+  page_test_sub(core, 11, "chatThings", CO_ST, 7)
+  page_test_frame(core)
+  let shown = s.ran.length()
+  let reused = match core.evaluate_view_topic(997L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("no value")
+  }
+  let (m2, t2, at2, _) = em_reads(s, shown)
+  em_must(m2 == 0 && t2 == 0 && at2 == 0 && core.chat_page_reads.media_kept.length() == 0, "chatThings' read taken: " + m2.to_string() + "/" + t2.to_string())
+  em_must(protocol::json_equal(media, reused), "the same of chatThings' read")
+  // (a station let go of lets go of its pictures too)
+  let _ = page_test_full(core, 10L)
+  core.chat_page_reads.drop_stations([CO_ST])
+  em_must(core.chat_page_reads.media_kept.length() == 0 && core.chat_page_reads.things_kept.length() == 0, "dropped with its station")
+  core.stop()
+  s.dispose()
+}
+
+/// An older database: `entry` held as `em_entry` and a few other threads' rows, but no `entry_media` (as a core before
+/// it left it), opened again.
+fn em_older(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  let first = em_open(s, name)
+  for t in ["entry_media_put", "entry_media_set", "entry_media_drop"] { em_run(first, "DROP TRIGGER " + t) }
+  em_run(first, "DROP TABLE entry_media")
+  em_seed(first, 1, 600)
+  em_run(first, "INSERT INTO entry (station, thread, n, json) SELECT 'a', 3, n, json FROM entry WHERE station = '" + CO_ST + "' AND n <= 300")
+  em_run(first, "INSERT INTO entry (station, thread, n, json) SELECT 'zz', 1, n, json FROM entry WHERE station = '" + CO_ST + "' AND n <= 200")
+  first.close()
+  em_open(s, name)
+}
+
+fn em_cursor(db : sql::Sql) -> String {
+  let rows = em_rows(db, "SELECT value FROM meta WHERE key = 'entry_media_fill'")
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+test "entry_media on an older database: read through entry_thing till entry.media fills it 16 rows a step under writes, a failed commit, a budget and an open again" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let old = em_older(s, "em-upgrade")
+  em_must(store::maint_entry_media_pending(old) && !old.verified_tables.contains(store::ENTRY_MEDIA_READY), "fill left to the register")
+  em_must(em_cursor(old) == "1" && em_count(old, "SELECT count(*) FROM entry_media") == 0, "nothing filled on open")
+  let check = fn(db : sql::Sql, step : String) -> Unit {
+    let from = s.ran.length()
+    let via = match store::entry_media_rows(db, CO_ST, 7, EM_N) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let q = s.ran[from]
+    em_must(q.contains("SELECT n, media FROM entry_media WHERE") == db.verified_tables.contains(store::ENTRY_MEDIA_READY), step + ": read of " + q)
+    // (what it read of: pictures and edits, a superset till whole)
+    let want = em_rows(db, "SELECT n FROM entry WHERE station = '" + CO_ST + "' AND thread = 7 AND (" + store::ENTRY_MEDIA_PRED + ") ORDER BY n")
+    let got : Array[Int] = []
+    for r in via {
+      match base_codec::json_parse(r.1) {
+        base_codec::JsonParseResult::Ok(j) => if present::cj_arr(j, "attachments").length() > 0 || present::cj_text(j, "kind") == Some("edit") { got.push(r.0) }
+        _ => panic("json")
+      }
+    }
+    let w : Array[Int] = []
+    for r in want { w.push(sql::col_int(r, 0)) }
+    em_must(got == w, step + ": pictures and edits " + got.length().to_string() + " vs " + w.length().to_string())
+  }
+  check(old, "before fill")
+  // (a step whose commit fails leaves nothing of it)
+  s.fail_commits = 1
+  let _ = store::maint_entry_media(old, None, 16)
+  em_must(em_cursor(old) == "1" && em_count(old, "SELECT count(*) FROM entry_media") == 0 && store::maint_entry_media_pending(old), "failed step rolled back")
+  // (a step out of its budget changes nothing)
+  match store::maint_entry_media(old, Some(cb_budget(40L)), 512) {
+    store::MaintStepped::Out => ()
+    _ => panic("entry media: a 512-row page within 40 steps")
+  }
+  em_must(em_cursor(old) == "1" && em_count(old, "SELECT count(*) FROM entry_media") == 0, "out of budget: nothing kept")
+  let mut db = old
+  let mut steps = 0
+  let mut done = false
+  while !done && steps < 1000 {
+    match store::maint_entry_media(db, None, 16) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => done = true
+      _ => panic("entry media: fill failed")
+    }
+    steps += 1
+    if !done && (steps == 3 || steps == 17 || steps == 40) {
+      em_must(!db.verified_tables.contains(store::ENTRY_MEDIA_READY), "not read of mid-fill")
+      let c = em_cursor(db)
+      em_must(c.starts_with("["), "cursor: " + c)
+      // (writes before, at and past the cursor: pictures in and out, an edit, numbers moved, rows deleted)
+      let k = (5000 + steps * 10).to_string()
+      em_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT 'a', 3, " + k + ", json FROM entry WHERE station = '" + CO_ST + "' AND n = 100")
+      em_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT station, thread, n, '{\"kind\":\"message\",\"text\":\"https://x\"}' FROM entry WHERE station = '" + CO_ST + "' AND n = " + (steps * 10).to_string())
+      em_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT 'zz', 1, " + k + ", '{\"kind\":\"edit\",\"target\":1}'")
+      em_run(db, "UPDATE entry SET json = (SELECT json FROM entry WHERE station = '" + CO_ST + "' AND n = 200) WHERE station = 'zz' AND n = " + (steps + 1).to_string())
+      em_run(db, "UPDATE entry SET n = n + 9000 WHERE station = 'a' AND n = " + (steps * 5).to_string())
+      em_run(db, "DELETE FROM entry WHERE station = '" + CO_ST + "' AND n = " + (steps * 100).to_string())
+      check(db, "mid fill " + steps.to_string())
+    }
+    if steps == 25 {
+      let at = em_cursor(db)
+      db.close()
+      db = em_open(s, "em-upgrade")
+      em_must(store::maint_entry_media_pending(db) && em_cursor(db) == at, "taken up where it was")
+    }
+  }
+  em_must(done && steps > 60, "filled in steps: " + steps.to_string())
+  em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(db) && em_cursor(db) == "", "read of once whole")
+  em_oracle(db, "filled")
+  check(db, "filled")
+  db.close()
+  let again = em_open(s, "em-upgrade")
+  em_must(again.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(again), "whole as opened again")
+  // (a trigger missing: made again, filled again from the first row)
+  em_run(again, "DROP TRIGGER entry_media_set")
+  em_run(again, "UPDATE entry SET json = '{\"kind\":\"message\"}' WHERE station = 'a' AND n = 100")
+  again.close()
+  let changed = em_open(s, "em-upgrade")
+  em_must(store::maint_entry_media_pending(changed) && em_cursor(changed) == "1" && !changed.verified_tables.contains(store::ENTRY_MEDIA_READY), "filled again")
+  for _ in 0..<1000 {
+    if !(store::maint_entry_media(changed, None, 512) is store::MaintStepped::More(true)) { break }
+  }
+  em_oracle(changed, "filled again")
+  changed.close()
+  s.dispose()
+}
+
+test "cache.clearAll lets go of entry_media whole or filling and leaves it whole; a step queued before runs no statement" {
+  for filling in [false, true] {
+    let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let db = em_older(s, "em-clear")
+    if filling {
+      let _ = store::maint_entry_media(db, None, 64)
+      em_must(em_cursor(db).starts_with("[") && store::maint_entry_media_pending(db), "mid-fill")
+    } else {
+      for _ in 0..<100 {
+        if !(store::maint_entry_media(db, None, 512) is store::MaintStepped::More(true)) { break }
+      }
+      em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY), "whole before")
+    }
+    match store::clear_all_kept(db) {
+      Ok(plan) => em_must(plan.media && plan.whole, "plan media")
+      Err(e) => panic(e)
+    }
+    em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(db) && em_cursor(db) == "", "read of after clear")
+    s.ran.clear()
+    em_must(store::maint_entry_media(db, None, 512) is store::MaintStepped::More(false) && s.ran.length() == 0, "a queued step after clear is done at once")
+    em_must(em_count(db, "SELECT count(*) FROM entry_media") == 0, "cleared")
+    em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 3, '{\"kind\":\"edit\"}'), ('s', 1, 4, '{}')")
+    em_oracle(db, "after clear")
+    db.close()
+    let again = em_open(s, "em-clear")
+    em_must(again.verified_tables.contains(store::ENTRY_MEDIA_READY), "whole as opened again")
+    again.close()
+    s.dispose()
+  }
+}
+
+test "entry_media made again where a trigger is missing: its stale rows let go of whole, the fill only adding, 1 row a step within its budget" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let first = em_open(s, "em-orphans")
+  em_seed(first, 1, 2000)
+  // (`entry_media_drop` gone: every row of 1..2001 said held, the log's 2001 never there, then 1999 and 2000 deleted)
+  em_run(first, "DROP TRIGGER entry_media_drop")
+  em_run(first, "INSERT OR IGNORE INTO entry_media (station, thread, n) WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 2001) SELECT '" + CO_ST + "', 7, n FROM r")
+  em_run(first, "DELETE FROM entry WHERE station = '" + CO_ST + "' AND n >= 1999")
+  em_must(em_count(first, "SELECT count(*) FROM entry_media") == 2001, "stale rows planted")
+  first.close()
+  let db = em_open(s, "em-orphans")
+  em_must(store::maint_entry_media_pending(db) && !db.verified_tables.contains(store::ENTRY_MEDIA_READY) && em_cursor(db) == "1", "made again, filled")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media") == 0, "made again empty: " + em_count(db, "SELECT count(*) FROM entry_media").to_string())
+  em_must(em_rows(db, "SELECT 1 FROM sqlite_master WHERE name IN ('entry_media_put', 'entry_media_set', 'entry_media_drop')").length() == 3, "its three triggers")
+  let mut steps = 0
+  let mut done = false
+  while !done && steps < 5000 {
+    match store::maint_entry_media(db, Some(cb_budget(1000L)), 1) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => done = true
+      _ => panic("entry media: a step of one row out of its budget at " + steps.to_string())
+    }
+    steps += 1
+    if steps == 700 {
+      // (written meanwhile, before and past the cursor: kept by the triggers alone)
+      em_run(db, "DELETE FROM entry WHERE station = '" + CO_ST + "' AND n IN (100, 1500)")
+      em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('" + CO_ST + "', 7, 3000, '{\"kind\":\"edit\"}')")
+    }
+  }
+  em_must(done && steps == 1998 + 1, "one row a step: " + steps.to_string())
+  em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && em_cursor(db) == "", "whole")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (1999, 2000, 2001, 100, 1500)") == 0, "no stale row")
+  em_oracle(db, "made again")
+  db.close()
+  // (an empty log: made again whole at once, none of its stale rows left)
+  let s2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let e = em_open(s2, "em-orphans-empty")
+  em_run(e, "DROP TRIGGER entry_media_drop")
+  em_run(e, "INSERT INTO entry_media (station, thread, n) VALUES ('s', 1, 1), ('s', 1, 2)")
+  e.close()
+  let again = em_open(s2, "em-orphans-empty")
+  em_must(again.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(again) && em_cursor(again) == "", "whole at once")
+  em_must(em_count(again, "SELECT count(*) FROM entry_media") == 0, "no stale row left")
+  again.close()
+  s.dispose()
+  s2.dispose()
+}
+
+test "cache.clearAll with a trigger neither core makes, mid-fill: the next entry.media step finds nothing left and is whole" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = em_older(s, "em-clear-apart")
+  let _ = store::maint_entry_media(db, None, 64)
+  em_must(em_cursor(db).starts_with("[") && store::maint_entry_media_pending(db), "mid-fill")
+  em_run(db, "CREATE TRIGGER md_copy_drop AFTER DELETE ON letter BEGIN SELECT 1; END")
+  match store::clear_all_kept(db) {
+    Ok(plan) => em_must(!plan.whole && !plan.media, "emptied with every trigger standing")
+    Err(e) => panic(e)
+  }
+  em_must(em_count(db, "SELECT count(*) FROM entry") == 0 && em_count(db, "SELECT count(*) FROM entry_media") == 0, "emptied")
+  em_must(store::maint_entry_media_pending(db) && !db.verified_tables.contains(store::ENTRY_MEDIA_READY), "its cursor kept")
+  match store::maint_entry_media(db, None, 512) {
+    store::MaintStepped::More(false) => ()
+    _ => panic("entry media: one step after the clear")
+  }
+  em_must(db.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(db) && em_cursor(db) == "", "whole after one step")
+  em_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('s', 1, 1, '{\"kind\":\"edit\"}')")
+  em_oracle(db, "after")
+  db.close()
+  s.dispose()
+}
+
+test "entry_media on a database that may not be written: nothing made, read through entry_thing; one whole read of" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let first = em_open(s, "em-newer")
+  for t in ["entry_media_put", "entry_media_set", "entry_media_drop"] { em_run(first, "DROP TRIGGER " + t) }
+  em_run(first, "DROP TABLE entry_media")
+  em_seed(first, 1, 300)
+  em_run(first, "PRAGMA user_version = 99")
+  first.close()
+  let newer = em_open(s, "em-newer")
+  em_must(newer.is_read_only() && newer.write_generation() == 0L, "newer database")
+  em_must(!newer.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(newer), "neither read of nor filled")
+  em_must(em_rows(newer, "SELECT 1 FROM sqlite_master WHERE name LIKE 'entry_media%'").length() == 0, "nothing made")
+  let from = s.ran.length()
+  match store::entry_media_rows(newer, CO_ST, 7, 300) {
+    sql::SqlResult::Ok(rows) => em_must(rows.length() > 3, "read through entry_thing")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  em_must(s.ran[from].contains("FROM entry_thing AS t"), "of entry_thing: " + s.ran[from])
+  newer.close()
+  let s2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let made = em_open(s2, "em-newer-whole")
+  em_seed(made, 1, 300)
+  em_run(made, "PRAGMA user_version = 99")
+  made.close()
+  let whole = em_open(s2, "em-newer-whole")
+  em_must(whole.is_read_only() && whole.verified_tables.contains(store::ENTRY_MEDIA_READY), "whole read of read-only")
+  whole.close()
+  s.dispose()
+  s2.dispose()
+}
+
+test "entry_media plan: a single key range; no scan, no temp b-tree" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("em-plan")
+  let db = em_open(s, "em-plan")
+  let eqp = match db.all("EXPLAIN QUERY PLAN " + store::ENTRY_MEDIA_ROWS, params=[base_codec::json_str("s"), base_codec::json_int(7), base_codec::json_int(1), base_codec::json_int(2000)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let all : Array[String] = []
+  for r in eqp { all.push(sql::col_text(r, 3)) }
+  let plan = all.join(" | ")
+  em_must(all.length() == 1, "one step: " + plan)
+  em_must(all[0].starts_with("SEARCH entry_media USING PRIMARY KEY"), "keys: " + plan)
+  em_must(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE") && !plan.contains("AUTOMATIC"), "plan: " + plan)
+  db.close()
+  s.dispose()
+}
+
+fn em_bench_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("ENTRY_MEDIA_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+test "entry_media bench: a cold imageNear of entry_thing against entry_media, and what a write of entry costs with its triggers (ENTRY_MEDIA_BENCH=1)" {
+  if !em_bench_on() { return }
+  let rounds = 15
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = em_core(rt, s, "em-bench")
+  // (the bench's chat: 1,200 links alone, 15 pictures, two edits: 1994 and 1996 dropped)
+  em_run(core.db, "DELETE FROM entry WHERE station = '" + CO_ST + "' AND n IN (1990, 1992)")
+  let (summary, latest) = em_summary(core)
+  let links = em_count(core.db, "SELECT count(*) FROM entry WHERE json_array_length(json, '$.attachments') = 0 AND instr(json_extract(json, '$.text'), '://') > 0")
+  cw_say("entry_media bench: entries=" + em_count(core.db, "SELECT count(*) FROM entry").to_string() + " links-alone=" + links.to_string() + " entry_thing=" + em_count(core.db, "SELECT count(*) FROM entry_thing").to_string() + " entry_media=" + em_count(core.db, "SELECT count(*) FROM entry_media").to_string() + " rounds=" + rounds.to_string())
+  let steps : Array[Array[Int64]] = [[], []]
+  let sqlus : Array[Array[Int64]] = [[], []]
+  let wall : Array[Array[Int64]] = [[], []]
+  let answers = ["", ""]
+  for r in 0..<rounds {
+    for o in 0..<2 {
+      let b = if r % 2 == 0 { o } else { 1 - o }
+      if b == 1 { core.db.verified_tables.set(store::ENTRY_MEDIA_READY, true) } else { core.db.verified_tables.remove(store::ENTRY_MEDIA_READY) }
+      core.chat_page_reads.clear()
+      let _ = cw_meter(s, "")
+      let t0 = clock_monotonic_us()
+      let kept = em_read(core, summary, latest)
+      wall[b].push(clock_monotonic_us() - t0)
+      let m = cw_meter(s, "")
+      steps[b].push(m.0)
+      sqlus[b].push(m.3)
+      let got = em_pictures(kept.some)
+      if answers[b] == "" { answers[b] = got } else { em_must(answers[b] == got, "same each round") }
+    }
+  }
+  em_must(answers[0] == answers[1] && answers[0] == em_truth(core, summary, latest), "both as all merged")
+  let mut faster = 0
+  for r in 0..<rounds {
+    if wall[1][r] < wall[0][r] { faster += 1 }
+    cw_say("round " + (r + 1).to_string() + " A entry_thing steps=" + steps[0][r].to_string() + " sqlite_us=" + sqlus[0][r].to_string() + " wall_us=" + wall[0][r].to_string() + " | B entry_media steps=" + steps[1][r].to_string() + " sqlite_us=" + sqlus[1][r].to_string() + " wall_us=" + wall[1][r].to_string())
+  }
+  cw_say("basis: SqliteShell mode=memory&cache=shared (every page in memory: no cold disk or page cache); cold = chat page reads cleared, statements cached; wall = page_things_read whole (SQL, JSON parse, merge); order switched each round")
+  cw_say("B faster by wall " + faster.to_string() + "/" + rounds.to_string())
+  for b in 0..<2 {
+    cw_say("A/B " + ["A entry_thing", "B entry_media"][b] + " steps " + es_dist(steps[b]) + " | sqlite_us " + es_dist(sqlus[b]) + " | wall_us " + es_dist(wall[b]))
+  }
+  core.stop()
+  // What a write of `entry` costs with entry_media's triggers and without (origin/main), paired: the same rows into two
+  // databases seeded alike, the order switched each round, single-row puts as a station's events write them.
+  s.seed_empty_account("em-bench-w")
+  let with_db = em_open(s, "em-bench-w")
+  em_seed(with_db, 1, 400)
+  s.seed_empty_account("em-bench-wo")
+  let without_db = em_open(s, "em-bench-wo")
+  em_seed(without_db, 1, 400)
+  for t in ["entry_media_put", "entry_media_set", "entry_media_drop"] { em_run(without_db, "DROP TRIGGER " + t) }
+  let kinds = ["insert plain x300", "insert link x300", "insert picture x300", "replace x300", "delete x300"]
+  let w_steps : Array[Array[Int64]] = []
+  let w_us : Array[Array[Int64]] = []
+  for _ in 0..<10 {
+    w_steps.push([])
+    w_us.push([])
+  }
+  let put = store::sql_log_put("entry")
+  let body = fn(k : Int) -> String {
+    if k == 0 { "{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\",\"attachments\":[]}" } else if k == 1 { "{\"kind\":\"message\",\"text\":\"see https://example.com/" + ES_Y200 + "\",\"attachments\":[]}" } else { "{\"kind\":\"message\",\"text\":\"" + ES_Y200 + "\",\"attachments\":" + EM_PIC + "}" }
+  }
+  for r in 0..<rounds {
+    for o in 0..<2 {
+      let which = if r % 2 == 0 { o } else { 1 - o }
+      let db = if which == 0 { without_db } else { with_db }
+      for k in 0..<4 {
+        let _ = cw_meter(s, "")
+        for i in 0..<300 {
+          let n = 100000 + r * 10000 + (if k == 3 { 0 } else { k * 1000 }) + i
+          match db.run(put, params=[base_codec::json_str("b"), base_codec::json_int(9), base_codec::json_int(n), base_codec::json_str(if k == 3 { body(0).replace("yyyy", "zzzz") } else { body(k) })]) {
+            sql::SqlResult::Ok(_) => ()
+            sql::SqlResult::Err(e) => panic(e.message)
+          }
+        }
+        let m = cw_meter(s, "INSERT OR REPLACE INTO entry")
+        w_steps[which * 5 + k].push(m.0)
+        w_us[which * 5 + k].push(m.3)
+      }
+      let _ = cw_meter(s, "")
+      for i in 0..<300 {
+        match db.run("DELETE FROM entry WHERE station = 'b' AND thread = 9 AND n = ?", params=[base_codec::json_int(100000 + r * 10000 + 2000 + i)]) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic(e.message)
+        }
+      }
+      let d = cw_meter(s, "DELETE FROM entry WHERE")
+      w_steps[which * 5 + 4].push(d.0)
+      w_us[which * 5 + 4].push(d.3)
+    }
+  }
+  em_oracle(with_db, "bench writes")
+  for k in 0..<5 {
+    let a = w_steps[k].copy()
+    let b = w_steps[5 + k].copy()
+    let mut sa = 0L
+    let mut sb = 0L
+    for x in a { sa += x }
+    for x in b { sb += x }
+    cw_say("write " + kinds[k] + ": main steps " + es_dist(w_steps[k]) + " sqlite_us " + es_dist(w_us[k]) + " | entry_media steps " + es_dist(w_steps[5 + k]) + " sqlite_us " + es_dist(w_us[5 + k]) + " | steps total " + sa.to_string() + " -> " + sb.to_string() + " (+" + (sb - sa).to_string() + ", per row +" + ((sb - sa) / (300L * rounds.to_int64())).to_string() + ")")
+  }
+  with_db.close()
+  without_db.close()
+  s.dispose()
+}
+
+test "imageNear matches every location through compact reads, chained card edits and deferred placement" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-edge")
+  let db = core.db
+  let _ = store::upsert_workspace(db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  let rows = [
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"![](shot.png)\",\"attachments\":[{\"name\":\"second.png\",\"path\":\"/w/k1/second.png\"},{\"name\":\"shot.png\",\"path\":\"/w/k1/shot.png\"}],\"ts\":\"1.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"a\",\"attachments\":[{\"name\":\"old.png\",\"path\":\"/w/k1/old.png\"}],\"ts\":\"2.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"b\",\"attachments\":[{\"name\":\"chain.png\",\"path\":\"/w/k1/chain.png\"}],\"target\":2,\"ts\":\"3.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"b\",\"attachments\":[],\"target\":2,\"card\":{},\"ts\":\"4.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"same\",\"attachments\":[{\"name\":\"kept.png\",\"path\":\"/w/k1/kept.png\"}],\"ts\":\"5.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"same\",\"attachments\":[],\"target\":5,\"card\":{},\"ts\":\"6.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"old\",\"attachments\":[{\"name\":\"lost.png\",\"path\":\"/w/k1/lost.png\"}],\"ts\":\"7.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"new\",\"attachments\":[{\"name\":\"changed.png\",\"path\":\"/w/k1/changed.png\"}],\"target\":7,\"card\":{},\"ts\":\"8.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"<@U123> ![](mention.png)\",\"attachments\":[{\"name\":\"first.png\",\"path\":\"/w/k1/first.png\"},{\"name\":\"mention.png\",\"path\":\"/w/k1/mention.png\"}],\"ts\":\"9.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"![](second.png)\",\"attachments\":[{\"name\":\"first.png\",\"path\":\"/w/k1/first.png\"},{\"name\":\"second.png\",\"path\":\"/w/k1/second.png\"}],\"ts\":\"10.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"plain\",\"attachments\":[{\"name\":\"first.png\",\"path\":\"/w/k1/first.png\"},{\"name\":\"second.png\",\"path\":\"/w/k1/second.png\"}],\"target\":10,\"ts\":\"11.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"plain\",\"attachments\":[{\"name\":\"base.png\",\"path\":\"/w/k1/base.png\"}],\"ts\":\"12.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"From [Other](https://example.com/c/1):\\n\\nhello\",\"attachments\":[{\"name\":\"english.png\",\"path\":\"/w/k1/english.png\"}],\"target\":12,\"ts\":\"13.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"plain\",\"attachments\":[{\"name\":\"base2.png\",\"path\":\"/w/k1/base2.png\"}],\"ts\":\"14.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"来自 [Other](https://example.com/c/1)：\\n\\nhello\",\"attachments\":[{\"name\":\"chinese.png\",\"path\":\"/w/k1/chinese.png\"}],\"target\":14,\"ts\":\"15.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"other\",\"text\":\"mixed\",\"attachments\":[{\"name\":\"a.log\",\"path\":\"/w/k1/a.log\"},{\"name\":\"a.PNG\",\"path\":\"/w/k1/a.PNG\",\"inlinePreview\":\"preview\",\"pv\":1},{\"name\":\"b.JpEg\",\"path\":\"/w/k1/b.JpEg\"},{\"name\":\"c.WEBP\",\"path\":\"/w/k1/c.WEBP\"},{\"name\":\".png\",\"path\":\"/w/k1/.png\"}],\"quotes\":[{\"text\":\"quote-body\"},{\"file\":\"b.JpEg\"}],\"ts\":\"16.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"none\",\"attachments\":[{\"name\":\"a.log\",\"path\":\"/w/k1/a.log\"},{\"name\":\"b.patch\",\"path\":\"/w/k1/b.patch\"},{\"name\":\"c.tgz\",\"path\":\"/w/k1/c.tgz\"},{\"name\":\"d.mp4\",\"path\":\"/w/k1/d.mp4\"}],\"ts\":\"17.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"station\",\"author\":\"other\",\"text\":\"ignore\",\"attachments\":[{\"name\":\"skip.png\",\"path\":\"/w/k1/skip.png\"}],\"ts\":\"18.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"other\",\"text\":\"ignore\",\"attachments\":[{\"name\":\"skip.png\",\"path\":\"/w/k1/skip.png\"}],\"ts\":\"19.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"stillfail\",\"author\":\"other\",\"text\":\"ignore\",\"attachments\":[{\"name\":\"skip.png\",\"path\":\"/w/k1/skip.png\"}],\"ts\":\"20.0\"}",
+    "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"other\",\"text\":\"a\",\"attachments\":[{\"name\":\"original.png\",\"path\":\"/w/k1/original.png\"}],\"ts\":\"21.0\"}",
+    "{\"kind\":\"edit\",\"authorKind\":\"station\",\"author\":\"other\",\"text\":\"![](placed.png)\",\"attachments\":[{\"name\":\"other.png\",\"path\":\"/w/k1/other.png\"},{\"name\":\"placed.png\",\"path\":\"/w/k1/placed.png\"}],\"target\":21,\"letter\":{},\"ts\":\"22.0\"}",
+  ]
+  for i in 0..<150 { rows.push("{\"kind\":\"message\",\"letter\":{},\"attachments\":" + EM_PIC + "}") }
+  co_thread(core, 7, "parent-0", rows.length())
+  for i in 0..<rows.length() {
+    let mut body = "quote-body"
+    for j in 0..<9 { body = body + body }
+    let raw = rows[i].replace("quote-body", body)
+    match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 7, ?, ?)", params=[base_codec::json_str(CO_ST), base_codec::json_int(i + 1), base_codec::json_str(raw)]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+  em_oracle(db, "edges")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n BETWEEN 17 AND 20 OR n > 22") == 0, "non-images, station authors and letters")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE media IS NOT NULL") == 0, "writes keep keys only")
+  let (summary, latest) = em_summary(core)
+  let expected = em_truth(core, summary, latest)
+  for word in ["chain.png", "kept.png", "changed.png", "/q:1", "placed.png", ".png"] { em_must(expected.contains(word), word) }
+  let check = fn(step : String) -> Unit {
+    core.chat_page_reads.clear()
+    let actual = em_pictures(em_read(core, summary, latest).some)
+    em_must(actual == expected, step + ": " + actual + " vs " + expected)
+  }
+  db.verified_tables.remove(store::ENTRY_MEDIA_READY)
+  check("entry_thing")
+  db.verified_tables.set(store::ENTRY_MEDIA_READY, true)
+  check("cold")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 1 AND media IS NULL") == 1, "no write in read")
+  em_run(db, "UPDATE entry SET json = json WHERE n = 1")
+  core.flush_entry_media()
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (1, 10, 22) AND media IS NOT NULL") == 0, "changed generation")
+  check("fresh")
+  let gen = db.table_generation("entry")
+  core.flush_entry_media()
+  em_must(gen == db.table_generation("entry"), "projection does not invalidate entry")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (1, 10, 22) AND media IS NOT NULL") == 3, "placement filled")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n IN (4, 6, 8, 9, 13, 15) AND media IS NULL") == 6, "cards, mentions, letter heads")
+  em_must(em_count(db, "SELECT count(*) FROM entry_media WHERE n = 16 AND json_array_length(media, '$.attachments') = 4 AND instr(media, 'preview') = 0 AND instr(media, 'pv') = 0 AND instr(media, 'quote-body') = 0 AND instr(media, 'a.log') = 0") == 1, "compact mixed files")
+  check("filled")
+  core.stop()
+  s.dispose()
+}
+
+test "imageNear fills 300 pictures together and reads no originals on the next cold open" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ms_core(rt, s, "em-many")
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  em_must(core.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, [])])) is sql::SqlResult::Ok(_), "chat")
+  co_thread(core, 7, "parent-0", 300)
+  em_run(core.db, "INSERT INTO entry (station, thread, n, json) WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM r WHERE n < 300) SELECT '" + CO_ST + "', 7, n, json_object('kind','message','authorKind','agent','author','parent-0','ts',n,'text','![](shot.png)','attachments',json('" + EM_PIC + "')) FROM r")
+  let (summary, latest) = em_summary(core)
+  let from = s.ran.length()
+  let cold = em_read(core, summary, latest)
+  em_must(em_reads(s, from) == (1, 0, 1, 0) && cold.some.length() == 300, "one batch for all pictures")
+  core.flush_entry_media()
+  em_must(em_count(core.db, "SELECT count(*) FROM entry_media WHERE media IS NOT NULL") == 300, "one flush")
+  core.chat_page_reads.clear()
+  let again = s.ran.length()
+  let warm = em_read(core, summary, latest)
+  em_must(em_reads(s, again) == (1, 0, 0, 0) && em_pictures(warm.some) == em_pictures(cold.some), "no originals")
+  core.stop()
+  s.dispose()
+}

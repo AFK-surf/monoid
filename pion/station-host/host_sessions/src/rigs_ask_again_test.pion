@@ -6,19 +6,19 @@ fn raa_assert(ok : Bool, why : String) -> Unit {
 }
 
 fn raa_stopping(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: true, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: true, stopped: true, stopping: true, no_bytes: false }
 }
 
 fn raa_timeout_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: true, stopped: true, stopping: false, no_bytes: false }
 }
 
 fn raa_unreached_not_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false }
 }
 
 fn raa_refusal(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: false, stopped: false, stopping: false, no_bytes: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false }
 }
 
 fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[String, String], Int, Array[Int]) {
@@ -37,6 +37,7 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
       host_mesh::PeerReply::{
         token: 0L,
         result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answered", base_codec::json_str(method))]), None)),
+        refused: false,
         unreached: false,
         stopped: false,
         stopping: false,

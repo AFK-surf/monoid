@@ -137,7 +137,7 @@ fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> 
     col.show(fn() { shown() == 0 }, fn(b) {
       landing_column(b)
       sf::way_in_title_node(b, fn() { sf::t("android-misc.invite.received") }, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
-      b.each(pending, fn(p) { settings::text(Some(p.1), "id") }, fn(row, p) { invitation_node(row, src, fn() { p.get() }) }, loc="src/sfpages/landing_node.pion@stillfail")
+      b.each(pending, fn(p) { settings::text(p.0, "sub") + ":" + settings::text(Some(p.1), "id") }, fn(row, p) { invitation_node(row, src, fn() { p.get() }) }, loc="src/sfpages/landing_node.pion@stillfail")
       landing_error_node(b, fn() { landing.accept_error.get() })
       b.show(fn() { landing.asked.get() }, fn(f) {
         landing_column(f)
@@ -227,12 +227,12 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[cod
   let th = fn() { ui::tree_theme() }
   let button_h = sf::button_height()
   let foot_in = sf::card_foot_in(button_h)
-  let card_in = sf::card_pad
+  let card_in = sf::card_pad_now()
   row
   .width_share(.Is(1.0), loc="src/sfpages/landing_node.pion@stillfail")
   .padding(.Is((0.0, card_in, 0.0, foot_in)), loc="src/sfpages/landing_node.pion@stillfail")
   .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/landing_node.pion@stillfail")
-  .radius(.By(fn() { th().corner(.Xl3) }), loc="src/sfpages/landing_node.pion@stillfail")
+  .radius(.By(fn() { if sf::comma_look_now() { sf::comma_card_corner } else { th().corner(.Xl3) } }), loc="src/sfpages/landing_node.pion@stillfail")
   .ground(.By(fn() { th().color(.Surface) }), loc="src/sfpages/landing_node.pion@stillfail")
   |> ignore
   let id = fn() { settings::text(Some(p().1), "id") }
@@ -271,7 +271,7 @@ fn invitation_node(row : view::View, src : sfbase::Source, p : () -> (Option[cod
         let (account, _) = signals::untracked(p)
         accept_invitation(src, account, signals::untracked(id))
       }
-    }, tone=.Primary, busy=fn() { landing.accepting.get() == id() }, loc="src/sfpages/landing_node.pion@stillfail")
+    }, tone=.Primary, busy=fn() { landing.accepting.get() == settings::text(p().0, "sub") + ":" + id() }, loc="src/sfpages/landing_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/landing_node.pion@stillfail")
   |> ignore
@@ -294,7 +294,7 @@ fn invite_code_form_node(body : view::View, src : sfbase::Source, account : () -
         sf::style_node(f, fn() { code_field_box() }, loc="src/sfpages/landing_node.pion@stillfail")
         // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
         ui::field_backdrop(f, landing.code)
-        let field = ui::field(f, landing.code, placeholder="XXXX-XXXX-XXXX", font_size=15.0, line=21.0, max_lines=1, enter_sends=true, submitted=fn(_) {
+        let field = ui::field(f, landing.code, placeholder="XXXX-XXXX-XXXX", font_size=signals::untracked(fn() { sf::theme().t.ui }), line=signals::untracked(fn() { sf::theme().t.ui_line }), max_lines=1, enter_sends=true, submitted=fn(_) {
           if code() != "" && !landing.creating.untracked() {
             create_workspace(src, signals::untracked(account), code())
           }

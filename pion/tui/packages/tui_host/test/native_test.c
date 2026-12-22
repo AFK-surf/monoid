@@ -1,9 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include "../native/tui_core_host.h"
 #include "../native/tui_oauth.h"
 #include "core_api.h"
 
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <assert.h>
 #include <poll.h>
 #include <pthread.h>
@@ -46,6 +50,7 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
 
 void mb_core_stop(void) { stops++; }
 int mb_core_screen_ack(double call, double ts) { return call == ts; }
+int mb_core_screen_ack_wait(double call, double ts, uint32_t wait_us) { (void)wait_us; return call == ts; }
 int mb_core_screen_input(double call, const uint8_t *json, size_t len) { return call == (double)len && json != NULL; }
 
 enum { PRODUCERS = 4, EACH = 8192 };
@@ -147,15 +152,111 @@ static void http_words(int fd, const char *words) {
     assert(poll(&p, 1, 2000) == 1 && (p.revents & POLLIN));
 }
 
-static void check_http(int fd, const char *status, const char *body) {
-    char text[1024];
+// Reads until a request, or until the peer is gone (the fd is the listener's again): what a send put on the socket
+// reaches the accepted one after the poll that said so, so a read that finds nothing waits for the peer's data.
+static const char *read_request(int listener) {
+    for (;;) {
+        const char *request = tui_oauth_read();
+        if (request) return request;
+        struct pollfd p = {.fd = (int)tui_oauth_fd(), .events = POLLIN};
+        if (p.fd == listener) return NULL;
+        assert(poll(&p, 1, 2000) == 1 && (p.revents & POLLIN));
+    }
+}
+
+static char page[8192];
+
+// Reads the whole response into `page`, which the callback page keeps within its own buffers (about 4 KB).
+static void read_http(int fd) {
     size_t len = 0;
     ssize_t got;
-    while ((got = read(fd, text + len, sizeof(text) - len - 1)) > 0) len += (size_t)got;
-    assert(got == 0 && len < sizeof(text));
-    text[len] = '\0';
-    assert(strstr(text, status) && strstr(text, body) && strstr(text, "Cache-Control: no-store"));
+    while ((got = read(fd, page + len, sizeof(page) - len - 1)) > 0) len += (size_t)got;
+    assert(got == 0 && len < sizeof(page) - 1);
+    page[len] = '\0';
     close(fd);
+}
+
+static void check_http(int fd, const char *status, const char *body) {
+    read_http(fd);
+    assert(strstr(page, status) && strstr(page, body) && strstr(page, "Cache-Control: no-store"));
+}
+
+// The page body of the last response, and whether Content-Length says exactly its bytes.
+static const char *page_body(void) {
+    const char *body = strstr(page, "\r\n\r\n");
+    assert(body);
+    body += 4;
+    const char *length = strstr(page, "Content-Length: ");
+    assert(length && length < body);
+    assert(strtoul(length + strlen("Content-Length: "), NULL, 10) == strlen(body));
+    return body;
+}
+
+static bool is_ascii(const char *text) {
+    for (; *text; text++) if ((unsigned char)*text >= 0x80) return false;
+    return true;
+}
+
+// A sign-in callback from a browser, answered as finished (`ok`) or not: the page read back into `page`.
+static void callback_page(int ok) {
+    const int port = (int)tui_oauth_listen();
+    assert(port > 0);
+    const int listener = (int)tui_oauth_fd();
+    const int fd = connect_loopback(port);
+    char request[128];
+    snprintf(request, sizeof(request), "GET /oauth/callback?code=a&state=s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n", port);
+    http_words(fd, request);
+    assert(read_request(listener) != NULL);
+    tui_oauth_finish(ok);
+    read_http(fd);
+}
+
+#define WORDS(s) (s), (int64_t)strlen(s)
+
+static void words_test(void) {
+    // (ja: the words reach the page, the page says its language, and Content-Length is the body's bytes)
+    const char *done_ja = "サインインが完了しました。ターミナルに戻ってください。";
+    tui_oauth_set_words(WORDS("ja"), WORDS(done_ja), WORDS("失敗"), WORDS("無効"));
+    callback_page(1);
+    assert(strstr(page, "200 OK") && strstr(page_body(), "<html lang=\"ja\">") && strstr(page_body(), done_ja));
+    callback_page(0);
+    assert(strstr(page, "400 Bad Request") && strstr(page_body(), "失敗"));
+    assert(strstr(page_body(), "width=device-width") && strstr(page, "default-src 'none'"));
+
+    // (a language outside the five is English, and the words are text, never markup)
+    tui_oauth_set_words(WORDS("x<y"), WORDS("<b>&\"'"), WORDS("f"), WORDS("i"));
+    callback_page(1);
+    assert(strstr(page_body(), "<html lang=\"en\">"));
+    assert(strstr(page_body(), "<p>&lt;b&gt;&amp;&quot;&#39;</p>") && !strstr(page_body(), "<b>"));
+    tui_oauth_set_words(WORDS("zh-TW"), WORDS("好"), WORDS("f"), WORDS("i"));
+    callback_page(1);
+    assert(strstr(page_body(), "<html lang=\"zh-TW\">"));
+
+    // (4 KB of 3-byte characters, and 4 KB of characters that escape to 6 bytes each: cut at a character, nothing past the buffers)
+    char *wide = malloc(4201);
+    char *marks = malloc(4097);
+    assert(wide && marks);
+    for (int i = 0; i < 1400; i++) memcpy(wide + 3 * i, "完", 3);
+    wide[4200] = '\0';
+    memset(marks, '<', 4096);
+    marks[4096] = '\0';
+    tui_oauth_set_words(WORDS("ko"), wide, 4200, marks, 4096, wide, 4200);
+    callback_page(1);
+    const char *start = strstr(page_body(), "<p>") + 3;
+    const char *end = strstr(start, "</p>");
+    assert(end && (end - start) % 3 == 0 && (end - start) == 127 * 3);
+    callback_page(0);
+    assert(strstr(page, "&lt;&lt;&lt;"));
+    assert(strlen(page_body()) < 4096);
+    free(wide);
+    free(marks);
+
+    // (words that are empty are English; NULL is the same)
+    tui_oauth_set_words(NULL, 0, NULL, 0, "", 0, WORDS("ok"));
+    callback_page(0);
+    assert(strstr(page_body(), "Sign-in did not finish. Return to the terminal to retry."));
+    assert(strstr(page_body(), "<html lang=\"en\">"));
+    puts("callback page words: language, escaping, byte length and truncation passed");
 }
 
 static void oauth_test(void) {
@@ -164,8 +265,9 @@ static void oauth_test(void) {
     assert(port > 0 && listener >= 0 && tui_oauth_timeout_ms() == -1);
     int fd = connect_loopback(port);
     http_words(fd, "GET /oauth/callback?code=a&state=s HTTP/1.1\r\nHost: example.com\r\n\r\n");
-    assert(tui_oauth_read() == NULL && tui_oauth_fd() == listener);
+    assert(read_request(listener) == NULL && tui_oauth_fd() == listener);
     check_http(fd, "400 Bad Request", "Invalid sign-in callback");
+    assert(strstr(page_body(), "<html lang=\"en\">") && is_ascii(page));
 
     fd = connect_loopback(port);
     http_words(fd, "GET /oauth/callback?code=a%2Bb&state=s HTTP/1.1\r\n");
@@ -173,11 +275,12 @@ static void oauth_test(void) {
     char host[64];
     snprintf(host, sizeof(host), "Host: 127.0.0.1:%d\r\n\r\n", port);
     http_words(fd, host);
-    const char *request = tui_oauth_read();
+    const char *request = read_request(listener);
     assert(request && strcmp(request, "/oauth/callback?code=a%2Bb&state=s") == 0);
     assert(tui_oauth_fd() == -1);
     tui_oauth_finish(1);
     check_http(fd, "200 OK", "Sign-in complete. Return to the terminal.");
+    assert(is_ascii(page) && strstr(page_body(), "<html lang=\"en\">"));
     assert(tui_oauth_fd() == -1 && tui_oauth_timeout_ms() == -1);
     puts("loopback HTTP rejected the wrong Host and completed the split request once");
 }
@@ -186,5 +289,6 @@ int main(void) {
     queue_test();
     directory_test();
     oauth_test();
+    words_test();
     return 0;
 }

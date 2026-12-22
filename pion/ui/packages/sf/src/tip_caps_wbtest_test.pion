@@ -101,7 +101,7 @@ fn caps_tester(dark : Bool, keys : String, solid? : Bool) -> ui::Tester {
 
 ///|
 /// The tip's glass surface (single-layer liquid glass, wider than tall; or solid panel_ground fallback under
-/// MBUI_GLASS=solid) and its caps', as (x, y, w, h).
+/// INVAR_GLASS=solid) and its caps', as (x, y, w, h).
 fn caps_drawn(t : ui::Tester) -> (Option[(Double, Double, Double, Double)], Array[(Double, Double, Double, Double)]) {
   let glass = collections::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 && g.2 > g.3 })
   let tip = match collections::arr_get(glass, 0) {

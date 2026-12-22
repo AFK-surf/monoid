@@ -1,0 +1,268 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn jc_plan(db : sql::Sql, stmt : String) -> String {
+  let details : Array[String] = []
+  match db.all("EXPLAIN QUERY PLAN " + stmt, params=[base_codec::json_str("[[\"ws/a\",\"a\"]]")]) {
+    sql::SqlResult::Ok(rows) => { for row in rows { details.push(sql::col_text(row, 3)) } }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  details.join("\n")
+}
+
+/// The last schema before chat rows had a creation time.
+fn chat_trigger_v7(stmt : String) -> String {
+  let prev = stmt.replace("IN (8, -8)", "IN (7, -7)")
+  let creation = ", created_at = (CASE WHEN json_type(new.json, '$.createdAt') IN ('integer', 'real') THEN json_extract(new.json, '$.createdAt') END)"
+  let folder = ", pin_folder = (CASE json_type(new.json, '$.pinFolder') WHEN 'text' THEN json_extract(new.json, '$.pinFolder') END)"
+  prev.replace(folder, "").replace(creation, "").replace("(json_type(new.json, '$.creator') IS NOT NULL OR json_type(new.json, '$.createdAt') IS NOT NULL)", "json_type(new.json, '$.creator') IS NOT NULL")
+}
+
+test "job chat commit: version 6 keeps counts and reads the same creator across deferred migration" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "jc-six", fresh_schema=true)
+  let db = core.db
+  for t in store::chat_tag_triggers() {
+    cmt_exec(db, "DROP TRIGGER " + t.0)
+    if t.0 != "chat_creator_put" {
+      cmt_exec(db, chat_trigger_v7(t.1).replace("IN (7, -7)", "IN (6, -6)").replace(", creator = (json_extract(new.json, '$.creator'))", ""))
+    }
+  }
+  cmt_exec(db, "DROP INDEX chat_pin_folder; ALTER TABLE chat DROP COLUMN pin_folder; DROP INDEX chat_project_folder; ALTER TABLE chat DROP COLUMN created_at;" +
+    "DROP INDEX chat_session; DROP INDEX chat_named_id; ALTER TABLE chat DROP COLUMN creator;" +
+    "CREATE INDEX chat_session ON chat (station, session, archived, ord, id, title, thread, mine, archived_mark);" +
+    "CREATE INDEX chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);" +
+    "UPDATE meta SET value='6' WHERE key='chat_made'")
+  jcm_run(db, "INSERT INTO chat (station,id,session,archived,ord,made,agents_json,json) VALUES ('ws/a','id','s',0,1,6,'[\"a\"]','{\"agents\":[{\"key\":\"a\"}],\"creator\":{\"email\":\"lin@example.com\"}}')")
+  let n = cmt_count(db, "SELECT count(*) FROM chat_counts")
+  let start = sh.ran.length()
+  match store::ensure_chat_tag(db, later=true) {
+    sql::SqlResult::Ok(m) => jcm_must(m.added == 3 && m.derived == 0 && !m.refilled, "only adds creator, creation time and folder pin")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for q in ctu_ran_slice(sh, start) {
+    jcm_must(!q.starts_with("DROP INDEX") && !q.starts_with("UPDATE chat ") && !q.starts_with("DELETE FROM chat_counts"), q)
+  }
+  jcm_must(n > 0 && cmt_count(db, "SELECT count(*) FROM chat_counts") == n && db.verified_tables.contains("chat_counts"), "counts retained")
+  jcm_must(cmt_count(db, "SELECT count(*) FROM chat WHERE creator IS NULL AND made=6") == 1, "no backfill yet")
+  let read = fn() -> Unit {
+    core.job_chats_memo.clear()
+    let j = core.job_chats("longJobs")
+    for k in ["id", "s", "a"] { j.want(OR_ST, k) }
+    j.read()
+    for k in ["id", "s", "a"] {
+      match j.of(OR_ST, k) {
+        Some(c) => jcm_must(c.4 == Some("{\"email\":\"lin@example.com\"}"), "creator for " + k)
+        None => panic("missing " + k)
+      }
+    }
+  }
+  let old = sh.ran.length()
+  let fleet = core.job_chats("fleet")
+  fleet.want(OR_ST, "s")
+  fleet.want(OR_ST, "a")
+  fleet.read()
+  jcm_must(!sh.ran[old].contains("c.json") && !sh.ran[old + 1].contains("c.json") && !sh.ran[old + 2].contains("c.json"), "fleet needs no creator")
+  let old_listed = jc_plan(db, sh.ran[old])
+  let old_fallback = jc_plan(db, sh.ran[old + 1])
+  jcm_must(old_listed.contains("COVERING INDEX chat_named_id") && !old_listed.contains("chat_session"), old_listed)
+  jcm_must(old_fallback.contains("COVERING INDEX chat_named_id") && old_fallback.contains("COVERING INDEX chat_session"), old_fallback)
+  let owner = core.job_chats("longJobs").of(OR_ST, "a")
+  jcm_must(owner is Some(c) && c.4.is_some(), "fleet cannot hide the creator")
+  read()
+  for idx in ["chat_named_id", "chat_session"] {
+    jcm_must(db.indexes_later.contains(idx), "deferred " + idx)
+    jcm_must(store::maint_chat_index(db, None, idx) is store::MaintStepped::More(false), "built " + idx)
+  }
+  read()
+  jcm_must(store::maint_chat_derive(db, None, 10) is store::MaintStepped::More(false), "derived")
+  jcm_must(cmt_text(db, "SELECT value FROM meta WHERE key='chat_made'") == Some("8"), "version")
+  let at = sh.ran.length()
+  read()
+  jcm_must(sh.ran[at] == store::sql_chat_job_listed_many() && sh.ran[at + 1] == store::sql_chat_job_fallback_many() && sh.ran[at + 2] == store::sql_chat_agent_many(), "all covered")
+  let listed = jc_plan(db, store::sql_chat_job_listed_many())
+  jcm_must(listed.contains("COVERING INDEX chat_named_id") && !listed.contains("chat_session"), listed)
+  let named = jc_plan(db, store::sql_chat_job_fallback_many())
+  let agents = jc_plan(db, store::sql_chat_agent_many())
+  jcm_must(named.contains("COVERING INDEX chat_named_id") && named.contains("COVERING INDEX chat_session"), named)
+  jcm_must(agents.contains("COVERING INDEX chat_named_id"), agents)
+  sh.dispose()
+}
+
+fn jc_put(core : ClientCore, doc : base_codec::Json) -> Unit {
+  let before = core.db.table_generation("chat")
+  let put = ctu_upsert(core, OR_ST, doc)
+  let after = core.db.table_generation("chat")
+  let row = RowTold::{ opened: None, id: put.id, before: put.before, after: Some(put.after), counts: put.counts }
+  core.opened_chats_committed(OR_ST, [row], before, after, ArchivedTold::{ touched: put.archived, all: false, keys: [] }, (before, after))
+}
+
+test "job chat commit: only affected keys expire, including trigger insert and delete" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "jc-writes")
+  let keys = ["new", "session", "agent", "untouched"]
+  let _ = jcm_round(core, keys)
+  let payload = fn(agents : Array[String]) -> base_codec::Json {
+    j_set_field(cmt_payload("new", [], agents), "session", base_codec::json_str("session"))
+  }
+  let ag = core.db.table_generation("chat_agent")
+  jc_put(core, payload(["agent"]))
+  jcm_must(core.db.table_generation("chat_agent") == ag, "only trigger writes")
+  jcm_must(core.job_chats_memo.found.length() == 1, "three misses expired")
+  for k in keys {
+    let r = core.job_chats("longJobs").of(OR_ST, k)
+    jcm_must(r.is_some() == (k != "untouched"), "insert " + k)
+  }
+  jc_put(core, payload([]))
+  jcm_must(core.job_chats("longJobs").of(OR_ST, "agent").is_none(), "agent removed")
+  sh.dispose()
+}
+
+test "job chat commit: unrelated title and unread stay clean, fleet tracks activity independently" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "jc-fleet")
+  let other = cmt_payload("other", [], [])
+  let _ = ctu_upsert(core, OR_ST, other)
+  for name in JOB_CHAT_TOPICS { let _ = core.job_chats(name).of(OR_ST, "job") }
+  jc_put(core, j_set_field(other, "title", base_codec::json_str("Changed")))
+  let at = sh.ran.length()
+  let clean = jcm_refreshed(core)
+  for name in JOB_CHAT_TOPICS {
+    jcm_must(!clean.contains(name), name)
+    let _ = core.job_chats(name).of(OR_ST, "job")
+  }
+  jcm_must(sh.ran.length() == at, "no SQL")
+  let gen = core.db.table_generation("chat")
+  let observed = core.chat_gen_now()
+  jcm_run(core.db, "UPDATE chat SET unread=0")
+  core.opened_over_unread(OR_ST, store::ChatUnreadCleared::{ changed: 1, legacy: 0, writes: 1L, gen_before: gen, gen_after: gen + 1L }, observed)
+  let names = jcm_refreshed(core)
+  for name in JOB_CHAT_TOPICS { jcm_must(!names.contains(name), "unread " + name) }
+  let active = j_set_field(other, "lastActiveAt", base_codec::json_int(2345))
+  let run = j_set_field(active, "agents", ljf_parse("[{\"key\":\"x\",\"process\":\"running\"}]"))
+  let moved = j_set_field(run, "session", base_codec::json_str("changed"))
+  for row in [active, run, moved, j_set_field(moved, "archived", ljf_parse("{\"at\":2346}"))] {
+    jc_put(core, row)
+    let dirty = jcm_refreshed(core)
+    jcm_must(dirty.contains("fleet") && !dirty.contains("longJobs") && !dirty.contains("agentRates"), "only fleet " + dirty.join(","))
+  }
+  sh.dispose()
+}
+
+test "job chat commit: a title, creator or mine change rereads one key and retains other stations" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "jc-one")
+  let original = cmt_payload("job", [], [])
+  let _ = ctu_upsert(core, OR_ST, original)
+  let keys = ["job", "other"]
+  let _ = jcm_round(core, keys)
+  let _ = core.job_chats("longJobs").of("ws/b", "job")
+  let title = j_set_field(original, "title", base_codec::json_str("New"))
+  let mine = j_set_field(title, "mine", base_codec::json_bool(true))
+  let creator = "{\"email\":\"lin@example.com\"}"
+  let made = j_set_field(mine, "creator", ljf_parse(creator))
+  let docs = [title, mine, made]
+  for i in 0..<docs.length() {
+    jc_put(core, docs[i])
+    jcm_must(core.job_chats_memo.found.length() == 2, "one key expired")
+    jcm_must(jcm_refreshed(core).contains("longJobs"), "refresh")
+    let at = sh.ran.length()
+    let found = core.job_chats("longJobs").of(OR_ST, "job")
+    jcm_must(found == Some(("job", Some("New"), false, i > 0, if i == 2 { Some(creator) } else { None })), "updated fields " + i.to_string())
+    jcm_must(jcm_named_reads(sh, at) == 1 && jcm_agent_reads(sh, at) == 0, "one read")
+  }
+  let gen = core.db.table_generation("chat")
+  jcm_run(core.db, "UPDATE chat SET archived=1 WHERE station='ws/a'")
+  let ag = core.db.table_generation("chat_agent")
+  core.job_chats_memo.advance_over_chat_writes(core.db, OR_ST, Map::new(), gen, gen + 1L, ag, ag, drop_station_all=true)
+  jcm_must(core.job_chats_memo.found.length() == 1 && core.job_chats_memo.by_station.contains("ws/b"), "only this station")
+  jcm_must(core.job_chats("longJobs").of(OR_ST, "job") is Some(c) && c.2, "archived")
+  sh.dispose()
+}
+
+test "job chat commit: the immediate fleet subscription follows activity, running and archive changes" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "jc-push", 1)
+  let st = ch_st("st0")
+  core.note_station_link(st, ConnectionState::Connected)
+  let _ = store::upsert_station_doc(core.db, st, "usage", "{\"from\":0,\"rows\":[],\"history\":{\"days\":[]}}", confirmed=Some(rt.now()))
+  let write = fn(data : String) -> Unit {
+    let ev = wire::Event::{ name: "chat-shared", id: None, data }
+    match core.events.apply_sse_batch([ev]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let prefix = "{\"id\":\"other\",\"session\":\"other\",\"thread\":3,"
+  write(prefix + "\"title\":\"initial\",\"lastActiveAt\":0}")
+  let _ = core.handle_wire("{\"id\":88,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + CH_WS + "\"}}")
+  let _ = core.drain_pending_wire_events()
+  let start = sh.ran.length()
+  write(prefix + "\"title\":\"changed\",\"lastActiveAt\":0}")
+  jcm_must(co_ran(sh, start, views::sql_fleet_active_today()) == 0, "unrelated title")
+  let now = rt.now().to_string()
+  for i, data in [
+    "\"lastActiveAt\":" + now,
+    "\"lastActiveAt\":" + now + ",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]",
+    "\"lastActiveAt\":" + now + ",\"archived\":{\"at\":" + now + "}",
+  ] {
+    let at = sh.ran.length()
+    write(prefix + data + "}")
+    let mut sent = false
+    for ev in core.drain_pending_wire_events() {
+      if ev.0.contains("\"id\":88,") { sent = true }
+    }
+    jcm_must(sent && co_ran(sh, at, views::sql_fleet_active_today()) == 0, "immediate fleet " + data)
+    jcm_must(co_ran(sh, at, views::sql_fleet_archived_days()) == (if i == 2 { 1 } else { 0 }), "archive reads " + data)
+  }
+  sh.dispose()
+}
+
+test "job chat commit: a station refresh leaves longJobs dirty across an unrelated commit" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "jc-pending")
+  let job = cmt_payload("job", [], [])
+  let other = j_set_field(cmt_payload("other", [], []), "session", base_codec::json_str("other"))
+  let _ = ctu_upsert(core, OR_ST, job)
+  let _ = ctu_upsert(core, OR_ST, other)
+  jcm_must(core.job_chats("longJobs").of(OR_ST, "job").is_some(), "cached job")
+  jc_put(core, j_set_field(job, "title", base_codec::json_str("Updated")))
+  core.refresh_chat_rows_and_fleet_for_station(OR_ST, false, [(OR_ST, "job")])
+  jcm_must(core.job_chats_memo.tracked_mask == 4, "only longJobs pending")
+  jc_put(core, j_set_field(other, "title", base_codec::json_str("Unrelated")))
+  jcm_must(jcm_refreshed(core).contains("longJobs"), "tally still refreshes the job")
+  jc_put(core, other)
+  jcm_must(!jcm_refreshed(core).contains("longJobs"), "consumed once")
+  sh.dispose()
+}
+
+test "job chats stop at listed ids and rank the remaining sessions before archived ids and agents" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = jcm_core(rt, sh, "jc-ranked")
+  jcm_run(core.db, "INSERT INTO chat (station,id,archived,ord,session,title,mine,json) VALUES " +
+    "('ws/a','c3',1,0,'c3','old',0,'{}'),('ws/a','s4',1,0,'old4','old',0,'{}')," +
+    "('ws/a','old',1,9,'old','archived',0,'{}'),('ws/a','shadow',0,0,'c3','shadow',0,'{}')")
+  let at = sh.ran.length()
+  let direct = jcm_round(core, ["c3", "c4"])
+  jcm_expect(direct, "c3", "c3|T3|l|m")
+  jcm_must(sh.ran.length() == at + 1 && jcm_named_reads(sh, at) == 1, "listed ids alone")
+  let mixed = jcm_round(core, ["c5", "old", "s4", "ag7"])
+  jcm_expect(mixed, "c5", "c5|T5|l|m")
+  jcm_expect(mixed, "old", "old|archived|a|o")
+  jcm_expect(mixed, "s4", "c4|T4|l|o")
+  jcm_expect(mixed, "ag7", "c7|T7|l|m")
+  sh.dispose()
+}

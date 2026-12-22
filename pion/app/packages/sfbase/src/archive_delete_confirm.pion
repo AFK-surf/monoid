@@ -1,0 +1,215 @@
+import "codec"
+import "core_bus"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// Asking before an archived chat is deleted for good, the one way sfdesk's archive and sfpages' archive page both ask
+// it. A chat whose agents opened none (its row's `hasOpened` not said) is asked as it always was, at once and as it
+// always looked: its title in the facts, the words, 删除. One that opened some is asked at once too, its 删除 held while
+// its stations say what would go with it (`session.deletePreview`); then, where some would, which of two: with them (as
+// it opens), or it alone (they stay, chats of their own), what of them runs, is elsewhere or is not archived said
+// under the first; where preview saw blockers (`protected`/`unreachable`/`outdated`/`truncated`), `keptByPreview` keeps
+// the main chat and says so. An outdated root station or a preview that fails leaves the sub-chats alone, said so.
+
+///|
+/// The confirm before `it` (an archived row: `station`, `session`, `title`, `hasOpened`) is deleted: `title` and `words`
+/// the dialog's, `call` how the page asks the core, `run` what deletes it given the call's params (`station`, `key`,
+/// and with its sub-chats `cascade`, `targets`, and `keptByPreview` when preview saw blockers).
+pub fn archive_delete_confirm(it : codec::Json, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
+  archive_delete_confirm_item(archive_item_of_json(it), title, words, call, run)
+}
+
+pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : String, words : String, call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit, run : (codec::Json) -> Unit) -> Unit {
+  let station = item.station
+  let key = item.session
+  let facts = [(sf::t("common.confirmFact.chat"), item.title)]
+  let alone = fn() -> codec::Json { settings::obj([("station", settings::str(station)), ("key", settings::str(key))]) }
+  if !item.has_opened {
+    sf::confirm(title, words, sf::t("common.delete"), danger=true, facts=facts, fn() { run(alone()) })
+    return
+  }
+  let loading = signals::signal(true)
+  let plan : signals::Signal[Option[codec::Json]] = signals::signal(None)
+  let failed = signals::signal("")
+  // (with its sub-chats, as it opens; else it alone, they staying)
+  let with_them = signals::signal(true)
+  call("session.deletePreview", alone(), fn(res) {
+    match res {
+      Ok(j) => plan.set(Some(j))
+      Err(e) => failed.set(error_words(e))
+    }
+    loading.set(false)
+  })
+  let count = fn(k : String) -> Int {
+    match plan.get() {
+      Some(p) => settings::number(Some(p), k).to_int()
+      None => 0
+    }
+  }
+  let root_outdated = fn() -> Bool {
+    match plan.get() {
+      Some(p) => settings::flag(Some(p), "rootOutdated")
+      None => false
+    }
+  }
+  let kept = fn() { count("protectedCount") + count("unreachableCount") + count("outdatedCount") + count("truncatedCount") }
+  let kept_reasons = fn() -> String {
+    let parts : Array[String] = []
+    if count("protectedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonProtected", args=[("n", count("protectedCount").to_string())])) }
+    if count("unreachableCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonOffline", args=[("n", count("unreachableCount").to_string())])) }
+    if count("outdatedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonOutdated", args=[("n", count("outdatedCount").to_string())])) }
+    if count("truncatedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.reasonOverLimit", args=[("n", count("truncatedCount").to_string())])) }
+    parts.join(sf::t("web-pages.archive.cascade.noteSep"))
+  }
+  sf::confirm(title, "", sf::t("common.delete"), danger=true, facts=facts, disabled=fn() { loading.get() }, body=fn(b) {
+    sf::style_node(b, fn() { adc_body() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+    b.box(fn(row) {
+      sf::style_node(row, fn() { adc_target() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      sf::words_node(row, fn() { sf::t("common.confirmFact.chat") }, fn() {
+        ui::text_style(size=.Meta, leading=.L5, color=.Muted)
+      }, loc="src/sfbase/archive_delete_confirm.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/archive_delete_confirm.pion@stillfail") |> ignore
+      sf::words_node(row, fn() { item.title }, fn() {
+        ui::text_style(size=.Meta, leading=.L5, weight=.Semibold, color=.Fg)
+      }, loc="src/sfbase/archive_delete_confirm.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/archive_delete_confirm.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/archive_delete_confirm.pion@stillfail") |> ignore
+    }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+    |> ignore
+    b.pick(fn() {
+      if loading.get() {
+        "loading"
+      } else if failed.get() != "" {
+        "failed"
+      } else if root_outdated() {
+        "root_outdated"
+      } else if count("deletableCount") > 0 {
+        "choices"
+      } else {
+        "alone"
+      }
+    }, fn(p, state) {
+      match state {
+        "loading" => adc_said(p, fn() { sf::t("web-pages.archive.cascade.checking") }, false)
+        "failed" => {
+          sf::style_node(p, fn() { adc_sec_tight() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          adc_said(p, fn() { sf::t("web-pages.archive.cascade.previewFailed", args=[("error", failed.get())]) }, true)
+          adc_said(p, fn() { words }, false)
+        }
+        "root_outdated" => {
+          sf::style_node(p, fn() { adc_sec_tight() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          adc_said(p, fn() { sf::t("web-pages.archive.cascade.rootOutdated") }, true)
+          adc_said(p, fn() { words }, false)
+        }
+        "choices" => {
+          sf::style_node(p, fn() { adc_sec() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          sf::dialog_group_node(p, inset_out=false, fn(g) {
+            sf::choice_row_node(g, fn() { sf::t(if kept() > 0 { "web-pages.archive.cascade.withSubchatsOnly" } else { "web-pages.archive.cascade.withSubchats" }, args=[("n", count("deletableCount").to_string())]) }, fn() { with_them.get() }, press=fn() { with_them.set(true) }, note=fn() {
+              let parts : Array[String] = []
+              if count("remoteCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.remote", args=[("n", count("remoteCount").to_string())])) }
+              if count("runningCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.running", args=[("n", count("runningCount").to_string())])) }
+              if count("unarchivedCount") > 0 { parts.push(sf::t("web-pages.archive.cascade.unarchived", args=[("n", count("unarchivedCount").to_string())])) }
+              parts.join(sf::t("web-pages.archive.cascade.noteSep"))
+            }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+            sf::choice_row_node(g, fn() { sf::t("web-pages.archive.cascade.onlyMain") }, fn() { !with_them.get() }, press=fn() { with_them.set(false) }, note=fn() { sf::t("web-pages.archive.cascade.onlyMainNote") }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          p.pick(fn() { if with_them.get() && kept() > 0 { "kept" } else { "delete_words" } }, fn(w, note_state) {
+            if note_state == "kept" {
+              adc_said(w, fn() { sf::t("web-pages.archive.cascade.kept", args=[("n", kept().to_string()), ("reasons", kept_reasons())]) }, true)
+            } else {
+              adc_said(w, fn() { words }, false)
+            }
+          }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+        }
+        _ => {
+          sf::style_node(p, fn() { adc_sec_tight() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          p.show(fn() { kept() + count("independentCount") > 0 }, fn(w) {
+            adc_said(w, fn() { sf::t(if kept() > 0 { "web-pages.archive.cascade.keptAlone" } else { "web-pages.archive.cascade.onlyMainNote" }, args=[("n", kept().to_string()), ("reasons", kept_reasons())]) }, kept() > 0)
+          }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+          adc_said(p, fn() { words }, false)
+        }
+      }
+    }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+  }, fn() {
+    let p = signals::untracked(fn() { plan.get() })
+    let chosen = signals::untracked(fn() { with_them.get() })
+    match p {
+      Some(pj) if chosen && settings::number(Some(pj), "deletableCount") > 0.0 => {
+        let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("key", settings::str(key)), ("cascade", codec::Json::True)]
+        match settings::field(Some(pj), "targets") {
+          Some(t) => pairs.push(("targets", t))
+          Option::None => ()
+        }
+        let blocked = settings::number(Some(pj), "protectedCount") + settings::number(Some(pj), "unreachableCount") + settings::number(Some(pj), "outdatedCount") + settings::number(Some(pj), "truncatedCount") > 0.0 || settings::flag(Some(pj), "rootOutdated")
+        if blocked {
+          pairs.push(("keptByPreview", codec::Json::True))
+        }
+        run(settings::obj(pairs))
+      }
+      _ => run(alone())
+    }
+  })
+}
+
+///|
+/// A line of the confirm's body, aligned with the dialog's title column (`with_icon`: neutral leading info mark on line 1,
+/// avoiding a third loud hue beside the choice check and destructive action).
+fn adc_said(p : view::View, words : () -> String, with_icon : Bool) -> Unit {
+  if with_icon {
+    p.box(fn(box) {
+      sf::style_node(box, fn() { adc_note_row() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      sf::first_line_node(box, .Meta, fn(ic) {
+        sf::icon_node(ic, "info", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfbase/archive_delete_confirm.pion@stillfail") |> ignore
+      }, leading=.L5, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      |> ignore
+      sf::words_node(box, words, fn() { sf::meta.then(sf::full_words) }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      .shrink(.Is(1.0), loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      .min_width(.Is(Some(0.0)), loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+    |> ignore
+  } else {
+    p.box(fn(box) {
+      sf::style_node(box, fn() { adc_prose() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      sf::words_node(box, words, fn() { sf::meta.then(sf::full_words) }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
+    |> ignore
+  }
+}
+
+///|
+/// The confirm's body: the quiet target line, then the preview state, S3 apart.
+fn adc_body() -> ui::Style {
+  css_kept("w=Full gap=S3")
+}
+
+///|
+/// The quiet target label/title line, aligned with the dialog's title column without adding a second bordered box.
+fn adc_target() -> ui::Style {
+  css_kept("row w=Full px=S2 gap=S2 align=AFirstLine")
+}
+
+///|
+/// The confirm's choice section: its radio group card, then the consequence/kept note, S3 apart.
+fn adc_sec() -> ui::Style {
+  css_kept("w=Full gap=S3")
+}
+
+///|
+/// A non-choice state note followed by the permanent-delete line, S2 apart.
+fn adc_sec_tight() -> ui::Style {
+  css_kept("w=Full gap=S2")
+}
+
+///|
+/// An icon-led neutral note line aligned with the dialog's title column.
+fn adc_note_row() -> ui::Style {
+  css_kept("row w=Full px=S2 gap=S1_5 align=AStart")
+}
+
+///|
+/// A line of the body's prose, in the dialog's inset (vault's `vt_tofu_prose`).
+fn adc_prose() -> ui::Style {
+  css_kept("w=Full px=S2")
+}

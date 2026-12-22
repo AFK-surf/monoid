@@ -72,7 +72,8 @@ fn aa_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> S
   parts.join(" | ")
 }
 
-test "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN" {
+test "parity(awake-waits-index): builders_legacy recovery_step/awake_step bounded batching, trigger rollback, concurrent writer, 250-mutation agreement & EXPLAIN QUERY PLAN" (w : World) {
+  station_sys::set_world(w)
   // 1. Bounded resumable batches while waits ahead of cursor change mid-backfill (no cursor reset).
   let db = aa_setup_awake_db(":memory:")
   for k in ["a", "b", "c", "d"] {
@@ -205,9 +206,11 @@ test "parity(autoarchive-unread-bounded): builders_requested said_step and build
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','unread-5k',1)").is_ok(), "thread 1")
   let ins = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','agent','a','first',1)", [])?
-    for n in 2..=5001 {
-      let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,?1,'message','person','me','own',?1)", [base_codec::json_int(n)])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n + 1 FROM seq WHERE n < 5001) " +
+      "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,n,'message','person','me','own',n FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(ins.is_ok(), "inserted 5001 entries")

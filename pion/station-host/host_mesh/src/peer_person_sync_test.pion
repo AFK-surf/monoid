@@ -184,7 +184,7 @@ test "the bodies a station is given: all to the hub and the stations the state n
     ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_a, e_b, e_rm, e_c])])),
     ("bodies", form::Json::Arr([b_open, b_a, b_b, b_rm, b_c])),
   ])
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let store = station_cloud::CloudStore::open("/a", fs_a.as_fs())
   store.peers_current = true
   match pin_moved_lock_in_store(store, st_a, viewer, None, entries, said, 1700001000.0) { Ok(_) => (); Err((_, e)) => panic("moved pin: " + e) }
@@ -379,7 +379,7 @@ test "parity(person-presence-sync): Plane presence open batches person_lock.get 
   p_sf.sending = -99L
   p_sf.opening = 77L
   p_sf.completed(None, host_shim::ShellDone::{ id: 77L, error: "", json: "{\"id\":5}", bytes: None }, 1000L, secs)
-  debug_assert(p_sf.queued.length() == 1 && p_sf.queued[0].contains("\"type\":\"person_lock.get\"") && p_sf.queued[0].contains(h0), "stillfail completed WS-open queues person_lock.get")
+  debug_assert(p_sf.queued.length() == 1 && p_sf.queued.to_array()[0].contains("\"type\":\"person_lock.get\"") && p_sf.queued.to_array()[0].contains(h0), "stillfail completed WS-open queues person_lock.get")
   let sf_wake = p_sf.client.on_text_frame("{\"type\":\"person_lock\",\"sub\":\"alice\"}", secs)
   debug_assert(sf_wake.outbound.length() == 1 && base_codec::json_stringify(sf_wake.outbound[0]).contains("\"type\":\"person_lock.get\"") && base_codec::json_stringify(sf_wake.outbound[0]).contains(h0), "stillfail wakeup emits person_lock.get")
 

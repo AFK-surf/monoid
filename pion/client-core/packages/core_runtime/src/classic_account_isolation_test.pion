@@ -1,0 +1,206 @@
+// Multi-account isolation tests for account-scoped classic mode (`slot_routing.pion`, `startup.pion`, `account_slots.pion`).
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+
+fn cai_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("classic_account_isolation_test: " + msg)
+  }
+}
+
+fn cai_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("classic_account_isolation_test: json_parse: " + e)
+  }
+}
+
+fn cai_device_prefs_writes(h : Harness) -> Array[String] {
+  let out : Array[String] = []
+  for c in h.held {
+    if c.op == "storage.set" && base_codec::json_get(c.args, "key") is Some(base_codec::Json::Str(k)) && k == "device/prefs" {
+      out.push(match c.bytes { Some(b) => bytes_to_str(b); None => "" })
+    }
+  }
+  out
+}
+
+fn cai_prefs_get(sess : RuntimeSession, id : Int64) -> base_codec::Json {
+  match sess.core.handle_request(protocol::CoreRequest::Call(id, "prefs.get", base_codec::json_obj([]), None)) {
+    Some(protocol::CoreEvent::Ok(_, v, _)) => v
+    _ => panic("classic_account_isolation_test: prefs.get failed")
+  }
+}
+
+fn cai_classic_of(sess : RuntimeSession, id : Int64) -> String {
+  match base_codec::json_get(cai_prefs_get(sess, id), "classic") {
+    Some(c) => base_codec::json_stringify(c)
+    None => ""
+  }
+}
+
+fn cai_cba_of(view : base_codec::Json, sub : String) -> String {
+  match base_codec::json_get(view, "classicByAccount") {
+    Some(cba) =>
+    match base_codec::json_get(cba, sub) {
+      Some(c) => match store::classic_of(Some(c)) {
+        Some(norm) => base_codec::json_stringify(norm)
+        None => base_codec::json_stringify(c)
+      }
+      None => "<missing>"
+    }
+    None => "<no-cba>"
+  }
+}
+
+fn cai_fetches_as(h : Harness, url : String, bearer : String) -> Int {
+  let mut n = 0
+  for c in h.held {
+    if !c.taken && c.op == "fetch" && call_url(c) == url && call_header(c, "authorization") == "Bearer " + bearer {
+      n += 1
+    }
+  }
+  n
+}
+
+test "classic mode isolation: routed A->B->A writes, classicByAccount live refresh, remote push, and atomic validation" {
+  let h = Harness::new()
+  let (dev, cs, p, c) = ag_signed_in(h)
+  let dev_pub = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+  let _ = dev.core.set_device_identity(dev_pub, None)
+  let _ = cs.core.set_device_identity(dev_pub, None)
+  let classic_url = IT_ORIGIN + "/v1/me/classic"
+  let writes_before = cai_device_prefs_writes(h).length()
+
+  // 1) Subscribe prefs on primary and assert classicByAccount lists both signed-in accounts.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":800,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(dev)
+  let mut sub_val = emitted_view(800L)
+  cai_must(cai_cba_of(sub_val, p.sub) == "{}", "initial classicByAccount has personal: " + base_codec::json_stringify(sub_val))
+  cai_must(cai_cba_of(sub_val, c.sub) == "{}", "initial classicByAccount has company: " + base_codec::json_stringify(sub_val))
+
+  // 2) Classic-only prefs.set on primary account (A).
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":801,\"call\":\"prefs.set\",\"params\":{\"classic\":{\"stopOnEmpty\":true}}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(dev)
+  cai_must(emitted("\"id\":801,\"ok\"") == 1, "classic-only prefs.set ok: " + emitted_text())
+  cai_must(cai_classic_of(dev, 811L) == "{\"stopOnEmpty\":true}", "primary sees classic")
+  cai_must(cai_classic_of(cs, 812L) == "", "secondary slot must NOT receive primary classic")
+  cai_must(!dev.prefs.contains("classic"), "dev.prefs must not contain classic")
+  cai_must(cai_device_prefs_writes(h).length() == writes_before, "classic-only prefs.set must not write device/prefs")
+  cai_must(cai_fetches_as(h, classic_url, p.access) == 1, "PATCH issued under personal token")
+  cai_must(cai_fetches_as(h, classic_url, c.access) == 0, "no PATCH under company token")
+  match rls_take_as(h, classic_url, p.access) {
+    Some(req) => {
+      let body = match req.bytes { Some(b) => bytes_to_str(b); None => "" }
+      cai_must(body.contains("\"ops\"") && !body.contains(dev_pub) && !body.contains("deadbeef"), "personal PATCH ops omit device_id: " + body)
+      h.reply(req, 200, "{\"rev\":1,\"classic\":{\"stopOnEmpty\":true}}")
+    }
+    None => panic("classic_account_isolation_test: missing personal PATCH")
+  }
+  let _ = drain_and_emit(dev)
+  sub_val = emitted_view(800L, previous=sub_val)
+  cai_must(cai_cba_of(sub_val, p.sub) == "{\"stopOnEmpty\":true}", "classicByAccount personal updated")
+  cai_must(cai_cba_of(sub_val, c.sub) == "{}", "classicByAccount company unchanged")
+
+  // 3) Routed classic-only prefs.set for company account (B) via primary ingress.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":802,\"call\":\"prefs.set\",\"params\":{\"account\":\"" + c.sub + "\",\"classic\":{\"autoScroll\":true}}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(cs)
+  let _ = drain_and_emit(dev)
+  cai_must(emitted("\"id\":802,\"ok\"") == 1, "routed B prefs.set ok: " + emitted_text())
+  cai_must(cai_fetches_as(h, classic_url, c.access) == 1, "PATCH issued under company token")
+  cai_must(cai_fetches_as(h, classic_url, p.access) == 0, "no PATCH under personal token for B write")
+  sub_val = emitted_view(800L, previous=sub_val)
+  cai_must(cai_cba_of(sub_val, c.sub) == "{\"autoScroll\":true}", "live prefs refresh updates company: " + base_codec::json_stringify(sub_val))
+  cai_must(cai_cba_of(sub_val, p.sub) == "{\"stopOnEmpty\":true}", "personal untouched in classicByAccount")
+  cai_must(cai_classic_of(dev, 813L) == "{\"stopOnEmpty\":true}", "primary classic untouched")
+  match rls_take_as(h, classic_url, c.access) {
+    Some(req) => {
+      let body = match req.bytes { Some(b) => bytes_to_str(b); None => "" }
+      cai_must(body.contains("\"ops\"") && !body.contains(dev_pub) && !body.contains("deadbeef"), "company PATCH ops omit device_id: " + body)
+      h.reply(req, 200, "{\"rev\":1,\"classic\":{\"autoScroll\":true}}")
+    }
+    None => panic("classic_account_isolation_test: missing company PATCH")
+  }
+
+  // 4) Reverse remote /v1/events classic push on B propagates to primary prefs topic without touching A.
+  pion_rt_test_emitted_clear()
+  cs.core.on_cloud_event(c.sub, sync::CloudEvent::Other("classic", cai_parse("{\"type\":\"classic\",\"rev\":2,\"classic\":{\"workingStop\":true}}")))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(cs)
+  let _ = drain_and_emit(dev)
+  sub_val = emitted_view(800L, previous=sub_val)
+  cai_must(cai_cba_of(sub_val, c.sub) == "{\"workingStop\":true}", "remote push updates company: " + base_codec::json_stringify(sub_val))
+  cai_must(cai_cba_of(sub_val, p.sub) == "{\"stopOnEmpty\":true}", "remote push on B leaves A untouched")
+
+  // 5) Routed back to A explicitly.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":803,\"call\":\"prefs.set\",\"params\":{\"account\":\"" + p.sub + "\",\"classic\":{\"escStop\":true}}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(dev)
+  cai_must(emitted("\"id\":803,\"ok\"") == 1, "routed A prefs.set ok: " + emitted_text())
+  cai_must(cai_fetches_as(h, classic_url, p.access) == 1, "PATCH back under personal token")
+  cai_must(cai_fetches_as(h, classic_url, c.access) == 0, "no extra PATCH under company token")
+  sub_val = emitted_view(800L, previous=sub_val)
+  cai_must(cai_cba_of(sub_val, p.sub) == "{\"escStop\":true,\"stopOnEmpty\":true}", "A updated: " + cai_cba_of(sub_val, p.sub))
+  cai_must(cai_cba_of(sub_val, c.sub) == "{\"workingStop\":true}", "B unchanged: " + cai_cba_of(sub_val, c.sub))
+
+  // 6) Unknown/signed-out account fails with unauthenticated and mutates nothing.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":804,\"call\":\"prefs.set\",\"params\":{\"account\":\"u-ghost\",\"classic\":{\"escStop\":false}}}")
+  let _ = h.rt.run_ready()
+  cai_must(emitted("\"id\":804,\"error\"") == 1 && emitted("unauthenticated") >= 1, "ghost account rejected: " + emitted_text())
+  cai_must(cai_classic_of(dev, 814L) == "{\"escStop\":true,\"stopOnEmpty\":true}", "A untouched after ghost reject")
+  cai_must(cai_classic_of(cs, 815L) == "{\"workingStop\":true}", "B untouched after ghost reject")
+
+  // 7) Mixed prefs.set with invalid classic rejects atomically before fan-out (neither A nor B appearance changes).
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":805,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"light\",\"classic\":{\"badKey\":true}}}")
+  let _ = h.rt.run_ready()
+  cai_must(emitted("\"id\":805,\"error\"") == 1 && emitted("invalid_params") >= 1, "invalid mixed classic rejected: " + emitted_text())
+  cai_must(base_codec::json_get(cai_prefs_get(dev, 816L), "appearance") is Some(base_codec::Json::Str("system")), "primary appearance untouched")
+  cai_must(base_codec::json_get(cai_prefs_get(cs, 817L), "appearance") is Some(base_codec::Json::Str("system")), "secondary appearance untouched")
+
+  // 8) Mixed prefs.set with valid classic fans out sibling appearance only and strips classic from device/prefs.
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":806,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\",\"classic\":{\"composerOpen\":true}}}")
+  let _ = h.rt.run_ready()
+  cai_must(emitted("\"id\":806,\"ok\"") == 1, "mixed prefs.set ok: " + emitted_text())
+  cai_must(cai_classic_of(dev, 818L) == "{\"composerOpen\":true,\"escStop\":true,\"stopOnEmpty\":true}", "primary gets composerOpen")
+  cai_must(cai_classic_of(cs, 819L) == "{\"workingStop\":true}", "secondary classic untouched after mixed write")
+  let sec_prefs = cai_prefs_get(cs, 820L)
+  cai_must(base_codec::json_get(sec_prefs, "appearance") is Some(base_codec::Json::Str("dark")), "secondary receives sibling appearance")
+  cai_must(!dev.prefs.contains("classic"), "dev.prefs still excludes classic after mixed write")
+  let writes_after = cai_device_prefs_writes(h)
+  for i in writes_before..<writes_after.length() {
+    cai_must(!writes_after[i].contains("\"classic\""), "device/prefs write must never contain classic: " + writes_after[i])
+  }
+
+  // 9) merge_secondary_prefs_into_device and sync_device_prefs_into_account_db_result ignore classic.
+  let _ = merge_secondary_prefs_into_device(
+    dev,
+    cai_parse("{\"appearance\":\"dark\"}"),
+    cai_parse("{\"appearance\":\"dark\",\"classic\":{\"autoScroll\":true}}"),
+  )
+  cai_must(!dev.prefs.contains("classic"), "merge_secondary_prefs_into_device must ignore classic")
+  let legacy_map : Map[String, base_codec::Json] = Map::new()
+  legacy_map.set("classic", cai_parse("{\"workingStop\":true}"))
+  legacy_map.set("appearance", base_codec::json_str("light"))
+  let _ = sync_device_prefs_into_account_db_result(cs.db, legacy_map, core_opt=None)
+  match store::get_device_prefs(cs.db) {
+    sql::SqlResult::Ok(d) => {
+      cai_must(base_codec::json_get(d, "classic").is_none(), "sync_device_prefs must skip classic")
+      cai_must(base_codec::json_get(d, "appearance") is Some(base_codec::Json::Str("light")), "sync_device_prefs still copies appearance")
+    }
+    sql::SqlResult::Err(e) => panic("get_device_prefs: " + e.to_string())
+  }
+}

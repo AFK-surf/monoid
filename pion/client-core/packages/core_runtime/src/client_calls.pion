@@ -97,6 +97,7 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
 /// `null`.
 fn handle_sync_auth_call(sess : RuntimeSession, id : Int64) -> Unit {
   sess.core.enforce_call_auth()
+  promote_from_push_only(sess)
   let _ = sess.core.emit_auth_handshake()
   let _ = drain_and_emit(sess)
   if id > 0L {

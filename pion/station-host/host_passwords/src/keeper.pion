@@ -102,27 +102,28 @@ pub fn PasswordKeeper::open_box(
     self.mu.unlock()
     return Err("station is handing over")
   }
-  let boxes = self.boxes.lock()
-  boxes.set(request_id, crypto::bytes_to_hex(priv_key))
-  self.boxes.unlock()
+  self.boxes.with_lock(fn(boxes) {
+    boxes.set(request_id, crypto::bytes_to_hex(priv_key))
+  })
   self.mu.unlock()
   Ok(pub_key)
 }
 
 pub fn PasswordKeeper::has_box(self : PasswordKeeper, request_id : String) -> Bool {
   let _ = self.mu.lock()
-  let boxes = self.boxes.lock()
-  let ok = boxes.contains(request_id)
-  self.boxes.unlock()
+  let ok = self.boxes.with_lock(fn(boxes) {
+    let ok = boxes.contains(request_id)
+    ok
+  })
   self.mu.unlock()
   ok
 }
 
 pub fn PasswordKeeper::drop_box(self : PasswordKeeper, request_id : String) -> Unit {
   let _ = self.mu.lock()
-  let boxes = self.boxes.lock()
-  let _ = boxes.remove(request_id)
-  self.boxes.unlock()
+  self.boxes.with_lock(fn(boxes) {
+    let _ = boxes.remove(request_id)
+  })
   self.mu.unlock()
 }
 
@@ -290,9 +291,10 @@ pub fn PasswordKeeper::prepare_accept(
     return Err("the grant's signature is invalid")
   }
   let _ = self.mu.lock()
-  let boxes = self.boxes.lock()
-  let priv_hex = boxes.get(req.id)
-  self.boxes.unlock()
+  let priv_hex = self.boxes.with_lock(fn(boxes) {
+    let priv_hex = boxes.get(req.id)
+    priv_hex
+  })
   self.mu.unlock()
   let (priv_str, priv_key) = match priv_hex {
     Some(h) => match crypto::hex_to_bytes(h) {
@@ -359,19 +361,20 @@ pub fn PasswordKeeper::commit_accept(
     self.mu.unlock()
     return Err("station is handing over")
   }
-  let boxes = self.boxes.lock()
-  let still_held = boxes.get(req_id) == Some(expected_priv_hex)
-  if still_held {
-    let _ = boxes.remove(req_id)
-  }
-  self.boxes.unlock()
+  let still_held = self.boxes.with_lock(fn(boxes) {
+    let still_held = boxes.get(req_id) == Some(expected_priv_hex)
+    if still_held {
+      let _ = boxes.remove(req_id)
+    }
+    still_held
+  })
   if !still_held {
     self.mu.unlock()
     return Err("this station no longer holds the request's box (it restarted): ask again")
   }
-  let held_map = self.held.lock()
-  held_map.set(req_id, held)
-  self.held.unlock()
+  self.held.with_lock(fn(held_map) {
+    held_map.set(req_id, held)
+  })
   self.mu.unlock()
   Ok(())
 }
@@ -463,48 +466,37 @@ pub fn PasswordKeeper::is_active(
   now_sec : Int64,
 ) -> Bool {
   let _ = self.mu.lock()
-  let held_map = self.held.lock()
-  match held_map.get(id) {
-    Some(h) => {
-      if h.session != session {
-        // P2-1: wrong session must never evict another session's valid grant.
-        self.held.unlock()
-        self.mu.unlock()
-        return false
+  let held = self.held.with_lock(fn(held_map) {
+    match held_map.get(id) {
+      Some(h) if h.session != session => Some(false)
+      Some(h) if effective_exp(h) > now_sec => Some(true)
+      Some(h) => {
+        revoke_lease(h.lease)
+        let _ = held_map.remove(id)
+        None
       }
-      if effective_exp(h) > now_sec {
-        self.held.unlock()
-        self.mu.unlock()
-        return true
-      }
-      revoke_lease(h.lease)
-      let _ = held_map.remove(id)
+      None => None
     }
-    None => ()
-  }
-  self.held.unlock()
-  let flight = self.in_flight_once.lock()
-  let mut active = false
-  match flight.get(id) {
-    Some((sess, lease)) => {
-      if sess != session {
-        // P2-1: wrong session must never evict another session's in-flight grant.
-        self.in_flight_once.unlock()
-        self.mu.unlock()
-        return false
+  })
+  let active = match held {
+    Some(live) => live
+    None => self.in_flight_once.with_lock(fn(flight) {
+      match flight.get(id) {
+        Some((sess, lease)) if sess == session => {
+          let exp = lease.lock()
+          lease.unlock()
+          if exp > now_sec {
+            true
+          } else {
+            revoke_lease(lease)
+            let _ = flight.remove(id)
+            false
+          }
+        }
+        _ => false
       }
-      let exp = lease.lock()
-      lease.unlock()
-      if exp > now_sec {
-        active = true
-      } else {
-        revoke_lease(lease)
-        let _ = flight.remove(id)
-      }
-    }
-    None => ()
+    })
   }
-  self.in_flight_once.unlock()
   self.mu.unlock()
   active
 }
@@ -520,109 +512,98 @@ pub fn PasswordKeeper::spend(
     self.mu.unlock()
     return None
   }
-  let held_map = self.held.lock()
-  let h = match held_map.get(id) {
-    Some(v) => {
-      if v.session != session {
-        // P2-1: wrong session must never evict another session's valid grant.
-        self.held.unlock()
-        self.mu.unlock()
-        return None
-      }
-      if effective_exp(v) <= now_sec {
-        revoke_lease(v.lease)
-        let _ = held_map.remove(id)
-        self.held.unlock()
-        self.mu.unlock()
-        return None
-      }
-      v
-    }
-    None => {
-      self.held.unlock()
-      self.mu.unlock()
-      return None
-    }
-  }
-  let next_uses = h.uses + 1
-  if h.grant_scope == "once" {
-    let _ = held_map.remove(id)
-    self.held.unlock()
-    let flight = self.in_flight_once.lock()
-    flight.set(id, (session, h.lease))
-    self.in_flight_once.unlock()
-    self.mu.unlock()
-    return Some(HeldPasswordGrant::{ ..h, uses: next_uses })
-  }
-  let mut next_until = h.until
-  match (h.timeout_kind, h.timeout_seconds, password_scope_max_sec(h.grant_scope)) {
-    (Some("idle"), Some(secs), Some(max_sec)) => {
-      let cap = h.at + max_sec
-      let cand = now_sec + secs
-      let next = if cand < cap { cand } else { cap }
-      if next > effective_exp(h) {
-        next_until = Some(next)
-        // P1-4: propagate idle renewal to the shared live lease immediately.
-        let cur = h.lease.lock()
-        if cur > 0L {
-          h.lease.set(next)
+  let spent = self.held.with_lock(fn(held_map) {
+    match held_map.get(id) {
+      Some(h) if h.session == session => {
+        if effective_exp(h) <= now_sec {
+          revoke_lease(h.lease)
+          let _ = held_map.remove(id)
+          None
+        } else if h.grant_scope == "once" {
+          let _ = held_map.remove(id)
+          Some(HeldPasswordGrant::{ ..h, uses: h.uses + 1 })
+        } else {
+          let next_uses = h.uses + 1
+          let mut next_until = h.until
+          match (h.timeout_kind, h.timeout_seconds, password_scope_max_sec(h.grant_scope)) {
+            (Some("idle"), Some(secs), Some(max_sec)) => {
+              let cap = h.at + max_sec
+              let cand = now_sec + secs
+              let next = if cand < cap { cand } else { cap }
+              if next > effective_exp(h) {
+                next_until = Some(next)
+                // P1-4: propagate idle renewal to the shared live lease immediately.
+                let cur = h.lease.lock()
+                if cur > 0L {
+                  h.lease.set(next)
+                }
+                h.lease.unlock()
+              }
+            }
+            _ => ()
+          }
+          let updated = HeldPasswordGrant::{ ..h, until: next_until, uses: next_uses }
+          held_map.set(id, updated)
+          Some(updated)
         }
-        h.lease.unlock()
       }
+      _ => None
     }
+  })
+  match spent {
+    Some(h) if h.grant_scope == "once" => self.in_flight_once.with_lock(fn(flight) {
+      flight.set(id, (session, h.lease))
+    })
     _ => ()
   }
-  let updated = HeldPasswordGrant::{ ..h, until: next_until, uses: next_uses }
-  held_map.set(id, updated)
-  self.held.unlock()
   self.mu.unlock()
-  Some(updated)
+  spent
 }
 
 /// Clear an in-flight `once` grant once its `password_run` command has finished.
 pub fn PasswordKeeper::finish_once(self : PasswordKeeper, id : String) -> Unit {
   let _ = self.mu.lock()
-  let flight = self.in_flight_once.lock()
-  match flight.get(id) {
-    Some((_, lease)) => {
-      revoke_lease(lease)
-      let _ = flight.remove(id)
+  self.in_flight_once.with_lock(fn(flight) {
+    match flight.get(id) {
+      Some((_, lease)) => {
+        revoke_lease(lease)
+        let _ = flight.remove(id)
+      }
+      None => ()
     }
-    None => ()
-  }
-  self.in_flight_once.unlock()
+  })
   self.mu.unlock()
 }
 
 /// Evict all expired grants from memory and zero their leases (P2-1).
 pub fn PasswordKeeper::sweep_expired(self : PasswordKeeper, now_sec : Int64) -> Unit {
   let _ = self.mu.lock()
-  let held_map = self.held.lock()
-  for k in held_map.keys() {
-    match held_map.get(k) {
-      Some(h) if effective_exp(h) <= now_sec => {
-        revoke_lease(h.lease)
-        let _ = held_map.remove(k)
-      }
-      _ => ()
-    }
-  }
-  self.held.unlock()
-  let flight = self.in_flight_once.lock()
-  for k in flight.keys() {
-    match flight.get(k) {
-      Some((_, lease)) => {
-        let exp = lease.lock()
-        lease.unlock()
-        if exp <= now_sec {
-          revoke_lease(lease)
-          let _ = flight.remove(k)
+  self.held.with_lock(fn(held_map) {
+    for k in held_map.keys() {
+      match held_map.get(k) {
+        Some(h) if effective_exp(h) <= now_sec => {
+          revoke_lease(h.lease)
+          let _ = held_map.remove(k)
         }
+        _ => ()
       }
-      None => ()
     }
-  }
-  self.in_flight_once.unlock()
+  })
+  self.in_flight_once.with_lock(fn(flight) {
+    for k in flight.keys() {
+      match flight.get(k) {
+        Some((_, lease)) => {
+          let exp = lease.lock()
+          lease.unlock()
+          if exp <= now_sec {
+            revoke_lease(lease)
+            let _ = flight.remove(k)
+          }
+        }
+        None => ()
+      }
+    }
+  })
   self.mu.unlock()
 }
 
@@ -630,27 +611,27 @@ pub fn PasswordKeeper::sweep_expired(self : PasswordKeeper, now_sec : Int64) -> 
 /// immediately zeroing every live `lease` (P1-4).
 pub fn PasswordKeeper::archive(self : PasswordKeeper, session : String) -> Unit {
   let _ = self.mu.lock()
-  let held_map = self.held.lock()
-  for k in held_map.keys() {
-    match held_map.get(k) {
-      Some(h) if h.session == session => {
-        revoke_lease(h.lease)
-        let _ = held_map.remove(k)
+  self.held.with_lock(fn(held_map) {
+    for k in held_map.keys() {
+      match held_map.get(k) {
+        Some(h) if h.session == session => {
+          revoke_lease(h.lease)
+          let _ = held_map.remove(k)
+        }
+        _ => ()
       }
-      _ => ()
     }
-  }
-  self.held.unlock()
-  let flight = self.in_flight_once.lock()
-  for k in flight.keys() {
-    match flight.get(k) {
-      Some((sess, lease)) if sess == session => {
-        revoke_lease(lease)
-        let _ = flight.remove(k)
+  })
+  self.in_flight_once.with_lock(fn(flight) {
+    for k in flight.keys() {
+      match flight.get(k) {
+        Some((sess, lease)) if sess == session => {
+          revoke_lease(lease)
+          let _ = flight.remove(k)
+        }
+        _ => ()
       }
-      _ => ()
     }
-  }
-  self.in_flight_once.unlock()
+  })
   self.mu.unlock()
 }

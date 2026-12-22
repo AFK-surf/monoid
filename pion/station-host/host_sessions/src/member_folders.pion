@@ -1,0 +1,165 @@
+import "base_codec" as b
+import "crypto"
+import "host_http"
+import "host_mesh"
+import "sql_db"
+import "ws_records"
+
+fn legacy_folder_id(name : String) -> String {
+  "p_" + crypto::sha256_hex(name.to_bytes()).slice(0,12) // cap: the migration id uses the first 12 hex digits on every device.
+}
+
+fn folder_doc(db : sql_db::Db, keys : Array[b::Json]) -> Result[b::Json,sql_db::SqlError] {
+  match db.first("SELECT json FROM user_folders WHERE ws=?1 AND sub=?2",keys)? {
+    None => Ok(ws_records::empty_folders())
+    Some(row) => match b::json_parse(text_column(row,"json")) {
+      Ok(doc) => Ok(doc)
+      Err(_) => Err(sql_db::sql_error(-1,"cannot read folders"))
+    }
+  }
+}
+
+fn folder_pin_event(key : b::Json,at : b::Json,folder : b::Json) -> b::Json {
+  if folder is Str(fid) && fid != "" && !(at is Null) {
+    return b::json_obj([("session",key),("pinned",b::json_bool(false)),("at",b::json_null()),("folder",folder),("folderAt",at)])
+  }
+  b::json_obj([("session",key),("pinned",b::json_bool(!(at is Null))),("at",at),("folder",b::json_null())])
+}
+
+// A viewer's pins in folders gone, of the workspace's chats (a grouped chat's pin is kept on its conversation's anchor:
+// `conv` where set, else its key). Each pin is looked up by its session, never the workspace's sessions listed whole
+// under the write lock (`write_lock_exists_parity_test.pion`).
+let GONE_FOLDER_PINS_SQL : String = "DELETE FROM pins WHERE viewer=?1 AND folder IN (SELECT value FROM json_each(?2)) AND (EXISTS (SELECT 1 FROM sessions s WHERE s.key=pins.session AND (s.conv IS NULL OR s.conv='') AND (s.ws=?3 OR (?4 AND s.ws IS NULL))) OR (pins.session!='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.conv=pins.session AND (s.ws=?3 OR (?4 AND s.ws IS NULL))))) RETURNING session"
+
+fn save_folders(db : sql_db::Db, keys : Array[b::Json],viewer : b::Json, home : Bool, given : b::Json, pins : Array[b::Json]) -> Result[(b::Json,Bool),sql_db::SqlError] {
+  let old = folder_doc(db,keys)?
+  let doc = match ws_records::merge_folders(old,given,newer_record) {
+    Ok(d) => d
+    Err(msg) => return Err(sql_db::sql_error(if msg == "request too large" { -413 } else { -400 },msg))
+  }
+  let text = b::json_stringify(doc)
+  let changed = text != b::json_stringify(old)
+  if changed {
+    let _ = db.run("INSERT INTO user_folders(ws,sub,json) VALUES(?1,?2,?3) ON CONFLICT(ws,sub) DO UPDATE SET json=excluded.json",[keys[0],keys[1],b::json_str(text)])?
+  }
+  let gone : Array[b::Json] = []
+  if prop(doc,"folders") is Obj(rows) {
+    for pair in rows { if is_gone_record(pair.1) { gone.push(b::json_str(pair.0)) } }
+  }
+  if gone.length() > 0 {
+    let removed = db.all(GONE_FOLDER_PINS_SQL,[viewer,b::json_str(b::json_stringify(b::json_arr(gone))),keys[0],b::json_bool(home)])?
+    for row in removed { pins.push(folder_pin_event(sql_db::row_val(row,"session"),b::json_null(),b::json_null())) }
+  }
+  Ok((doc,changed))
+}
+
+fn batch_pin(db : sql_db::Db, ask : host_mesh::MemberAsk, pins : Array[b::Json]) -> Result[b::Json,sql_db::SqlError] {
+  let bad = sql_db::sql_error(-400,"invalid pin")
+  guard prop(ask.json(),"items") is Arr(items) && items.length() <= 200 else { return Err(bad) }
+  let viewer = b::json_str(ask.viewer.email)
+  let previous : Array[b::Json] = []
+  let now = sql_db::int64_to_json(events_now())
+  for item in items {
+    guard prop(item,"session") is Str(session) && prop(item,"pinned") is Bool(pinned) else { return Err(bad) }
+    guard sql_db::pin_folder(prop(item,"folder")) is Some(folder) else { return Err(bad) }
+    if !session_seen(db,ask.viewer,session,here=true) { return Err(sql_db::sql_error(-404,"unknown session")) }
+    let anchor = sql_db::conversation_of(db,session)?
+    let key = b::json_str(anchor)
+    let was = db.first("SELECT folder FROM pins WHERE viewer=?1 AND session=?2",[viewer,key])?
+    let old = match was { Some(row) => sql_db::pin_folder(sql_db::row_val(row,"folder")).unwrap_or(b::json_null()); None => b::json_null() }
+    let fields = [("session",key),("pinned",b::json_bool(was.is_some())),("folder",old)]
+    let mut skip = false
+    if let Some(e) = b::json_get(item,"expectPinned") {
+      guard e is Bool(v) else { return Err(bad) }
+      skip = v != was.is_some()
+    }
+    if let Some(e) = b::json_get(item,"expectFolder") {
+      guard sql_db::pin_folder(e) is Some(v) else { return Err(bad) }
+      skip = skip || !b::json_eq(old,v)
+    }
+    if skip { fields.push(("skipped",b::json_bool(true))) }
+    previous.push(b::json_obj(fields))
+    if skip { continue }
+    let at = write_pin(db,viewer,session,anchor,pinned,folder,now)?
+    pins.push(folder_pin_event(key,at,if pinned { folder } else { b::json_null() }))
+  }
+  Ok(b::json_obj([("applied",b::json_int64(pins.length().to_int64())),("skipped",b::json_int64((items.length()-pins.length()).to_int64())),("previous",b::json_arr(previous))]))
+}
+
+let FOLDER_CANDIDATES : String = "WITH manual AS (SELECT value FROM json_each(?4)), candidates AS ( SELECT COALESCE(NULLIF(s.conv,''),s.key) AS anchor,s.key AS candidate,t.project,t.id, (?5 OR lower(t.created_by)=lower(?1) OR lower(s.created_by)=lower(?1) OR EXISTS ( SELECT 1 FROM entries e WHERE e.thread=t.id AND e.kind='message' AND e.author_kind='person' AND (lower(e.author)=lower(?1) OR e.author IN (SELECT slack_user FROM identities WHERE lower(viewer)=lower(?1)))) OR EXISTS (SELECT 1 FROM pins WHERE viewer=?1 AND session=s.key)) AS mine FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.hidden_at IS NULL AND t.archived_at IS NULL AND s.archived_at IS NULL AND (s.ws=?2 OR (?3 AND s.ws IS NULL)) AND NULLIF(t.project,'') IS NOT NULL ) SELECT c.anchor,c.candidate,c.project,p.at,p.folder FROM candidates c LEFT JOIN pins p ON p.viewer=?1 AND p.session=c.anchor WHERE c.mine OR c.anchor IN manual OR p.session IS NOT NULL ORDER BY c.id,c.anchor"
+let MIGRATE_PIN : String = "INSERT INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4) ON CONFLICT(viewer,session) DO UPDATE SET folder=COALESCE(NULLIF(pins.folder,''),excluded.folder)"
+
+fn migrate_folders(db : sql_db::Db,ask : host_mesh::MemberAsk,keys : Array[b::Json],pins : Array[b::Json]) -> Result[b::Json,sql_db::SqlError] {
+  let body = ask.json()
+  let bad = sql_db::sql_error(-400,"invalid folder migration")
+  let single = b::json_get(body,"singleMember").unwrap_or(b::json_bool(false))
+  let manual = b::json_get(body,"extraSessions").unwrap_or(b::json_get(body,"manualSessions").unwrap_or(b::json_arr([])))
+  guard single is Bool(_) && manual is Arr(xs) && xs.length() <= 10000 else { return Err(bad) }
+  for x in xs { guard x is Str(s) && s != "" else { return Err(bad) } }
+  if let Some(row) = db.first("SELECT discovered FROM folder_migrations WHERE ws=?1 AND sub=?2",keys)? {
+    guard b::json_parse(text_column(row,"discovered")) is Ok(list) else { return Err(sql_db::sql_error(-1,"cannot read migration")) }
+    return Ok(b::json_obj([("migratedCount",b::json_int64(0L)),("discoveredFolders",list)]))
+  }
+  let viewer = b::json_str(ask.viewer.email)
+  let rows = db.all(FOLDER_CANDIDATES,[viewer,keys[0],b::json_bool(ask.viewer.home),b::json_str(b::json_stringify(manual)),single])?
+  let folders = prop(folder_doc(db,keys)?,"folders")
+  let seen : Map[String,Bool] = Map::new()
+  let ids : Map[String,Bool] = Map::new()
+  let discovered : Array[b::Json] = []
+  let now = sql_db::int64_to_json(events_now())
+  for row in rows {
+    let name = text_column(row,"project")
+    let candidate = text_column(row,"candidate")
+    let target = text_column(row,"anchor")
+    if !ws_records::folder_name(name) || !session_seen(db,ask.viewer,candidate,here=true) || (candidate != target && !session_seen(db,ask.viewer,target)) { continue }
+    let id = legacy_folder_id(name)
+    let fid = b::json_str(id)
+    if !ids.contains(id) {
+      ids.set(id,true)
+      discovered.push(b::json_obj([("id",fid),("name",b::json_str(name))]))
+    }
+    let anchor = text_column(row,"anchor")
+    if text_column(row,"folder") != "" || seen.contains(anchor) || is_gone_record(prop(folders,id)) { continue }
+    seen.set(anchor,true)
+    let key = b::json_str(anchor)
+    let _ = db.run(MIGRATE_PIN,[viewer,key,now,fid])?
+    let at = match sql_db::row_val(row,"at") { Null => now; n => n }
+    pins.push(folder_pin_event(key,at,fid))
+  }
+  let list = b::json_arr(discovered)
+  let _ = db.run("INSERT INTO folder_migrations(ws,sub,discovered) VALUES(?1,?2,?3)",[keys[0],keys[1],b::json_str(b::json_stringify(list))])?
+  Ok(b::json_obj([("migratedCount",b::json_int64(pins.length().to_int64())),("discoveredFolders",list)]))
+}
+
+fn Remoting::folder_request(self : Remoting,ask : host_mesh::MemberAsk,path : String) -> host_http::Reply {
+  let v = ask.viewer
+  if v.sub == "" && path != "/sessions/batch-pin" { return said(403,"folders are a person's own") }
+  if ask.body.to_bytes().length() > 1048576 { return generic(413,"request too large") }
+  let keys = [b::json_str(v.workspace),b::json_str(v.sub)]
+  let viewer = b::json_str(v.email)
+  let pins : Array[b::Json] = []
+  let result = self.db.tx(fn(db : sql_db::Db) -> Result[(b::Json,Bool),sql_db::SqlError] {
+    if path == "/sessions/batch-pin" { return Ok((batch_pin(db,ask,pins)?,false)) }
+    if path == "/folders/migrate-from-projects" { return Ok((migrate_folders(db,ask,keys,pins)?,false)) }
+    save_folders(db,keys,viewer,v.home,ask.json(),pins)
+  })
+  let (doc,changed) = match result {
+    Ok(x) => x
+    Err(e) => return match e.code { -400 => generic(400,e.message); -404 => coded(404,e.message,"station.refused.chat.gone"); -413 => generic(413,e.message); _ => said(500,"cannot save folders") }
+  }
+  for pin in pins { self.events.tell("pin",pin,b::json_obj([("email",viewer),("workspace",keys[0])]),None) }
+  if changed {
+    self.events.tell("folders",b::json_obj([("workspace",keys[0])]),b::json_obj([("workspace",keys[0]),("subs",b::json_arr([keys[1]]))]),Some("folders\u{0}" + v.workspace + "\u{0}" + v.sub))
+  }
+  reply(200,b::json_stringify(doc))
+}
+
+fn initial_folder_instructions(db : sql_db::Db,key : String,ws : String) -> Option[String] {
+  guard db.first("SELECT initial_folder,sub FROM session_creators WHERE session_key=?1 AND initial_folder IS NOT NULL",[b::json_str(key)]) is Ok(Some(row)) else { return None }
+  guard folder_doc(db,[b::json_str(ws),sql_db::row_val(row,"sub")]) is Ok(doc) else { return None }
+  let folder = prop(prop(doc,"folders"),text_column(row,"initial_folder"))
+  if is_gone_record(folder) || field(folder,"name") == "" { return None }
+  let refs : Array[String] = []
+  if prop(folder,"refs") is Arr(xs) { for x in xs { if x is Str(s) { refs.push(s) } } }
+  Some(folder_instructions(field(folder,"name"),field(folder,"prompt"),refs))
+}

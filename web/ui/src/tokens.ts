@@ -39,7 +39,7 @@ export const TYPE_SCALE = {
 /** What is typed in (the web's): as what is read. */
 export const TEXT_INPUT = 14;
 
-/** The lines the app says by name (mbui's Leading L4 … L7), in place of a size's own. */
+/** The lines the app says by name (Invar's Leading L4 … L7), in place of a size's own. */
 export const LEADING = { l4: 16, l5: 18, l6: 20, l7: 22 } as const;
 
 /** Corners and the room they are concentric by, in px. */

@@ -121,13 +121,8 @@ test "a way-in button switching label and busy together keeps its spinner attach
       mid_wx = wx
     }
     let mut mx = 1.0e9
-    for l in t.drawn_lines() {
-      if l.0 < mx {
-        mx = l.0
-      }
-      if l.2 < mx {
-        mx = l.2
-      }
+    for arc in t.drawn_arcs() {
+      mx = dmin(mx, arc.0 - arc.2)
     }
     if mx < 1.0e8 {
       saw_spin = true
@@ -177,13 +172,8 @@ test "a way-in button keeps its content horizontally centered on every frame whe
       let pill = t.get(.Button, label=to).rect
       let w = collections::opt_unwrap(t.rect_of(to))
       let mut mx = 1.0e9
-      for l in t.drawn_lines() {
-        if l.0 < mx {
-          mx = l.0
-        }
-        if l.2 < mx {
-          mx = l.2
-        }
+      for arc in t.drawn_arcs() {
+        mx = dmin(mx, arc.0 - arc.2)
       }
       let content_l = if mx < 1.0e8 { dmin(mx, w.0) } else { w.0 }
       let content_r = w.0 + w.2

@@ -1,0 +1,191 @@
+// A Streamable HTTP server's expired session opened again once (`McpSession`, `HttpMcp::request_with`).
+import "base_codec"
+import "station_common"
+
+/// A server of the test's: what each request carried and what it answers, as `HttpMcp::send` keeps the session.
+struct Fake404 {
+  client : HttpMcp
+  inits : AtomicInt
+  notifs : AtomicInt
+  calls : AtomicInt
+  // Calls sent with no session id.
+  bare_calls : AtomicInt
+  // The session the server knows, `sid-<live>` (others answer 404).
+  live : AtomicInt
+  // How many of the next initializes fail with 500.
+  init_fails : AtomicInt
+  // The next tools/call answers 404 whatever it carries.
+  gone_once : AtomicInt
+  // How many of the next notifications/initialized fail with 500.
+  notif_fails : AtomicInt
+}
+
+fn Fake404::new() -> Fake404 {
+  Fake404::{
+    client: HttpMcp::new("reinit-srv", "{\"type\":\"http\",\"url\":\"http://127.0.0.1:1/mcp\"}"),
+    inits: AtomicInt::new(0), notifs: AtomicInt::new(0), calls: AtomicInt::new(0), bare_calls: AtomicInt::new(0),
+    live: AtomicInt::new(0), init_fails: AtomicInt::new(0), gone_once: AtomicInt::new(0), notif_fails: AtomicInt::new(0),
+  }
+}
+
+fn fake404_ok(id : base_codec::Json, result : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", id), ("result", result)]))
+}
+
+fn Fake404::send(self : Fake404, body : String, given : Option[(String, Int64)] = None) -> Result[HttpAnswer, String] {
+  let (sid, gen) = given.unwrap_or(self.client.session.current())
+  let msg = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let method = station_common::json_str_field(msg, "method").unwrap_or("")
+  let id = base_codec::json_get(msg, "id").unwrap_or(base_codec::json_null())
+  let answer = fn(status : Int, head : String, text : String) -> Result[HttpAnswer, String] {
+    if status >= 200 && status < 300 {
+      let at = head.index_of("mcp-session-id: ")
+      if at >= 0 { self.client.session.took(gen, head.slice(at + 16, head.length())) }
+    }
+    Ok(HttpAnswer::{ status, head, body: text, sent_sid: sid, sent_gen: gen })
+  }
+  if method == "initialize" {
+    if self.init_fails.load() > 0 {
+      let _ = self.init_fails.fetch_add(-1)
+      return answer(500, "", "upstream down")
+    }
+    let n = self.inits.fetch_add(1) + 1
+    self.live.store(n)
+    let fresh = "sid-" + n.to_string()
+    return answer(200, "content-type: application/json\r\nmcp-session-id: " + fresh, fake404_ok(id, base_codec::json_obj([])))
+  }
+  if method == "notifications/initialized" {
+    if self.notif_fails.load() > 0 { let _ = self.notif_fails.fetch_add(-1); return answer(500, "", "down") }
+    let _ = self.notifs.fetch_add(1)
+    return answer(202, "", "")
+  }
+  let _ = self.calls.fetch_add(1)
+  if sid == "" { let _ = self.bare_calls.fetch_add(1) }
+  if self.gone_once.load() > 0 {
+    let _ = self.gone_once.fetch_add(-1)
+    return answer(404, "", "session expired")
+  }
+  if sid != "sid-" + self.live.load().to_string() { return answer(404, "", "unknown session") }
+  answer(200, "content-type: application/json", fake404_ok(id, base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str("pong " + sid))])]))])))
+}
+
+fn Fake404::call(self : Fake404) -> Result[String, String] {
+  let send_fn = fn(_m : String, b : String, _t : Int64, sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] { self.send(b, given=sid) }
+  match self.client.request_with("tools/call", base_codec::json_obj([("name", base_codec::json_str("ping"))]), MCP_CALL_MS, send_fn, fn() -> Unit {}, true) {
+    Ok(Some(v)) => Ok(base_codec::json_stringify(v))
+    Ok(None) => Err("no result")
+    Err(e) => Err(e)
+  }
+}
+
+fn Fake404::open_first(self : Fake404) -> Unit {
+  let send_fn = fn(_m : String, b : String, _t : Int64, sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] { self.send(b, given=sid) }
+  debug_assert(self.client.request_with("initialize", initialize_params(), MCP_HANDSHAKE_MS, send_fn, fn() -> Unit {}, false) is Ok(_), "first initialize")
+}
+
+test "HttpMcp: a 404 for the session sent opens it again once, with its notifications/initialized, and asks again under the new id" {
+  let f = Fake404::new()
+  f.open_first()
+  debug_assert(f.client.session.id() == "sid-1", "first session kept")
+  f.gone_once.store(1)
+  match f.call() {
+    Ok(r) => debug_assert(r.contains("pong sid-2"), "asked again under the new id: " + r)
+    Err(e) => panic("call after the 404: " + e)
+  }
+  debug_assert(f.inits.load() == 2 && f.notifs.load() == 1 && f.calls.load() == 2 && f.bare_calls.load() == 0, "one new session, one retry, none sent bare")
+  // A 404 again for the new session too: opened once more, never more than once a request.
+  f.gone_once.store(2)
+  match f.call() {
+    Err(e) => debug_assert(e.contains("HTTP 404"), "a second 404 is the answer: " + e)
+    Ok(r) => panic("expected HTTP 404, got " + r)
+  }
+  debug_assert(f.inits.load() == 3, "opened once for that request")
+}
+
+test "HttpMcp: an opening that failed leaves the session to open again by the next request, never one sent bare" {
+  let f = Fake404::new()
+  f.open_first()
+  f.gone_once.store(1)
+  f.init_fails.store(1)
+  match f.call() {
+    Err(e) => debug_assert(e.contains("HTTP 500"), "the failed opening is the answer: " + e)
+    Ok(r) => panic("expected the opening's failure, got " + r)
+  }
+  let calls_before = f.calls.load()
+  match f.call() {
+    Ok(r) => debug_assert(r.contains("pong sid-2"), "the next request opened it first: " + r)
+    Err(e) => panic("next call: " + e)
+  }
+  debug_assert(f.calls.load() == calls_before + 1 && f.bare_calls.load() == 0, "opened before it went, never bare")
+}
+
+test "McpSession: one opening a generation, others wait for it, a late answer of the old one changes nothing" {
+  let s = McpSession::new()
+  s.took(0L, "sid-old")
+  let (sent, g0) = s.current()
+  debug_assert(sent == "sid-old", "kept")
+  // A hears 404 first and opens; B hears it for the same generation, C starts meanwhile: both wait.
+  debug_assert(s.plan(Some(g0)) is Lead, "A opens")
+  let b = match s.plan(Some(g0)) { Wait(ch) => ch; _ => panic("B waits") }
+  let c = match s.plan(None) { Wait(ch) => ch; _ => panic("C waits") }
+  debug_assert(b.try_recv() is Err(_) && c.try_recv() is Err(_), "nobody goes before the opening ends")
+  let (mid, g1) = s.current()
+  debug_assert(mid == "" && g1 == g0 + 1L, "the next generation, no id meanwhile")
+  s.took(g0, "sid-old")
+  debug_assert(s.id() == "", "a late 2xx of the old generation is not kept")
+  s.took(g1, "sid-new")
+  s.finish(Ok(()))
+  debug_assert(b.try_recv() is Ok(Some(Ok(_))) && c.try_recv() is Ok(Some(Ok(_))), "both told it went through")
+  debug_assert(s.current() == ("sid-new", g1), "the new session")
+  // A 404 of the old generation heard after it was opened: asked again at once.
+  debug_assert(s.plan(Some(g0)) is Ready(_, _), "another already opened it")
+  // A failed opening: kept for the next to open, its waiters told.
+  debug_assert(s.plan(Some(g1)) is Lead, "opens again")
+  let d = match s.plan(None) { Wait(ch) => ch; _ => panic("D waits") }
+  s.finish(Err("HTTP 500"))
+  debug_assert(d.try_recv() is Ok(Some(Err(_))), "D told it failed")
+  debug_assert(s.plan(None) is Lead, "the next request opens it again")
+  s.finish(Ok(()))
+  debug_assert(s.plan(None) is Ready(_, _), "then requests go on")
+}
+
+test "HttpMcp: the session is opened again by the connection's own sends, so a caller gone meanwhile ends only its own request" {
+  let f = Fake404::new()
+  f.open_first()
+  f.gone_once.store(1)
+  let gone = AtomicInt::new(0)
+  // (the caller's sends: it goes away once its call was answered 404)
+  let caller = fn(_m : String, b : String, _t : Int64, sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] {
+    if gone.load() != 0 { return Err("cancelled") }
+    let a = f.send(b, given=sid)
+    match a { Ok(x) if x.status == 404 => gone.store(1); _ => () }
+    a
+  }
+  let own = fn(_m : String, b : String, _t : Int64, sid : Option[(String, Int64)]) -> Result[HttpAnswer, String] { f.send(b, given=sid) }
+  match f.client.request_with("tools/call", base_codec::json_obj([("name", base_codec::json_str("ping"))]), MCP_CALL_MS, caller, fn() -> Unit {}, true, open_send=Some(own)) {
+    Err(e) => debug_assert(e == "cancelled", "the caller's own request ends: " + e)
+    Ok(_) => panic("expected the caller's request to end")
+  }
+  debug_assert(f.inits.load() == 2 && f.notifs.load() == 1 && f.client.session.id() == "sid-2", "the session opened again all the same")
+  match f.call() {
+    Ok(r) => debug_assert(r.contains("pong sid-2"), "the next request goes on it: " + r)
+    Err(e) => panic("next call: " + e)
+  }
+  debug_assert(f.inits.load() == 2, "and opens nothing more")
+}
+
+test "HttpMcp: an opening whose notifications/initialized is not taken is no opening: the next request opens it again" {
+  let f = Fake404::new()
+  f.open_first()
+  f.gone_once.store(1)
+  f.notif_fails.store(1)
+  match f.call() {
+    Err(e) => debug_assert(e.contains("notifications/initialized"), "the opening failed with it: " + e)
+    Ok(r) => panic("expected the opening's failure, got " + r)
+  }
+  match f.call() {
+    Ok(r) => debug_assert(r.contains("pong sid-3"), "opened again first: " + r)
+    Err(e) => panic("next call: " + e)
+  }
+  debug_assert(f.bare_calls.load() == 0, "never a call without a session")
+}

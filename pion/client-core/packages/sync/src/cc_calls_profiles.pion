@@ -222,6 +222,12 @@ fn presets_projects_of(raw : base_codec::Json) -> Result[Array[(String, base_cod
       Some(r) => e.push(("ren", r))
       None => ()
     }
+    if let Some(folder) = present::cj_get(v,"folder") {
+      guard folder is Str(fid) && pp_id_ok(fid) else {
+        return Err("presetProjects: " + k + ".folder must be a folder id")
+      }
+      e.push(("folder",folder))
+    }
     out.push((k, base_codec::json_obj(e)))
   }
   Ok(out)
@@ -290,7 +296,7 @@ fn pp_merge(kept : Array[(String, base_codec::Json)], given : Array[(String, bas
   let gone_entries : Array[(String, base_codec::Json)] = []
   for f in sorted {
     match present::cj_get(f.1, "project") {
-      Some(base_codec::Json::Null) => gone_entries.push(f)
+      Some(base_codec::Json::Null) if !j_has(f.1, "folder") => gone_entries.push(f)
       _ => live += 1
     }
   }
@@ -371,16 +377,11 @@ fn ClientCore::pp_role(self : ClientCore, ws : String) -> String {
   }
 }
 
-/// `preset.setProject {scope, presetId, project?}`: the person's default project of a preset kept and carried.
+/// `preset.setProject {scope, presetId, folder? | project?}`: the person's default project of a preset kept and carried.
 fn ClientCore::call_preset_set_project(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [param("scope", ParamKind::Str, ParamMode::Req), param("presetId", ParamKind::Str, ParamMode::Req)]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
-  }
-  let project = match present::cj_get(params, "project") {
-    None | Some(base_codec::Json::Null) => base_codec::Json::Null
-    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
-    _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "project")]))))
   }
   let ws = st_str(p, "scope").unwrap_or("")
   let pid = st_str(p, "presetId").unwrap_or("")
@@ -394,16 +395,35 @@ fn ClientCore::call_preset_set_project(self : ClientCore, id : Int64, params : b
   if role == "viewer" {
     return err("http_403", "core-misc.presets.readOnly")
   }
-  if self.projects_pick(ws, None).is_err() {
+  let folder = present::cj_get(params, "folder")
+  let project = match folder {
+    None => match present::cj_get(params, "project") {
+      None | Some(base_codec::Json::Null) => base_codec::Json::Null
+      Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
+      _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "project")]))))
+    }
+    Some(Null) | Some(Str("")) => base_codec::Json::Null
+    Some(Str(fid)) => {
+      self.activate_folders(ws)
+      let doc = self.folder_doc(ws)
+      if !live_folder(doc, fid) { return Some(protocol::CoreEvent::Err(id, invalid_params("folder"))) }
+      // A legacy station can publish the project on the shared thread.
+      base_codec::Json::Null
+    }
+    _ => return Some(protocol::CoreEvent::Err(id, invalid_params("folder")))
+  }
+  if self.projects_pick(ws, None, personal=folder.is_some()).is_err() {
     return err("offline", "core-misc.projects.noStation")
   }
   let current = self.pp_held(ws).unwrap_or([])
   let rev = match pp_find(current, pid) { Some(v) => pp_num(v, "rev"); None => 0.0 } + 1.0
-  let checked = match presets_projects_of(base_codec::json_obj([(pid, base_codec::json_obj([
+  let fields = [
     ("project", project),
     ("rev", base_codec::Json::Num(rev, present::hw_int(rev))),
     ("at", base_codec::json_int64(self.choose_now())),
-  ]))])) {
+  ]
+  if folder is Some(Str(fid)) && fid != "" { fields.push(("folder", base_codec::json_str(fid))) }
+  let checked = match presets_projects_of(base_codec::json_obj([(pid, base_codec::json_obj(fields))])) {
     Ok(x) => x
     Err(msg) => return Some(protocol::CoreEvent::Err(id, pp_refusal(msg)))
   }
@@ -421,6 +441,7 @@ fn ClientCore::call_preset_set_project(self : ClientCore, id : Int64, params : b
     ("project", present::cj_at(entry, "project")),
     ("rev", present::cj_at(entry, "rev")),
   ]
+  if let Some(fid) = present::cj_get(entry, "folder") { out.push(("folder", fid)) }
   if role.length() == 0 {
     out.push(("synced", base_codec::json_bool(false)))
   }
@@ -433,20 +454,17 @@ fn ClientCore::carry_all_preset_projects(self : ClientCore, ws : String, besides
   if self.pp_role(ws) == "viewer" {
     return
   }
-  let before = present::ch_strings(present::cj_arr(self.stars_held_record(ws), "before"))
   for s in self.projects_stations(ws) {
     let (address, rig) = s
     let sid = present::choose_station_id(address)
-    if besides == Some(address) || rig || self.projects_enabled(address) == Some(false) {
+    if besides == Some(address) || rig || (!self.folders_enabled(address) && self.projects_enabled(address) == Some(false)) {
       continue
     }
     if !self.stars_reached(address) || !self.projects_reached(address) {
-      if !present::ch_has(before, sid) {
-        self.stars_mark(ws, sid, "owedPresetProjects", true)
-      }
+      self.stars_mark(ws, sid, "owedPresetProjects", true)
       continue
     }
-    if self.projects_eligible(ws, address) {
+    if self.projects_eligible(ws, address, presets=true) {
       self.carry_preset_projects(address)
     }
   }
@@ -484,7 +502,7 @@ fn ClientCore::pp_take_back(self : ClientCore, ws : String, bring : Array[(Strin
 /// `carryPresetProjects`: the station's own read and the newer of each kept, then brought what it lacks.
 fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Unit {
   let ws = choose_scope_of(address)
-  if !self.stars_reached(address) || !self.projects_eligible(ws, address) {
+  if !self.stars_reached(address) || !self.projects_eligible(ws, address, presets=true) {
     return
   }
   let epoch = self.account_epoch
@@ -511,6 +529,7 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
         self.stars_mark(ws, sid, "metPresetProjects", true)
         let there = pp_said(present::cj_at(said, "presetProjects"))
         if self.pp_keep(ws, there) {
+          if self.folder_scopes.contains(ws) { self.migrate_presets(ws,shared_field(self.folder_doc(ws),"folders")) }
           self.carry_all_preset_projects(ws, Some(address))
         }
         let bring : Array[(String, base_codec::Json)] = []
@@ -532,7 +551,7 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
           owed(false)
           return
         }
-        if !self.projects_eligible(ws, address) {
+        if !self.projects_eligible(ws, address, presets=true) {
           owed(true)
           return
         }
@@ -545,7 +564,7 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
           }
         }
         let sent = self.station_send_k(address, "PUT", "/preset-projects", base_codec::json_obj([("presetProjects", base_codec::json_obj(bring))]), "preset-projects-put", on_drop=dropped, may=fn() -> Bool {
-          self.projects_eligible(ws, address) && self.pp_role(ws) != "viewer" && self.write_refused(address).is_none()
+          self.projects_eligible(ws, address, presets=true) && self.pp_role(ws) != "viewer" && self.write_refused(address).is_none()
         }, fn(put : StationGot) -> Unit {
           match put {
             StationGot::Answered(s2, back) =>
@@ -572,12 +591,12 @@ fn ClientCore::carry_preset_projects(self : ClientCore, address : String) -> Uni
   }
 }
 
-/// `owedTo(address).presetProjects`: owed them, or never read of them here (one from before is neither).
+/// `owedTo(address).presetProjects`: owed them, or never read of them here.
 fn ClientCore::preset_projects_owed_to(self : ClientCore, address : String) -> Bool {
   let held = self.stars_held_record(choose_scope_of(address))
   let sid = present::choose_station_id(address)
   present::ch_has(present::ch_strings(present::cj_arr(held, "owedPresetProjects")), sid) ||
-  (!present::ch_has(present::ch_strings(present::cj_arr(held, "before")), sid) && !present::ch_has(present::ch_strings(present::cj_arr(held, "metPresetProjects")), sid))
+  !present::ch_has(present::ch_strings(present::cj_arr(held, "metPresetProjects")), sid)
 }
 
 /// Direct station calls for all `login.*` and `profile.*` mutations (`views/local.ts:3`: `changing` is strictly for
@@ -610,10 +629,7 @@ fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, 
   match call_concurrency_policy(call_name) {
     CallConcurrencyPolicy::CoalesceByTarget => {
       let key = self.coalesce_key(call_name, sent)
-      if self.coalesce_join(key, id) {
-        return
-      }
-      let run = match self.coalesced_asks.get(key) {
+      let run = match self.coalesce_join(key, id) {
         Some(r) => r
         None => return
       }
@@ -621,12 +637,18 @@ fn ClientCore::perform_asked(self : ClientCore, id : Int64, call_name : String, 
         self.coalesce_settle(key, run, r)
       })
     }
-    CallConcurrencyPolicy::Normal =>
-    self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
-        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    CallConcurrencyPolicy::Normal => {
+      let coded_refusal = if call_name == "copies.setSettings" {
+        Some(fn(e : protocol::CoreError, c : base_codec::Json, token : Option[String]) { self.reply_later(protocol::CoreEvent::CodedErr(id, e, c, token)) })
+      } else {
+        None
       }
-    })
+      self.choose_perform_k(call_name, sent, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match r {
+          Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
+      }, coded_refusal?=coded_refusal)
+    }
   }
 }

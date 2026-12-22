@@ -3,6 +3,7 @@ import "sql_db"
 import "station_ops"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn ch_upkeep_tmpdir(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -19,7 +20,8 @@ fn ch_en_words() -> Words {
   Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
 }
 
-test "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check" {
+test "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check" (w : World) {
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("history")
   let db_path = dir + "/stillfail.db"
   let room = dir + "/sessions/chat/c-hist/workspace"
@@ -94,7 +96,8 @@ test "parity(chat-handover-history): MoveSizes::history_of and history_asked thr
   ch_upkeep_cleanup(dir)
 }
 
-test "parity(chat-handover-flush): flush_once marker, coming->dropped rollback, and parse_in_meta step transitions" {
+test "parity(chat-handover-flush): flush_once marker, coming->dropped rollback, and parse_in_meta step transitions" (w : World) {
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("flush")
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -372,7 +375,8 @@ test "parity(chat-handover): rows_ours, counted, letters_for, and handover_recyc
   db.close()
 }
 
-test "parity(chat-handover-moves): move_arrive stopped.log lifecycle and move_chats_live workspace scoping" {
+test "parity(chat-handover-moves): move_arrive stopped.log lifecycle and move_chats_live workspace scoping" (w : World) {
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("moves")
   let waits = base_codec::json_obj([
     ("module", base_codec::json_str("accounts")),
@@ -500,7 +504,8 @@ test "parity(conversation-settle): show_chat_in_db activates coming: member and 
   db.close()
 }
 
-test "parity(chat-handover-told): chat_items maps at/waitsFor/waitsAt with station names and move_view_live + HeldMovePlan overlay waits:turn" {
+test "parity(chat-handover-told): chat_items maps at/waitsFor/waitsAt with station names and move_view_live + HeldMovePlan overlay waits:turn" (w : World) {
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("told-plan")
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -593,6 +598,63 @@ test "parity(chat-handover-back): show_chat_in_db clears handed_over when return
   match db.first("SELECT COUNT(*) AS n FROM handed_over WHERE session = 'chat:tri'", []) {
     Ok(Some(row)) => debug_assert(match sql_db::row_val(row, "n") { Num(v, _) => v == 0.0; _ => false }, "handed_over row for st-b cleared on return from st-c")
     _ => panic("handed_over count")
+  }
+  db.close()
+}
+
+test "parity(hub-inbox R7 P1-1): round-trip A -> B -> A clears came_from/began_on and handed_over while recording peer B in hub_handover_peers" {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  // Station A handed 'chat:rt' to B earlier; now B sends it back to A via import_rows_in_tx(here_station=Some("A")).
+  debug_assert(
+    db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:rt','st-b','w1',1,2,2000)", []).is_ok(),
+    "seed handed_over to st-b",
+  )
+  let sess_row : Map[String, base_codec::Json] = Map::new()
+  sess_row.set("key", base_codec::json_str("chat:rt"))
+  sess_row.set("connect", base_codec::json_str("chat"))
+  sess_row.set("scope", base_codec::json_str("thread"))
+  sess_row.set("runtime", base_codec::json_str("claude"))
+  sess_row.set("profile", base_codec::json_str("cc"))
+  sess_row.set("workspace", base_codec::json_str("/w/rt"))
+  sess_row.set("token", base_codec::json_str("tok-rt"))
+  sess_row.set("created_at", base_codec::json_int64(1000L))
+  sess_row.set("last_active_at", base_codec::json_int64(3000L))
+  sess_row.set("ws", base_codec::json_str("coming:w1"))
+  sess_row.set("began_on", base_codec::json_str("st-a"))
+  sess_row.set("came_from", base_codec::json_str("st-a"))
+  let st0 = station_store::HandoverImportState::new("st-b", "/b", "/a", "coming:w1", here_station=Some("st-a"))
+  debug_assert(
+    db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = station_store::import_rows_in_tx(tx, st0, "sessions", [sess_row])?
+      Ok(())
+    }).is_ok(),
+    "import round-trip session",
+  )
+  debug_assert(show_chat_in_db(db, "w1", "w1", ["chat:rt"], 5000L, "B-display", "/b", "/a", origin="st-b").is_ok(), "show_chat_in_db with origin=st-b")
+  match db.first("SELECT ws, began_on, came_from FROM sessions WHERE key = 'chat:rt'", []) {
+    Ok(Some(row)) => {
+      debug_assert(sql_db::is_json_null(sql_db::row_val(row, "ws")), "ws cleared to home NULL")
+      debug_assert(sql_db::is_json_null(sql_db::row_val(row, "began_on")), "began_on cleared on round-trip return to A")
+      debug_assert(sql_db::is_json_null(sql_db::row_val(row, "came_from")), "came_from cleared on round-trip return to A")
+    }
+    _ => panic("missing chat:rt")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM handed_over WHERE session = 'chat:rt'", []) {
+    Ok(Some(row)) => debug_assert(match sql_db::row_val(row, "n") { Num(v, _) => v == 0.0; _ => false }, "handed_over deleted")
+    _ => panic("handed_over count")
+  }
+  match station_store::hub_handover_peer_authorized(db, "chat:rt", "st-b", "", "") {
+    Ok(true) => ()
+    _ => panic("peer st-b must be authorized via hub_handover_peers")
+  }
+  match station_store::hub_handover_peer_authorized(db, "chat:rt", "B-display", "", "") {
+    Ok(false) => ()
+    _ => panic("display name must NOT be stored as peer_station")
+  }
+  match station_store::hub_handover_peer_authorized(db, "chat:rt", "st-x", "", "") {
+    Ok(false) => ()
+    _ => panic("unrelated peer st-x must NOT be authorized")
   }
   db.close()
 }

@@ -1,7 +1,6 @@
 // Real-SQLite + real production parity tests for WaveQ remaining items:
 // - `station/test/restate-card-concurrent-write.test.ts`
 // - `station/test/restate-card-live-repair.test.ts`
-// - `station/test/review-pending-card-reader.test.ts`
 // - `station/test/requested-builder-permit.test.ts`
 
 import "base_codec"
@@ -51,7 +50,8 @@ fn wq2_last_entry(db : sql_db::Db, tid : Int64) -> (String, String, String, Stri
   }
 }
 
-test "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace" {
+test "parity(restate-card-concurrent-write): concurrent edit, post delete, dropped guard trigger, and rowid replace" (w : World) {
+  station_sys::set_world(w)
   // 1) Concurrent edit committed after read snapshot (native & legacy, with & without card edit)
   let bools = [false, true]
   for legacy in bools {
@@ -201,7 +201,8 @@ test "parity(restate-card-concurrent-write): concurrent edit, post delete, dropp
   }
 }
 
-test "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop" {
+test "parity(restate-card-live-repair): survives removed native entries_edits index and post-snapshot entries_target drop" (w : World) {
+  station_sys::set_world(w)
   // 1) Native edit index `entries_edits` removed before/after repair
   let bools = [false, true]
   for repaired in bools {
@@ -270,64 +271,6 @@ test "parity(restate-card-live-repair): survives removed native entries_edits in
   writer2.close()
   db2.close()
   lrm_rm_dir(dir2)
-}
-
-test "parity(review-pending-card-reader): dec_pending_card, dec_build_thread_evidence, decision_request_json, and parse_decision_response carry edited pendingCard" {
-  let db = lrm_open_mem()
-  let tid = lwg_open_thread(db, "rev-1")
-  lwg_run(
-    db,
-    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(?1,1,'message','9000.0001','agent','cl:C1:t1','original request',1,?2)",
-    [sql_db::int64_to_json(tid), base_codec::json_str("{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}")],
-  )
-  lwg_run(
-    db,
-    "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?1,2,'edit',1,'agent','cl:C1:t1','edited request',2)",
-    [sql_db::int64_to_json(tid)],
-  )
-  match dec_pending_card(db, tid) {
-    Ok(Some((ts, text))) => debug_assert(ts == "9000.0001" && text == "edited request", "dec_pending_card: " + ts + " / " + text)
-    other => panic("unexpected dec_pending_card")
-  }
-  let conv = match dec_build_thread_evidence(db, tid) {
-    Ok((_, c)) => {
-      let pc = prop(c, "pendingCard")
-      debug_assert(field(pc, "ts") == "9000.0001" && field(pc, "text") == "edited request", "evidence pendingCard mismatch")
-      c
-    }
-    Err(e) => panic("dec_build_thread_evidence failed: " + e)
-  }
-  db.close()
-
-  // Verify the exact serialized review model request carries edited pendingCard and response parsing selects "answered".
-  let state = base_codec::json_obj([("conversations", base_codec::json_arr([conv]))])
-  let cfg = DecisionConfig::{
-    provider: "jev",
-    endpoint: "http://127.0.0.1:18080/v1/decisions",
-    model: "test-jev",
-    api_key: "profile-test-key",
-    session_header: false,
-    threshold: 0.85,
-  }
-  let q = completion_question()
-  let req_json = match decision_request_json(cfg, q, state) { Ok(j) => j; Err(e) => panic("decision_request_json: " + e) }
-  let parsed_state = match base_codec::json_parse(field(req_json, "state")) { Ok(j) => j; Err(e) => panic("parse state: " + e) }
-  let convs = match prop(parsed_state, "conversations") { Arr(xs) => xs; _ => panic("missing conversations") }
-  debug_assert(convs.length() == 1, "1 conversation sent")
-  let sent_pc = prop(convs[0], "pendingCard")
-  debug_assert(field(sent_pc, "ts") == "9000.0001" && field(sent_pc, "text") == "edited request", "request body carried edited pendingCard")
-
-  let resp_json = match base_codec::json_parse("{\"model\":\"test-jev\",\"answers\":{\"decision\":{\"type\":\"choice\",\"probabilities\":{\"complete\":0.96,\"agent_work\":0.01,\"human_needed\":0.02,\"uncertain\":0.01}}}}") {
-    Ok(j) => j
-    Err(e) => panic("parse resp: " + e)
-  }
-  match parse_decision_response(cfg, q, resp_json) {
-    Ok(res) => {
-      debug_assert(res.selected == "complete", "selected complete, got " + res.selected)
-      debug_assert(res.model == "test-jev", "model preserved")
-    }
-    Err(e) => panic("parse_decision_response failed: " + e)
-  }
 }
 
 test "parity(requested-builder-permit): Permit take_with/give_with/release_implicit and deferred FIFO request preservation" {

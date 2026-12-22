@@ -1,7 +1,7 @@
 import "view"
 // The bar every file opened shows across the window's top on a desktop:
-// a picture's, a PDF's or code's preview (the app's FilePreview), a text read (reader.mbt), a film played (player.mbt). Always there, along the window's top, 45 high: the icon-only circular way back on the left (destination in its accessible label and tooltip), the
-// file's name and a line about it in the middle, its tools on the right as icons, download last. Its ground is the
+// The way back stands opposite the window buttons. It keeps the destination as its accessible label and tooltip.
+// The title and metadata stay on the left and the tools on the right. Its ground is the
 // file's (the paper under a text) at 82% over a 20 blur, saturated, a line of its own under it at 70%; it drags the
 // window, clear of the window's buttons where they are in the app's top row. Gone up out of the way (a picture left
 // alone, a text read on down) it slides up its height and fades (240 ms, ease-out), and takes no presses.
@@ -62,7 +62,7 @@ pub fn BarOnScroll::new() -> BarOnScroll {
 ///|
 /// Reactive height of the viewer bar (`viewer_bar_h + window_keys_bar_over_now()`).
 pub fn viewer_bar_h_now() -> Double {
-  viewer_bar_h + window_keys_bar_over_now()
+  viewer_bar_h() + window_keys_bar_over_now()
 }
 
 ///|

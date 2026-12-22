@@ -1,0 +1,63 @@
+// Deterministic unit tests for AgentsDoor shutdown drain budget and absolute monotonic deadlines anchored to `stop_at[0]`.
+
+fn adb_check(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+test "agents_drain_budget_ms clamps remaining shutdown budget within 20s watchdog" (_w : World) {
+  // Normal handover (0.2s elapsed in copies/exporter) -> 4.8s drain budget.
+  adb_check(agents_drain_budget_ms(200L) == 4800L, "handover 0.2s -> 4.8s")
+  // Cold stop (2.0s elapsed) -> 3.0s drain budget.
+  adb_check(agents_drain_budget_ms(2000L) == 3000L, "cold stop 2s -> 3s")
+  // Slow exporter (5.5s elapsed) -> 0s (immediate teardown, no watchdog breach).
+  adb_check(agents_drain_budget_ms(5500L) == 0L, "slow exporter 5.5s -> 0s")
+  // Boundary & negative/zero cases.
+  adb_check(agents_drain_budget_ms(5000L) == 0L, "exact 5s -> 0s")
+  adb_check(agents_drain_budget_ms(0L) == 5000L, "0s -> full 5s")
+  adb_check(agents_drain_budget_ms(-100L) == 5000L, "negative -> full 5s")
+}
+
+test "agents_drain_deadline_us returns shared absolute (grace, hard) deadlines across TCP and Unix doors" (_w : World) {
+  let stop0 = 10_000_000L
+  // 1. Handover (0.2s elapsed): grace = stop0 + 5.0s, hard = stop0 + 5.5s.
+  let (g1, h1) = agents_drain_deadline_us(stop0, stop0 + 200_000L)
+  adb_check(g1 == stop0 + 5_000_000L && h1 == stop0 + 5_500_000L, "handover (grace, hard)")
+
+  // 2. Cold stop (2.0s elapsed): grace = stop0 + 5.0s (3.0s left), hard = stop0 + 5.5s (3.5s left).
+  let (g2, h2) = agents_drain_deadline_us(stop0, stop0 + 2_000_000L)
+  adb_check(g2 == stop0 + 5_000_000L && h2 == stop0 + 5_500_000L, "cold stop (grace, hard)")
+
+  // 3. Slow exporter (5.5s elapsed): grace <= served3, hard = stop0 + 5.5s (0ms remaining).
+  let served3 = stop0 + 5_500_000L
+  let (g3, h3) = agents_drain_deadline_us(stop0, served3)
+  adb_check(g3 == stop0 + 5_000_000L && h3 == stop0 + 5_500_000L && h3 - served3 == 0L, "slow exporter immediate finish")
+
+  // 4. Unset stop_at[0] == 0: full 5.0s grace + 0.5s flush margin from served_until.
+  let served4 = 25_000_000L
+  let (g4, h4) = agents_drain_deadline_us(0L, served4)
+  adb_check(g4 == served4 + 5_000_000L && h4 == served4 + 5_500_000L, "unset stop0 gets full budget")
+
+  // 5. Dual doors (TCP + Unix) share the same absolute hard deadline: after first door uses 2s of cold-stop 3.5s window, second gets 1.5s.
+  let after_door1 = stop0 + 4_000_000L
+  let rem_door2_ms = (h2 - after_door1) / 1000L
+  adb_check(rem_door2_ms == 1500L, "second door shares remaining 1.5s of hard deadline")
+}
+
+test "shared shutdown budget limits plane stop after agents drain" (_w : World) {
+  let start = 10_000_000L
+  adb_check(plane_stop_budget_ms(0L, start) == 3000L, "unset start")
+  adb_check(plane_stop_budget_ms(start, start - 1000L) == 3000L, "negative elapsed")
+  for elapsed in [200L, 2000L, 5000L] {
+    let now = start + elapsed * 1000L
+    adb_check(plane_stop_budget_ms(start, now) == 3000L, "full plane budget")
+    let (grace, hard) = agents_drain_deadline_us(start, now)
+    for drained in [grace, hard] {
+      let total = (drained - start) / 1000L + plane_stop_budget_ms(start, drained) + PLANE_STOP_RESERVED_MS
+      adb_check(total == AGENTS_DRAIN_STOP_MOST_MS, "the plane accounts for time spent flushing agents")
+    }
+  }
+  adb_check(plane_stop_budget_ms(start, start + 6_000_000L) == 2000L, "6 s elapsed")
+  adb_check(plane_stop_budget_ms(start, start + 7_500_000L) == 500L, "7.5 s elapsed")
+  adb_check(plane_stop_budget_ms(start, start + 11_900_000L) == 250L, "slow exporter")
+  adb_check(AGENTS_DRAIN_RESERVED_MS == PLANE_STOP_RESERVED_MS + PLANE_STOP_MAX_MS, "reserves agree")
+}

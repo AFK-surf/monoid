@@ -5,7 +5,8 @@
 import "station_jobs"
 import "station_sys"
 
-test "parity(job-log-bounded): real-FS concurrent append mid-read stops at initial stat size and later read sees appended line" {
+test "parity(job-log-bounded): real-FS concurrent append mid-read stops at initial stat size and later read sees appended line" (w : World) {
+  station_sys::set_world(w)
   let base = station_jobs::sys_fs()
   let dir = scratch("job-log-bounded")
   let log_path = dir + "/job.log"

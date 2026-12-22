@@ -35,10 +35,8 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     match r { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
   }
   if case == "connect-move" {
-    // (a chat here of the connect: its thread would come back here, which the taker cannot route, so it is not taken)
+    // (a chat here of the connect, then handed to the station it goes to: its thread is that station's own, nothing routed back)
     sql("UPDATE thread_sessions SET connect='f1' WHERE session='" + KEY + "'")?
-    debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B","C"]).is_err() && connects_of(w,a).contains("\"id\":\"f1\""),"not taken while its chat is here")
-    // (that chat handed to the station it goes to: its thread is that station's own, nothing routed back)
     sql("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('" + KEY + "','B',NULL,NULL,NULL,1)")?
     host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B","C"])?
     debug_assert(connects_of(w,a) == "[]","gone from here: " + connects_of(w,a))
@@ -56,19 +54,82 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     return Ok(())
   }
   if case == "connect-elsewhere" {
-    // (a thread routed to a chat on a third station: this station hands no connect's messages on, so takes it not)
+    // (aligned with Node: threads on a third station and on this station move with the connect; the taker persists remote
+    // routes in connect_threads and skips its own oc_1/t1 thread)
     sql("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('f1','oc_2','t2','C')")?
-    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B","C"])
-    debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && connects_of(w,b) == "null" && moving_left(w,a) == 0,"refused there, still here: " + connects_of(w,b))
-    // (a Comma connect, or one with chats still on their way: not taken either)
+    sql("UPDATE thread_sessions SET connect='f1' WHERE session='" + KEY + "'")?
+    let (local_ch, local_ts) = match sql_db::Db::attach(a + "/stillfail.db") {
+      Ok(db) => {
+        let r = db.first("SELECT t.channel AS ch, t.thread_ts AS tts FROM thread_sessions ts JOIN threads t ON t.id=ts.thread WHERE ts.session=?1 AND ts.connect='f1' LIMIT 1",[base_codec::json_str(KEY)])
+        db.close()
+        match r {
+          Ok(Some(row)) => (match sql_db::row_val(row,"ch") { Str(s) => s; _ => "" }, match sql_db::row_val(row,"tts") { Str(s) => s; _ => "" })
+          Ok(None) => return Err("missing thread for " + KEY)
+          Err(e) => return Err(e.message)
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+    host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B","C"])?
+    debug_assert(connects_of(w,a) == "[]" && moving_left(w,a) == 0,"moved from here: " + connects_of(w,a))
+    debug_assert(connects_of(w,b).contains("\"id\":\"f1@A\""),"installed on B: " + connects_of(w,b))
+    let (route_count, has_c, has_a, has_b) = match sql_db::Db::attach(b + "/stillfail.db") {
+      Ok(db) => {
+        let r = db.all("SELECT connect, channel, thread_ts, station FROM connect_threads",[])
+        db.close()
+        match r {
+          Ok(rs) => {
+            let mut seen_c = false
+            let mut seen_a = false
+            let mut seen_b = false
+            for row in rs {
+              let conn = match sql_db::row_val(row,"connect") { Str(s) => s; _ => "" }
+              let ch = match sql_db::row_val(row,"channel") { Str(s) => s; _ => "" }
+              let tts = match sql_db::row_val(row,"thread_ts") { Str(s) => s; _ => "" }
+              let st = match sql_db::row_val(row,"station") { Str(s) => s; _ => "" }
+              if conn == "f1@A" && ch == "oc_2" && tts == "t2" && st == "C" { seen_c = true }
+              if conn == "f1@A" && ch == local_ch && tts == local_ts && st == "A" { seen_a = true }
+              if ch == "oc_1" && tts == "t1" { seen_b = true }
+            }
+            (rs.length(), seen_c, seen_a, seen_b)
+          }
+          Err(e) => return Err(e.message)
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+    debug_assert(route_count == 2 && has_c && has_a && !has_b,"remote routes persisted on B (C and A kept, B's oc_1/t1 skipped): count=" + route_count.to_string())
+    // (a Comma connect is accepted too; restore B's config.json and connects-directory.json afterwards for isolation)
+    let b_before_c1 = fs_read(w,b + "/config.json")
+    let b_dir_before_c1 = fs_read(w,b + "/connects-directory.json")
     let comma = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("c1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("c1")),("kind",base_codec::json_str("comma")),("workspace",base_codec::json_str("w1"))]))])
-    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",comma).is_err(),"a Comma connect not taken")
-    let waits = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("s1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("s1")),("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("w1"))])),("awaiting",base_codec::json_arr([base_codec::json_str("chat:c-1")]))])
-    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",waits).is_err(),"one whose chats are on their way not taken")
-    // (a move to another station not settled: none to a third meanwhile)
-    let _ = host_upkeep::connect_move(w,a,"A","w1","f1","D",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","D"])
-    let again = host_upkeep::connect_move(w,a,"A","w1","f1","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])
-    debug_assert(again.is_err() && connects_of(w,b) == "null","not to a second station while the first is unsettled")
+    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",comma).is_ok() && connects_of(w,b).contains("\"id\":\"c1@A\""),"a Comma connect taken: " + connects_of(w,b))
+    match b_before_c1 { Ok(t) => fs_write(w,b + "/config.json",t)?; Err(_) => { let _ = fs_remove(w,b + "/config.json") } }
+    match b_dir_before_c1 { Ok(t) => fs_write(w,b + "/connects-directory.json",t)?; Err(_) => { let _ = fs_remove(w,b + "/connects-directory.json") } }
+    // (a single-session connect with no awaiting is accepted without writing awaiting.json; with awaiting it keeps Node's awaiting.json)
+    let single = fn(awaiting : Array[String]) -> base_codec::Json {
+      let ks : Array[base_codec::Json] = []
+      for k in awaiting { ks.push(base_codec::json_str(k)) }
+      base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("s1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("s1")),("kind",base_codec::json_str("feishu")),("mode",base_codec::json_str("single-session")),("workspace",base_codec::json_str("w1")),("feishu",base_codec::json_obj([("appId",base_codec::json_str("cli_s")),("appSecret",base_codec::json_str("sec"))]))])),("threads",base_codec::json_arr([base_codec::json_obj([("channel",base_codec::json_str("oc_s")),("threadTs",base_codec::json_str("ts_s")),("station",base_codec::json_str("A"))])])),("drained",base_codec::json_bool(true)),("transferId",base_codec::json_str("tr-s1")),("awaiting",base_codec::json_arr(ks))])
+    }
+    let b_before = fs_read(w,b + "/config.json")
+    let b_dir_before = fs_read(w,b + "/connects-directory.json")
+    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",single([])).is_ok() && connects_of(w,b).contains("\"id\":\"s1@A\"") && !host_upkeep::awaiting_has(b,"s1@A"),"single-session without awaiting accepted without awaiting.json: " + connects_of(w,b))
+    match b_before { Ok(t) => fs_write(w,b + "/config.json",t)?; Err(_) => { let _ = fs_remove(w,b + "/config.json") } }
+    match b_dir_before { Ok(t) => fs_write(w,b + "/connects-directory.json",t)?; Err(_) => { let _ = fs_remove(w,b + "/connects-directory.json") } }
+    let (took_ok, took_err) = match host_upkeep::connect_take(w,b,"B","w1","A","w1",single(["chat:c-1","chat:c-1",""])) { Ok(_) => (true,""); Err(e) => (false,e) }
+    debug_assert(took_ok && connects_of(w,b).contains("\"id\":\"s1@A\""),"taken with its chat on its way: " + took_err + " " + connects_of(w,b))
+    let awaited = match fs_read(w,b + "/replica/awaiting.json") { Ok(t) => t; Err(e) => e }
+    debug_assert(awaited == "{\"s1@A\":[\"chat:c-1\"]}" && host_upkeep::awaiting_has(b,"s1@A"),"waited for in Node's awaiting.json: " + awaited)
+    let _ = host_upkeep::awaiting_arrived(b,["chat:c-1"])
+    match b_before { Ok(t) => fs_write(w,b + "/config.json",t)?; Err(_) => { let _ = fs_remove(w,b + "/config.json") } }
+    match b_dir_before { Ok(t) => fs_write(w,b + "/connects-directory.json",t)?; Err(_) => { let _ = fs_remove(w,b + "/connects-directory.json") } }
+    // (a move to another station not settled: none to a third meanwhile; use fresh f2 since f1 moved above)
+    fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[{\"id\":\"f2\",\"kind\":\"feishu\",\"enabled\":true,\"name\":\"Bot2\",\"feishu\":{\"appId\":\"cli_b\",\"appSecret\":\"sec2\"}}]}")?
+    let _ = host_upkeep::connect_move(w,a,"A","w1","f2","D",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f2")),fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","D"])
+    debug_assert(moving_left(w,a) == 1,"unsettled move kept: " + moving_left(w,a).to_string())
+    let again = host_upkeep::connect_move(w,a,"A","w1","f2","B",Map::new(),Some(host_upkeep::connect_fingerprint(w,a,"f2")),take,tell,["A","B"])
+    debug_assert(again.is_err() && !connects_of(w,b).contains("\"id\":\"f2@A\""),"not to a second station while the first is unsettled")
     return Ok(())
   }
   if case == "connect-stale-there" {
@@ -102,9 +163,9 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
     there.set("gone","p-2")
     host_upkeep::connect_move(w,a,"A","w1","f1","B",there,Some(host_upkeep::connect_fingerprint(w,a,"f1")),take,tell,["A","B"])?
     debug_assert(connects_of(w,b).contains("\"bind\":{\"profile\":\"p-2\"}"),"bound there: " + connects_of(w,b))
-    // (one whose station did not stop it first: not taken)
+    // (one whose station did not say drained: accepted, aligned with Node workspace.ts:1821-1852 and kept:true)
     let undrained = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("s9","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("s9")),("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("w1"))]))])
-    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",undrained).is_err(),"undrained not taken")
+    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",undrained).is_ok() && connects_of(w,b).contains("\"id\":\"s9@A\""),"undrained taken: " + connects_of(w,b))
     return Ok(())
   }
   if case == "connect-refused" {

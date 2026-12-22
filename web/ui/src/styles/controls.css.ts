@@ -39,7 +39,7 @@ export const btnDangerSolid = style({
   // red, white on which was 2.5:1)
   background: vars.red, borderColor: vars.red, color: vars.onPrimary,
   selectors: {
-    // A solid ground pointed at: a step towards the page, as the primary's (mbui ui/hand_moves.mbt).
+    // A solid ground pointed at: a step towards the page, as the primary's (Invar's ui/hand_moves.pion).
     "&:hover:not(:disabled)": { background: `color-mix(in srgb, ${vars.red} 85%, ${vars.canvas})` },
   },
 });

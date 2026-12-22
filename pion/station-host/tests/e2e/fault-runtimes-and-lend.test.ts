@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
+import { describe, after, test } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -274,7 +274,7 @@ while IFS= read -r line; do
   case "$m" in
     initialize) say '{"jsonrpc":"2.0","id":'"$id"',"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true}}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.9"}}}' ;;
     session/new|session/load)
-      url=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
+      url=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"name":"stillfail","url":"\\([^"]*\\)".*/\\1/p')
       tok=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"value":"Bearer \\([^"]*\\)".*/\\1/p')
       if [ "$m" = session/new ]; then
         next convs; sid="conv-$pid-$n"; printf 'conversation' > "$convs/$sid.db"
@@ -377,7 +377,9 @@ async function launch(data: string, app: string, env: Record<string, string>): P
     stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],
     env: {
       HOME: fresh("home"), TMPDIR: tmpdir(),
-      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_RUNNER: runner, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1", STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "200",
+      STILLFAIL_DEVIN_MANIFEST_URL: "http://127.0.0.1:1/devin-manifest.json", STILLFAIL_AGY_MANIFESTS_URL: "http://127.0.0.1:1/agy-manifests",
+      npm_config_registry: "http://127.0.0.1:1",
       // (nothing asked of the providers' own services: a fixture's login is never sent there, its answer never read)
       STILLFAIL_ANTHROPIC_API: "http://127.0.0.1:1", STILLFAIL_CLAUDE_TOKEN_URL: "http://127.0.0.1:1/v1/oauth/token", STILLFAIL_CHATGPT_API: "http://127.0.0.1:1",
       ...env,
@@ -512,6 +514,7 @@ async function stopsCleanly(s: Launched, appServers: number[]) {
 
 // ── 1. Codex's bare Bad Request ──
 
+describe("fault-runtimes-and-lend", { concurrency: 2 }, () => {
 test("a Codex turn refused with a bare Bad Request is not tried again by itself; a message takes its thread up again from its rollout, then starts afresh where that is refused too: its job kept, the account's other thread untouched", { skip, timeout: 120_000 }, async () => {
   const st = stationDir({
     language: "en", maxNudges: 0,
@@ -997,4 +1000,5 @@ test("a chat moved without the login it runs on: refused, it needs it there firs
   await new Promise((r) => setTimeout(r, 300));
   const betaTurns = Number(new DatabaseSync(join(b.data, "stillfail.db"), { timeout: 5000 }).prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key=?").get(one.key)?.n ?? -1);
   assert.equal(betaTurns, 1, "no new turn started on beta while chat is arrived-stopped");
+});
 });

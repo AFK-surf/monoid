@@ -1,0 +1,459 @@
+// Wave 193 Part A tests & controlled same-binary 5-round AB/BA real SQLite WAL benchmark (`W193_BENCH=1`):
+//   - letters_told stages writes in soon_tx for chunked multi-row flush (note: pre-w193 cache_in_soon_tx
+//     reused Burst::in_step, so both paths have sp=0; this patch removes per-event letter INSERTs, not SAVEPOINTs)
+//   - R16-1: 10,000-round churn bounded by LETTER_PENDING_MAX on real SQLite with FNV-1a64 parity
+//   - R16-2: outer soon_tx rollback & nested savepoint revision_page abort (injected via Shell::stood_in, 0 DDL)
+//   - R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overlay, log_put_rows_in_burst clear,
+//            and P2-3 check_legacy_attachment_list read-only pending probe (no forced flush_soon)
+//   - W193_S1: 50 distinct letters_told (controlled comparison: direct log_put_in_burst vs LETTER_PENDING)
+//   - W193_S1b: 50 overlapping letters_told (10 n x 5 revisions) on real 4 KiB WAL
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w193_fnv1a64(s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L
+  let prime : Int64 = 1099511628211L
+  for i in 0..<bs.length() {
+    h = h ^ (bs[i].to_int() & 0xFF).to_int64()
+    h = h * prime
+  }
+  h
+}
+
+fn w193_hex64(v : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<16 {
+    let nib = ((v >> ((15 - i) * 4)) & 15L).to_int()
+    sb.write_byte(digits.code_unit_at(nib).to_byte())
+  }
+  sb.to_string()
+}
+
+fn w193_count_substr(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w193_letters_digest(db : sql::Sql, st : String, th : Int) -> (Int, String) {
+  let rows = mt_rows(db, "SELECT station, thread, n, json FROM letter WHERE station = '" + st + "' AND thread = " + th.to_string() + " ORDER BY n")
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(sql::col_text(r, 0))
+    sb.write_char('\u{0}')
+    sb.write_string(sql::col_int(r, 1).to_string())
+    sb.write_char('\u{0}')
+    sb.write_string(sql::col_int(r, 2).to_string())
+    sb.write_char('\u{0}')
+    sb.write_string(sql::col_text(r, 3))
+    sb.write_char('\n')
+  }
+  let th_rows = mt_rows(db, "SELECT json FROM thread WHERE station = '" + st + "' AND id = " + th.to_string())
+  for r in th_rows {
+    sb.write_string("T:")
+    sb.write_string(sql::col_text(r, 0))
+    sb.write_char('\n')
+  }
+  (rows.length(), w193_hex64(w193_fnv1a64(sb.to_string())))
+}
+
+fn w193_all_letters_digest(db : sql::Sql) -> (Int, String) {
+  let rows = mt_rows(db, "SELECT station, thread, n, json FROM letter ORDER BY station, thread, n")
+  let sb = StringBuilder::new()
+  for r in rows {
+    sb.write_string(sql::col_text(r, 0))
+    sb.write_char('\u{0}')
+    sb.write_string(sql::col_int(r, 1).to_string())
+    sb.write_char('\u{0}')
+    sb.write_string(sql::col_int(r, 2).to_string())
+    sb.write_char('\u{0}')
+    sb.write_string(sql::col_text(r, 3))
+    sb.write_char('\n')
+  }
+  (rows.length(), w193_hex64(w193_fnv1a64(sb.to_string())))
+}
+
+fn w193_map_digest(m : Map[String, String]) -> (Int, String) {
+  let sb = StringBuilder::new()
+  let mut cnt = 0
+  for st in ["ws/a", "ws/b"] {
+    for th in 1..=5 {
+      for n in 0..<2500 {
+        let k = st + "\u{0}" + th.to_string() + "\u{0}" + n.to_string()
+        if let Some(raw) = m.get(k) {
+          sb.write_string(st)
+          sb.write_char('\u{0}')
+          sb.write_string(th.to_string())
+          sb.write_char('\u{0}')
+          sb.write_string(n.to_string())
+          sb.write_char('\u{0}')
+          sb.write_string(raw)
+          sb.write_char('\n')
+          cnt += 1
+        }
+      }
+    }
+  }
+  (cnt, w193_hex64(w193_fnv1a64(sb.to_string())))
+}
+
+fn w193_rev_letter_payload(th : Int, n : Int, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_int(th)),
+    ("letters", base_codec::json_arr([
+      base_codec::json_obj([
+        ("n", base_codec::json_int(n)),
+        ("from", base_codec::json_str("peer")),
+        ("text", base_codec::json_str(text)),
+        ("at", base_codec::json_int(2000 + n)),
+      ]),
+    ])),
+  ])
+}
+
+test "w193 letters_told: staged soon_tx coalescing, page notification, chunked flush" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w193-lt")
+  let db = core.db
+  letters_seed(db)
+  let deps = core.chat_page_reads.deps
+  let tk = chat_thread_key(core.page_station(OR_ST), 11)
+  let ids : Map[Int64, Bool] = Map::new()
+  ids.set(77L, true)
+  deps.subscribers.set(77L, PageReader::{ id: 77L, epoch: 0L, name: "chatLetters", keys: Map::new(), overview: Map::new(), immediate: false })
+  deps.by_source.set(tk, ids)
+
+  let start = sh.ran.length()
+  for n in 1..=200 {
+    core.letters_told(OR_ST, cws_letters_payload(11, n, n))
+  }
+  wpk_must(w193_count_substr(sh, start, "SAVEPOINT") == 0, "0 SAVEPOINTs")
+  wpk_must(w193_count_substr(sh, start, "INSERT OR REPLACE INTO letter") == 0, "0 eager letter INSERTs")
+  wpk_must(deps.dirty.contains(77L), "page_thread_changed notified subscriber")
+  wpk_must(store::letter_pending_count(db) == 200, "200 staged letters")
+  wpk_must(wpk_ok(store::log_span(db, "letter", OR_ST, 11), "span") == (200, 200), "span overlay")
+  wpk_must(wpk_ok(store::log_max_n(db, "letter", OR_ST, 11), "max_n") == 200, "max_n overlay")
+  wpk_ok(db.flush_soon(), "flush 200 letters")
+  wpk_must(store::letter_pending_count(db) == 0, "pending drained")
+  wpk_must(w193_count_substr(sh, start, "INSERT OR REPLACE INTO letter") == 4, "64+64+64+8 = 4 chunks")
+  wpk_must(sbs_count(sh, start, "COMMIT") == 1, "1 COMMIT")
+  let other = prb_open(sh, "w193-lt")
+  wpk_must(prb_count(other, "SELECT count(*) FROM letter WHERE station = 'ws/a' AND thread = 11") == 200, "200 durable")
+  wpk_must(letters_raw(other).contains("\"lettersLast\":200"), "thread summary durable")
+  other.close()
+  sh.dispose()
+}
+
+test "w193 R16-1: 10000-round churn bounded by LETTER_PENDING_MAX on real SQLite with FNV-1a64 parity" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w193-r161")
+  let db = core.db
+  let expected : Map[String, String] = Map::new()
+  let mut max_seen = 0
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<10000 {
+      let th = 1 + (i % 5)
+      let st = if (i % 2) == 0 { "ws/a" } else { "ws/b" }
+      let n = i % 2500
+      let raw = "{\"i\":" + i.to_string() + ",\"n\":" + n.to_string() + "}"
+      let _ = wpk_ok(store::log_put_letters_soon(b, st, th, [(n, raw)]), "churn")
+      expected.set(st + "\u{0}" + th.to_string() + "\u{0}" + n.to_string(), raw)
+      let cur = store::letter_pending_count(db)
+      if cur > max_seen { max_seen = cur }
+      wpk_must(cur <= store::LETTER_PENDING_MAX, "exceeded cap: " + cur.to_string())
+    }
+    sql::SqlResult::Ok(())
+  }), "churn tx")
+  wpk_ok(db.flush_soon(), "flush churn")
+  wpk_must(store::letter_pending_count(db) == 0, "drained")
+  wpk_must(max_seen == store::LETTER_PENDING_MAX, "reached cap cleanly: " + max_seen.to_string())
+  let (got_n, got_h) = w193_all_letters_digest(db)
+  let (exp_n, exp_h) = w193_map_digest(expected)
+  wpk_must(got_n == exp_n && got_h == exp_h, "FNV mismatch got=" + got_n.to_string() + "/" + got_h + " exp=" + exp_n.to_string() + "/" + exp_h)
+  sh.dispose()
+}
+
+test "w193 R16-2: outer soon_tx rollback and revision_page savepoint abort restore LETTER_PENDING" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fail_rev = [false]
+  sh.seed_empty_account("w193-r162")
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if fail_rev[0] && op == "sql.run" {
+      let stmt = j_str(args, "sql")
+      if stmt.contains("INSERT INTO station") {
+        let raw_params = base_codec::json_stringify(base_codec::json_get(args, "params").unwrap_or(base_codec::json_null()))
+        if raw_params.contains("attachmentRevision/11") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected revision_page abort" })
+        }
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "w193-r162"), "open").db
+  let core = ClientCore::new(CH_WS, OR_ST, rt, db, HeldStation::new().transport(), fn() -> Unit {})
+  letters_seed(db)
+
+  // (a) Outer soon_tx COMMIT failure drops staged letter and thread summary.
+  core.letters_told(OR_ST, w193_rev_letter_payload(11, 1, "keep"))
+  wpk_ok(db.flush_soon(), "seed flush")
+  core.letters_told(OR_ST, w193_rev_letter_payload(11, 2, "lost"))
+  wpk_must(store::letter_pending_count(db) == 1, "letter 2 staged")
+  sh.fail_commits = 1
+  wpk_must(db.flush_soon() is sql::SqlResult::Err(_), "commit fail expected")
+  wpk_must(store::letter_pending_count(db) == 0, "pending dropped")
+  wpk_must(wpk_ok(store::log_span(db, "letter", OR_ST, 11), "span after rb") == (1, 1), "letter 2 rolled back")
+  wpk_must(letters_raw(db).contains("\"lettersLast\":1"), "summary rolled back")
+
+  // (b) revision_page abort injected via Shell::stood_in (0 DDL/triggers) while n=2 is still pending.
+  let ev = core.events
+  let _ = wpk_ok(store::upsert_station_doc_in_burst(sql::Burst::in_step(db), OR_ST, "memory\nattachmentPending/11", "[0,1]"), "seed pending rev")
+  wpk_ok(db.flush_soon(), "flush rev seed")
+  core.letters_told(OR_ST, w193_rev_letter_payload(11, 2, "staged-before-abort"))
+  wpk_must(store::letter_pending_count(db) == 1, "n=2 still pending before revision_page")
+  fail_rev[0] = true
+  let ok = core.revision_page(ev, 11, true, 0L, 1L, 1L, [
+    base_codec::json_obj([("n", base_codec::json_int(2)), ("from", base_codec::json_str("peer")), ("text", base_codec::json_str("revised")), ("at", base_codec::json_int(2002))]),
+  ])
+  fail_rev[0] = false
+  wpk_must(!ok, "revision_page aborted as expected")
+  wpk_must(store::letter_pending_count(db) == 1, "pending restored after savepoint abort")
+  let ryw = wpk_ok(store::log_range(db, "letter", OR_ST, 11, 2, 2), "ryw after abort")
+  wpk_must(ryw.length() == 1 && ryw[0].1.contains("staged-before-abort"), "original staged row preserved")
+  wpk_ok(db.flush_soon(), "flush restored letter")
+  let disk = mt_rows(db, "SELECT json FROM letter WHERE station = 'ws/a' AND thread = 11 AND n = 2")
+  wpk_must(disk.length() == 1 && sql::col_text(disk[0], 0).contains("staged-before-abort"), "restored letter persisted")
+  db.close()
+  sh.dispose()
+}
+
+test "w193 R16-3: cross-frame/cross-thread flush, replay 0-write, log_held overlay, clear, and P2-3 pending probe" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w193-r163")
+  let db = core.db
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/b", 2, [(1, "{\"m\":\"b2-1\"}")]), "b2-1")
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", 1, [(1, "{\"m\":\"a1-1\"}"), (2, "{\"m\":\"a1-2\"}")]), "a1")
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", 1, [(2, "{\"m\":\"a1-2-v2\"}")]), "a1-v2")
+    wpk_must(store::letter_pending_has_station(db, "ws/a") && store::letter_pending_has_station(db, "ws/b") && !store::letter_pending_has_station(db, "ws/c"), "has_station")
+    let held = wpk_ok(store::log_held(b, "letter", "ws/a", 1, [1, 2]), "log_held overlay")
+    wpk_must(held.get(1) == Some("{\"m\":\"a1-1\"}") && held.get(2) == Some("{\"m\":\"a1-2-v2\"}"), "log_held sees pending")
+    let _ = wpk_ok(store::log_put_rows_in_burst(b, "letter", [("ws/a", 1, 2, "{\"m\":\"direct-2\"}")]), "direct row put")
+    sql::SqlResult::Ok(())
+  }), "mixed")
+  wpk_ok(db.flush_soon(), "flush mixed")
+  wpk_must(sql::col_text(mt_rows(db, "SELECT json FROM letter WHERE station='ws/a' AND thread=1 AND n=2")[0], 0) == "{\"m\":\"direct-2\"}", "direct row not clobbered")
+
+  // Identical replay across both stations issues 0 batch inserts.
+  let s_rep = sh.ran.length()
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/b", 2, [(1, "{\"m\":\"b2-1\"}")]), "rep b")
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", 1, [(1, "{\"m\":\"a1-1\"}"), (2, "{\"m\":\"direct-2\"}")]), "rep a")
+    sql::SqlResult::Ok(())
+  }), "replay")
+  wpk_ok(db.flush_soon(), "flush replay")
+  wpk_must(w193_count_substr(sh, s_rep, "INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES") == 0, "0 batch inserts on identical replay")
+
+  // Direct flush_letter_pending_in_burst and idempotent empty call.
+  let s_single = sh.ran.length()
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", 1, [(9, "{\"m\":\"fresh-9\"}")]), "fresh 9")
+    sql::SqlResult::Ok(())
+  }), "stage 9")
+  wpk_must(store::letter_pending_count(db) == 1, "1 pending")
+  wpk_ok(store::flush_letter_pending_in_burst(sql::Burst::in_step(db)), "flush in burst")
+  wpk_ok(store::flush_letter_pending_in_burst(sql::Burst::in_step(db)), "idempotent empty flush")
+  wpk_must(w193_count_substr(sh, s_single, "INSERT OR REPLACE INTO letter") == 1, "single chunk for 1 row")
+  wpk_ok(db.flush_soon(), "commit")
+  sh.dispose()
+
+  // P2-3: check_legacy_attachment_list must not force flush_soon when LETTER_PENDING has rows for the station.
+  let rt2 = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (c2, sh2, _) = gap_core(rt2, remote)
+  let st = ch_st("st1")
+  prb_exec(c2.db, "INSERT INTO list(station, list) VALUES ('" + st + "', 'threads')")
+  c2.letters_told(st, w193_rev_letter_payload(7, 1, "pending-only"))
+  wpk_must(c2.db.has_soon_open() && store::letter_pending_has_station(c2.db, st), "soon_tx open with pending letter")
+  c2.check_legacy_attachment_list(st)
+  rt2.tick()
+  wpk_must(c2.db.has_soon_open() && store::letter_pending_has_station(c2.db, st), "check_legacy_attachment_list did not flush soon_tx")
+  wpk_must(remote.asked.length() == 1 && remote.asked[0].1.starts_with("/threads"), "legacy threads list requested")
+  wpk_ok(c2.db.flush_soon(), "cleanup flush")
+  sh2.dispose()
+}
+
+fn w193_open_wal(tag : String) -> (effect::Runtime, sqlite_shell::SqliteShell, ClientCore, Array[Int64], Array[Int64], Array[Int64], Array[Int64], String) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w193-" + tag + "-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w193", path)
+  let ins_sql = [0L]
+  let sel_sql = [0L]
+  let sp_n = [0L]
+  let bound = [0L]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    let stmt = j_str(args, "sql")
+    if op == "sql.exec" && stmt.starts_with("SAVEPOINT ") {
+      sp_n[0] += 1L
+    }
+    if op == "sql.run" && stmt.contains("INTO letter ") {
+      ins_sql[0] += 1L
+      if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
+        for p in params {
+          match p {
+            base_codec::Json::Str(s) => bound[0] += s.to_bytes().length().to_int64()
+            base_codec::Json::Num(_, _) => bound[0] += 8L
+            _ => ()
+          }
+        }
+      }
+    } else if op == "sql.all" && stmt.contains("FROM letter ") {
+      sel_sql[0] += 1L
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "w193"), "open").db
+  mt_exec(db, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA page_size")[0], 0) == 4096, "4 KiB page")
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "clean WAL")
+  let c = ClientCore::new(CH_WS, OR_ST, rt, db, HeldStation::new().transport(), fn() -> Unit {})
+  (rt, sh, c, ins_sql, sel_sql, sp_n, bound, path)
+}
+
+fn w193_cleanup(path : String) -> Unit {
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+// Faithful pre-w193 control arm (nested cache_in_soon_tx -> Burst::in_step, direct log_put_in_burst,
+// revisions.moved, dirty_threads, put_thread_json_soon, and both page_thread_changed calls).
+fn w193_old_letters_told(c : ClientCore, st : String, data : base_codec::Json) -> Unit {
+  let id = match base_codec::json_get(data, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => return
+  }
+  let letters = present::cj_arr(data, "letters")
+  if letters.length() == 0 { return }
+  let _ = c.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let items : Array[(Int, String)] = []
+    match base_codec::json_get(data, "letters") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for e in xs {
+          match base_codec::json_get(e, "n") {
+            Some(base_codec::Json::Num(n, _)) => items.push((n.to_int(), base_codec::json_stringify(e)))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    if items.length() > 0 {
+      match c.cache_in_soon_tx(fn(inner : sql::Burst) -> sql::SqlResult[Int] {
+        store::log_put_in_burst(inner, "letter", st, id, items)
+      }) {
+        sql::SqlResult::Ok(_) => c.page_thread_changed(st, id)
+        sql::SqlResult::Err(_) => ()
+      }
+    }
+    let held = match c.page_summary(st, id) {
+      Some((s, _)) => s
+      None => return sql::SqlResult::Ok(())
+    }
+    if c.station_events(st) is Some(ev) {
+      let last = j_int(held, "lettersLast")
+      let seen_n : Map[Int, Bool] = Map::new()
+      for row in letters {
+        let n = j_int(row, "n")
+        if n > 0 && (n <= last || seen_n.contains(n)) { ev.revisions.moved(id) }
+        if n > 0 { seen_n.set(n, true) }
+      }
+    }
+    match thread_after_letters(held, letters) {
+      Some(next) => if !present::cj_eq(next, held) {
+        match store::put_thread_json_soon(b, st, id, base_codec::json_stringify(next)) {
+          sql::SqlResult::Ok(_) => c.page_thread_changed(st, id)
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+      }
+      None => match c.station_events(st) {
+        Some(ev) => ev.dirty_threads.set(id, true)
+        None => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+}
+
+fn w193_s1_arm(overlap : Bool, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int, String) {
+  let tag = (if overlap { "s1b" } else { "s1" }) + (if new_arm { "n-" } else { "o-" }) + round.to_string()
+  let (_, sh, c, ins_sql, sel_sql, sp_n, bound, path) = w193_open_wal(tag)
+  let db = c.db
+  letters_seed(db)
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "truncate seed")
+  ins_sql[0] = 0L
+  sel_sql[0] = 0L
+  sp_n[0] = 0L
+  bound[0] = 0L
+  let t0 = clock_monotonic_us()
+  for i in 0..<50 {
+    let n = if overlap { 1 + (i % 10) } else { 1 + i }
+    let payload = if overlap {
+      w193_rev_letter_payload(11, n, "rev-" + i.to_string() + "-body")
+    } else {
+      cws_letters_payload(11, n, n)
+    }
+    if new_arm {
+      c.letters_told(OR_ST, payload)
+    } else {
+      w193_old_letters_told(c, OR_ST, payload)
+    }
+  }
+  wpk_ok(db.flush_soon(), "flush s1")
+  let tot_us = clock_monotonic_us() - t0
+  let wal_b = psd_bytes(path + "-wal")
+  let (busy, frames, done) = wci_ckpt_now(db)
+  wpk_must(busy == 0L && frames > 0L && done == frames, "ckpt s1")
+  let (rn, h) = w193_letters_digest(db, OR_ST, 11)
+  db.close()
+  sh.dispose()
+  w193_cleanup(path)
+  (tot_us, ins_sql[0], sel_sql[0], sp_n[0], bound[0], wal_b, frames, rn, h)
+}
+
+test "w193 AB/BA 5-round real SQLite WAL benchmark" {
+  let enabled = cw_getenv(str_data_ptr("W193_BENCH\u{0}"))
+  if ptr_is_null(enabled) || cstr_to_str(enabled) != "1" { return }
+  cw_say("W193_BENCH_NOTE controlled same-binary direct log_put_in_burst vs staged LETTER_PENDING batch-flush")
+  for overlap in [false, true] {
+    let label = if overlap { "W193_S1b[50x_overlapping_10x5]" } else { "W193_S1[50x_distinct_letters_told]" }
+    let mut ref_n = -1
+    let mut ref_h = ""
+    for r in 0..<5 {
+      let order = if r % 2 == 0 { [false, true] } else { [true, false] }
+      for is_new in order {
+        let (tot, ins_n, sel_n, sps, bbytes, wal_b, frames, rn, h) = w193_s1_arm(overlap, is_new, r)
+        if ref_n < 0 { ref_n = rn; ref_h = h }
+        wpk_must(rn == ref_n && h == ref_h, label + " FNV mismatch round=" + r.to_string())
+        let arm = if is_new { "NEW" } else { "OLD" }
+        cw_say(label + " r=" + r.to_string() + " " + arm + " tot_us=" + tot.to_string() + " ins_sql=" + ins_n.to_string() + " sel_sql=" + sel_n.to_string() + " sp=" + sps.to_string() + " bound_b=" + bbytes.to_string() + " wal_b=" + wal_b.to_string() + " wal_kb=" + (wal_b.to_double() / 1024.0).to_string() + " frames=" + frames.to_string() + " rows=" + rn.to_string() + " fnv=" + h)
+      }
+    }
+  }
+}

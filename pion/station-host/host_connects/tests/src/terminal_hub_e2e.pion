@@ -307,18 +307,6 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
     }
     let http_tok = host_runtime::CancelToken::new()
     let ready : Channel[Bool] = Channel::new(1)
-    let routes = host_http::Routes::new()
-    let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
-      match req.head.header("x-test-role") {
-        Some("rw") => host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-hub", read_only: false }
-        Some("ro") => host_connects::TerminalViewer::{ name: "bob", email: "bob@example.com", workspace: "ws-hub", read_only: true }
-        Some("other") => host_connects::TerminalViewer::{ name: "eve", email: "eve@example.com", workspace: "ws-other", read_only: false }
-        _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
-      }
-    }
-    host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
-    .with_offered(fn() -> Bool { offered_flag.load() != 0 })
-    .register(routes)
     let head_json = terminals_proto::TerminalHead::{
       terminal: terminals_proto::TerminalHeadInner::{
         cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
@@ -327,7 +315,19 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
 
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
-        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, move routes)
+        let routes = host_http::Routes::new()
+        let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
+          match req.head.header("x-test-role") {
+            Some("rw") => host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-hub", read_only: false }
+            Some("ro") => host_connects::TerminalViewer::{ name: "bob", email: "bob@example.com", workspace: "ws-hub", read_only: true }
+            Some("other") => host_connects::TerminalViewer::{ name: "eve", email: "eve@example.com", workspace: "ws-other", read_only: false }
+            _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
+          }
+        }
+        host_connects::ConnectsRoutes::new(h.clone(), viewer_of)
+        .with_offered(fn() -> Bool { offered_flag.load() != 0 })
+        .register(routes)
+        let _ = host_http::serve_routes(w, None, http_tok, listener, host_http::Door::Admin, inbox, fn() -> String { "{}" }, ready, routes)
         inbox.stop()
       })
       if ready.recv() != Some(true) {

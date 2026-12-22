@@ -1,0 +1,256 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn projection_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => panic(text)
+  }
+}
+
+fn projection_cold(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match sql::Sql::open(sh.sh, name) {
+    sql::SqlResult::Ok(db) => {
+      db.set_read_only(true)
+      db
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn projection_snapshot(db : sql::Sql, key : String, absent : Bool = false) -> String {
+  let jobs = fn(xs : Option[Array[base_codec::Json]]) -> String {
+    match xs { Some(a) => base_codec::json_stringify(base_codec::json_arr(a)); None => "-" }
+  }
+  let field = fn(x : Option[base_codec::Json]) -> String {
+    match x { Some(v) => base_codec::json_stringify(v); None => "-" }
+  }
+  let one = jobs(store::session_jobs(db, "s", key))
+  let many = jobs(store::session_jobs_many(db, "s", [key]).get(key).unwrap_or(None))
+  let base = match store::elsewhere_probes_many(db, "s", [key], false, fn(_ : String) -> Bool { false }).get(key) {
+    Some(p) => {
+      let mut ids = if p.has_detail { "+" } else { "-" }
+      for id in p.thread_ids { ids += "," + id.to_string() }
+      ids
+    }
+    None => panic("probe")
+  }
+  match store::session_agent_cards_many(db, "s", [key]).get(key) {
+    Some(c) => one + "|" + many + "|" + base + (if c.detail_is_obj { "+" } else { "-" }) + "|" + jobs(c.jobs) + "|" + jobs(c.session_jobs) + "|" + field(c.summary) + "|" + field(c.detail_session)
+    // (a session none wrote, where asked of: what is read of it, its card none)
+    None if absent => one + "|" + many + "|" + base + "|no card"
+    None => panic("card " + key)
+  }
+}
+
+test "split job and detail writes retain other session projections" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "retain").db
+  let cold = projection_cold(sh, "retain")
+  mt_run(db, "INSERT INTO session(station,key,listed,summary,detail) VALUES ('s','inline',1,'{}','{\"jobs\":[]}'),('s','legacy',1,NULL,'{\"session\":{}}')")
+  let doc = projection_json("{\"jobs\":[{\"id\":\"a\"}],\"threads\":[{\"id\":7}]}")
+  for key in ["keep", "edit", "jobs-only"] { ts_must(store::session_detail_put(db, "s", key, doc), key) }
+  // A card can supply jobs on a miss. Also warm one key with no card.
+  let only = fn() -> String {
+    base_codec::json_stringify(base_codec::json_arr(store::session_jobs(db, "s", "jobs-only").unwrap_or([])))
+  }
+  ts_must(only() == "[{\"id\":\"a\"}]", "jobs only")
+  let expected = projection_snapshot(cold, "keep")
+  ts_must(projection_snapshot(db, "keep") == expected, "initial")
+  let check = fn(key : String) -> Unit {
+    let at = sh.ran.length()
+    ts_must(only() == "[{\"id\":\"a\"}]" && projection_snapshot(db, "keep") == expected && sh.ran.length() == at, "hot after " + key)
+    ts_must(projection_snapshot(db, key) == projection_snapshot(cold, key), "changed " + key)
+  }
+  let edit = fn(key : String, id : String, remove : Bool, changed : Bool) -> Unit {
+    let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+      if remove { return store::session_detail_job_out_in_burst(b, "s", key, id) }
+      store::session_detail_job_in_burst(b, "s", key, base_codec::json_obj([("id", base_codec::json_str(id)), ("n", base_codec::json_int(2))]))
+    })
+    match result {
+      sql::SqlResult::Ok(v) => ts_must(v == changed, id)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    check(key)
+  }
+  check("edit")
+  edit("edit", "a", false, true)
+  edit("edit", "a", false, false)
+  edit("edit", "b", false, true)
+  edit("edit", "a", true, true)
+  edit("edit", "missing", true, false)
+  let _ = store::session_detail_put(db, "s", "edit", doc)
+  check("edit")
+  edit("edit", "extra", false, true)
+  let _ = store::session_detail_put(db, "s", "edit", doc)
+  check("edit")
+  check("inline")
+  edit("inline", "a", false, true)
+  check("legacy")
+  for key in ["legacy", "edit", "new"] {
+    ts_must(store::session_detail_put(db, "s", key, projection_json("{\"jobs\":[],\"threads\":[{\"id\":9}]}")), "replace " + key)
+    check(key)
+  }
+  cold.close()
+  sh.dispose()
+}
+
+test "untracked writes and transaction boundaries invalidate session projections" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "invalidate").db
+  let cold = projection_cold(sh, "invalidate")
+  let _ = store::session_detail_put(db, "s", "k", projection_json("{\"jobs\":[{\"id\":\"a\"}]}"))
+  let verify = fn(label : String) -> Unit {
+    let at = sh.ran.length()
+    let got = projection_snapshot(db, "k")
+    ts_must(sh.ran.length() > at && got == projection_snapshot(cold, "k"), label)
+  }
+  verify("initial")
+  for save in [false, true] {
+    ts_must(db.exec("BEGIN IMMEDIATE") is sql::SqlResult::Ok(_), "begin")
+    if save { ts_must(db.exec("SAVEPOINT p") is sql::SqlResult::Ok(_), "savepoint") }
+    let before = projection_snapshot(db, "k")
+    ts_must(store::session_detail_job_out_in_burst(sql::Burst::in_step(db), "s", "k", "a") is sql::SqlResult::Ok(true), "remove")
+    ts_must(projection_snapshot(db, "k") != before, "uncommitted")
+    ts_must(db.exec(if save { "ROLLBACK TO SAVEPOINT p" } else { "ROLLBACK" }) is sql::SqlResult::Ok(_), "undo")
+    if save { ts_must(db.exec("COMMIT") is sql::SqlResult::Ok(_), "commit") }
+    verify("rollback")
+  }
+  for q in [
+    "UPDATE session_job SET json='{}'",
+    "DELETE FROM session_job",
+    "UPDATE session_detail_jobs SET jobs='[1]'",
+    "DELETE FROM session_detail_jobs",
+    "UPDATE session_detail SET detail='{\"session\":1}'",
+    "DELETE FROM session_detail",
+  ] {
+    mt_run(db, q)
+    verify(q)
+  }
+  ts_must(db.exec("UPDATE session SET summary='{}'") is sql::SqlResult::Ok(_), "raw exec")
+  verify("raw exec")
+  db.set_read_only(true)
+  verify("read only")
+  db.set_read_only(false)
+  verify("writable")
+  db.close()
+  ts_must(store::session_agent_cards_many(db, "s", ["k"]).length() == 0 && store::session_jobs(db, "s", "k").is_none(), "closed")
+  cold.close()
+  sh.dispose()
+}
+
+test "a long canonical summary reuses jobs while invalid or deep summaries recover the detail session" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "summary").db
+  let cold = projection_cold(sh, "summary")
+  let pad = om_repeat("x", 2200)
+  let big = "{\"pad\":\"" + pad + "\"}"
+  let _ = store::session_detail_put(db, "s", "k", projection_json("{\"session\":" + big + ",\"jobs\":[]}"))
+  for raw in [big, om_repeat("[", 520) + "0" + om_repeat("]", 520), pad, ""] {
+    mt_run(db, "UPDATE session SET summary='{}'")
+    db.invalidate_caches()
+    let _ = store::session_agent_cards_many(db, "s", ["k"])
+    mt_run(db, "UPDATE session SET summary=nullif(?,'')", params=[base_codec::json_str(raw)])
+    let at = sh.ran.length()
+    let cards = store::session_agent_cards_many(db, "s", ["k"])
+    ts_must(co_ran(sh, at, "s.summary,s.listed,s.detail IS NOT NULL") == 1, "check")
+    ts_must(co_ran(sh, at, "SELECT sm,CASE WHEN obj") == (if raw == big { 0 } else { 1 }), "full")
+    match cards.get("k") {
+      Some(c) => ts_must(c.summary.is_some() == (raw == big) && c.detail_session.is_none() == (raw == big), "session fallback")
+      None => panic("summary")
+    }
+    ts_must(projection_snapshot(db, "k") == projection_snapshot(cold, "k"), "summary parity")
+    db.invalidate_caches()
+    ts_must(projection_snapshot(db, "k") == projection_snapshot(cold, "k"), "full decode")
+  }
+  cold.close()
+  sh.dispose()
+}
+
+/// `key`'s projections read on `db` with no statement asked.
+fn projection_hot(sh : sqlite_shell::SqliteShell, db : sql::Sql, key : String, want : String) -> Bool {
+  let at = sh.ran.length()
+  projection_snapshot(db, key) == want && sh.ran.length() == at
+}
+
+fn projection_job_in(db : sql::Sql, key : String, id : String) -> Unit {
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(b, "s", key, base_codec::json_obj([("id", base_codec::json_str(id)), ("n", base_codec::json_int(3))]))
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "a session read absent, then written, is read as written, the others kept" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "absent").db
+  let cold = projection_cold(sh, "absent")
+  let doc = projection_json("{\"jobs\":[{\"id\":\"a\"}],\"threads\":[{\"id\":7}]}")
+  ts_must(store::session_detail_put(db, "s", "keep", doc), "keep")
+  let keep = projection_snapshot(db, "keep")
+  // (what is kept of a session none wrote: read once, then held)
+  let none = projection_snapshot(db, "new", absent=true)
+  ts_must(none == projection_snapshot(cold, "new", absent=true), "absent: as a cold handle reads it")
+  let at = sh.ran.length()
+  ts_must(projection_snapshot(db, "new", absent=true) == none && sh.ran.length() == at, "absent: held")
+  ts_must(store::session_detail_put(db, "s", "new", doc), "new")
+  let written = projection_snapshot(db, "new")
+  ts_must(written != none && written == projection_snapshot(cold, "new"), "written: read as a cold handle reads it")
+  ts_must(projection_hot(sh, db, "keep", keep), "the others kept")
+  cold.close()
+  sh.dispose()
+}
+
+test "session projections past what is held let go of, then kept and let go of as before" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "many").db
+  let cold = projection_cold(sh, "many")
+  // (more sessions than a projection cache holds, 1,024 and its mark: each read once)
+  mt_run(db, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1099) INSERT INTO session(station,key,listed,summary,detail) SELECT 's', 'k' || i, 1, '{}', '{\"jobs\":[{\"id\":\"a\"}]}' FROM n")
+  for i in 0..<1100 { let _ = projection_snapshot(db, "k" + i.to_string()) }
+  let last = projection_snapshot(db, "k1099")
+  ts_must(last == projection_snapshot(cold, "k1099") && projection_hot(sh, db, "k1099", last), "the last read held")
+  let before = projection_snapshot(db, "k1098")
+  ts_must(projection_hot(sh, db, "k1098", before), "the one before held")
+  // (one written: read as written, the others held; one let go of read again as it stands)
+  projection_job_in(db, "k1099", "b")
+  ts_must(projection_snapshot(db, "k1099") == projection_snapshot(cold, "k1099") && projection_snapshot(db, "k1099") != last, "written")
+  ts_must(projection_hot(sh, db, "k1098", before), "the others held")
+  // (the first read let go of past the bound: read again of SQLite)
+  let want_k0 = projection_snapshot(cold, "k0")
+  let evicted = sh.ran.length()
+  ts_must(projection_snapshot(db, "k0") == want_k0 && sh.ran.length() > evicted, "the first let go of")
+  projection_job_in(db, "k3", "b")
+  ts_must(projection_snapshot(db, "k3") == projection_snapshot(cold, "k3"), "one let go of, written")
+  ts_must(projection_hot(sh, db, "k1098", before), "still held")
+  cold.close()
+  sh.dispose()
+}
+
+test "a job written to a session whose detail nests too deep to parse keeps the others" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "deep").db
+  let cold = projection_cold(sh, "deep")
+  ts_must(store::session_detail_put(db, "s", "keep", projection_json("{\"jobs\":[{\"id\":\"a\"}]}")), "keep")
+  let deep = "{\"session\":" + om_repeat("[", 600) + "0" + om_repeat("]", 600) + ",\"jobs\":[{\"id\":\"a\"}]}"
+  mt_run(db, "INSERT INTO session(station,key,listed,summary,detail) VALUES ('s','deep',1,'{}',?)", params=[base_codec::json_str(deep)])
+  let keep = projection_snapshot(db, "keep")
+  ts_must(projection_snapshot(db, "deep") == projection_snapshot(cold, "deep"), "deep: as a cold handle reads it")
+  for id in ["b", "a"] {
+    projection_job_in(db, "deep", id)
+    ts_must(projection_snapshot(db, "deep") == projection_snapshot(cold, "deep"), "deep written " + id)
+    ts_must(projection_hot(sh, db, "keep", keep), "the others kept " + id)
+  }
+  cold.close()
+  sh.dispose()
+}

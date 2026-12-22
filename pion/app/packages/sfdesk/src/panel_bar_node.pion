@@ -37,7 +37,7 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
       "screen" => {
         let card = src.topic("screenCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
         let sk = settings::text(card, "kind")
-        if sk == "simulator" {
+        if sk == "simulator" || screen.starts_with("android:") {
           "phone"
         } else if sk == "browser" || screen.starts_with("browser:") {
           "web"
@@ -61,8 +61,8 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     return SideMark::Icon("web")
   }
   SideMark::Icon(if sfbase::view_tab_file(tab) is Some(f) {
-    if sfbase::is_mbui_viz(f.file.name) {
-      sfbase::tab_mbui_meta(src, tabs_key(r), tab, f, r.station).1
+    if sfbase::is_widget_viz(f.file.name) {
+      sfbase::tab_widget_meta(src, tabs_key(r), tab, f, r.station).1
     } else if sfbase::preview_kind(f.file.name).0 == Some(sfbase::KImage) {
       "photo"
     } else {
@@ -80,8 +80,11 @@ fn side_mark_of(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     "spawned"
   } else if sfpages::side_tab(tab) {
     "chat"
-  } else {
+  } else if tab == "letters" {
     "chats"
+  } else {
+    // (a tab of no kind known here, or none: a plain file's, never agent 往来's)
+    "file"
   })
 }
 
@@ -115,32 +118,42 @@ fn side_bar_look_node(on_tape : Bool) -> ui::Style {
     side_bar_tape_in(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under), roots)
   } else {
     let over = sf::window_keys_bar_over_now()
-    let bar_h = ui::Space::px(.S11) + over
-    side_bar_look().then(ui::style(h=.Fixed(bar_h), pt=sf::room_of(over), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now()))))
+    // (in Comma's look as high as a page's bar beside it, its line under it within that height as the page's is, so its
+    // keys stand on the page's keys' line and as far in from the window's side as from its top: sf::bar_keys_top)
+    let comma = sf::comma_look_now()
+    let bar_h = (if comma { sf::wide_bar_h() } else { ui::Space::px(.S11) }) + over
+    let under = if comma { sf::hairline_h } else { 0.0 }
+    // (in Comma's look its first tab as far in from the panel's line at its start as from the bar's top: the line's
+    // width, then the room over and under a tab in the bar's height under its own line)
+    let start = if comma { sf::comma_surface_edge_w + (sf::wide_bar_h() - sf::hairline_h - sf::side_tab_side) / 2.0 } else { side_bar_start }
+    side_bar_look().then(ui::style(h=.Fixed(bar_h), pl=sf::room_of(start), pt=sf::room_of(over), pb=sf::room_of(under), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now(), bare=true))))
   }
 }
 
 ///|
 /// Chat `r`'s panel's bar in node `n` (side_bar_row's), what it shows as `shown` says it (its tabs and the one in front),
 /// read by `src`; on the tape (`on_tape`) a panel of its own, a tab alone its title. Its tips in `tips`.
-fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, shown : () -> (Array[String], String), on_tape : Bool, tips : sf::TipLayer) -> Unit {
+fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, shown : () -> (Array[String], String), on_tape : Bool, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
+  let act = action_src.unwrap_or(src)
   // (its head alone: told as the chat's agents or thread change, not as a word comes into a message)
   let view = fn() { sfbase::chat_view_now(src, r) }
   let tabs = fn() { shown().0 }
   let front = fn() { shown().1 }
   let alone = fn() { on_tape && tabs().length() == 1 }
+  let comma = sf::comma_look_now()
   n.box(fn(bar) {
     sf::style_node(bar, fn() { side_bar_look_node(on_tape) }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     // (the desktop app has no title bar: the panel's bar drags the window as the page's does, where nothing in it
     // takes the press)
     bar.shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail").moves_window(.By(ui::window_inset_now)) |> ignore
-    if sf::comma_look_now() {
+    if comma {
       bar.box(fn(rule) {
         rule
         .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
-        .height(.Is(Some(1.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
+        // (a surface's line, half a point)
+        .height(.Is(Some(sf::comma_surface_edge_w)), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         .points(.Is(false))
-        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.line } else { 0L } }), loc="src/sfdesk/panel_bar_node.pion@stillfail")
+        .ground(.By(fn() { sf::surface_outline().1 }), loc="src/sfdesk/panel_bar_node.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
@@ -152,11 +165,11 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
           side_title_node(p, src, r, view, fn() { collections::arr_get(tabs(), 0).unwrap_or("") })
         } else {
           sf::style_node(p, fn() { side_tab_list }, in_row=true, loc="src/sfdesk/panel_bar_node.pion@stillfail")
-          side_tabs_node(p, src, r, view, tabs, front, true, tips)
+          side_tabs_node(p, src, r, view, tabs, front, true, tips, action_src?=action_src)
         }
       }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     } else {
-      side_tabs_node(bar, src, r, view, tabs, front, false, tips)
+      side_tabs_node(bar, src, r, view, tabs, front, false, tips, action_src?=action_src)
     }
     // the station's screen or terminal in front: expand to full window, or pop out to a window of its own (a screen's
     // with touch its own 全屏 does it, over all of it with the system's bars put away: sfpages' full_asked, so not
@@ -178,7 +191,7 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
           }
           None => ()
         }
-      }, tips=tips, linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     let window_page = fn() {
@@ -191,7 +204,7 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
     // tab's is its own bar's), the tab over the whole window (tab_full_node.mbt)
     bar.show(at_once=true, fn() {
       match sfbase::view_tab_file(front()) {
-        Some(f) => sfbase::is_mbui_viz(f.file.name)
+        Some(f) => sfbase::is_widget_viz(f.file.name)
         Option::None => false
       }
     }, fn(e) {
@@ -206,24 +219,28 @@ fn side_bar_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, show
       sf::icon_button_node(e, "external", fn() { sf::t("web-pages.screen.window") }, fn() {
         let tab = front()
         match window_page() {
-          Some(p) => if sfbase::open_window(p) { side_change(src, r, "close", Some(tab)) }
-          Option::None => tab_window_open(src, r, tab) |> ignore
+          Some(p) => if sfbase::open_window(p) { side_change(act, r, "close", Some(tab)) }
+          Option::None => tab_window_open(act, r, tab) |> ignore
         }
-      }, tips=tips, linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
     // the panel's switch stays in its top right corner, open or closed; in the short column, the column's
     // (histories_ticked)
     bar.show(at_once=true, fn() { !column_short.get() }, fn(e) {
       e.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+      // (in Comma's look its two keys gap-xs apart, as RightSidebar's actions: their grounds never meet)
+      if comma {
+        e.gap(.Is(sf::keys_apart()), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+      }
       let plus_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       plus_ref.v = Some(sf::icon_button_node(e, "plus", fn() { sf::t("web-pages.chat.openPanelTab") }, fn() {
         match plus_ref.v {
-          Some(at) => side_mode_menu_open(src, r, view, at.placed_window_now(), .End)
+          Some(at) => side_mode_menu_open(act, r, fn() { sfbase::chat_view_now(act, r) }, at.placed_window_now(), .End)
           Option::None => ()
         }
-      }, tips=tips, linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail"),)
-      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(src, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
+      }, tips=tips, size=sf::bar_key_side(), linked=bar_linked, loc="src/sfdesk/panel_bar_node.pion@stillfail"),)
+      sf::icon_button_node(e, "panel-close", fn() { sf::t("web-pages.chat.closePanel") }, fn() { side_change(act, r, "clear", Option::None) }, tips=tips, icon_now=fn() { if alone() { "close" } else { "panel-close" } }, size=sf::bar_key_side(), linked=fn() { if on_tape { Option::None } else { sf::bar_keys_link() } }, shortcut="panel.close", loc="src/sfdesk/panel_bar_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
   }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
@@ -376,7 +393,8 @@ fn side_tab_menu_icon(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
 /// The panel's tabs in `p` as retained window tree nodes (`@sf.tab_strip_node`): uniform slot widths with deferred
 /// resize on repeated × clicks, smart × visibility (zero alpha=0 click-through), horizontal scrolling with wheel
 /// support and edge fades, overflow switcher menu, context menu, and drag-to-reorder.
-fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tabs : () -> Array[String], front : () -> String, on_tape : Bool, tips : sf::TipLayer) -> Unit {
+fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], tabs : () -> Array[String], front : () -> String, on_tape : Bool, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
+  let act = action_src.unwrap_or(src)
   let jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
   let job_of = fn(job : String) -> Option[codec::Json] {
     let held = match collections::ordered_map_get_mapkey(jobs_held, job) {
@@ -390,11 +408,36 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     held.get()
   }
   let names = fn(tab : String) { side_tab_names(src, r, view(), tab, job_of=job_of) }
-  let can_reopen = fn() { collections::opt_map(view(), fn(v) { v.tabs.can_reopen }).unwrap_or(false) }
-  let key_hint = fn(action : String) -> String {
-    settings::key_label(src.topic("prefs", collections::ordered_map_new()).get().value, action)
+  // Window-root overlay menus can outlive `p` parking, so read/dispatch through outer `act` rather than `src`.
+  let menu_shown = match action_src {
+    Some(outer) => fn() { side_shown(outer, r) }
+    Option::None => fn() { (tabs(), front()) }
   }
-  let strip_h = if on_tape { bar_button_side() } else { 44.0 }
+  let menu_view = fn() { sfbase::chat_view_now(act, r) }
+  let menu_can_reopen = fn() { collections::opt_map(menu_view(), fn(v) { v.tabs.can_reopen }).unwrap_or(false) }
+  let menu_key_hint = fn(action : String) -> String {
+    settings::key_label(act.topic("prefs", collections::ordered_map_new()).get().value, action)
+  }
+  let menu_job_of = match action_src {
+    Some(outer) => {
+      let menu_jobs_held : collections::OrderedMap[String, signals::Computed[Option[codec::Json]]] = collections::ordered_map_new()
+      fn(job : String) -> Option[codec::Json] {
+        let held = match collections::ordered_map_get_mapkey(menu_jobs_held, job) {
+          Some(c) => c
+          Option::None => {
+            let c = sfbase::topic_value_held(outer, "job", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station)), ("id", codec::Json::String(job))]; collections::ordered_map_from_array(pairs) }))
+            menu_jobs_held.set(job, c)
+            c
+          }
+        }
+        held.get()
+      }
+    }
+    Option::None => job_of
+  }
+  let menu_names = fn(tab : String) { side_tab_names(act, r, menu_view(), tab, job_of=menu_job_of) }
+  // (off the tape the bar's room under its line: in Comma's look its window bar's, less that line)
+  let strip_h = if on_tape { bar_button_side() } else if sf::comma_look_now() { sf::wide_bar_h() - sf::hairline_h } else { 44.0 }
 
   sf::tab_strip_node(p, sf::TabStripSpec::{
     group_label: fn() { sf::t("web-pages.screen.tabs") },
@@ -403,19 +446,19 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     front: front,
     names: names,
     mark: fn(v, key, bright) { side_mark_node(v, src, r, view, key, bright) },
-    on_select: fn(tab) { side_front_pressed(src, r, tab) },
-    on_close: fn(key) { side_change(src, r, "close", Some(key)) },
-    on_move: fn(key, to) { side_move(src, r, key, to) },
+    on_select: fn(tab) { side_front_pressed(act, r, tab) },
+    on_close: fn(key) { side_change(act, r, "close", Some(key)) },
+    on_move: fn(key, to) { side_move(act, r, key, to) },
     on_menu: fn(key, wx, wy) {
       side_tab_menu_open((wx, wy, 0.0, 0.0), .Start, 0.0, fn() {
-        let cur = tabs()
+        let cur = menu_shown().0
         let idx = collections::arr_search(cur, key).unwrap_or(-1)
         let n = cur.length()
-        let out : Array[(Option[sf::MenuItem], String)] = [(Some(sf::menu_item_of(sf::t("web-pages.chat.closeTab"), fn() { side_change(src, r, "close", Some(key)) })), key_hint("panel.tab.close")), (Some(sf::menu_item_of(sf::t("web-pages.chat.closeOtherTabs"), disabled=n <= 1, fn() {
-          side_change(src, r, "closeOthers", Some(key))
+        let out : Array[(Option[sf::MenuItem], String)] = [(Some(sf::menu_item_of(sf::t("web-pages.chat.closeTab"), fn() { side_change(act, r, "close", Some(key)) })), menu_key_hint("panel.tab.close")), (Some(sf::menu_item_of(sf::t("web-pages.chat.closeOtherTabs"), disabled=n <= 1, fn() {
+          side_change(act, r, "closeOthers", Some(key))
         })), ""), (Some(sf::menu_item_of(sf::t("web-pages.chat.closeRightTabs"), disabled=idx < 0 || idx >= n - 1, fn() {
-          side_change(src, r, "closeRight", Some(key))
-        })), ""), (Some(sf::menu_item_of(sf::t("web-pages.chat.closeAllTabs"), fn() { side_change(src, r, "clear", Option::None) })), key_hint("panel.close")), (Option::None, ""), (Some(sf::menu_item_of(sf::t("web-pages.chat.reopenTab"), disabled=!can_reopen(), fn() { side_reopen(src, r) })), key_hint("panel.tab.reopen"))]
+          side_change(act, r, "closeRight", Some(key))
+        })), ""), (Some(sf::menu_item_of(sf::t("web-pages.chat.closeAllTabs"), fn() { side_change(act, r, "clear", Option::None) })), menu_key_hint("panel.close")), (Option::None, ""), (Some(sf::menu_item_of(sf::t("web-pages.chat.reopenTab"), disabled=!menu_can_reopen(), fn() { side_reopen(act, r) })), menu_key_hint("panel.tab.reopen"))]
         let win_page = match station_tab_page(r, key) {
           Some(pg) if sfbase::window_opens_for(pg) => Some(pg)
           _ => None
@@ -424,8 +467,8 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
           out.push((Option::None, ""))
           out.push((Some(sf::menu_item_of(sf::t("web-pages.screen.window"), fn() {
             match win_page {
-              Some(pg) => if sfbase::open_window(pg) { side_change(src, r, "close", Some(key)) }
-              Option::None => tab_window_open(src, r, key) |> ignore
+              Some(pg) => if sfbase::open_window(pg) { side_change(act, r, "close", Some(key)) }
+              Option::None => tab_window_open(act, r, key) |> ignore
             }
           })), ""))
         }
@@ -434,18 +477,17 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     },
     on_overflow: fn(anchor) {
       side_tab_menu_open(anchor, .End, 4.0, fn() {
-        let cur = tabs()
-        let f = front()
-        let v = view()
+        let (cur, f) = menu_shown()
+        let v = menu_view()
         let out : Array[(Option[sf::MenuItem], String)] = []
         for t in cur {
-          let label = names(t).0
-          let icon = side_tab_menu_icon(src, r, v, t)
-          out.push((Some(sf::menu_item_of(label, icon=icon, chosen=t == f, fn() { side_front_pressed(src, r, t) })), ""))
+          let label = menu_names(t).0
+          let icon = side_tab_menu_icon(act, r, v, t)
+          out.push((Some(sf::menu_item_of(label, icon=icon, chosen=t == f, fn() { side_front_pressed(act, r, t) })), ""))
         }
-        if can_reopen() {
+        if menu_can_reopen() {
           out.push((Option::None, ""))
-          out.push((Some(sf::menu_item_of(sf::t("web-pages.chat.reopenTab"), fn() { side_reopen(src, r) })), key_hint("panel.tab.reopen")))
+          out.push((Some(sf::menu_item_of(sf::t("web-pages.chat.reopenTab"), fn() { side_reopen(act, r) })), menu_key_hint("panel.tab.reopen")))
         }
         out
       })
@@ -503,13 +545,15 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
     // Group 1: This chat (Files, Jobs, Media/Files/Links, Agent messages, Sub-chats)
     out.push((Some(sf::menu_item_of(sf::t("web-main.switcher.group.chat"), heading=true, fn() { })), ""))
     add_tab(sf::t("web-pages.chat.files"), "folder", "files")
-    add_tab(sf::t("web-pages.chat.jobs"), "boxes", "jobs")
+    if sfbase::jobs_allowed_at(r.station) {
+      add_tab(sf::t("web-pages.chat.jobs"), "boxes", "jobs")
+    }
     if collections::opt_bind(v, fn(cv) { cv.thread }) is Some(_) {
       add_tab(sf::t("web-main.things.title"), "photo", "things")
       add_tab(sf::t("web-main.letters.title"), "chats", "letters")
     }
     match v {
-      Some(cv) if !cv.opened.is_empty() => add_tab(sf::t("web-pages.chat.subchats"), "spawned", "subchats")
+      Some(cv) if cv.opened_count() > 0 => add_tab(sf::t("web-pages.chat.subchats"), "spawned", "subchats")
       _ => ()
     }
     match v {

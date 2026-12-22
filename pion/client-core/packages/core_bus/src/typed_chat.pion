@@ -1,0 +1,1259 @@
+// A chat's value as it crosses typed (`TypedView::Chat`), where the app asked for it so (`enable(typed=true)`): what
+// the chat says beside its messages crosses as it is (`head`: the value without its `messages`), and each message
+// crosses whole as `BusJson` (`TypedChatMsg.raw`, read into the app's JSON only as the app shows that message) beside
+// the few fields the app's list reads of every message it holds, those far out of sight too (pion/app's
+// `sfpages::chat_body_keyed`, `sfbase::ChatMessages`, `notice_group_foldable_raw`, `chat_opening`), read here once on
+// the core's thread, so the UI thread neither builds nor walks the JSON of a message it does not show.
+//
+// A field is read as the app reads the JSON the core used to write (`settings::field`, `text`, `flag`, `number`; a
+// key said twice by its last value, a number that is no number as none). A message the same JSON as the one read last
+// for its key (`physical_equal`, as the core's shared values keep what did not change) is taken as it was read
+// (`chat_memo`), so a change of one message reads one message.
+//
+// How many slices an agent's words are drawn in (`md_slices`) is pion/ui's `sf::markdown_pieces` of the message's
+// `md` tree as `md_core.pion`'s `core_pieces` counts it, its shape alone (`MD_TABLE_PIECE_ROWS` and the two after are
+// sf's `md_table_piece_rows`, `md_list_piece_items`, `md_quote_piece_blocks`; pion/app's `chat_typed_test.pion` holds
+// both to the same counts).
+//
+// Every part is immutable and `Send`.
+
+import "base_codec"
+
+/// A message of a chat as it crosses typed: what the app's list reads of every message, and the message whole
+/// (`raw`), read into the app's JSON only as it is shown.
+pub struct TypedChatMsg {
+  /// `seq` (0 where none).
+  pub seq : Double
+  pub ts : String
+  pub outgoing : String
+  pub mine : Bool
+  pub system : Bool
+  pub said : Bool
+  pub author_kind : String
+  /// The agent whose it is (`by.agent`).
+  pub by_agent : String
+  /// How its turn ended (`ending`), "" while it goes on.
+  pub ending : String
+  /// Whether it has a card (`card` an object).
+  pub has_card : Bool
+  /// The keys of what went elsewhere after it (`elsewhere[].key`).
+  pub elsewhere_keys : ImmArray[String]
+  /// Whether it may fold into a run of notices (sfbase `notice_group_foldable_raw`).
+  pub notice_foldable : Bool
+  /// How many notices it stands for (`notice.count` where 2 or more, else 1).
+  pub notice_count : Int
+  /// The last seq its notice folds (`notice.lastSeq`, else its `seq`).
+  pub notice_last_seq : Double
+  pub notice_failed : Bool
+  /// Whether its card is drawn in its words' place (a `vaultAsk`, `phoneAsk`, `signinAsk`, `rigAsk` or `passwordAsk`).
+  pub in_place_card : Bool
+  /// Whether its card holds a `pluginAsk` (drawn in place where the app's plugins are on).
+  pub has_plugin_ask : Bool
+  /// How many slices its words are drawn in where its card is drawn nowhere in their place (1 at least), -1 where its
+  /// `md` is no tree (the app reads its words to say).
+  pub md_slices : Int
+  /// The face over it as a chat opens (its author's picture, none for an agent's or still.fail's).
+  pub opening_face : Option[String]
+  /// Whether its words may hold a link to a station's card (a link's `to` naming a station): the app reads it whole
+  /// as a chat opens only then.
+  pub opening_links_maybe : Bool
+  /// Its login card (`card.type` "login" and a `card.login`): the card's `station` and `login`.
+  pub opening_login : Option[(String, String)]
+  /// The message whole.
+  pub raw : BusJson
+  /// How long the core's JSON text of it would be (as the app counts what it reads: `bus_json_len`).
+  pub bytes : Int
+}
+
+/// A chat's value as it crosses typed.
+pub struct TypedChatView {
+  /// The value without its `messages`.
+  pub head : BusJson
+  pub messages : ImmArray[TypedChatMsg]
+  /// How much longer the core's JSON text of the value is for its `messages` (`bus_json_len` of it with them less
+  /// that of `head`).
+  pub messages_bytes : Int
+}
+
+/// sf's `md_table_piece_rows`.
+let MD_TABLE_PIECE_ROWS : Int = 4
+
+/// sf's `md_list_piece_items`.
+let MD_LIST_PIECE_ITEMS : Int = 3
+
+/// sf's `md_quote_piece_blocks`.
+let MD_QUOTE_PIECE_BLOCKS : Int = 3
+
+// ---------------------------------------------------------------------------------------------------------------------
+// How long a value's JSON text is, as the app counts it (pion/app's `bus_json_sized`, `bus_num_len`).
+
+/// The length the core's JSON text of `j` would have (its strings' lengths and their quotes, a number's digits, the
+/// brackets, colons and commas; no escape counted): pion/app's `bus_json_sized` of it, nothing made.
+pub fn bus_json_len(j : BusJson) -> Int {
+  match j {
+    BusJson::RawJson(_, len) => len
+    BusJson::Null => 4
+    BusJson::Bool(b) => if b { 4 } else { 5 }
+    BusJson::Num(d, repr) => if repr.length() > 0 { repr.length() } else { bus_num_len(d) }
+    BusJson::Str(s) => s.length() + 2
+    BusJson::Arr(items) => {
+      let mut n = if items.length() > 0 { items.length() + 1 } else { 2 }
+      for x in items {
+        n = n + bus_json_len(x)
+      }
+      n
+    }
+    BusJson::Obj(fields) => {
+      let mut n = if fields.length() > 0 { fields.length() + 1 } else { 2 }
+      for f in fields {
+        n = n + f.0.length() + 3 + bus_json_len(f.1)
+      }
+      n
+    }
+  }
+}
+
+fn bus_num_len(d : Double) -> Int {
+  if d != d || d - d != 0.0 {
+    return 4
+  }
+  let a = if d < 0.0 { -d } else { d }
+  if a != a.floor() || a >= 9007199254740992.0 {
+    return 18
+  }
+  let mut k = 1
+  let mut x = a
+  while x >= 10.0 {
+    x = x / 10.0
+    k += 1
+  }
+  if d < 0.0 { k + 1 } else { k }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A message.
+
+/// sf's `md_pieces_put`: one piece where its `all` rows are `most` or fewer, else `most` of them a piece.
+fn pieces_of(all : Int, most : Int) -> Int {
+  if all > most { (all + most - 1) / most } else { 1 }
+}
+
+/// Whether `to` (a link's) may name a station (sf's `link_to_of` reads its `station` as words or a run of them).
+fn to_names_station(to : Option[base_codec::Json]) -> Bool {
+  match bfield(to, "station") {
+    Some(base_codec::Json::Str(s)) => s != ""
+    Some(base_codec::Json::Null) | None => false
+    Some(_) => true
+  }
+}
+
+// Only a node's second element can contribute children to its slice count.
+// Links can occur anywhere, including in attributes and unknown nodes.
+struct MdScan {
+  mut looking : Bool
+  mut bytes : Int
+  mut pieces : Int
+}
+
+fn raw_hex(s : String, i : Int) -> Int {
+  let mut u = 0
+  for j in i..<(i + 4) {
+    let c = s.code_unit_at(j)
+    u = u * 16 + (if c <= 57 { c - 48 } else { (c | 32) - 87 })
+  }
+  u
+}
+
+// Input already passed base_codec's parser. Pion lengths count UTF-8 bytes after unescaping.
+fn raw_json_bus_len(s : String) -> Int {
+  let n = s.length()
+  if !s.contains("\\") && !s.contains(" ") && !s.contains("\n") && !s.contains("\r") && !s.contains("\t") { return n }
+  let mut i = 0
+  let mut len = n
+  let mut quoted = false
+  while i < n {
+    let c = s.code_unit_at(i)
+    i += 1
+    if c == 34 {
+      quoted = !quoted
+    } else if !quoted {
+      if c <= 32 { len -= 1 }
+    } else if c == 92 {
+      if s.code_unit_at(i) != 117 {
+        len -= 1
+        i += 1
+      } else {
+        let u = raw_hex(s, i + 1)
+        i += 5
+        if u >= 0xD800 && u <= 0xDBFF && i + 6 <= n && s.code_unit_at(i) == 92 && s.code_unit_at(i + 1) == 117 {
+          let lo = raw_hex(s, i + 2)
+          if lo >= 0xDC00 && lo <= 0xDFFF {
+            len -= 8
+            i += 6
+            continue
+          }
+        }
+        len -= if u < 128 { 5 } else if u < 2048 { 4 } else { 3 }
+      }
+    }
+  }
+  len
+}
+
+fn md_has_station_link(j : base_codec::Json) -> Bool {
+  match j {
+    base_codec::Json::Arr(xs) => {
+      for x in xs { if md_has_station_link(x) { return true } }
+    }
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "to" && f.1 is base_codec::Json::Obj(_) && to_names_station(Some(f.1)) { return true }
+        if md_has_station_link(f.1) { return true }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+// Same block rules as MdScan::nodes, without materializing the immutable tree.
+fn md_count_pieces(nodes : Array[base_codec::Json], blocks : Bool) -> Int {
+  let mut total = 0
+  for node in nodes {
+    guard node is base_codec::Json::Arr(a) else { continue }
+    if a.length() == 0 { continue }
+    let tag = msg_text(a[0])
+    match tag {
+      "p" | "h" | "pre" | "hr" => total += 1
+      "quote" | "list" | "table" if blocks => total += 1
+      _ => {
+        if a.length() > 1 && a[1] is base_codec::Json::Arr(kids) {
+          total += match tag {
+            "list" => pieces_of(kids.length(), MD_LIST_PIECE_ITEMS)
+            "table" => pieces_of(kids.length(), MD_TABLE_PIECE_ROWS)
+            "quote" => pieces_of(md_count_pieces(kids, true), MD_QUOTE_PIECE_BLOCKS)
+            _ => md_count_pieces(kids, blocks)
+          }
+        } else if tag == "list" || tag == "table" || tag == "quote" {
+          total += 1
+        }
+      }
+    }
+  }
+  total
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// `md_count_pieces` of a tree's JSON text as it stands (a whole array, `store::json_array_valid`), read once with
+// nothing made: none where a tag is written with an escape or a node is not as a tree's (for the caller to read it
+// whole and count that).
+
+struct MdRawScan {
+  s : String
+  n : Int
+  mut pos : Int
+  mut ok : Bool
+  // (whether the object read last names a station, `to_names_station`)
+  mut names : Bool
+  // (whether what a count passes over is read for station links too, and whether one was found)
+  track : Bool
+  mut found : Bool
+}
+
+/// `md_count_pieces(nodes, false)` of `s`, the JSON of `nodes`; none where it cannot say without reading it whole.
+pub fn md_count_pieces_raw(s : String) -> Option[Int] {
+  match md_raw_facts(s, false) {
+    Some((n, _)) => Some(n)
+    None => None
+  }
+}
+
+/// `md_count_pieces_raw` of `s` and, where `links`, `md_station_link_raw` of it in the same pass.
+pub fn md_raw_facts(s : String, links : Bool) -> Option[(Int, Bool)] {
+  let r = MdRawScan::{ s, n: s.length(), pos: 0, ok: true, names: false, track: links, found: false }
+  r.ws()
+  if r.at() != 91 { return None }
+  let total = r.nodes(false)
+  if r.ok { Some((total, r.found)) } else { None }
+}
+
+// Past the value here, read for station links where they are tracked.
+fn MdRawScan::pass(self : MdRawScan) -> Unit {
+  if self.track {
+    if self.links() { self.found = true }
+  } else {
+    self.skip()
+  }
+}
+
+/// `md_has_station_link` of `s`, a tree's JSON, read as it stands; none where a key is written with an escape or an
+/// object says a key twice (whose first value a tree read of it lets go of).
+pub fn md_station_link_raw(s : String) -> Option[Bool] {
+  let r = MdRawScan::{ s, n: s.length(), pos: 0, ok: true, names: false, track: true, found: false }
+  let found = r.links()
+  if r.ok { Some(found) } else { None }
+}
+
+// Whether the value here holds a link's `to` naming a station.
+fn MdRawScan::links(self : MdRawScan) -> Bool {
+  self.ws()
+  let c = self.at()
+  if c == 123 { return self.object_links() }
+  if c != 91 {
+    self.skip()
+    return false
+  }
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return false
+  }
+  let mut any = false
+  while self.ok {
+    if self.links() { any = true }
+    if !self.more() { break }
+  }
+  any
+}
+
+// The object here: whether it holds such a link (a `to` naming a station, or one within), and whether it names a
+// station itself (`names`, its `station` a non-empty string or any value but null).
+fn MdRawScan::object_links(self : MdRawScan) -> Bool {
+  let start = self.pos
+  self.pos += 1
+  self.ws()
+  let mut any = false
+  let mut names = false
+  if self.at() == 125 {
+    self.pos += 1
+    self.names = false
+    return false
+  }
+  // (an object of more keys than a tree's: read whole by the caller, each key looked for among those before it no more)
+  let mut fields = 0
+  while self.ok {
+    fields += 1
+    if fields > 16 {
+      self.ok = false
+      return false
+    }
+    self.ws()
+    let (from, len) = self.key()
+    if !self.ok || self.key_said_before(start, from, len) {
+      self.ok = false
+      return false
+    }
+    self.ws()
+    let c = self.at()
+    if self.word(from, len, "station") {
+      names = if c == 34 { self.pos + 1 < self.n && self.s.code_unit_at(self.pos + 1) != 34 } else { c != 110 }
+    }
+    let to = c == 123 && self.word(from, len, "to")
+    if self.links() { any = true }
+    if to && self.names { any = true }
+    self.ws()
+    let sep = self.at()
+    self.pos += 1
+    if sep == 125 { break }
+    if sep != 44 { self.ok = false }
+  }
+  self.names = names
+  any
+}
+
+// An object's key here and past its `:`: where its words start and how long they are (an escape: not read).
+fn MdRawScan::key(self : MdRawScan) -> (Int, Int) {
+  if self.at() != 34 {
+    self.ok = false
+    return (0, 0)
+  }
+  let from = self.pos + 1
+  let mut i = from
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 92 {
+      self.ok = false
+      return (0, 0)
+    }
+    if c == 34 { break }
+    i += 1
+  }
+  self.pos = i + 1
+  self.ws()
+  if self.at() != 58 {
+    self.ok = false
+    return (0, 0)
+  }
+  self.pos += 1
+  (from, i - from)
+}
+
+// Whether the object starting at `start` said the key at `from` before it.
+fn MdRawScan::key_said_before(self : MdRawScan, start : Int, from : Int, len : Int) -> Bool {
+  let back = self.pos
+  self.pos = start + 1
+  let mut said = false
+  while self.ok {
+    self.ws()
+    let (f, l) = self.key()
+    if f >= from { break }
+    if l == len {
+      let mut same = true
+      for i in 0..<len {
+        if self.s.code_unit_at(f + i) != self.s.code_unit_at(from + i) { same = false; break }
+      }
+      if same { said = true; break }
+    }
+    self.skip()
+    self.ws()
+    self.pos += 1
+  }
+  self.pos = back
+  said
+}
+
+fn MdRawScan::at(self : MdRawScan) -> Int {
+  if self.pos < self.n { self.s.code_unit_at(self.pos) } else { -1 }
+}
+
+fn MdRawScan::ws(self : MdRawScan) -> Unit {
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 { self.pos += 1 } else { break }
+  }
+}
+
+// Past one value (a string with its escapes, an array or object to its matching end, a word or number to its end).
+fn MdRawScan::skip(self : MdRawScan) -> Unit {
+  self.ws()
+  let c = self.at()
+  if c == 34 {
+    self.skip_string()
+    return
+  }
+  if c == 91 || c == 123 {
+    let mut depth = 0
+    while self.pos < self.n {
+      let d = self.s.code_unit_at(self.pos)
+      if d == 34 {
+        self.skip_string()
+        continue
+      }
+      self.pos += 1
+      if d == 91 || d == 123 {
+        depth += 1
+      } else if d == 93 || d == 125 {
+        depth -= 1
+        if depth == 0 { return }
+      }
+    }
+    self.ok = false
+    return
+  }
+  while self.pos < self.n {
+    let d = self.s.code_unit_at(self.pos)
+    if d == 44 || d == 93 || d == 125 || d == 32 || d == 9 || d == 10 || d == 13 { return }
+    self.pos += 1
+  }
+}
+
+fn MdRawScan::skip_string(self : MdRawScan) -> Unit {
+  self.pos += 1
+  while self.pos < self.n {
+    let c = self.s.code_unit_at(self.pos)
+    self.pos += 1
+    if c == 34 { return }
+    if c == 92 { self.pos += 1 }
+  }
+  self.ok = false
+}
+
+// After a value inside an array: past its `,` (true) or its `]` (false).
+fn MdRawScan::more(self : MdRawScan) -> Bool {
+  self.ws()
+  let c = self.at()
+  self.pos += 1
+  if c == 44 { return true }
+  if c != 93 { self.ok = false }
+  false
+}
+
+// The array here, its values counted (each skipped).
+fn MdRawScan::count(self : MdRawScan) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let mut k = 0
+  while self.ok {
+    self.pass()
+    k += 1
+    if !self.more() { break }
+  }
+  k
+}
+
+// `md_count_pieces(nodes, blocks)` of the array here.
+fn MdRawScan::nodes(self : MdRawScan, blocks : Bool) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let mut total = 0
+  while self.ok {
+    self.ws()
+    if self.at() == 91 { total += self.node(blocks) } else { self.pass() }
+    if !self.more() { break }
+  }
+  total
+}
+
+// The tag a node's first value says: 1 "p" "h" "pre" "hr", 2 "list", 3 "table", 4 "quote", 0 any other (a string
+// that is none of them, or no string), -1 one written with an escape.
+fn MdRawScan::tag(self : MdRawScan) -> Int {
+  self.ws()
+  if self.at() != 34 {
+    self.pass()
+    return 0
+  }
+  let from = self.pos + 1
+  let mut i = from
+  while i < self.n {
+    let c = self.s.code_unit_at(i)
+    if c == 92 { return -1 }
+    if c == 34 { break }
+    i += 1
+  }
+  self.pos = i + 1
+  let len = i - from
+  if len == 1 {
+    let c = self.s.code_unit_at(from)
+    return if c == 112 || c == 104 { 1 } else { 0 }
+  }
+  if self.word(from, len, "pre") || self.word(from, len, "hr") { return 1 }
+  if self.word(from, len, "list") { return 2 }
+  if self.word(from, len, "table") { return 3 }
+  if self.word(from, len, "quote") { return 4 }
+  0
+}
+
+fn MdRawScan::word(self : MdRawScan, from : Int, len : Int, w : String) -> Bool {
+  if len != w.length() { return false }
+  for i in 0..<len {
+    if self.s.code_unit_at(from + i) != w.code_unit_at(i) { return false }
+  }
+  true
+}
+
+// One node (an array here): what `md_count_pieces` adds for it.
+fn MdRawScan::node(self : MdRawScan, blocks : Bool) -> Int {
+  self.pos += 1
+  self.ws()
+  if self.at() == 93 {
+    self.pos += 1
+    return 0
+  }
+  let tag = self.tag()
+  if tag < 0 {
+    self.ok = false
+    return 0
+  }
+  let container = tag >= 2
+  if !self.more() {
+    // (its tag alone)
+    return if tag == 1 || container { 1 } else { 0 }
+  }
+  let mut add = 0
+  if tag == 1 || (container && blocks) {
+    add = 1
+    self.pass()
+  } else {
+    self.ws()
+    if self.at() == 91 {
+      add = match tag {
+        2 => pieces_of(self.count(), MD_LIST_PIECE_ITEMS)
+        3 => pieces_of(self.count(), MD_TABLE_PIECE_ROWS)
+        4 => pieces_of(self.nodes(true), MD_QUOTE_PIECE_BLOCKS)
+        _ => self.nodes(blocks)
+      }
+    } else {
+      self.pass()
+      if container { add = 1 }
+    }
+  }
+  while self.ok && self.more() { self.pass() }
+  add
+}
+
+// Convert a subtree outside the block count. Keep the running size here so
+// inline nodes need no result tuple each.
+fn MdScan::value(self : MdScan, j : base_codec::Json) -> BusJson {
+  match j {
+    base_codec::Json::Str(s) => {
+      self.bytes += s.length() + 2
+      if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }
+    }
+    base_codec::Json::Arr(items) if self.looking && items.length() > 0 => {
+      let out : Array[BusJson] = Array::with_capacity(items.length())
+      self.bytes += items.length() + 1
+      for x in items { out.push(self.value(x)) }
+      BusJson::Arr(out.take_imm())
+    }
+    base_codec::Json::Obj(fields) if self.looking && fields.length() > 0 => {
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      self.bytes += fields.length() + 1
+      for f in fields {
+        if self.looking && f.0 == "to" && f.1 is base_codec::Json::Obj(_) && to_names_station(Some(f.1)) {
+          self.looking = false
+        }
+        self.bytes += f.0.length() + 3
+        out.push((f.0, self.value(f.1)))
+      }
+      BusJson::Obj(out.take_imm())
+    }
+    _ => {
+      let (v, n) = from_base_sized(j)
+      self.bytes += n
+      v
+    }
+  }
+}
+
+// Inside a quote count whole blocks. Elsewhere count the pieces the app draws.
+fn MdScan::nodes(self : MdScan, nodes : Array[base_codec::Json], blocks : Bool) -> BusJson {
+  if nodes.length() == 0 {
+    self.bytes += 2
+    return BUS_EMPTY_ARR
+  }
+  let out : Array[BusJson] = Array::with_capacity(nodes.length())
+  self.bytes += nodes.length() + 1
+  for j in nodes {
+    match j {
+      base_codec::Json::Arr(a) if a.length() > 0 => {
+        let kids = if a.length() > 1 { match a[1] { base_codec::Json::Arr(k) => k.length(); _ => 0 } } else { 0 }
+        let mut descend = false
+        let mut quote = false
+        match msg_text(a[0]) {
+          "p" | "h" | "pre" | "hr" => self.pieces += 1
+          "quote" | "list" | "table" if blocks => self.pieces += 1
+          "quote" => { quote = true; descend = true }
+          "list" => self.pieces += pieces_of(kids, MD_LIST_PIECE_ITEMS)
+          "table" => self.pieces += pieces_of(kids, MD_TABLE_PIECE_ROWS)
+          _ => descend = true
+        }
+        if descend {
+          let node : Array[BusJson] = Array::with_capacity(a.length())
+          self.bytes += a.length() + 1
+          let before = self.pieces
+          for i, x in a {
+            match x {
+              base_codec::Json::Arr(children) if i == 1 => node.push(self.nodes(children, blocks || quote))
+              _ => node.push(self.value(x))
+            }
+          }
+          if quote { self.pieces = before + pieces_of(self.pieces - before, MD_QUOTE_PIECE_BLOCKS) }
+          out.push(BusJson::Arr(node.take_imm()))
+        } else {
+          out.push(self.value(j))
+        }
+      }
+      _ => out.push(self.value(j))
+    }
+  }
+  BusJson::Arr(out.take_imm())
+}
+
+fn msg_text(j : base_codec::Json) -> String {
+  match j { base_codec::Json::Str(t) => t; _ => "" }
+}
+
+fn runs_link(words : base_codec::Json) -> Bool {
+  match words {
+    base_codec::Json::Arr(runs) => {
+      for r in runs {
+        if btext(Some(r), "link") != "" && to_names_station(bfield(Some(r), "to")) { return true }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn msg_notice(j : base_codec::Json, seq : Double, profile : String) -> (Bool, Int, Double, Bool) {
+  let mut opened = false
+  let mut software = false
+  let mut retry = ""
+  let mut again = ""
+  let mut cont = ""
+  let mut reassign = ""
+  let mut action = ""
+  let mut count = None
+  let mut last = None
+  let mut failed = false
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "openedChat" => opened = f.1 is base_codec::Json::Bool(true)
+        "software" => software = btext(Some(f.1), "action") != ""
+        "retrySession" => retry = msg_text(f.1)
+        "againSession" => again = msg_text(f.1)
+        "continueSession" => cont = msg_text(f.1)
+        "reassignSession" => reassign = msg_text(f.1)
+        "profileAction" => action = msg_text(f.1)
+        "count" => count = bnum_of(Some(f.1))
+        "lastSeq" => last = bnum_of(Some(f.1))
+        "failed" => failed = f.1 is base_codec::Json::Bool(true)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  let fold = !opened && !software && retry == "" && again == "" && cont == "" && reassign == "" && (profile == "" || action == "")
+  (fold, match count { Some(c) if c >= 2.0 => c.to_int(); _ => 1 }, last.unwrap_or(seq), failed)
+}
+
+fn msg_card(j : base_codec::Json) -> (Bool, Bool, Option[(String, String)]) {
+  let mut vault = false
+  let mut phone = false
+  let mut signin = false
+  let mut rig = false
+  let mut password = false
+  let mut enroll = false
+  let mut folder_organize = false
+  let mut plugin = false
+  let mut tag = ""
+  let mut login = ""
+  let mut station = ""
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "vaultAsk" => vault = f.1 is base_codec::Json::Obj(_)
+        "phoneAsk" => phone = f.1 is base_codec::Json::Obj(_)
+        "signinAsk" => signin = f.1 is base_codec::Json::Obj(_)
+        "rigAsk" => rig = f.1 is base_codec::Json::Obj(_)
+        "passwordAsk" => password = f.1 is base_codec::Json::Obj(_)
+        "enrollAsk" => enroll = f.1 is base_codec::Json::Obj(_)
+        "folderOrganizeAsk" => folder_organize = f.1 is base_codec::Json::Obj(_)
+        "pluginAsk" => plugin = f.1 is base_codec::Json::Obj(_)
+        "type" => tag = msg_text(f.1)
+        "login" => login = msg_text(f.1)
+        "station" => station = msg_text(f.1)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  (vault || phone || signin || rig || password || enroll || folder_organize, plugin, if tag == "login" && login != "" { Some((station, login)) } else { None })
+}
+
+fn msg_by(j : base_codec::Json) -> (String, String) {
+  let mut agent = ""
+  let mut picture = ""
+  match j {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "agent" => agent = msg_text(f.1)
+        "picture" => picture = msg_text(f.1)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  (agent, picture)
+}
+
+struct MsgKey {
+  mut seq : base_codec::Json
+  mut outgoing : String
+  mut ts : String
+}
+
+fn MsgKey::new() -> MsgKey {
+  MsgKey::{ seq: base_codec::Json::Null, outgoing: "", ts: "" }
+}
+
+pub fn typed_chat_msg(m : base_codec::Json) -> TypedChatMsg {
+  read_msg(m, None)
+}
+
+fn read_msg(m : base_codec::Json, known : Option[MsgKey], cache : Option[ChatEmitCache] = None, md_key : String = "", md_raw : Option[(String, base_codec::Json) -> Option[String]] = None) -> TypedChatMsg {
+  let key = match known { Some(k) => k; None => MsgKey::new() }
+  let mut notice = base_codec::Json::Null
+  let mut has_notice = false
+  let mut md_at = -1
+  let mut md = base_codec::Json::Null
+  let mut md_slices = 1
+  let mut md_link = false
+  let mut mine = false
+  let mut system = false
+  let mut said = false
+  let mut kind = ""
+  let mut by = base_codec::Json::Null
+  let mut ending = ""
+  let mut card = base_codec::Json::Null
+  let mut elsewhere = base_codec::Json::Null
+  let mut install = false
+  let mut profile = ""
+  let mut text = ""
+  let mut words = base_codec::Json::Null
+  let mut asked = false
+  let (raw, bytes) = match m {
+    base_codec::Json::Obj(fields) if fields.length() > 0 => {
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      let mut size = fields.length() + 1
+      for i, f in fields {
+        size = size + f.0.length() + 3
+        match f.0 {
+          "seq" => if known.is_none() { key.seq = f.1 }
+          "ts" => if known.is_none() { key.ts = msg_text(f.1) }
+          "outgoing" => if known.is_none() { key.outgoing = msg_text(f.1) }
+          "notice" => { has_notice = true; notice = f.1 }
+          "md" => {
+            // Keep every occurrence in raw. Only the last determines the list fields.
+            if md_at >= 0 {
+              let (v, n) = from_base_sized(md)
+              out[md_at] = ("md", v)
+              size += n
+            }
+            md_at = i
+            md = f.1
+            out.push(("md", BUS_NULL))
+            continue
+          }
+          "mine" => mine = f.1 is base_codec::Json::Bool(true)
+          "system" => system = f.1 is base_codec::Json::Bool(true)
+          "said" => said = f.1 is base_codec::Json::Bool(true)
+          "authorKind" => kind = msg_text(f.1)
+          "by" => by = f.1
+          "ending" => ending = msg_text(f.1)
+          "card" => card = f.1
+          "elsewhere" => elsewhere = f.1
+          "install" => install = btext(Some(f.1), "action") != ""
+          "profile" => profile = msg_text(f.1)
+          "text" => text = msg_text(f.1)
+          "words" => words = f.1
+          "asked" => asked = f.1 is base_codec::Json::Bool(true)
+          _ => ()
+        }
+        let (v, n) = from_base_sized(f.1)
+        out.push((f.0, v))
+        size += n
+      }
+      if md_at >= 0 {
+        let slices = !mine && !system && kind != "person" && text != ""
+        let link = !has_notice && kind != "station" && kind != "ember" && kind != "stillfail" && !(words is base_codec::Json::Arr(_)) && kind != "person" && !mine
+        // Reuse the short message key. Only unidentified messages need the full text.
+        // The mode and tree identity decide reuse even when two chats share a key.
+        let lookup = if md_key == "" { text } else { md_key }
+        // (a tree standing as its kept JSON, `Json::Str`, kept as one: the same `md` found again is that tree's)
+        let mode = match md {
+          base_codec::Json::Arr(nodes) if cache.is_some() && text != "" && nodes.length() > 0 =>
+          (if slices { 2 } else { 0 }) + (if link { 1 } else { 0 })
+          base_codec::Json::Str(s) if cache.is_some() && md_raw.is_some() && text != "" && s != "[]" =>
+          (if slices { 2 } else { 0 }) + (if link { 1 } else { 0 })
+          _ => -1
+        }
+        let prior = match cache { Some(c) if mode >= 0 && c.md_trees[mode].length() > 0 => c.md_trees[mode].get(lookup); _ => None }
+        match prior {
+          Some(entry) if physical_equal(entry.source, md) => {
+            out[md_at] = ("md", entry.bus)
+            size += entry.bytes
+            md_slices = entry.md_slices
+            md_link = entry.md_link
+          }
+          _ => {
+            let before = size
+            // (a `Json::Str` only as `md_raw` knows it, never another string)
+            let raw = match (md, md_raw) {
+              (base_codec::Json::Arr(_), Some(find)) => find(text, md)
+              (base_codec::Json::Str(_), Some(find)) if text != "" => find(text, md)
+              _ => None
+            }
+            match (md, raw) {
+              (base_codec::Json::Arr(nodes), Some(s)) => {
+                let bytes = raw_json_bus_len(s)
+                out[md_at] = ("md", BusJson::RawJson(s, bytes))
+                size += bytes
+                if slices {
+                  let pieces = md_count_pieces(nodes, false)
+                  if pieces > 1 { md_slices = pieces }
+                }
+                md_link = link && (s.contains("\"to\"") || s.contains("\\u")) && md_has_station_link(md)
+              }
+              (base_codec::Json::Str(_), Some(s)) => {
+                let bytes = raw_json_bus_len(s)
+                out[md_at] = ("md", BusJson::RawJson(s, bytes))
+                size += bytes
+                // (read of its JSON as it stands; a tree is made of it only where that cannot say: `md_count_pieces_raw`)
+                // (counted and its links read in one pass where both are asked; a tree made only where it cannot say)
+                let links = link && (s.contains("\"to\"") || s.contains("\\u"))
+                let facts = if slices { md_raw_facts(s, links) } else if links {
+                  match md_station_link_raw(s) { Some(b) => Some((0, b)); None => None }
+                } else {
+                  Some((0, false))
+                }
+                let (pieces, linked) = match facts {
+                  Some(f) => f
+                  None =>
+                  match base_codec::json_parse(s) {
+                    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(nodes)) => (md_count_pieces(nodes, false), links && md_has_station_link(base_codec::Json::Arr(nodes)))
+                    base_codec::JsonParseResult::Ok(j) => (0, links && md_has_station_link(j))
+                    _ => (0, false)
+                  }
+                }
+                if slices && pieces > 1 { md_slices = pieces }
+                md_link = links && linked
+              }
+              (base_codec::Json::Arr(nodes), _) if slices || link => {
+                let scan = MdScan::{ looking: link, bytes: 0, pieces: 0 }
+                let v = if slices { scan.nodes(nodes, false) } else { scan.value(md) }
+                out[md_at] = ("md", v)
+                size += scan.bytes
+                if scan.pieces > 1 { md_slices = scan.pieces }
+                md_link = link && !scan.looking
+              }
+              _ => {
+                let (v, n) = from_base_sized(md)
+                out[md_at] = ("md", v)
+                size += n
+                if slices { md_slices = -1 }
+              }
+            }
+            match cache {
+              Some(c) if mode >= 0 && (md is base_codec::Json::Arr(_) || raw.is_some()) => c.md_put(mode, lookup, prior, CachedMd::{ source: md, bus: out[md_at].1, bytes: size - before, md_slices, md_link })
+              _ => ()
+            }
+          }
+        }
+      }
+      (BusJson::Obj(out.take_imm()), size)
+    }
+    _ => from_base_sized(m)
+  }
+  let seq = bnum_of(Some(key.seq)).unwrap_or(0.0)
+  let (fold, count, last, failed) = msg_notice(notice, seq, profile)
+  let (in_place_card, has_plugin_ask, opening_login) = msg_card(card)
+  let (by_agent, picture) = msg_by(by)
+  let keys : Array[String] = []
+  match elsewhere {
+    base_codec::Json::Arr(items) => { for e in items { keys.push(btext(Some(e), "key")) } }
+    _ => ()
+  }
+  let service = kind == "station" || kind == "ember" || kind == "stillfail"
+  TypedChatMsg::{
+    seq, ts: key.ts, outgoing: key.outgoing, mine, system, said, author_kind: kind, by_agent, ending,
+    has_card: card is base_codec::Json::Obj(_), elsewhere_keys: keys.take_imm(),
+    notice_foldable: system && !asked && !install && fold,
+    notice_count: count, notice_last_seq: last, notice_failed: failed,
+    in_place_card, has_plugin_ask, md_slices,
+    opening_face: if kind == "agent" || service { None } else { Some(picture) },
+    opening_links_maybe: md_link || (!has_notice && !service && runs_link(words)),
+    opening_login, raw, bytes,
+  }
+}
+
+/// What a chat's messages were read as last (`typed_chat_from_base`'s `chat_memo`): each by its key, and in the order
+/// they came, so a message where it stood before (or as many further on as came before it) is found by its place.
+pub struct ChatMemo {
+  by_key : Map[String, (base_codec::Json, TypedChatMsg)]
+  mut order : Array[(base_codec::Json, TypedChatMsg)]
+}
+
+/// A memo of none read yet.
+pub fn ChatMemo::new() -> ChatMemo {
+  ChatMemo::{ by_key: Map::new(), order: [] }
+}
+
+/// How many messages it holds.
+pub fn ChatMemo::length(self : ChatMemo) -> Int {
+  self.order.length()
+}
+
+/// What it holds let go of.
+pub fn ChatMemo::clear(self : ChatMemo) -> Unit {
+  self.by_key.clear()
+  self.order = []
+}
+
+/// The key a message is kept by in `chat_memo`: its `seq` (as written) and what it was sent as.
+fn memo_key(m : base_codec::Json) -> String {
+  key_text(bfield(Some(m), "seq"), btext(Some(m), "outgoing"))
+}
+
+fn key_text(value : Option[base_codec::Json], outgoing : String) -> String {
+  let seq = match value {
+    Some(base_codec::Json::Num(d, repr)) => if repr.length() > 0 { repr } else { base_codec::json_num_repr(d, "") }
+    _ => ""
+  }
+  seq + "\u{1}" + outgoing
+}
+
+/// The most messages a `ChatEmitCache` holds, and the most bytes of their text (`TypedChatMsg.bytes`) together.
+let EMIT_CACHE_MSGS : Int = 128
+
+let EMIT_CACHE_BYTES : Int = 2097152
+
+/// The most fields of a chat's head a `ChatEmitCache` holds.
+let EMIT_CACHE_HEADS : Int = 64
+
+/// What a session's chats were read typed as lately, whichever chat (`typed_chat_from_base`'s `cache`): a message and
+/// a field of a chat's head by the very JSON they were read of (`physical_equal`, as the core's shared values keep what
+/// did not change), so a chat opened again, or gone back to, reads none of what it read before. Bounded: at most
+/// `EMIT_CACHE_MSGS` messages of `EMIT_CACHE_BYTES` together, the first read let go of first, and `EMIT_CACHE_HEADS`
+/// fields, all let go of past it. One session's (an account's) alone: let go of as its account or the bus changes.
+pub struct ChatEmitCache {
+  md_trees : Array[Map[String, CachedMd]]
+  mut md_order : Array[(Int, String)]
+  mut md_head : Int
+  mut md_bytes : Int
+  msgs : Map[String, (base_codec::Json, TypedChatMsg)]
+  mut msg_order : Array[String]
+  mut msg_head : Int
+  mut msg_bytes : Int
+  heads : Map[String, (base_codec::Json, BusJson)]
+}
+
+/// A cache of none read yet.
+pub fn ChatEmitCache::new() -> ChatEmitCache {
+  ChatEmitCache::{ md_trees: [Map::new(), Map::new(), Map::new(), Map::new()], md_order: [], md_head: 0, md_bytes: 0, msgs: Map::new(), msg_order: [], msg_head: 0, msg_bytes: 0, heads: Map::new() }
+}
+
+/// What it holds let go of.
+pub fn ChatEmitCache::clear(self : ChatEmitCache) -> Unit {
+  for trees in self.md_trees { trees.clear() }
+  self.md_order = []
+  self.md_head = 0
+  self.md_bytes = 0
+  self.msgs.clear()
+  self.msg_order = []
+  self.msg_head = 0
+  self.msg_bytes = 0
+  self.heads.clear()
+}
+
+/// How many messages and head fields it holds, and the bytes of the messages.
+pub fn ChatEmitCache::sizes(self : ChatEmitCache) -> (Int, Int, Int) {
+  (self.msgs.length(), self.heads.length(), self.msg_bytes)
+}
+
+fn ChatEmitCache::msg(self : ChatEmitCache, key : String, m : base_codec::Json) -> Option[TypedChatMsg] {
+  match self.msgs.get(key) {
+    Some((was, made)) if physical_equal(was, m) => Some(made)
+    _ => None
+  }
+}
+
+fn ChatEmitCache::put_msg(self : ChatEmitCache, key : String, m : base_codec::Json, t : TypedChatMsg) -> Unit {
+  // (one larger than the whole budget is never kept)
+  if t.bytes > EMIT_CACHE_BYTES {
+    return
+  }
+  match self.msgs.get(key) {
+    Some((_, was)) => {
+      // (its place in the order kept: let go of as it first came)
+      self.msg_bytes = self.msg_bytes - was.bytes + t.bytes
+      self.msgs.set(key, (m, t))
+    }
+    None => {
+      self.msgs.set(key, (m, t))
+      self.msg_order.push(key)
+      self.msg_bytes = self.msg_bytes + t.bytes
+    }
+  }
+  while (self.msgs.length() > EMIT_CACHE_MSGS || self.msg_bytes > EMIT_CACHE_BYTES) && self.msg_head < self.msg_order.length() {
+    let k = self.msg_order[self.msg_head]
+    self.msg_head = self.msg_head + 1
+    match self.msgs.get(k) {
+      Some((_, was)) => {
+        self.msg_bytes = self.msg_bytes - was.bytes
+        self.msgs.remove(k)
+      }
+      None => ()
+    }
+  }
+  // (the order's taken front moved down once it is the larger part)
+  if self.msg_head >= EMIT_CACHE_MSGS && self.msg_head * 2 >= self.msg_order.length() {
+    let rest : Array[String] = []
+    for i in self.msg_head..<self.msg_order.length() {
+      rest.push(self.msg_order[i])
+    }
+    self.msg_order = rest
+    self.msg_head = 0
+  }
+}
+
+fn ChatEmitCache::head(self : ChatEmitCache, key : String, v : base_codec::Json) -> BusJson {
+  match self.heads.get(key) {
+    Some((was, made)) if physical_equal(was, v) => made
+    _ => {
+      let made = from_base(v)
+      if self.heads.length() >= EMIT_CACHE_HEADS && self.heads.get(key).is_none() {
+        self.heads.clear()
+      }
+      self.heads.set(key, (v, made))
+      made
+    }
+  }
+}
+
+fn message_key(m : base_codec::Json) -> MsgKey {
+  let k = MsgKey::new()
+  match m {
+    base_codec::Json::Obj(fields) => { for f in fields {
+      match f.0 {
+        "seq" => k.seq = f.1
+        "ts" => k.ts = msg_text(f.1)
+        "outgoing" => k.outgoing = msg_text(f.1)
+        _ => ()
+      }
+    } }
+    _ => ()
+  }
+  k
+}
+
+/// The `chat` value `j` read typed: each message read again only where it is not the JSON read last for its key
+/// (`chat_memo`, left holding the messages of `j` alone), nor the JSON a session's chat read it of lately (`cache`,
+/// with what its head's fields were read as).
+pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : Option[ChatEmitCache] = None, md_raw : Option[(String, base_codec::Json) -> Option[String]] = None) -> TypedChatView {
+  let next : Array[(String, base_codec::Json, TypedChatMsg)] = []
+  let prev = chat_memo.order
+  let order : Array[(base_codec::Json, TypedChatMsg)] = []
+  let msgs : Array[TypedChatMsg] = []
+  let head : Array[(String, BusJson)] = []
+  let mut had_messages = false
+  match j {
+    base_codec::Json::Obj(fields) => {
+      // (the last `messages` said, as the app reads it)
+      let mut at = -1
+      for i, f in fields {
+        if f.0 == "messages" {
+          at = i
+        }
+      }
+      for i, f in fields {
+        if f.0 == "messages" {
+          if i == at {
+            had_messages = true
+            match f.1 {
+              base_codec::Json::Arr(items) => {
+                let shift = items.length() - prev.length()
+                for n, m in items {
+                  // (where it stood before, or as many further on as came before it: no key worked out)
+                  let at = if n < prev.length() && physical_equal(prev[n].0, m) {
+                    n
+                  } else if n - shift >= 0 && n - shift < prev.length() && physical_equal(prev[n - shift].0, m) {
+                    n - shift
+                  } else {
+                    -1
+                  }
+                  let t = if at >= 0 {
+                    next.push(("", m, prev[at].1))
+                    prev[at].1
+                  } else {
+                    let k = message_key(m)
+                    let key = key_text(Some(k.seq), k.outgoing)
+                    let t = match chat_memo.by_key.get(key) {
+                      Some((was, made)) if physical_equal(was, m) => made
+                      _ =>
+                      match cache {
+                        Some(c) => {
+                          let ek = key + "\u{1}" + k.ts
+                          match c.msg(ek, m) {
+                            Some(made) => made
+                            None => {
+                              let md_key = if !(k.seq is base_codec::Json::Null) || k.outgoing != "" || k.ts != "" { ek } else { "" }
+                              let made = read_msg(m, Some(k), cache=cache, md_key=md_key, md_raw=md_raw)
+                              c.put_msg(ek, m, made)
+                              made
+                            }
+                          }
+                        }
+                        None => read_msg(m, Some(k), md_raw=md_raw)
+                      }
+                    }
+                    next.push((key, m, t))
+                    t
+                  }
+                  order.push((m, t))
+                  msgs.push(t)
+                }
+              }
+              _ => ()
+            }
+          }
+          continue
+        }
+        head.push((f.0, match cache { Some(c) => c.head(f.0, f.1); None => from_base(f.1) }))
+      }
+    }
+    _ => ()
+  }
+  // (what is kept for the next read: this value's messages alone; by key only those found by key or read anew, the
+  // others where they stand, found by their place the next time too)
+  if next.length() == prev.length() && shifted_none(next, prev) {
+    // (those read in a place another stood in: that one's key let go of, then theirs kept, one moved among them too)
+    for i, e in next {
+      if e.0 != "" {
+        chat_memo.by_key.remove(memo_key(prev[i].0))
+      }
+    }
+    for e in next {
+      if e.0 != "" {
+        chat_memo.by_key.set(e.0, (e.1, e.2))
+      }
+    }
+  } else {
+    chat_memo.by_key.clear()
+    for e in next {
+      chat_memo.by_key.set(if e.0 == "" { memo_key(e.1) } else { e.0 }, (e.1, e.2))
+    }
+  }
+  chat_memo.order = order
+  let head_n = head.length()
+  let head_j = match j {
+    base_codec::Json::Obj(_) => BusJson::Obj(head.take_imm())
+    _ => from_base(j)
+  }
+  // (what `messages` adds to the value's text: its key, quotes, colon, comma, and the array)
+  let messages_bytes = if had_messages {
+    let mut n = if msgs.length() > 0 { msgs.length() + 1 } else { 2 }
+    for t in msgs {
+      n = n + t.bytes
+    }
+    // (an object of none but `messages` is written `{}` without it: 2 either way)
+    n + 11 + (if head_n > 0 { 1 } else { 0 })
+  } else {
+    0
+  }
+  TypedChatView::{ head: head_j, messages: msgs.take_imm(), messages_bytes }
+}
+
+/// Whether each message of `next` found by its place stood where it stands now (`prev`'s, none shifted): its key in
+/// the memo then what it was.
+fn shifted_none(next : Array[(String, base_codec::Json, TypedChatMsg)], prev : Array[(base_codec::Json, TypedChatMsg)]) -> Bool {
+  for i, e in next {
+    if e.0 == "" && !physical_equal(prev[i].0, e.1) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether `a` and `b` show the same: the same messages (as read, `physical_equal`), the same of everything else.
+pub fn typed_chat_same(a : TypedChatView, b : TypedChatView) -> Bool {
+  if a.messages.length() != b.messages.length() {
+    return false
+  }
+  for i in 0..<a.messages.length() {
+    if !physical_equal(a.messages[i], b.messages[i]) {
+      return false
+    }
+  }
+  bus_json_equal(a.head, b.head)
+}

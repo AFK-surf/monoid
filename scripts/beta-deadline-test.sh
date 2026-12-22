@@ -15,7 +15,7 @@ fails=0
 expect() {
   local want=$1 at=$2 got
   shift 2
-  got=$(env -u JOB_END -u STILLFAIL_DELTAS_SECONDS MBUI_CACHE="$t" "$@" bash "$d/pion/app/scripts/beta.sh" deltas-deadline "$at")
+  got=$(env -u JOB_END -u STILLFAIL_DELTAS_SECONDS STILLFAIL_CACHE="$t" "$@" bash "$d/pion/app/scripts/beta.sh" deltas-deadline "$at")
   if [ "$got" != "$want" ]; then
     echo "beta-deadline-test: at $at with ${*:-nothing set}: $got s, not $want" >&2
     fails=$((fails + 1))
@@ -38,5 +38,63 @@ expect -11 1000 JOB_END=1024 STILLFAIL_DELTAS_SECONDS=25
 expect 1 1000 JOB_END=1036
 # exactly 35 s left: none
 expect 0 1000 JOB_END=1035
+
+# beta.sh changed ios [BEFORE_SHA]: excludes wbtest, CI planners, and docs; keeps app sources, build scripts, and preview workflow.
+# Strip parent git hook env vars (GIT_DIR, GIT_INDEX_FILE, etc.) so temp repo operations never touch the caller's checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
+repo="$t/repo"
+mkdir -p "$repo/pion/app/scripts" "$repo/pion/app/packages/sfapp/src" "$repo/.github/workflows"
+cp "$d/pion/app/scripts/beta.sh" "$repo/pion/app/scripts/beta.sh"
+git -C "$repo" init -q
+git -C "$repo" config user.email test@example.com
+git -C "$repo" config user.name test
+git -C "$repo" config commit.gpgsign false
+printf 'base\n' > "$repo/pion/app/packages/sfapp/src/app.pion"
+printf 'base\n' > "$repo/pion/app/packages/sfapp/src/app_wbtest.pion"
+printf 'base\n' > "$repo/pion/app/scripts/ci_plan_pion_ui.py"
+printf 'base\n' > "$repo/pion/app/scripts/ios.sh"
+printf 'base\n' > "$repo/.github/workflows/preview.yml"
+git -C "$repo" add -A
+git -C "$repo" commit -qm base
+
+expect_ios_changed() {
+  local want=$1 label=$2 before=$3 got
+  got=$(STILLFAIL_CACHE="$t" bash "$repo/pion/app/scripts/beta.sh" changed ios "$before")
+  if [ "$got" != "$want" ]; then
+    echo "beta-deadline-test: changed ios ($label): $got, not $want" >&2
+    fails=$((fails + 1))
+  fi
+}
+
+# Non-build changes (wbtest, CI planner script) -> no.
+base_sha=$(git -C "$repo" rev-parse HEAD)
+printf 'v2\n' > "$repo/pion/app/packages/sfapp/src/app_wbtest.pion"
+printf 'v2\n' > "$repo/pion/app/scripts/ci_plan_pion_ui.py"
+git -C "$repo" commit -qam nonbuild
+expect_ios_changed no "wbtest+ci_plan" "$base_sha"
+
+# Missing, zero, or unknown BEFORE_SHA -> fail-open yes.
+expect_ios_changed yes "empty before" ""
+expect_ios_changed yes "zero before" "0000000000000000000000000000000000000000"
+expect_ios_changed yes "unknown before" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+
+# Real app source change -> yes.
+prev_sha=$(git -C "$repo" rev-parse HEAD)
+printf 'v2\n' > "$repo/pion/app/packages/sfapp/src/app.pion"
+git -C "$repo" commit -qam app
+expect_ios_changed yes "app source" "$prev_sha"
+
+# Whitelisted build script change -> yes.
+prev_sha=$(git -C "$repo" rev-parse HEAD)
+printf 'v2\n' > "$repo/pion/app/scripts/ios.sh"
+git -C "$repo" commit -qam build-script
+expect_ios_changed yes "build script" "$prev_sha"
+
+# preview.yml change -> yes.
+prev_sha=$(git -C "$repo" rev-parse HEAD)
+printf 'v2\n' > "$repo/.github/workflows/preview.yml"
+git -C "$repo" commit -qam preview-yml
+expect_ios_changed yes "preview.yml" "$prev_sha"
+
 [ "$fails" = 0 ] || exit 1
-echo "beta-deadline-test: 10 cases"
+echo "beta-deadline-test: 17 cases"

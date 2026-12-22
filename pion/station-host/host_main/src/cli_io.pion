@@ -42,7 +42,7 @@ fn host_run_child_capture(
             let _ = proc::child_kill_tree(w, child)
             let _ = proc::child_wait(w, child)
             proc::child_close(w, child)
-            return Err("failed to write child stdin: " + e)
+            return Err("failed to write child stdin: " + e.to_string())
           }
         }
       }

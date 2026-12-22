@@ -1,6 +1,6 @@
 #!/bin/bash
-# A run's artifact(s), unzipped into a directory whole or not at all: what mbui-size's jobs measure and what branch
-# jobs take from .github/actions/natives. actions/download-artifact can end 0 with half of a zip on disk (mbui-size
+# A run's artifact(s), unzipped into a directory whole or not at all: what the size workflow's jobs measured and what branch
+# jobs take from .github/actions/natives. actions/download-artifact can end 0 with half of a zip on disk (the size workflow's
 # 43955196994's idle, 2026-11-16, on Node 24) or hang for 180 s after "Download artifact has finished successfully" on
 # a retried blob socket (@actions/http-client's 3 * 60000 ms socket timeout left ref'd on Node 24: pipeline
 # 46631707989's check-station (0)/(4) and mac-build, 2026-12-01). Here each zip is checked by its size and digest

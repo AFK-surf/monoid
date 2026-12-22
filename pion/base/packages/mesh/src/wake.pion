@@ -5,11 +5,17 @@ import "base_codec"
 import "shell"
 
 pub let rebind_ms : Int = 5000
+pub let wake_reconnect_away_ms : Int64 = 30000L
+pub let wake_restart_min_ms : Int64 = 500L
 
 /// The UI came back or the network changed (`#watch`). Back from a short while away (`checks`: its keepalives frozen
 /// meanwhile, not long enough to take its links for gone) each open link is asked whether it still answers, and only one
 /// that does not is raced (`check_woken`). Otherwise the endpoint is told, each open link races a new one and each link
 /// still opening has another tried beside it, all hedged as wake-triggered dials (`woke.pion`).
+/// `order` names the addresses (`Place::key`) whose links go first, the rest after them as they stand. A wake of every
+/// place with `batch` > 0 asks or races only the first `batch` links at once and the next `batch` every `step_ms`
+/// after (`wake_stagger_k`), so a burst of links back at once does not dial all together: the endpoint is told, the
+/// relays relaxed and the dead relays forgotten once, at once, and a later wake or `close` ends what is left of it.
 pub fn Mesh::wake(
   self : Mesh,
   network : Bool = false,
@@ -17,9 +23,15 @@ pub fn Mesh::wake(
   away_ms : Int64 = 0.to_int64(),
   checks : Bool = false,
   target : String = "",
+  order : Array[String] = [],
+  batch : Int = 0,
+  step_ms : Int = 150,
 ) -> Unit {
   if self.closed {
     return
+  }
+  if network {
+    self.rtt_hint_ms = 0
   }
   let matches = fn(place : Place) -> Bool { target.length() == 0 || place.key() == target }
   let target_peer = if target.length() > 0 {
@@ -30,19 +42,22 @@ pub fn Mesh::wake(
   }
   self.note_woke()
   let gen = self.woke.gen
+  let seq = self.woke.bump_seq(target)
+  let stagger = batch > 0 && target.length() == 0
   if checks {
-    let lks = self.links.keys()
+    self.adopt_pending_wakes(target, seq)
+    let lks = if target.length() > 0 { self.address_keys(target) } else { self.wake_order(self.links.keys(), order) }
+    if stagger {
+      let st = WakeStagger::{ keys: lks, batch: batch, step_ms: step_ms, gen: gen, checks: true, head_start: 0, network: false, retry: false, away_ms: away_ms, seq: seq }
+      let (next, _, _) = self.wake_batch(st, 0)
+      if next < lks.length() {
+        self.wake_stagger(st, next)
+      }
+      return
+    }
     for i in 0..<lks.length() {
       match self.links.get(lks[i]) {
-        Some(opening) =>
-        if matches(opening.place) {
-          match opening.result {
-            Some(Opened::Open(link)) => if link.usable() {
-              self.check_woken(opening.place, opening, link, gen)
-            }
-            _ => ()
-          }
-        }
+        Some(opening) => if matches(opening.place) { let _ = self.wake_check(lks[i], seq, target) }
         None => ()
       }
     }
@@ -60,13 +75,14 @@ pub fn Mesh::wake(
   if self.rebinding {
     return
   }
-  self.woke.told = gen
   let lks = self.links.keys()
+  // Count every connection, but snapshot the addressed keys before callbacks can change them.
+  let targets = if target.length() > 0 { self.address_keys(target) } else { self.wake_order(lks, order) }
   // (what each peer was narrowed to taken back: the connections are suspected)
   if target.length() > 0 {
     self.relax_station(target_peer)
-    for i in 0..<lks.length() {
-      match self.links.get(lks[i]) {
+    for i in 0..<targets.length() {
+      match self.links.get(targets[i]) {
         Some(opening) => if matches(opening.place) { self.wake_steer(opening.place) }
         None => ()
       }
@@ -96,11 +112,18 @@ pub fn Mesh::wake(
       _ => ()
     }
   }
-  let reconnect = network || retry || away_ms >= 600000L || (self.stuck && open == 0)
-  self.tell_network_change(why, reconnect=reconnect)
+  // (pinned links say nothing of the main endpoint: one marked stuck with none of its own open reconnects its relays)
+  let stuck_kept = self.stuck && main == 0
+  let none_open_away = open == 0 && away_ms >= wake_reconnect_away_ms
+  let reconnect = network || retry || away_ms >= 600000L || stuck_kept || none_open_away
+  self.tell_network_change(why, reconnect=reconnect, target=target)
+  if reconnect {
+    self.woke.note_reconnected(target, seq)
+  }
+  self.adopt_pending_wakes(target, seq)
   if target.length() > 0 {
-    for i in 0..<lks.length() {
-      match self.links.get(lks[i]) {
+    for i in 0..<targets.length() {
+      match self.links.get(targets[i]) {
         Some(opening) => if matches(opening.place) {
           match self.ways_of.get(opening.place.map_key()) {
             Some(ws) => {
@@ -131,21 +154,27 @@ pub fn Mesh::wake(
   self.relay_timeouts.clear()
   let head_start = if !network && !retry && away_ms < 600000L { wake_probe_head_start_ms } else { 0 }
   let mut raced = 0
-  for i in 0..<lks.length() {
-    match self.links.get(lks[i]) {
-      Some(opening) =>
-      if matches(opening.place) {
-        match opening.result {
-          Some(Opened::Open(link)) =>
-          if link.usable() && !self.racing.contains(opening.place.map_key()) {
-            raced += 1
-            self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start)
-          }
-          None => self.hedge(opening.place, opening, wake=true)
-          Some(Opened::Failed(_, _)) => ()
+  let mut restarted = 0
+  let mut now = targets.length()
+  if stagger {
+    let st = WakeStagger::{ keys: targets, batch: batch, step_ms: step_ms, gen: gen, checks: false, head_start: head_start, network: network, retry: retry, away_ms: away_ms, seq: seq }
+    let (next, batch_raced, batch_restarted) = self.wake_batch(st, 0)
+    now = next
+    raced = batch_raced
+    restarted = batch_restarted
+    if now < targets.length() {
+      self.wake_stagger(st, now)
+    }
+  } else {
+    for i in 0..<targets.length() {
+      match self.links.get(targets[i]) {
+        Some(opening) => if matches(opening.place) {
+          let what = self.wake_race(targets[i], head_start, network=network, retry=retry, away_ms=away_ms, target=target, seq=seq)
+          if what.raced() { raced += 1 }
+          if what.restarted() { restarted += 1 }
         }
+        None => ()
       }
-      None => ()
     }
   }
   let start = self.trace.start_fn
@@ -162,17 +191,308 @@ pub fn Mesh::wake(
   own("links_main", SpanValue::Int(main.to_int64()))
   own("dead_relays_cleared", SpanValue::Int(cleared.to_int64()))
   own("links_raced", SpanValue::Int(raced.to_int64()))
+  if restarted > 0 {
+    own("links_restarted", SpanValue::Int(restarted.to_int64()))
+  }
+  if now < targets.length() {
+    own("links_staggered", SpanValue::Int((targets.length() - now).to_int64()))
+  }
   own("pinned_endpoints", SpanValue::Int(self.pinned.length().to_int64()))
+  own("stuck_preserved", SpanValue::Flag(stuck_kept))
   let end = span.end_fn
   end()
   self.report_health(false)
 }
 
-fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = false) -> Unit {
+/// A wake of `target`'s scope (none: every place) numbered `seq`, as it comes and before any link of it is asked or
+/// raced: every reconnect still owed for a wake before it that it covers (a race's after its probe's head start, a
+/// short wake's ask) becomes this wake's, so wakes close together, batched or of one address and then of every place
+/// reconnect each endpoint once; owed none where this wake reconnected already. One of an address leaves a whole
+/// wake's be. Each keeps its own deadline.
+fn Mesh::adopt_pending_wakes(self : Mesh, target : String, seq : Int) -> Unit {
+  let whole = target.length() == 0
+  let done = self.woke.reconnected_since(target, seq)
+  for pk in self.racing.keys() {
+    match self.racing.get(pk) {
+      Some(race) => if race.wake && race.wake_upgrade_seq > 0 && (whole || race.wake_target == target) {
+        if done {
+          race.wake_upgrade_seq = 0
+          race.stop_upgrade()
+        } else {
+          race.wake_target = target
+          race.wake_upgrade_seq = seq
+        }
+      }
+      None => ()
+    }
+  }
+  for key in self.woke.checking.keys() {
+    match self.woke.checking.get(key) {
+      Some(pending) => if whole || pending.target == target {
+        pending.target = target
+        pending.seq = seq
+      }
+      None => ()
+    }
+  }
+}
+
+/// The links `keys` names, those of the addresses `order` names first (in its order), the rest after as they stand.
+fn Mesh::wake_order(self : Mesh, keys : Array[String], order : Array[String]) -> Array[String] {
+  if order.length() == 0 {
+    return keys
+  }
+  let has : Map[String, Bool] = Map::new()
+  for k in keys {
+    has.set(k, true)
+  }
+  let out : Array[String] = []
+  let put : Map[String, Bool] = Map::new()
+  for addr in order {
+    for k in self.address_keys(addr) {
+      if has.contains(k) && !put.contains(k) {
+        put.set(k, true)
+        out.push(k)
+      }
+    }
+  }
+  for k in keys {
+    if !put.contains(k) {
+      put.set(k, true)
+      out.push(k)
+    }
+  }
+  out
+}
+
+/// What a wake did of one link: nothing (none there, not usable, already raced or asked), asked it, raced it or hedged
+/// its dial.
+enum WakeDid {
+  Nothing
+  Asked
+  Raced
+  Restarted
+  Hedged
+}
+
+fn WakeDid::any(self : WakeDid) -> Bool {
+  match self {
+    WakeDid::Nothing => false
+    _ => true
+  }
+}
+
+fn WakeDid::raced(self : WakeDid) -> Bool {
+  match self {
+    WakeDid::Raced | WakeDid::Restarted => true
+    _ => false
+  }
+}
+
+fn WakeDid::restarted(self : WakeDid) -> Bool {
+  match self {
+    WakeDid::Restarted => true
+    _ => false
+  }
+}
+
+/// A short wake's link at `key` asked whether it still answers (`check_woken`), where one is open and usable and not
+/// asked or raced yet (one asked already was taken over for this wake as it came, `adopt_pending_wakes`).
+fn Mesh::wake_check(self : Mesh, key : String, seq : Int, target : String) -> WakeDid {
+  match self.links.get(key) {
+    Some(opening) => match opening.result {
+      Some(Opened::Open(link)) => {
+        let pk = opening.place.map_key()
+        if !link.usable() || self.racing.contains(pk) || self.woke.checking.contains(pk) {
+          return WakeDid::Nothing
+        }
+        self.check_woken(opening.place, opening, link, seq, target=target)
+        if self.woke.checking.contains(pk) { WakeDid::Asked } else { WakeDid::Nothing }
+      }
+      _ => WakeDid::Nothing
+    }
+    None => WakeDid::Nothing
+  }
+}
+
+/// A suspecting wake's link at `key` raced (an open one) or hedged (one still opening). Back from `away_ms` of at least
+/// `wake_reconnect_away_ms`, a race or hedge begun before this wake (and at least `wake_restart_min_ms` ago) is begun
+/// again: what it waited on froze with the process.
+fn Mesh::wake_race(
+  self : Mesh,
+  key : String,
+  head_start : Int,
+  network : Bool = false,
+  retry : Bool = false,
+  away_ms : Int64 = 0L,
+  target : String = "",
+  seq : Int = 0,
+) -> WakeDid {
+  let long_away = away_ms >= wake_reconnect_away_ms
+  match self.links.get(key) {
+    Some(opening) => match opening.result {
+      Some(Opened::Open(link)) =>
+      if link.usable() {
+        let pk = opening.place.map_key()
+        if !self.racing.contains(pk) {
+          self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network, wake_target=target, upgrade_seq=seq)
+          WakeDid::Raced
+        } else {
+          match self.racing.get(pk) {
+            Some(existing) if !existing.wake ||
+            retry ||
+            (network && (!existing.by_network || self.now_ms() - existing.started_at >= wake_restart_min_ms)) ||
+            (long_away && existing.wake_gen < self.woke.gen && self.now_ms() - existing.started_at >= wake_restart_min_ms) => {
+              self.end_race(opening.place)
+              self.begin_race(opening.place, opening, link, false, wake=true, probe_head_start_ms=head_start, by_network=network, wake_target=target, upgrade_seq=seq)
+              WakeDid::Restarted
+            }
+            _ => WakeDid::Nothing
+          }
+        }
+      } else {
+        WakeDid::Nothing
+      }
+      None =>
+      if opening.hedge.is_some() {
+        if retry ||
+        (network && (!opening.hedge_by_network || self.now_ms() - opening.hedge_started_at >= wake_restart_min_ms)) ||
+        (long_away && opening.hedge_wake_gen < self.woke.gen && self.now_ms() - opening.hedge_started_at >= wake_restart_min_ms) {
+          self.restart_hedge(opening.place, opening, wake=true, by_network=network)
+          if opening.hedge.is_some() { WakeDid::Hedged } else { WakeDid::Nothing }
+        } else {
+          WakeDid::Nothing
+        }
+      } else {
+        self.hedge(opening.place, opening, wake=true, by_network=network)
+        if opening.hedge.is_some() { WakeDid::Hedged } else { WakeDid::Nothing }
+      }
+      Some(Opened::Failed(_, _)) => WakeDid::Nothing
+    }
+    None => WakeDid::Nothing
+  }
+}
+
+/// What a staggered wake carries from one batch to the next.
+struct WakeStagger {
+  keys : Array[String]
+  batch : Int
+  step_ms : Int
+  gen : Int
+  checks : Bool
+  head_start : Int
+  network : Bool
+  retry : Bool
+  away_ms : Int64
+  // the wake's number among wakes of every place (`Woke::seq`)
+  seq : Int
+}
+
+/// One batch of a staggered wake: the links from `from` on until `batch` of them were asked, raced or hedged (one with
+/// nothing to do, already raced by a wake before, takes no place); where the next batch begins, how many were raced,
+/// and how many races were restarted.
+fn Mesh::wake_batch(self : Mesh, st : WakeStagger, from : Int) -> (Int, Int, Int) {
+  let mut did = 0
+  let mut raced = 0
+  let mut restarted = 0
+  let mut i = from
+  while i < st.keys.length() && did < st.batch {
+    let what = if st.checks {
+      self.wake_check(st.keys[i], st.seq, "")
+    } else {
+      self.wake_race(st.keys[i], st.head_start, network=st.network, retry=st.retry, away_ms=st.away_ms, seq=st.seq)
+    }
+    if what.any() {
+      did += 1
+    }
+    if what.raced() {
+      raced += 1
+    }
+    if what.restarted() {
+      restarted += 1
+    }
+    i += 1
+  }
+  (i, raced, restarted)
+}
+
+/// What a staggered wake left (its `keys` from `from` on) asked or raced a batch every `step_ms`, as long as no later
+/// wake came and the mesh is open.
+fn Mesh::wake_stagger(self : Mesh, st : WakeStagger, from : Int) -> Unit {
+  let _ = self.fibers.fork_named("mesh wake stagger", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.wake_stagger_k(st, from, fk)
+  })
+}
+
+fn Mesh::wake_stagger_k(self : Mesh, st : WakeStagger, from : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  // timer: spacing a wake's dials, the next batch after the last
+  effect::sleep_k(st.step_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      _ => ()
+    }
+    if self.closed || self.woke.gen != st.gen {
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    let (next, _, _) = self.wake_batch(st, from)
+    if next < st.keys.length() {
+      self.wake_stagger_k(st, next, k)
+    } else {
+      k(effect::Exit::Succeeded(()))
+    }
+  })
+}
+
+/// Whether a usable link is open on the main endpoint itself, a place's link or a way beside it (`#anyOpen`): links
+/// pinned to a relay's own endpoint or a fence say nothing of it.
+fn Mesh::any_main_open(self : Mesh) -> Bool {
+  let on_main = fn(link : Link) -> Bool { link.usable() && link.pin.is_none() && base_codec::json_eq(link.endpoint, self.endpoint) }
+  for key in self.links.keys() {
+    match self.links.get(key) {
+      Some(op) =>
+      match op.result {
+        Some(Opened::Open(link)) => if on_main(link) { return true }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  for key in self.ways_of.keys() {
+    match self.ways_of.get(key) {
+      Some(ws) => {
+        for w in ws.all {
+          if on_main(w.link) { return true }
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// The main endpoint marked stuck by a dial on `endpoint` begun at wake `wake_gen` that timed out before connecting
+/// (`#markStuck`): only while that endpoint is still the main one, no wake came since, and no link is open on it, one
+/// open telling a single station's timeout apart from the endpoint's.
+fn Mesh::mark_stuck(self : Mesh, endpoint : base_codec::Json, wake_gen : Int) -> Unit {
+  if !self.closed && base_codec::json_eq(endpoint, self.endpoint) && self.woke.gen == wake_gen && !self.any_main_open() {
+    self.stuck = true
+  }
+}
+
+fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = false, by_network : Bool = false) -> Unit {
   if opening.result.is_some() || opening.hedge.is_some() {
     return
   }
   opening.dials += 1
+  opening.hedge_gen += 1
+  opening.hedge_by_network = by_network
+  opening.hedge_started_at = self.now_ms()
+  opening.hedge_wake_gen = self.woke.gen
+  let my_hedge = opening.hedge_gen
   opening.hedge = Some(
     self.fork_place_dial(place, "mesh hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       let sp = self.span("mesh.hedge", place.peer)
@@ -186,9 +506,27 @@ fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = fals
         opening.credentials,
         opening.fresh,
         fn(ex : effect::Exit[Link]) -> Unit {
+          if opening.hedge_gen != my_hedge {
+            match ex {
+              effect::Exit::Succeeded(link) => link.close()
+              _ => ()
+            }
+            end()
+            match ex {
+              effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+              _ => fk(effect::Exit::Succeeded(()))
+            }
+            return
+          }
           match ex {
-            effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+            effect::Exit::Interrupted => {
+              opening.hedge = None
+              opening.dials -= 1
+              end()
+              fk(effect::Exit::Interrupted)
+            }
             other => {
+              opening.hedge = None
               match other {
                 effect::Exit::Failed(_) => fail()
                 _ => ()
@@ -204,6 +542,22 @@ fn Mesh::hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = fals
       )
     }),
   )
+}
+
+fn Mesh::restart_hedge(self : Mesh, place : Place, opening : Opening, wake : Bool = false, by_network : Bool = false) -> Unit {
+  if opening.result.is_some() {
+    return
+  }
+  match opening.hedge {
+    Some(f) => {
+      opening.hedge = None
+      opening.hedge_gen += 1
+      opening.dials -= 1
+      f.interrupt()
+    }
+    None => ()
+  }
+  self.hedge(place, opening, wake=wake, by_network=by_network)
 }
 
 fn Mesh::idle(self : Mesh) -> Bool {

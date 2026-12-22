@@ -19,6 +19,7 @@ fn mt_must(cond : Bool, what : String) -> Unit {
 }
 
 fn mt_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  seed_empty_account(s, MT_ACCT)
   let h = match store::open_account_db(s.sh, MT_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("maint: open: " + e.message)
@@ -84,13 +85,13 @@ test "an index an open left to later is made after it, a whole task waits for a 
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = mt_core(rt, s)
   let db = core.db
-  mt_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('w/a', 1, 1, '{}')")
-  mt_run(db, "DROP INDEX entry_n")
+  mt_run(db, "INSERT INTO thread (station, id, listed, unread, json) VALUES ('w/a', 1, 1, 1, '{}')")
+  mt_run(db, "DROP INDEX thread_unread")
   // Asked all along: never a quiet. Three opens.
   for open in 1..<4 {
     core.maint_open()
     core.maint_begin()
-    mt_must(core.maint_has("index:entry_n"), "registered at open " + open.to_string())
+    mt_must(core.maint_has("index:thread_unread"), "registered at open " + open.to_string())
     let now = core.rt.now()
     let mut turns = 0
     while turns < 50 {
@@ -99,24 +100,156 @@ test "an index an open left to later is made after it, a whole task waits for a 
         Some(d) if d == 0L => turns += 1
         _ => break
       }
-      if !core.maint_has("index:entry_n") {
+      if !core.maint_has("index:thread_unread") {
         break
       }
     }
-    let kept = match store::get_meta(db, store::maint_kept_key("index:entry_n")) {
+    let kept = match store::get_meta(db, store::maint_kept_key("index:thread_unread")) {
       sql::SqlResult::Ok(v) => store::maint_kept_of(v)
       sql::SqlResult::Err(_) => (0, 0)
     }
     if open < 3 {
-      mt_must(!mt_has_index(db, "entry_n"), "not made while asked, open " + open.to_string())
+      mt_must(!mt_has_index(db, "thread_unread"), "not made while asked, open " + open.to_string())
       mt_must(kept.1 == open, "opens counted: " + kept.1.to_string())
     } else {
-      mt_must(mt_has_index(db, "entry_n"), "forced at the third open")
+      mt_must(mt_has_index(db, "thread_unread"), "forced at the third open")
       mt_must(kept == (0, 0), "nothing kept once done")
       let told = core.maint_take_told()
       mt_must(told.length() > 0 && told[told.length() - 1].forced, "told forced")
     }
   }
+  s.dispose()
+}
+
+/// A database whose entries' indexes an older schema left: rows enough that making them is long enough to be
+/// interrupted.
+fn mt_log_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let core = mt_core(rt, s)
+  mt_run(core.db, "INSERT INTO entry (station, thread, n, json) SELECT 'w/a', 1, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) SELECT i FROM r)")
+  mt_run(core.db, "DROP INDEX entry_n")
+  mt_run(core.db, "DROP INDEX entry_edit")
+  core
+}
+
+test "a large log's index is registered as log.index, a small table's as index, and neither holds the other back" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_log_core(rt, s)
+  mt_run(core.db, "INSERT INTO thread (station, id, listed, unread, json) VALUES ('w/a', 1, 1, 1, '{}')")
+  mt_run(core.db, "DROP INDEX thread_unread")
+  core.maint_open()
+  let names = core.maint_names()
+  mt_must(names.contains("log.index:entry_n") && names.contains("log.index:entry_edit"), "the entries' as log.index: " + names.join(","))
+  mt_must(names.contains("index:thread_unread") && !names.contains("index:entry_n") && !names.contains("index:entry_edit"), "thread_unread's as index: " + names.join(","))
+  core.maint_add_log_index("entry_person")
+  core.maint_add_log_index(store::SESSION_LISTED_KEY_NAME)
+  mt_must(core.maint_has("log.index:entry_person") && core.maint_has("index:" + store::SESSION_LISTED_KEY_NAME), "added alike: " + core.maint_names().join(","))
+  s.dispose()
+}
+
+test "natively a large log's index interrupted again and again across opens is never forced, gives way shown or hidden, and is made once nothing waits" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_log_core(rt, s)
+  let db = core.db
+  mt_waiting(s, true)
+  let mut tries = 0
+  let mut forced = 0
+  let mut t = core.rt.now()
+  for open in 1..<5 {
+    core.maint_open()
+    core.maint_only("log.index:entry_edit")
+    core.maint_begin()
+    mt_must(core.maint_has("log.index:entry_edit"), "registered at open " + open.to_string())
+    // (quiets shown and hidden, someone coming back between them: the app's messages wait each time)
+    for hidden in [false, true, false, true] {
+      let since = t
+      t = t + (if hidden { store::MAINT_IDLE_HIDDEN_MS } else { store::MAINT_IDLE_MS })
+      let q = maint_quiet_of(since, hidden, false)
+      let mut turns = 0
+      while turns < 4 {
+        let _ = core.maint_turn(t, Some(q), false)
+        turns += 1
+      }
+      for e in core.maint_take_told() {
+        mt_must(e.task == "log.index:entry_edit" && e.outcome == "preempted", "interrupted: " + e.task + " " + e.outcome)
+        if e.forced {
+          forced += 1
+        }
+        tries += 1
+      }
+      mt_must(!mt_has_index(db, "entry_edit"), "rolled back, open " + open.to_string())
+    }
+    mt_must(mt_kept(db, "log.index:entry_edit") == (0, 0), "nothing of it in the register")
+  }
+  mt_must(forced == 0, "never forced: " + forced.to_string())
+  mt_must(tries >= 12, "interrupted 3 times and more an open: " + tries.to_string())
+  // Nothing waiting, hidden and quiet: made in one step under a budget that gives way.
+  mt_waiting(s, false)
+  let since = t
+  t = t + store::MAINT_IDLE_HIDDEN_MS
+  let _ = core.maint_turn(t, Some(maint_quiet_of(since, true, false)), false)
+  mt_must(mt_has_index(db, "entry_edit") && !core.maint_has("log.index:entry_edit"), "made")
+  let told = core.maint_take_told()
+  // (made by that one turn's step; its steps this open count the tries before it too)
+  mt_must(told.length() == 1 && told[0].outcome == "done" && !told[0].forced, "told done, not forced")
+  s.dispose()
+}
+
+test "on the web a large log's index hidden and quiet runs with no budget, lest the worker's short one starve it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_log_core(rt, s)
+  core.maint_open()
+  core.maint_only("log.index:entry_n")
+  core.maint_begin()
+  mt_waiting(s, true)
+  let now = core.rt.now() + store::MAINT_IDLE_HIDDEN_MS
+  let _ = core.maint_turn(now, Some(maint_quiet_of(now - store::MAINT_IDLE_HIDDEN_MS, true, false)), true)
+  mt_must(mt_has_index(core.db, "entry_n"), "made")
+  let told = core.maint_take_told()
+  mt_must(told.length() == 1 && told[0].outcome == "done" && told[0].forced, "told forced")
+  s.dispose()
+}
+
+test "natively vacuum hidden and quiet gives way while the app's messages wait, and is made once none does" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  let db = core.db
+  mt_run(db, "CREATE TABLE pad (x)")
+  mt_run(db, "INSERT INTO pad SELECT zeroblob(4096) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) SELECT i FROM n)")
+  mt_run(db, "DROP TABLE pad")
+  mt_must(store::vacuum_worth(db) && !store::room_rewritten(db), "worth a rewrite")
+  core.maint_open()
+  core.maint_only("room.vacuum")
+  core.maint_begin()
+  mt_waiting(s, true)
+  let mut t = core.rt.now()
+  let mut tries = 0
+  for _ in 0..<4 {
+    let since = t
+    t = t + store::MAINT_IDLE_HIDDEN_MS
+    let _ = core.maint_turn(t, Some(maint_quiet_of(since, true, false)), false)
+    let _ = core.maint_turn(t, Some(maint_quiet_of(since, true, false)), false)
+    for e in core.maint_take_told() {
+      mt_must(e.task == "room.vacuum" && e.outcome == "preempted" && !e.forced, "interrupted, not forced: " + e.outcome)
+      tries += 1
+    }
+    mt_must(!store::room_rewritten(db), "not rewritten")
+  }
+  mt_must(tries >= 4, "interrupted each quiet: " + tries.to_string())
+  mt_waiting(s, false)
+  let since = t
+  t = t + store::MAINT_IDLE_HIDDEN_MS
+  let mut turns = 0
+  while turns < 5 && !store::room_rewritten(db) {
+    let _ = core.maint_turn(t, Some(maint_quiet_of(since, true, false)), false)
+    turns += 1
+  }
+  mt_must(store::room_rewritten(db), "rewritten once nothing waits")
+  let told = core.maint_take_told()
+  mt_must(told.length() > 0 && told[told.length() - 1].outcome == "done" && !told[told.length() - 1].forced, "told done, not forced")
   s.dispose()
 }
 
@@ -164,13 +297,13 @@ test "vacuum is never run with no budget while a page is shown; hidden and quiet
   s.dispose()
 }
 
-fn mt_entry_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+fn mt_small_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
   let core = mt_core(rt, s)
   // (rows enough that making its index is long enough to be interrupted)
-  mt_run(core.db, "INSERT INTO entry (station, thread, n, json) SELECT 'w/a', 1, i, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) SELECT i FROM r)")
-  mt_run(core.db, "DROP INDEX entry_n")
+  mt_run(core.db, "INSERT INTO thread (station, id, listed, unread, json) SELECT 'w/a', i, 1, 1, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3000) SELECT i FROM r)")
+  mt_run(core.db, "DROP INDEX thread_unread")
   core.maint_open()
-  core.maint_only("index:entry_n")
+  core.maint_only("index:thread_unread")
   core
 }
 
@@ -188,18 +321,18 @@ fn mt_kept(db : sql::Sql, name : String) -> (Int, Int) {
 test "nothing of the register runs before the first views are sent" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = mt_entry_core(rt, s)
+  let core = mt_small_core(rt, s)
   let now = core.rt.now() + store::MAINT_IDLE_MS
   let q = maint_quiet_of(0L, true, false)
   mt_must(core.maint_turn(now, Some(q), false).is_none(), "not begun: nothing to do")
-  mt_must(!mt_has_index(core.db, "entry_n") && mt_kept(core.db, "index:entry_n") == (0, 0), "nothing made or counted")
+  mt_must(!mt_has_index(core.db, "thread_unread") && mt_kept(core.db, "index:thread_unread") == (0, 0), "nothing made or counted")
   core.maint_begin()
   let mut turns = 0
-  while turns < 10 && core.maint_has("index:entry_n") {
+  while turns < 10 && core.maint_has("index:thread_unread") {
     let _ = core.maint_turn(now, Some(q), false)
     turns += 1
   }
-  mt_must(mt_has_index(core.db, "entry_n"), "made once begun")
+  mt_must(mt_has_index(core.db, "thread_unread"), "made once begun")
   // (an open again waits for its own first views)
   core.maint_open()
   mt_must(!core.maint_begun(), "each open begins again")
@@ -209,49 +342,51 @@ test "nothing of the register runs before the first views are sent" {
 test "an open is counted in the database before a step runs, and a register write refused runs nothing" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = mt_entry_core(rt, s)
+  let core = mt_small_core(rt, s)
   core.maint_begin()
   let now = core.rt.now() + store::MAINT_IDLE_MS
   let q = maint_quiet_of(0L, true, false)
   s.refuse.set("sql.run", "database or disk is full")
   mt_must(core.maint_turn(now, Some(q), false) == Some(1000L), "the open not written: tried later")
-  mt_must(!mt_has_index(core.db, "entry_n"), "and no step run")
+  mt_must(!mt_has_index(core.db, "thread_unread"), "and no step run")
   s.refuse.remove("sql.run")
   mt_must(core.maint_turn(now, Some(q), false) == Some(0L), "written this turn")
-  mt_must(mt_kept(core.db, "index:entry_n") == (0, 1) && !mt_has_index(core.db, "entry_n"), "counted, the step not run yet")
+  mt_must(mt_kept(core.db, "index:thread_unread") == (0, 1) && !mt_has_index(core.db, "thread_unread"), "counted, the step not run yet")
+  mt_must(core.maint_last_step_name() == "", "no task stepped: none named: " + core.maint_last_step_name())
   let _ = core.maint_turn(now, Some(q), false)
-  mt_must(mt_has_index(core.db, "entry_n") && mt_kept(core.db, "index:entry_n") == (0, 0), "made the turn after, nothing kept")
+  mt_must(mt_has_index(core.db, "thread_unread") && mt_kept(core.db, "index:thread_unread") == (0, 0), "made the turn after, nothing kept")
+  mt_must(core.maint_last_step_name() == "index:thread_unread", "the step named by its task: " + core.maint_last_step_name())
   s.dispose()
 }
 
 test "a whole task interrupted waits out that quiet, tries again in the next, and the thread is given back first" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = mt_entry_core(rt, s)
+  let core = mt_small_core(rt, s)
   core.maint_begin()
   let now = core.rt.now() + store::MAINT_IDLE_MS
   let q = maint_quiet_of(0L, false, false)
   let _ = core.maint_turn(now, Some(q), false)
   mt_waiting(s, true)
   mt_must(core.maint_turn(now, Some(q), false) == Some(0L), "interrupted: the thread given back, the next wake at once")
-  mt_must(!mt_has_index(core.db, "entry_n") && mt_kept(core.db, "index:entry_n") == (1, 1), "rolled back, the try counted")
+  mt_must(!mt_has_index(core.db, "thread_unread") && mt_kept(core.db, "index:thread_unread") == (1, 1), "rolled back, the try counted")
   let told = core.maint_take_told()
   mt_must(told.length() == 1 && told[0].outcome == "preempted" && told[0].tries == 1, "told interrupted")
   mt_waiting(s, false)
   for _ in 0..<5 {
     let _ = core.maint_turn(now + 1000L, Some(q), false)
   }
-  mt_must(!mt_has_index(core.db, "entry_n"), "not tried again in the quiet it was interrupted in")
+  mt_must(!mt_has_index(core.db, "thread_unread"), "not tried again in the quiet it was interrupted in")
   let q2 = maint_quiet_of(1L, false, false)
   let _ = core.maint_turn(now + 1L, Some(q2), false)
-  mt_must(mt_has_index(core.db, "entry_n"), "tried again in the next quiet")
+  mt_must(mt_has_index(core.db, "thread_unread"), "tried again in the next quiet")
   s.dispose()
 }
 
 test "a step that fails is let go of for this open and told failed by its kind alone" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = mt_entry_core(rt, s)
+  let core = mt_small_core(rt, s)
   core.maint_begin()
   let now = core.rt.now() + store::MAINT_IDLE_MS
   let q = maint_quiet_of(0L, true, false)
@@ -260,17 +395,17 @@ test "a step that fails is let go of for this open and told failed by its kind a
   s.refuse.set("sql.exec", "database or disk is full: /private/path/acct.db")
   let _ = core.maint_turn(now, Some(q), false)
   s.refuse.remove("sql.exec")
-  mt_must(!core.maint_has("index:entry_n") && !mt_has_index(core.db, "entry_n"), "let go of")
+  mt_must(!core.maint_has("index:thread_unread") && !mt_has_index(core.db, "thread_unread"), "let go of")
   let told = core.maint_take_told()
   mt_must(told.length() == 1 && told[0].outcome == "failed" && told[0].kind == "full" && told[0].steps == 1, "told failed, full")
-  mt_must(mt_kept(core.db, "index:entry_n") == (0, 1), "its opens kept: the third still forces it")
+  mt_must(mt_kept(core.db, "index:thread_unread") == (0, 1), "its opens kept: the third still forces it")
   s.dispose()
 }
 
 test "a burst whose commit failed is held: no step begins on it, and the next turn goes once it is settled" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = mt_entry_core(rt, s)
+  let core = mt_small_core(rt, s)
   core.maint_begin()
   let now = core.rt.now() + store::MAINT_IDLE_MS
   let q = maint_quiet_of(0L, true, false)
@@ -282,10 +417,10 @@ test "a burst whose commit failed is held: no step begins on it, and the next tu
   }
   s.fail_commits = 1
   mt_must(core.maint_turn(now, Some(q), false) == Some(1000L), "the burst's commit failed: tried later")
-  mt_must(!mt_has_index(core.db, "entry_n"), "no step begun on it")
+  mt_must(!mt_has_index(core.db, "thread_unread"), "no step begun on it")
   mt_must(mt_rows(core.db, "SELECT value FROM meta WHERE key = 'cursor w/a'").length() == 0, "the burst rolled back, its cursor with it")
   let _ = core.maint_turn(now, Some(q), false)
-  mt_must(mt_has_index(core.db, "entry_n"), "the next turn's step once nothing is held")
+  mt_must(mt_has_index(core.db, "thread_unread"), "the next turn's step once nothing is held")
   s.dispose()
 }
 
@@ -413,7 +548,7 @@ test "the logs' counts are made again once as they are first read where former r
   mt_must(core.maint_has("log.bytes"), "what waits on log.bytes waits on it")
   read_counts()
   mt_must(mt_counts(db) == mt_sums(db), "counted to their rows: " + mt_counts(db))
-  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes_done WHERE station = ''").length() == 3 && marked(), "counted whole, marked")
+  mt_must(mt_rows(db, "SELECT 1 FROM log_bytes_done WHERE station = ''").length() == store::log_cursor_tables().length() && marked(), "counted whole, marked")
   // Once: short again after, nothing counted again.
   mt_run(db, "UPDATE log_bytes SET bytes = bytes - 5 WHERE tbl = 'entry' AND station = 'w/b' AND id = 2")
   let after = mt_counts(db)
@@ -440,4 +575,571 @@ test "the counts let go of whole in one step within the web's budget, 50,000 of 
   mt_must(mt_rows(db, "SELECT 1 FROM log_bytes LIMIT 1").length() == 0 && mt_rows(db, "SELECT 1 FROM log_bytes_done LIMIT 1").length() == 0, "every count let go of")
   mt_must(mt_rows(db, "SELECT 1 FROM meta WHERE key = '" + store::LOG_RECOUNT + "'").length() == 1, "marked")
   s.dispose()
+}
+
+// A step of the room's keeping out of its budget every time (the app's messages always waiting, as a device whose
+// CPU is held back): its part halved at once down to one item, then backed off, never rolled back again at once.
+
+fn mt_chunk(core : ClientCore) -> Int {
+  match core.maint.keep {
+    Some(r) => r.chunk
+    None => panic("maint: still keeping")
+  }
+}
+
+fn mt_turn(core : ClientCore) -> Option[Int64] {
+  core.maint_turn(core.rt.now(), None, false)
+}
+
+/// The room's keeping alone pending, past its room, every budgeted step out of it.
+fn mt_keep_stuck(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let core = rk_past_room(rt, s)
+  core.maint_only("room.keep")
+  core.maint_begin()
+  mt_waiting(s, true)
+  core
+}
+
+/// Turns at one time until the room's part is one item: each one out of its budget tried again at once.
+fn mt_halve_to_one(core : ClientCore) -> Unit {
+  let mut want = 0
+  let mut c = store::TRANSCRIPT_EVICT_CHUNK
+  while c > 1 {
+    c = c / 2
+    want += 1
+  }
+  let mut outs = 0
+  while mt_chunk(core) > 1 && outs <= want {
+    let r = mt_turn(core)
+    mt_must(r == Some(0L) && core.maint_last_step_name() == "room.keep", "halving: tried again at once, chunk " + mt_chunk(core).to_string())
+    outs += 1
+  }
+  mt_must(outs == want && mt_chunk(core) == 1, "halved to one item in " + outs.to_string() + " outs")
+}
+
+fn mt_keep_task(core : ClientCore) -> MaintTask {
+  for p in core.maint.pending {
+    if p.name == "room.keep" {
+      return p
+    }
+  }
+  panic("maint: room.keep pending")
+}
+
+test "the room's part halved down to one item is tried again at once each time, backed off only once one item is out" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_keep_stuck(rt, s)
+  mt_halve_to_one(core)
+  mt_must(mt_keep_task(core).stuck_outs == 0, "never backed off while halving")
+  mt_must(mt_turn(core) == Some(MAINT_STUCK_BASE_MS), "one item out: backed off")
+  mt_must(mt_keep_task(core).stuck_outs == 1, "stuck once")
+  mt_waiting(s, false)
+  s.dispose()
+}
+
+test "a step stuck at its least backs off twice as long each time to a minute, told stuck once, and goes on as it fits" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_keep_stuck(rt, s)
+  mt_halve_to_one(core)
+  let left = rk_left(core.db)
+  let t0 = core.rt.now()
+  let delays : Array[Int64] = []
+  let mut in_minute = 0
+  let mut r = mt_turn(core)
+  while true {
+    mt_must(core.maint_last_step_name() == "room.keep", "stepped as due")
+    if core.rt.now() - t0 <= 60000L {
+      in_minute += 1
+    }
+    let d = match r {
+      Some(d) if d > 0L => d
+      _ => panic("maint: backed off, never at once")
+    }
+    delays.push(d)
+    let n = delays.length()
+    if n >= 2 && delays[n - 2] == MAINT_STUCK_MAX_MS {
+      break
+    }
+    mt_must(n < 20, "reaches its most")
+    // (nothing stepped before it is due: the host told when)
+    core.rt.advance((d - 1L).to_int())
+    mt_must(mt_turn(core) == Some(1L) && core.maint_last_step_name() == "", "waits out its backoff")
+    core.rt.advance(1)
+    r = mt_turn(core)
+  }
+  // (1 s, 2 s, 4 s, … each twice the last till the most, then the most again)
+  for i in 0..<delays.length() {
+    mt_must(delays[i] == maint_stuck_backoff_ms(i + 1), "backoff " + i.to_string() + ": " + delays[i].to_string())
+    if i > 0 && delays[i - 1] < MAINT_STUCK_MAX_MS {
+      mt_must(delays[i] > delays[i - 1], "longer each time")
+    }
+  }
+  mt_must(delays[0] == MAINT_STUCK_BASE_MS && delays[delays.length() - 1] == MAINT_STUCK_MAX_MS, "1 s first, a minute at most")
+  // (in its first minute stuck: a step at 0 s and at each sum of the backoffs within the minute)
+  let mut want = 1
+  let mut at = 0L
+  let mut k = 1
+  while at + maint_stuck_backoff_ms(k) <= 60000L {
+    at = at + maint_stuck_backoff_ms(k)
+    want += 1
+    k += 1
+  }
+  mt_must(in_minute == want && in_minute <= 10, "steps in its first minute: " + in_minute.to_string())
+  mt_must(rk_left(core.db) == left, "every step rolled back")
+  let mut stuck = 0
+  for t in core.maint_take_told() {
+    if t.outcome == "stuck" {
+      mt_must(t.task == "room.keep", "told of the room's keeping")
+      stuck += 1
+    }
+  }
+  mt_must(stuck == 1, "told stuck once: " + stuck.to_string())
+  // (the budget fits again: on at once, its backoff let go of, to its end)
+  mt_waiting(s, false)
+  core.rt.advance(MAINT_STUCK_MAX_MS.to_int())
+  mt_must(mt_turn(core) == Some(0L), "a step that fits")
+  mt_must(rk_left(core.db) == left - 1, "one item let go of")
+  let t = mt_keep_task(core)
+  mt_must(t.stuck_outs == 0 && t.not_before == 0L, "its backoff let go of")
+  let _ = core.maint_run()
+  mt_must(!core.maint_has("room.keep") && rk_left(core.db) == 0, "kept within the room")
+  let told = core.maint_take_told()
+  mt_must(told.length() == 1 && told[0].task == "room.keep" && told[0].outcome == "done", "told done")
+  s.dispose()
+}
+
+fn mt_queue_prune(core : ClientCore) -> Unit {
+  mt_run(
+    core.db,
+    "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'j' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)",
+    params=[base_codec::json_int(store::CLOSED_JOBS_KEPT + 3 * store::CLOSED_JOBS_STEP)],
+  )
+  core.maint_prune()
+}
+
+test "a task backed off holds none behind it: another goes at once, to its end, at the same time" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_keep_stuck(rt, s)
+  mt_halve_to_one(core)
+  // (jobs over past what is kept, let go of a few steps' worth)
+  mt_waiting(s, false)
+  mt_queue_prune(core)
+  // (the stuck one first, as the one picked)
+  let prune : Array[MaintTask] = []
+  for p in core.maint.pending {
+    if p.name == "jobs.prune" { prune.push(p) }
+  }
+  mt_must(prune.length() == 1 && core.maint_pending() == 2, "both pending: " + core.maint_names().join(","))
+  core.maint.pending = [mt_keep_task(core), prune[0]]
+  mt_waiting(s, true)
+  let t0 = core.rt.now()
+  mt_must(mt_turn(core) == Some(0L) && core.maint_last_step_name() == "room.keep", "backed off, the other may go now")
+  mt_must(mt_keep_task(core).not_before == t0 + MAINT_STUCK_BASE_MS, "not before a second")
+  mt_waiting(s, false)
+  let left = rk_left(core.db)
+  let mut steps = 0
+  while core.maint_has("jobs.prune") && steps < 50 {
+    mt_must(mt_turn(core) == Some(0L) && core.maint_last_step_name() == "jobs.prune", "the other stepped at once")
+    steps += 1
+  }
+  mt_must(!core.maint_has("jobs.prune") && steps > 1, "the other to its end in " + steps.to_string() + " steps")
+  mt_must(core.rt.now() == t0 && rk_left(core.db) == left, "at the same time, the backed off one never stepped")
+  mt_must(sql::col_int64(mt_rows(core.db, "SELECT count(*) FROM job WHERE open = 0")[0], 0) == store::CLOSED_JOBS_KEPT.to_int64(), "jobs let go of to what is kept")
+  // (then the backed off one alone: due in a second, stepped as it is)
+  let r = mt_turn(core)
+  mt_must(r == Some(MAINT_STUCK_BASE_MS) && core.maint_last_step_name() == "", "due in a second: " + r.unwrap_or(-1L).to_string())
+  mt_waiting(s, true)
+  core.rt.advance(MAINT_STUCK_BASE_MS.to_int())
+  mt_must(mt_turn(core) == Some(maint_stuck_backoff_ms(2)) && core.maint_last_step_name() == "room.keep", "stepped as due, backed off longer")
+  mt_waiting(s, false)
+  s.dispose()
+}
+
+// The TypeScript core's four triggers counting an old `md_kept` (`test/fixtures/ts-core-made.json` `schemas.fullAgain`,
+// schema.ts `ensureMdKeptBytes` on a database with no trees), written out as it made them.
+let MT_TS_MD_KEPT_WAS : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_was BEFORE INSERT ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', w.station, w.of, -w.size FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key AND EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', w.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND bytes = 0 AND id IN (SELECT w.of FROM md_kept AS w WHERE w.station = new.station AND w.key = new.key);\n      END;"
+let MT_TS_MD_KEPT_PUT : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_put AFTER INSERT ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', new.station, new.of, new.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND id = new.of AND bytes = 0;\n      END;"
+let MT_TS_MD_KEPT_SET : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_set AFTER UPDATE OF station, key, of, size ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', old.station, old.of, -old.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = old.station AND id = old.of AND bytes = 0;\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', new.station, new.of, new.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', new.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = new.station AND id = new.of AND bytes = 0;\n      END;"
+let MT_TS_MD_KEPT_DROP : String = "CREATE TRIGGER IF NOT EXISTS log_bytes_md_kept_drop AFTER DELETE ON md_kept\n      BEGIN\n        INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'md_kept', old.station, old.of, -old.size WHERE EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = 'md_kept' AND d.station IN ('', old.station))\n          ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;\n        DELETE FROM log_bytes WHERE tbl = 'md_kept' AND station = old.station AND id = old.of AND bytes = 0;\n      END;"
+
+fn mt_rows_p(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Array[Array[base_codec::Json]] {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("maint: " + q + ": " + e.message)
+  }
+}
+
+fn mt_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("maint: " + q + ": " + e.message)
+  }
+}
+
+/// A connection of its own to the account's database, opened bare (no `store::open_account_db`): what it reads is what
+/// the database keeps, never what a connection made for itself alone (a `TEMP` trigger).
+fn mt_bare(s : sqlite_shell::SqliteShell) -> sql::Sql {
+  match sql::Sql::open(s.sh, MT_ACCT) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("maint: open bare: " + e.message)
+  }
+}
+
+/// The rows `q` reads, each as its JSON array, one a line.
+fn mt_text(db : sql::Sql, q : String) -> String {
+  let out = StringBuilder::new()
+  for r in mt_rows(db, q) {
+    out.write_string(base_codec::json_stringify(base_codec::json_arr(r)))
+    out.write_string("\n")
+  }
+  out.to_string()
+}
+
+/// The copy's cursor as `meta` keeps it (`md_kept_copy`), none where there is none.
+fn mt_copy_cursor(db : sql::Sql) -> Option[String] {
+  let rows = mt_rows(db, "SELECT value FROM meta WHERE key = 'md_kept_copy'")
+  if rows.length() == 0 { None } else { sql::col_opt_text(rows[0], 0) }
+}
+
+test "md_kept copies 64 small trees at most and still mirrors writes after the end marker" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  // (an account's database with 142 trees in the old `md_kept`: a literal old schema, so changing the store's must not
+  // change it, counted by the TypeScript core's triggers as a device that ran it keeps them)
+  let made = mt_core(rt, s)
+  let db0 = made.db
+  mt_exec(db0, "DROP TABLE IF EXISTS md_kept")
+  mt_exec(db0, "CREATE TABLE md_kept (station TEXT NOT NULL, key TEXT NOT NULL, of TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, key)) WITHOUT ROWID")
+  mt_exec(db0, "CREATE INDEX md_kept_used ON md_kept (used)")
+  mt_exec(db0, "CREATE INDEX md_kept_of ON md_kept (station, of)")
+  for t in [MT_TS_MD_KEPT_WAS, MT_TS_MD_KEPT_PUT, MT_TS_MD_KEPT_SET, MT_TS_MD_KEPT_DROP] {
+    mt_exec(db0, t)
+  }
+  mt_run(db0, "DELETE FROM log_bytes WHERE tbl = 'md_kept'")
+  mt_run(db0, "DELETE FROM log_bytes_done WHERE tbl = 'md_kept'")
+  mt_run(db0, "INSERT INTO log_bytes_done (tbl, station) SELECT 'md_kept', '' WHERE NOT EXISTS (SELECT 1 FROM md_kept)")
+  let mut i = 141
+  while i >= 0 {
+    let xs = StringBuilder::new()
+    for _ in 0..<(if i < 4 { 60000 } else { 5 }) {
+      xs.write_string("x")
+    }
+    let json = "[" + i.to_string() + ",\"" + xs.to_string() + "\"]"
+    let key = if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
+    mt_run(db0, "INSERT INTO md_kept VALUES (?, ?, 't:7', ?, 1, ?)", params=[
+      base_codec::json_str(if i < 130 { "ws/a" } else { "ws/b" }), base_codec::json_str(key), base_codec::json_int(json.length()), base_codec::json_str(json),
+    ])
+    i -= 1
+  }
+  mt_run(db0, "DELETE FROM md_kept WHERE key < '004'")
+  db0.close()
+  // (the run stopped as the copy reaches its end marker, where each step's copy stood before it)
+  let core = mt_core(rt, s)
+  let db = core.db
+  core.maint_open()
+  core.maint_count_logs()
+  core.maint_begin()
+  let positions : Array[String] = []
+  let mut ended = false
+  let mut turns = 0
+  while turns < 100000 {
+    match mt_copy_cursor(db) {
+      Some(v) if v == "[null]" => {
+        ended = true
+        break
+      }
+      Some(v) if v != "[]" => {
+        let at = match base_codec::json_parse(v) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            let parts : Array[String] = []
+            for x in xs {
+              match x {
+                base_codec::Json::Str(p) => parts.push(p)
+                _ => parts.push(base_codec::json_stringify(x))
+              }
+            }
+            parts.join("/")
+          }
+          _ => panic("maint: the copy's cursor: " + v)
+        }
+        if !positions.contains(at) {
+          positions.push(at)
+        }
+      }
+      _ => ()
+    }
+    match core.maint_turn(core.rt.now(), None, false) {
+      Some(d) if d == 0L => turns += 1
+      _ => break
+    }
+  }
+  mt_must(ended, "stopped at the end marker, not before it: " + positions.join(", "))
+  mt_must(positions == ["ws/a/067", "ws/b/131", "ws/b/141"], "64 small trees a step at most: " + positions.join(", "))
+  db.close()
+  // (written after the end marker, by what the run never saw: another connection, opened bare)
+  let writer = mt_bare(s)
+  mt_must(mt_text(writer, "SELECT * FROM md_kept_v2 ORDER BY station, key") == mt_text(writer, "SELECT * FROM md_kept ORDER BY station, key"), "the copy whole at its end marker")
+  mt_run(writer, "DELETE FROM md_kept WHERE key = '067'")
+  mt_run(writer, "UPDATE md_kept SET used = 42 WHERE key = '141'")
+  let expected = mt_text(writer, "SELECT * FROM md_kept ORDER BY station, key")
+  writer.close()
+  // (a later run, on the database opened again)
+  let again = mt_core(rt, s)
+  again.maint_open()
+  again.maint_count_logs()
+  let _ = again.maint_run()
+  again.db.close()
+  // (what it left, read on a connection of its own)
+  let after = mt_bare(s)
+  mt_must(sql::col_int(mt_rows(after, "SELECT wr FROM pragma_table_list WHERE name = 'md_kept'")[0], 0) == 0, "md_kept has a rowid")
+  mt_must(sql::col_int(mt_rows(after, "SELECT count(*) FROM sqlite_master WHERE name = 'md_kept_v2' OR name GLOB 'md_copy_*'")[0], 0) == 0, "the copy let go of")
+  mt_must(mt_rows(after, "SELECT value FROM meta WHERE key = 'md_kept_copy'").length() == 0, "the cursor let go of")
+  mt_must(sql::col_int(mt_rows(after, "SELECT count(*) FROM sqlite_master WHERE name GLOB 'log_bytes_md_kept_*'")[0], 0) == 4, "the counts' four triggers")
+  let counts = mt_text(after, "SELECT station, id, bytes FROM log_bytes WHERE tbl = 'md_kept' ORDER BY station, id")
+  let sums = mt_text(after, "SELECT station, of AS id, sum(size) AS bytes FROM md_kept GROUP BY station, of ORDER BY station, of")
+  mt_must(counts == sums, "counted to its rows: " + counts + " vs " + sums)
+  for p in [
+    ("SELECT station, key, size FROM md_kept WHERE used >= ? ORDER BY used, station, key LIMIT ?", [base_codec::json_int64(-9007199254740991L), base_codec::json_int(128)], "md_kept_used"),
+    ("SELECT of, key, size FROM md_kept WHERE station = ? AND (of, key) > (?, ?) ORDER BY of, key LIMIT ?", [base_codec::json_str("ws/a"), base_codec::json_str("t:7"), base_codec::json_str("000"), base_codec::json_int(256)], "md_kept_of"),
+  ] {
+    let plan = mt_rows_p(after, "EXPLAIN QUERY PLAN " + p.0, p.1)
+    let details : Array[String] = []
+    for r in plan {
+      details.push(sql::col_text(r, 3))
+    }
+    mt_must(plan.length() == 1, "one step: " + details.join(", "))
+    mt_must(details[0].contains("USING COVERING INDEX " + p.2), "covered: " + details.join(", "))
+  }
+  mt_must(sql::col_text(mt_rows(after, "PRAGMA integrity_check")[0], 0) == "ok", "whole")
+  mt_must(mt_text(after, "SELECT * FROM md_kept ORDER BY station, key") == expected, "what was written after the end marker kept")
+  after.close()
+  s.dispose()
+}
+
+test "core.maint says whether a page was shown as the task's end was told" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let told = MaintTold::{ task: "log.bytes", steps: 1, tries: 0, opens: 0, forced: false, ms: 3L, outcome: "done", kind: "" }
+  core.attend_focus_seen = true
+  for visible in [false, true] {
+    core.attend_visible = visible
+    core.maint.told.push(told)
+    core.maint_tell()
+    let spans = core.take_client_spans()
+    let text = if spans.length() == 1 { base_codec::json_stringify(spans[0]) } else { "" }
+    mt_must(text.contains("\"core.maint\"") && text.contains("\"stillfail.shown\":" + visible.to_string()), "told shown " + visible.to_string() + ": " + text)
+  }
+  s.dispose()
+}
+
+fn mt_find_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, count : Int = 1, rollup : Bool = false) -> ClientCore {
+  let core = cb_core(rt, s, MT_ACCT)
+  cb_fill(core, count)
+  core.maint.pending = []
+  core.maint_begin()
+  if rollup { core.maint_add_usage_rollup() }
+  core.maint_chat_find()
+  mt_must(core.maint_has("chat.find") && !core.station_searches.find_owed, "background work pending")
+  core
+}
+
+test "chat.find quiet window lets other tasks run and returns the exact delay" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s, rollup=true)
+  let q = maint_quiet_of(rt.now(), false, false)
+  let now = rt.now() + 713L
+  mt_must(core.maint_names()[0] == "chat.find", "rollup queued behind the search index")
+  let _ = core.maint_turn(now, Some(q), true)
+  mt_must(core.maint_last_step_name() == "usage.rollup", "rollup ran first")
+  mt_must(core.maint_turn(now, Some(q), true) == Some(1287L), "wake at two seconds")
+  mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "index still pending")
+  s.dispose()
+}
+
+test "chat.find quiet window ends at exactly two seconds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let q = maint_quiet_of(rt.now(), false, false)
+  mt_must(core.maint_turn(rt.now() + 1999L, Some(q), false) == Some(1L), "one millisecond left")
+  let _ = core.maint_turn(rt.now() + 2000L, Some(q), false)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ready")
+  s.dispose()
+}
+
+test "chat.find quiet window lets a search that needs more rows proceed at once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s, CHAT_FIND_INLINE + 1)
+  core.chat_find_settle()
+  mt_must(core.station_searches.find_owed && core.chat_find_left(), "search needs a refresh")
+  let _ = core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), false, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find", "search stepped at once")
+  s.dispose()
+}
+
+test "chat.find quiet window does not delay a hidden app" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let _ = core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready while hidden")
+  s.dispose()
+}
+
+test "chat.find quiet window starts again after each request" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_find_core(rt, s)
+  let mut since = rt.now()
+  for _ in 0..<5 {
+    let q = maint_quiet_of(since, false, false)
+    mt_must(core.maint_turn(since + 900L, Some(q), true) == Some(1100L), "wait from the latest request")
+    mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "still pending")
+    since += 900L
+  }
+  let _ = core.maint_turn(since + 2000L, Some(maint_quiet_of(since, false, false)), true)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready after the last request")
+  s.dispose()
+}
+
+fn mt_trim_file(rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
+  let path = wci_tmpdir() + "/trim-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  s.keep_wal_file(MT_ACCT, path)
+  let core = if find { mt_find_core(rt, s, rollup=true) } else { mt_core(rt, s) }
+  let db = core.db
+  mt_exec(db, "PRAGMA auto_vacuum=INCREMENTAL")
+  mt_exec(db, "VACUUM")
+  mt_exec(db, "PRAGMA wal_autocheckpoint=0")
+  let bytes = pages * sql::col_int(mt_rows(db, "PRAGMA page_size")[0], 0)
+  mt_run(db, "INSERT INTO meta (key, value) VALUES ('trim-pad', zeroblob(?))", params=[base_codec::json_int(bytes)])
+  mt_run(db, "DELETE FROM meta WHERE key='trim-pad'")
+  mt_must(store::room_rewritten(db) && store::freelist_pages(db) > 0L && psd_bytes(path + "-wal") > 0L, "free pages and a nonempty WAL")
+  core.maint_begin()
+  core.maint_add_trim(1L)
+  if !find { core.maint_only("room.trim") }
+  (core, path)
+}
+
+fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String, start : Int, steps : Int) -> Unit {
+  mt_must(core.maint_last_step_name() == "room.trim" && core.maint_pending() == 0, "trim finished")
+  let last = core.maint.told[core.maint.told.length() - 1]
+  mt_must(last.task == "room.trim" && last.outcome == "done" && last.steps == steps, "all trim steps done")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == steps && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 1, "one checkpoint after the last step")
+  mt_must(store::freelist_pages(core.db) == 0L && psd_bytes(path + "-wal") == 0L, "free pages and WAL reclaimed")
+  core.stop()
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unlink(file.as_cstr())
+    let _ = file.length()
+  }
+}
+
+test "room.trim yields to rollup and chat.find until exactly thirty quiet seconds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, path) = mt_trim_file(rt, s, 16, find=true)
+  let start = s.ran.length()
+  let now = rt.now()
+  let q = Some(maint_quiet_of(now, false, false))
+  let due = now + store::MAINT_IDLE_MS
+  mt_must(core.maint_names()[0] == "room.trim", "trim first in line")
+  let _ = core.maint_turn(now, q, false)
+  mt_must(core.maint_last_step_name() == "usage.rollup", "rollup ran immediately")
+  mt_must(core.maint_turn(now + 713L, q, false) == Some(1287L), "wake for the index first")
+  let _ = core.maint_turn(now + 2000L, q, false)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ran at two seconds")
+  mt_must(core.maint_turn(now + 2000L, q, false) == Some(store::MAINT_IDLE_MS - 2000L), "remaining quiet time")
+  mt_must(core.maint_turn(due - 1L, q, false) == Some(1L), "one millisecond left")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 0 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "no early vacuum or checkpoint")
+  let _ = core.maint_turn(due, q, false)
+  mt_trim_done(core, s, path, start, 1)
+}
+
+test "room.trim runs immediately while hidden or without foreground tracking" {
+  for hidden in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (core, path) = mt_trim_file(rt, s, 16)
+    let start = s.ran.length()
+    let q = if hidden { Some(maint_quiet_of(rt.now(), true, false)) } else { None }
+    let _ = core.maint_turn(rt.now(), q, false)
+    mt_trim_done(core, s, path, start, 1)
+  }
+}
+
+test "room.trim waits again after foreground activity between steps" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, path) = mt_trim_file(rt, s, 320)
+  let start = s.ran.length()
+  let before = store::freelist_pages(core.db)
+  mt_must(before > 256L, "more than one step")
+  let now = rt.now() + store::MAINT_IDLE_MS
+  let _ = core.maint_turn(now, Some(maint_quiet_of(rt.now(), false, false)), false)
+  let left = store::freelist_pages(core.db)
+  mt_must(left > 0L && left < before && core.maint_has("room.trim"), "first step left work pending")
+  let q = Some(maint_quiet_of(now, false, false))
+  mt_must(core.maint_turn(now, q, false) == Some(store::MAINT_IDLE_MS), "a new request restarts the wait")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 1 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "second step held back")
+  let _ = core.maint_turn(now + store::MAINT_IDLE_MS, q, false)
+  mt_trim_done(core, s, path, start, 2)
+}
+
+fn mt_closed_jobs(core : ClientCore) -> Int {
+  sql::col_int(mt_rows(core.db, "SELECT count(*) FROM job WHERE open = 0")[0], 0)
+}
+
+test "jobs.prune waits for foreground quiet before the first scan and after each new request" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, s)
+  mt_queue_prune(core)
+  core.maint_only("jobs.prune")
+  core.maint_begin()
+  let wait = fn(since : Int64) {
+    let q = Some(maint_quiet_of(since, false, false))
+    let start = s.ran.length()
+    let before = mt_closed_jobs(core)
+    mt_must(core.maint_turn(since, q, false) == Some(store::MAINT_IDLE_MS), "full wait")
+    mt_must(core.maint_turn(since + 713L, q, false) == Some(store::MAINT_IDLE_MS - 713L), "remaining wait")
+    mt_must(core.maint_turn(since + store::MAINT_IDLE_MS - 1L, q, false) == Some(1L), "last millisecond")
+    mt_must(mt_closed_jobs(core) == before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") == 0, "no early delete or scan")
+    let _ = core.maint_turn(since + store::MAINT_IDLE_MS, q, false)
+    mt_must(mt_closed_jobs(core) < before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") > 0, "prune at the deadline")
+  }
+  wait(rt.now())
+  mt_must(core.maint_has("jobs.prune") && mt_closed_jobs(core) > store::CLOSED_JOBS_KEPT, "more than one step")
+  let request = rt.now() + store::MAINT_IDLE_MS
+  wait(request)
+  let q = Some(maint_quiet_of(request, false, false))
+  for _ in 0..<50 {
+    if !core.maint_has("jobs.prune") { break }
+    let _ = core.maint_turn(request + store::MAINT_IDLE_MS, q, false)
+  }
+  mt_must(!core.maint_has("jobs.prune") && mt_closed_jobs(core) == store::CLOSED_JOBS_KEPT, "retention limit")
+  s.dispose()
+}
+
+test "jobs.prune runs immediately while hidden or without foreground tracking" {
+  for hidden in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = mt_core(rt, s)
+    mt_queue_prune(core)
+    core.maint_only("jobs.prune")
+    core.maint_begin()
+    let before = mt_closed_jobs(core)
+    let _ = if hidden { core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), false) } else { mt_turn(core) }
+    mt_must(core.maint_last_step_name() == "jobs.prune" && mt_closed_jobs(core) < before, "first turn prunes")
+    s.dispose()
+  }
 }

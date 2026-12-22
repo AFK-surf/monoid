@@ -3,9 +3,24 @@
 import "base_codec"
 import "sql"
 import "store"
+import "views"
+
+let ARCHIVE_PAGE_ROOM : Double = 1048576.0
+
+fn archive_page_start_before(hi : Double, count : Int) -> Double {
+  let n = count.to_double()
+  let room = if n > ARCHIVE_PAGE_ROOM { n } else { ARCHIVE_PAGE_ROOM }
+  let base = hi.floor() - room
+  if base + (count - 1).to_double() < hi { base } else { hi - room }
+}
+
+fn archive_page_bounded_step(lo : Double, hi : Double, count : Int) -> Double {
+  let half_step = (hi - lo) / (2 * (count + 1)).to_double()
+  if half_step >= 1.0 { 1.0 } else { half_step }
+}
 
 struct ArchivedPage {
-  rows : Array[base_codec::Json]
+  rows : Array[views::NormalizedChatRow]
   seen : Map[String, Bool]
   prev_ord : Option[Double]
   upper : Option[Int64]
@@ -14,21 +29,23 @@ struct ArchivedPage {
   done : Bool
 }
 
+let ARCHIVE_AFTER : String = "SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?"
+
 fn archive_first_ord(b : sql::Burst, station : String, after : Option[Double], ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[Double]] {
   let (query, params) = match after {
-    Some(ord) => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?", [base_codec::json_str(station), base_codec::json_num(ord), base_codec::json_int(size + 1)])
-    None => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 ORDER BY ord LIMIT ?", [base_codec::json_str(station), base_codec::json_int(size + 1)])
+    Some(ord) => (ARCHIVE_AFTER, [sql::SqlParam::Text(station), sql::SqlParam::Double(ord), sql::SqlParam::Int(size + 1)])
+    None => ("SELECT id, ord FROM chat WHERE station = ? AND archived = 1 ORDER BY ord LIMIT ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(size + 1)])
   }
-  match b.all(query, params=params) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for r in rows {
-        if ids.get(sql::col_text(r, 0)).is_none() {
-          return sql::SqlResult::Ok(Some(sql::col_double(r, 1)))
-        }
-      }
-      sql::SqlResult::Ok(None)
+  let mut found : Option[Double] = None
+  match b.query_each(query, params, fn(r : sql::SqlRow) -> Bool {
+    if ids.get(r.col_text(0)).is_none() {
+      found = Some(r.col_double(1))
+      return false
     }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found)
   }
 }
 
@@ -79,12 +96,42 @@ fn archive_places(existing : Array[Option[Double]], before : Option[Double], aft
     }
     let lower = if i == 0 { before } else { Some(out[i - 1]) }
     let upper = if j == out.length() { after } else { Some(out[j]) }
-    for k in i..<j {
-      out[k] = match (lower, upper) {
-        (Some(lo), Some(hi)) => lo + (hi - lo) * (k - i + 1).to_double() / (j - i + 1).to_double()
-        (Some(lo), None) => lo + (k - i + 1).to_double()
-        (None, Some(hi)) => hi - (j - k).to_double()
-        (None, None) => k.to_double()
+    let count = j - i
+    let at_tail = j == out.length()
+    match (lower, upper) {
+      (Some(lo), Some(hi)) => {
+        if at_tail {
+          let step = archive_page_bounded_step(lo, hi, count)
+          for k in i..<j {
+            out[k] = lo + step * (k - i + 1).to_double()
+          }
+        } else {
+          for k in i..<j {
+            out[k] = lo + (hi - lo) * (k - i + 1).to_double() / (count + 1).to_double()
+          }
+        }
+      }
+      (Some(lo), None) => {
+        for k in i..<j {
+          out[k] = lo + (k - i + 1).to_double()
+        }
+      }
+      (None, Some(hi)) => {
+        if at_tail {
+          let start = archive_page_start_before(hi, count)
+          for k in i..<j {
+            out[k] = start + (k - i).to_double()
+          }
+        } else {
+          for k in i..<j {
+            out[k] = hi - (j - k).to_double()
+          }
+        }
+      }
+      (None, None) => {
+        for k in i..<j {
+          out[k] = k.to_double()
+        }
       }
     }
     i = j
@@ -93,10 +140,13 @@ fn archive_places(existing : Array[Option[Double]], before : Option[Double], aft
 }
 
 fn archive_places_fit(places : Array[Double], before : Option[Double], after : Option[Double]) -> Bool {
+  if before is Some(b) && !b.is_finite() { return false }
+  if after is Some(a) && !a.is_finite() { return false }
   let mut last = before
   for ord in places {
+    if !ord.is_finite() { return false }
     match last {
-      Some(lo) if ord <= lo => return false
+      Some(lo) if !(ord > lo) => return false
       _ => ()
     }
     last = Some(ord)
@@ -104,6 +154,138 @@ fn archive_places_fit(places : Array[Double], before : Option[Double], after : O
   match (last, after) {
     (Some(lo), Some(hi)) => lo < hi
     _ => true
+  }
+}
+
+let ARCHIVE_REBALANCE_CAP : Int = 256
+
+// Leave room for subsequent pages even where a large ordinal makes adjacent doubles far apart.
+fn archive_rebalance_target_width(lo : Double, hi : Double) -> Double {
+  let largest = if lo.abs() > hi.abs() { lo.abs() } else { hi.abs() }
+  let scale = if largest > 1.0 { largest } else { 1.0 }
+  let width = scale * 1.0e-9
+  if width > 0.25 { width } else { 0.25 }
+}
+
+fn archive_local_layout(lo : Double, bound_hi : Option[Double], size : Int, moved_count : Int) -> Option[(Array[Double], Array[Double])] {
+  let total = size + moved_count
+  let mut combined : Array[Double] = []
+  match bound_hi {
+    None => {
+      let start = lo.floor() + 1.0
+      for i in 0..<size { combined.push(start + i.to_double()) }
+      let moved_start = start + size.to_double() + ARCHIVE_PAGE_ROOM
+      for i in 0..<moved_count { combined.push(moved_start + i.to_double()) }
+    }
+    Some(hi) => {
+      let span = hi - lo
+      let split = lo + span * (if moved_count <= size { 0.75 } else { 0.5 })
+      let step = archive_page_bounded_step(lo, split, size)
+      for i in 0..<size { combined.push(lo + step * (i + 1).to_double()) }
+      for j in 0..<moved_count {
+        combined.push(split + (hi - split) * (j + 1).to_double() / (moved_count + 1).to_double())
+      }
+      // At the cap the gap may only fit if we give up the space reserved for following pages.
+      if !archive_places_fit(combined, Some(lo), bound_hi) {
+        combined = []
+        for i in 0..<total { combined.push(lo + span * (i + 1).to_double() / (total + 1).to_double()) }
+      }
+    }
+  }
+  if !archive_places_fit(combined, Some(lo), bound_hi) { return None }
+  let page : Array[Double] = []
+  let moved : Array[Double] = []
+  for i in 0..<size { page.push(combined[i]) }
+  for i in size..<total { moved.push(combined[i]) }
+  Some((page, moved))
+}
+
+// Read one untouched row beyond the cap to distinguish an upper bound from the end of the archive.
+// Finish the cursor before moving any of its index entries.
+fn archive_rebalance(b : sql::Burst, st : sql::SqlParam, lo : Double, ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[(Array[Double], Bool)]] {
+  let moved : Array[(String, Double)] = []
+  let mut layout : Option[(Array[Double], Array[Double])] = None
+  let mut capped = false
+  let params = [st, sql::SqlParam::Double(lo), sql::SqlParam::Int(size + ARCHIVE_REBALANCE_CAP + 1)]
+  match b.query_each(ARCHIVE_AFTER, params, fn(r : sql::SqlRow) -> Bool {
+    let id = r.col_text(0)
+    if ids.get(id).is_some() { return true }
+    let hi = r.col_double(1)
+    let count = moved.length()
+    // chat_ord breaks ties by rowid. Never leave part of a tie behind at the upper bound.
+    let strictly_after = count > 0 && hi > moved[count - 1].1
+    capped = count >= ARCHIVE_REBALANCE_CAP
+    if strictly_after && (capped || hi - lo >= archive_rebalance_target_width(lo, hi)) {
+      layout = archive_local_layout(lo, Some(hi), size, count)
+    }
+    if capped || layout.is_some() { return false }
+    moved.push((id, hi))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if layout.is_none() && !capped && moved.length() > 0 {
+    layout = archive_local_layout(lo, None, size, moved.length())
+  }
+  match layout {
+    None => sql::SqlResult::Ok(None)
+    Some((page, places)) => {
+      // Restore ORDER BY ord, id within the bounded prefix before assigning distinct places.
+      for i in 1..<moved.length() {
+        let row = moved[i]
+        let mut j = i
+        while j > 0 && store::chat_many_before(row.1, row.0, moved[j - 1].1, moved[j - 1].0) {
+          moved[j] = moved[j - 1]
+          j -= 1
+        }
+        moved[j] = row
+      }
+      let mut changed = false
+      for i in 0..<moved.length() {
+        match b.run_typed(
+          "UPDATE chat SET ord = ? WHERE station = ? AND archived = 1 AND id = ?",
+          params=[sql::SqlParam::Double(places[i]), st, sql::SqlParam::Text(moved[i].0)],
+        ) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+        }
+      }
+      sql::SqlResult::Ok(Some((page, changed)))
+    }
+  }
+}
+
+/// `items`' rows held as archived, read once for them all: each as `upsert_chat_change_in_burst` reads one alone
+/// (`read_chat_alone`, archived), and its place and mark into `stored`. A page that cleared what was archived reads
+/// nothing: none is held.
+fn archived_rows_known(
+  b : sql::Burst,
+  station : String,
+  cleared : Bool,
+  items : Array[(String, base_codec::Json)],
+  keys : Array[base_codec::Json],
+  stored : Map[String, (Double, Int)],
+) -> sql::SqlResult[ChatRowsKnown] {
+  let asked : Map[String, Bool] = Map::new()
+  for item in items {
+    asked.set("1\u{1}" + item.0, true)
+  }
+  let rows : Map[String, ChatExistingRow] = Map::new()
+  if cleared {
+    return sql::SqlResult::Ok(ChatRowsKnown::{ rows, asked })
+  }
+  // (its id between its first columns and the target's, as `chat_rows_known_in_burst` reads them; `archived_mark` the
+  // target's twelfth)
+  let read = "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL, id" + chat_target_columns + " FROM chat WHERE station = ?1 AND archived = 1 AND id IN (SELECT value FROM json_each(?2))"
+  match b.query_each(read, [sql::SqlParam::Text(station), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+    let id = r.col_text(10)
+    stored.set(id, (r.col_double(0), r.col_int(22)))
+    rows.set("1\u{1}" + id, read_chat_existing_row(r, id, views::CountRead::Skip, 0, 8, 9, 11))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(ChatRowsKnown::{ rows, asked })
   }
 }
 
@@ -116,18 +298,21 @@ struct ArchivePagePutResult {
 }
 
 fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confirmed : Int64, docs : StationSearches) -> sql::SqlResult[ArchivePagePutResult] {
-  let st = base_codec::json_str(station)
+  let st = sql::SqlParam::Text(station)
   let mut count_by = 0
   let mut changed = false
   let mut projects_changed = page.clear
   let mut tags_changed = page.clear
   if page.clear {
     let count_q = "SELECT count(*) FROM chat WHERE station = ? AND archived = 1 AND archived_mark = 1"
-    match b.all(count_q, params=[st]) {
+    match b.query_each(count_q, [st], fn(r : sql::SqlRow) -> Bool {
+      count_by -= r.col_int(0)
+      false
+    }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => if rs.length() != 0 { count_by -= sql::col_int(rs[0], 0) }
+      sql::SqlResult::Ok(_) => ()
     }
-    match b.run("DELETE FROM chat WHERE station = ? AND archived = 1", params=[st]) {
+    match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = 1", params=[st]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(n) => changed = n > 0
     }
@@ -136,16 +321,24 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   let ids : Map[String, Bool] = Map::new()
   let items : Array[(String, base_codec::Json)] = []
   let keys : Array[base_codec::Json] = []
-  for row in page.rows {
+  // (no session is moved away where `moved` holds none: each asked of it only where it holds any)
+  let any_moved = match store::moved_has_any(b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(any) => any
+  }
+  for norm in page.rows {
+    let row = norm.as_json()
     let id = j_str(row, "id")
     if id == "" || page.seen.get(id).is_some() || ids.get(id).is_some() {
       continue
     }
     let session = j_opt_str(row, "session").unwrap_or(id)
-    match store::is_moved_away(b.db, station, session) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(true) => continue
-      sql::SqlResult::Ok(false) => ()
+    if any_moved {
+      match store::is_moved_away(b.db, station, session) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(true) => continue
+        sql::SqlResult::Ok(false) => ()
+      }
     }
     ids.set(id, true)
     items.push((id, row))
@@ -154,14 +347,9 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
   let mut last = page.prev_ord
   if items.length() > 0 {
     let stored : Map[String, (Double, Int)] = Map::new()
-    match b.all(
-      "SELECT c.id, c.ord, c.archived_mark FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 1 AND c.id = k.value",
-      params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys))), st],
-    ) {
+    let known = match archived_rows_known(b, station, page.clear, items, keys, stored) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => {
-        for row in rs { stored.set(sql::col_text(row, 0), (sql::col_double(row, 1), sql::col_int(row, 2))) }
-      }
+      sql::SqlResult::Ok(k) => k
     }
     let ords : Array[Option[Double]] = []
     for item in items {
@@ -179,39 +367,82 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(next) => tail = next
       }
-      if !archive_places_fit(places, page.prev_ord, tail) {
+      let need_head_room = match (anchor, tail) {
+        (None, Some(hi)) => hi - places[end] < ARCHIVE_PAGE_ROOM
+        _ => false
+      }
+      if need_head_room || !archive_places_fit(places, page.prev_ord, tail) {
         places = archive_places(ords, page.prev_ord, tail)
       }
     }
     if !archive_places_fit(places, page.prev_ord, tail) {
-      // The remaining gap cannot represent all places. Move the untouched tail once, then leave integer spacing.
-      if tail.is_none() {
-        let last_anchor = match ords[end] { Some(_) => ords[end]; None => page.prev_ord }
-        match archive_first_ord(b, station, last_anchor, ids, items.length()) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(next) => tail = next
+      // The anchors are too crowded to keep. Every row of the page is written anew, so place them all between
+      // `prev_ord` and the first row after it the page does not touch (none untouched lies between): below it on a first
+      // page with room for following pages, with a bounded step in the gap on a later one. Only a gap too narrow for a
+      // double moves the untouched rows.
+      let first = match archive_first_ord(b, station, page.prev_ord, ids, items.length()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(next) => next
+      }
+      let size = items.length()
+      let cand : Array[Double] = []
+      match (page.prev_ord, first) {
+        (None, None) => {
+          for i in 0..<size { cand.push(i.to_double()) }
+        }
+        (None, Some(hi)) => {
+          let start = archive_page_start_before(hi, size)
+          for i in 0..<size { cand.push(start + i.to_double()) }
+        }
+        (Some(lo), None) => {
+          for i in 0..<size { cand.push(lo.floor() + 1.0 + i.to_double()) }
+        }
+        (Some(lo), Some(hi)) => {
+          let step = archive_page_bounded_step(lo, hi, size)
+          for i in 0..<size { cand.push(lo + step * (i + 1).to_double()) }
         }
       }
-      places = []
-      let start = match page.prev_ord { Some(ord) => ord.floor() + 1.0; None => 0.0 }
-      for i in 0..<items.length() { places.push(start + i.to_double()) }
-      match tail {
-        Some(next) if next <= places[end] => {
-          let shift = places[end] - next + 1.0
-          match b.run(
-            "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
-            params=[base_codec::json_num(shift), st, base_codec::json_num(next), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))],
-          ) {
+      if archive_places_fit(cand, page.prev_ord, first) {
+        places = cand
+      } else {
+        let local = match (page.prev_ord, first) {
+          (Some(lo), Some(_)) => match archive_rebalance(b, st, lo, ids, size) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+            sql::SqlResult::Ok(result) => result
+          }
+          _ => None
+        }
+        match local {
+          Some((positions, moved)) => {
+            places = positions
+            if moved { changed = true }
+          }
+          None => {
+            // (the gap holds no more doubles: integer places after `prev_ord`, the untouched rows after it moved past them)
+            places = []
+            let start = match page.prev_ord { Some(ord) => ord.floor() + 1.0; None => 0.0 }
+            for i in 0..<size { places.push(start + i.to_double()) }
+            match first {
+              Some(next) if next <= places[end] => {
+                let shift = places[end] - next + ARCHIVE_PAGE_ROOM
+                match b.run_typed(
+                  "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
+                  params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
+                ) {
+                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+                  sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+                }
+              }
+              _ => ()
+            }
           }
         }
-        _ => ()
       }
     }
+    let written : Array[base_codec::Json] = []
     for i in 0..<items.length() {
       let (id, row) = items[i]
-      match upsert_chat_change_in_burst(b, station, row, docs, place=Some(places[i]), replace=true) {
+      match upsert_chat_change_in_burst(b, station, row, docs, place=Some(places[i]), replace=true, known=Some(known)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(put) => {
           if put.changed {
@@ -219,12 +450,23 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
             let (pc, tc) = views::archive_filter_delta(put.before, Some(put.after))
             if pc { projects_changed = true }
             if tc { tags_changed = true }
-            match b.all("SELECT archived_mark FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, base_codec::json_str(id)]) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(rs) => count_by += (if rs.length() > 0 { sql::col_int(rs[0], 0) } else { 0 }) - (match stored.get(id) { Some(r) => r.1; None => 0 })
-            }
+            written.push(base_codec::json_str(id))
+            count_by -= match stored.get(id) { Some(r) => r.1; None => 0 }
           }
         }
+      }
+    }
+    // (each row written writes no other: their marks as they now are, read once after them all, 0 where none is)
+    if written.length() > 0 {
+      match b.query_each("SELECT archived_mark FROM chat WHERE station = ? AND archived = 1 AND id IN (SELECT value FROM json_each(?))", [
+        st,
+        sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(written))),
+      ], fn(r : sql::SqlRow) -> Bool {
+        count_by += r.col_int(0)
+        true
+      }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
     }
     last = Some(places[end])
@@ -234,26 +476,33 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
     ("", [st])
   } else {
     match (page.lower, page.upper) {
-      (Some(lo), Some(hi)) => (" AND archived_mark = 1 AND archived_at > ? AND archived_at <= ?", [st, base_codec::json_int64(lo), base_codec::json_int64(hi)])
-      (Some(lo), None) => (" AND archived_mark = 1 AND archived_at > ?", [st, base_codec::json_int64(lo)])
+      (Some(lo), Some(hi)) => (" AND archived_mark = 1 AND archived_at > ? AND archived_at <= ?", [st, sql::SqlParam::Int64(lo), sql::SqlParam::Int64(hi)])
+      (Some(lo), None) => (" AND archived_mark = 1 AND archived_at > ?", [st, sql::SqlParam::Int64(lo)])
       (None, _) => (" AND 0", [st])
     }
   }
-  match b.all("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1" + del_scope, params=del_params) {
+  // (the rows read whole before any is deleted, as a statement's rows were)
+  let gone : Array[(String, Int)] = []
+  match b.query_each("SELECT id, archived_mark FROM chat WHERE station = ? AND archived = 1" + del_scope, del_params, fn(row : sql::SqlRow) -> Bool {
+    gone.push((row.col_text(0), row.col_int(1)))
+    true
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      for row in rs {
-        let id = sql::col_text(row, 0)
+    sql::SqlResult::Ok(_) => {
+      for row in gone {
+        let (id, mark) = row
         if ids.get(id).is_none() && page.seen.get(id).is_none() {
-          let mark = sql::col_int(row, 1)
           let mut row_had_tags = false
           if mark == 1 && !tags_changed {
-            match b.all("SELECT 1 FROM chat_tag INDEXED BY chat_tag_row WHERE station = ? AND archived = 1 AND id = ? LIMIT 1", params=[st, base_codec::json_str(id)]) {
+            match b.query_each("SELECT 1 FROM chat_tag INDEXED BY chat_tag_row WHERE station = ? AND archived = 1 AND id = ? LIMIT 1", [st, sql::SqlParam::Text(id)], fn(_t : sql::SqlRow) -> Bool {
+              row_had_tags = true
+              false
+            }) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(ts) => row_had_tags = ts.length() > 0
+              sql::SqlResult::Ok(_) => ()
             }
           }
-          match b.run("DELETE FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, base_codec::json_str(id)]) {
+          match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = 1 AND id = ?", params=[st, sql::SqlParam::Text(id)]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(n) => if n > 0 {
               changed = true
@@ -268,23 +517,13 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       }
     }
   }
-  match b.run(
-    "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = excluded.confirmed",
-    params=[st, base_codec::json_int64(confirmed)],
+  let marks = list_marks_before(b.db)
+  match b.run_typed(
+    "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = excluded.confirmed WHERE list.confirmed IS NOT excluded.confirmed",
+    params=[st, sql::SqlParam::Int64(confirmed)],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+    _ => list_mark_written(b.db, "archived", station, marks)
   }
   sql::SqlResult::Ok(ArchivePagePutResult::{ last, count_by, changed, projects_changed, tags_changed })
-}
-
-/// `data.ts` `inWords` (`chat-row.ts` `worded`) of a row a station's archive page gives: its title of what it names,
-/// its last line in words (one only quoting, the local page's admin), what it names let go of.
-fn archived_row_in_words(row : base_codec::Json, lang : String) -> base_codec::Json {
-  let named = base_codec::json_get(row, "named").unwrap_or(base_codec::Json::Null)
-  let last = present::cj_at(row, "last")
-  let quoted_only = present::cj_true(last, "quotedOnly")
-  let local_admin = present::cj_is_obj(last) && present::cj_string(last, "authorName").is_none() &&
-  present::cj_string(last, "authorKind") == Some("person") && present::cj_string(last, "author") == Some("local")
-  j_without_keys(shared_row_words(row, named, quoted_only, local_admin, lang), ["named"])
 }

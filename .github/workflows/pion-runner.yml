@@ -1,0 +1,410 @@
+name: pion-runner
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pion/runner/**"
+      - "pion/cli/scripts/pe-imports.py"
+      - "station/native/runner/tests/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/station/packages/host_shim/native/job_memory_fence.h"
+      - ".github/workflows/pion-runner.yml"
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "pion/runner/**"
+      - "pion/cli/scripts/pe-imports.py"
+      - "station/native/runner/tests/**"
+      - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
+      - "pion/station/packages/host_shim/native/job_memory_fence.h"
+      - ".github/workflows/pion-runner.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pion-runner-pr-{0}', github.event.pull_request.number) || format('pion-runner-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux-and-cross:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/runner
+            scripts
+            pion/runner
+            pion/cli/scripts
+            pion/station/TOOLCHAIN
+            pion/station/scripts
+            pion/station/packages/host_shim/native
+
+      - uses: ./.github/actions/node
+
+      - name: Cache pinned Pion compiler
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore Pion standard packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-station-git-v2-${{ hashFiles('pion/runner/pion.lock') }}
+          restore-keys: pion-station-git-v2-
+
+      - name: Cache Ghostty VT archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native/ghostty-vt
+          key: pion-runner-vt-linux-x64-v1-${{ hashFiles('scripts/native.ts') }}
+
+      - name: Restore shared Zig
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Cache Zig sysroot
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/zig
+          key: pion-runner-zig-sysroot-v1-0.16.0
+
+      - name: Key Cargo cache by compiler, target and lockfile
+        id: cargo-key
+        run: |
+          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            station/native/runner/target
+          key: pion-runner-linux-x64-${{ steps.cargo-key.outputs.key }}
+          restore-keys: pion-runner-linux-x64-
+
+      - name: Run isolated Linux tests and cross-build three targets
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/station/native/runner/target
+          PION_REQUIRE_PINNED: "1"
+          STILLFAIL_NATIVE_CACHE: ${{ runner.temp }}/native
+        run: |
+          set -euo pipefail
+          zig="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig"
+          if [ -x "$zig" ]; then export ZIG_BIN="$zig"; fi
+          # test.sh builds and checks linux-x64. Wait for every child even if one fails.
+          bash pion/runner/scripts/test.sh &
+          pids=("$!")
+          for target in linux-arm64 win32-x64 win32-arm64; do
+            dir="$RUNNER_TEMP/$target"
+            name=stillfail-runner
+            if [[ "$target" == win32-* ]]; then name+=.exe; fi
+            bash pion/runner/scripts/build.sh "$target" "$dir/$name" &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          if ((status)); then exit 1; fi
+
+          # Cargo builds the Rust reference too. Give build.rs its VT library.
+          for target in win32-x64 win32-arm64; do
+            vt=$(node scripts/native.ts path ghostty-vt "$target")
+            dir="$RUNNER_TEMP/$target"
+            mkdir -p "$dir/lib"
+            if [ "$target" = win32-arm64 ]; then
+              mkdir -p "$dir/bin"
+              cp "$vt/lib/ghostty-vt.lib" "$dir/lib/"
+              cp "$vt/bin/ghostty-vt.dll" "$dir/bin/"
+            else
+              cp "$vt/lib/ghostty-vt-static.lib" "$dir/lib/"
+            fi
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win32-x64
+          path: ${{ runner.temp }}/win32-x64
+          if-no-files-found: error
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: win32-arm64
+          path: ${{ runner.temp }}/win32-arm64
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-runner linux-and-cross took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  macos:
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: macos-26
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Disable Spotlight indexing on GitHub-hosted macOS
+        run: |
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+            sudo mdutil -a -i off >/dev/null 2>&1 || true
+          fi </dev/null >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/runner
+            scripts
+            pion/runner
+            pion/cli/scripts
+            pion/station/TOOLCHAIN
+            pion/station/scripts
+            pion/station/packages/host_shim/native
+
+      - uses: ./.github/actions/node
+
+      - name: Cache pinned Pion compiler
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+
+      - name: Restore Pion standard packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-station-git-v2-${{ hashFiles('pion/runner/pion.lock') }}
+          restore-keys: pion-station-git-v2-
+
+      - name: Cache Ghostty VT archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native/ghostty-vt
+          key: pion-runner-vt-darwin-arm64-v1-${{ hashFiles('scripts/native.ts') }}
+
+      - name: Build, check linkage and test both macOS runners
+        env:
+          PION_REQUIRE_PINNED: "1"
+          STILLFAIL_NATIVE_CACHE: ${{ runner.temp }}/native
+        run: bash pion/runner/scripts/test.sh
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-runner macos took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  windows-x64:
+    needs: linux-and-cross
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-2025
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time and disable Defender real-time scan on GitHub-hosted Windows
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+          if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            $t = Get-Date
+            $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", $env:LOCALAPPDATA) | Where-Object { $_ }
+            if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript({
+              param($p)
+              $rt = "exclusions-only"
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction Stop } catch { $rt = "unavailable" }
+              if ($rt -ne "unavailable") {
+                try {
+                  Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+                  if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+                } catch {}
+              }
+              $rt
+            }).AddArgument($paths)
+            $ar = $ps.BeginInvoke()
+            if ($ar.AsyncWaitHandle.WaitOne(12000)) {
+              $rt = ($ps.EndInvoke($ar) | Select-Object -Last 1)
+              "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+            } else {
+              $ps.BeginStop($null, $null) | Out-Null
+              "Defender real-time scan timed out after 12000 ms; continuing"
+            }
+          }
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/runner
+
+      - uses: ./.github/actions/node
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: win32-x64
+          path: ${{ runner.temp }}/win32-x64
+
+      - name: Key Cargo cache by compiler, target and lockfile
+        id: cargo-key
+        run: |
+          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          echo "key=pion-runner-win32-x64-$key" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/runner/target
+          key: ${{ steps.cargo-key.outputs.key }}
+          restore-keys: pion-runner-win32-x64-
+
+      # MSVC link.exe rejects the COMDATs in Zig's static VT archive (LNK1143).
+      - name: Select LLVM's COFF linker for the Rust test harness
+        run: |
+          set -euo pipefail
+          linker=$(command -v lld-link || true)
+          if [ -z "$linker" ]; then
+            for path in "C:/Program Files/LLVM/bin/lld-link.exe" \
+              "C:/Program Files/Microsoft Visual Studio/"*/Enterprise/VC/Tools/Llvm/x64/bin/lld-link.exe; do
+              if [ -f "$path" ]; then linker=$path; break; fi
+            done
+          fi
+          if [ -z "$linker" ]; then
+            linker="$(cygpath -u "$(rustc --print sysroot)")/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
+            test -f "$linker"
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C linker-flavor=lld-link" >> "$GITHUB_ENV"
+          fi
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$(cygpath -w "$linker")" >> "$GITHUB_ENV"
+
+      - name: Run the Windows black-box tests against Rust and Pion
+        env:
+          GHOSTTY_VT_DIR: ${{ runner.temp }}/win32-x64
+          STILLFAIL_RUNNER_TEST_BIN: ${{ runner.temp }}/win32-x64/stillfail-runner.exe
+          CARGO_INCREMENTAL: "0"
+        run: |
+          args=(test --manifest-path station/native/runner/Cargo.toml --locked --test windows -- --test-threads=4 --nocapture)
+          status=0
+          echo "Testing Rust"
+          env -u STILLFAIL_RUNNER_TEST_BIN cargo "${args[@]}" || status=1
+          echo "Testing Pion"
+          cargo "${args[@]}" || status=1
+          exit "$status"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-runner windows-x64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  windows-arm64:
+    needs: linux-and-cross
+    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-11-arm
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/node
+            station/native/runner
+
+      - uses: ./.github/actions/node
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: win32-arm64
+          path: ${{ runner.temp }}/win32-arm64
+
+      - name: Check STATUS_DLL_NOT_FOUND before installing Ghostty VT
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/win32-arm64"
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const result = spawnSync(require("node:path").resolve("stillfail-runner.exe"), [], { timeout: 15000 });
+            if (result.error) throw result.error;
+            require("node:assert/strict").equal(result.status >>> 0, 3221225781);
+          '
+          cp bin/ghostty-vt.dll .
+
+      - name: Key Cargo cache by compiler, target and lockfile
+        id: cargo-key
+        run: |
+          key=$({ rustc -vV; cat station/native/runner/Cargo.lock; } | sha256sum | cut -c1-32)
+          echo "key=pion-runner-win32-arm64-$key" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            station/native/runner/target
+          key: ${{ steps.cargo-key.outputs.key }}
+          restore-keys: pion-runner-win32-arm64-
+
+      - name: Run the Windows black-box tests against the cross-built runner
+        env:
+          GHOSTTY_VT_DIR: ${{ runner.temp }}/win32-arm64
+          STILLFAIL_RUNNER_TEST_BIN: ${{ runner.temp }}/win32-arm64/stillfail-runner.exe
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --manifest-path station/native/runner/Cargo.toml --locked --test windows -- --test-threads=4 --nocapture
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-runner windows-arm64 took ${ELAPSED}s (> 60s budget)"
+          fi

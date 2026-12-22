@@ -1,6 +1,9 @@
 // What a viewer marks on chats and sessions, written straight to the store (admin/mod.rs): read positions, names,
 // pins, keeping, dismissing, closing a card, widget states. What needs a running session (messages, archiving, stopping)
 // is the hub's (routes/hub.ts).
+import { FOLDER_BYTES, folderId, userFoldersOf } from "../../../../shared/folder-records.ts";
+import { EVENT_HEADER } from "../events.ts";
+import { checkWrite, members, sessionSeen } from "../seen.ts";
 import { type Request, type Answer, codedError, codedRefusal, genericRefusal, segment, ok, Refused, input, saidRefusal, thrownAnswer } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { STILLFAIL_SURFACE, cardOfEntry } from "../../store/rows.ts";
@@ -33,7 +36,19 @@ function whole(v: unknown, min: number): number | null {
   return typeof v === "number" && Number.isInteger(v) && v >= min ? v : null;
 }
 
-export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
+export function withEvent(answer: Answer, at: string | null): Answer {
+  if (at !== null && answer.status >= 200 && answer.status < 300) answer.headers[EVENT_HEADER] = at;
+  return answer;
+}
+
+function pinFolder(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  if (!folderId(value)) throw genericRefusal(400, "invalid folder");
+  return value;
+}
+
+export const routes = ({ read, store, cardChoice, events }: Tools): Route[] => {
+  const marked = (answer: Answer) => withEvent(answer, events?.eventHead() ?? null);
   /// Answered by the store, its refusals as `{error}`; 503 while there is no store (a station starting).
   const write = async (f: (s: Store) => Promise<Answer> | Answer): Promise<Answer> => {
     if (store === undefined) return codedError(503, "station starting", "station.refused.station.starting");
@@ -59,7 +74,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+([^/]+)\/+title(?:\/.*)?$/,
       handle: (r, [k]) =>
-        write((s) => {
+        write(async (s) => {
           const i = input(r);
           const key = segment(k!);
           session(s, key);
@@ -69,7 +84,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
           // Once the session has a chat of its own, the list names it by that chat: the chat takes the name too.
           const home = s.homeChat(anchor);
           if (home !== null) s.setThreadTitle(home.id, name);
-          return ok({ ok: true });
+          return withEvent(ok({ ok: true }), await events?.whenSharedFlushed() ?? null);
         }),
     },
     {
@@ -89,6 +104,52 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
           return ok({ ok: true });
         }),
     },
+    {
+      method: "POST", pattern: /^\/folders\/migrate-from-projects$/,
+      handle: r => write(s => {
+        const { workspace, home, email, sub } = r.viewer;
+        if (!sub) throw genericRefusal(403, "folders are a person's own");
+        const body = input(r);
+        const { singleMember = false, extraSessions: manualSessions = body.manualSessions ?? [] } = body;
+        if (typeof singleMember !== "boolean" || !Array.isArray(manualSessions) || manualSessions.length > 10000 ||
+            manualSessions.some(k => typeof k !== "string" || !k)) throw genericRefusal(400, "invalid folder migration");
+        return marked(ok(s.migrateFolders(workspace, home !== false, sub, email, singleMember, manualSessions, key => sessionSeen(s, r.viewer, key))));
+      }),
+    },
+    ...["GET", "PUT"].map((method): Route => ({
+      method, pattern: /^\/folders$/,
+      handle: r => write(s => {
+        const { workspace, sub, email } = r.viewer;
+        if (!sub) throw genericRefusal(403, "folders are a person's own");
+        if (method === "GET") return ok(s.userFolders(workspace, sub));
+        let result;
+        const raw = input(r, FOLDER_BYTES);
+        try {
+          result = s.putUserFolders(workspace, sub, email, userFoldersOf(raw), r.viewer.home !== false);
+        } catch (e) {
+          if (e instanceof RangeError) throw genericRefusal(413, "request too large");
+          if (e instanceof Error && e.message === "invalid folder record") throw genericRefusal(400, e.message);
+          throw e;
+        }
+        if (result.changed) events?.tell("folders", { workspace }, `folders\0${workspace}\0${sub}`, { workspace, subs: [sub] });
+        return marked(ok(result.doc));
+      }),
+    })),
+    {
+      method: "POST", pattern: /^\/sessions\/batch-pin$/,
+      handle: r => write(s => {
+        const items = input(r).items;
+        if (!Array.isArray(items) || items.length > 200) throw genericRefusal(400, "invalid pins");
+        return marked(ok(s.batchPin(r.viewer.email, items.map(item => {
+          if (typeof item?.session !== "string" || typeof item.pinned !== "boolean" ||
+              (item.expectPinned !== undefined && typeof item.expectPinned !== "boolean")) throw genericRefusal(400, "invalid pin");
+          if (!sessionSeen(s,r.viewer,item.session)) throw codedRefusal(404, "unknown session", "station.refused.chat.gone");
+          session(s, item.session);
+          return { session: item.session, pinned: item.pinned, folder: pinFolder(item.folder),
+            expectPinned: item.expectPinned, expectFolder: item.expectFolder === undefined ? undefined : pinFolder(item.expectFolder) };
+        }))));
+      }),
+    },
     // A chat kept at the top of the viewer's list (PUT), or let go: by its item's id, its session's key.
     ...["PUT", "DELETE"].map(
       (method): Route => ({
@@ -99,8 +160,10 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
             const key = segment(k!);
             session(s, key);
             const anchor = s.conversationOf(key);
-            s.setPin(r.viewer.email, anchor, method === "PUT");
-            return ok({ session: anchor, pinned: method === "PUT" });
+            const pinned = method === "PUT";
+            const folder = pinned ? pinFolder(input(r).folder) : null;
+            s.setPin(r.viewer.email, key, pinned, folder);
+            return marked(ok({ session: anchor, pinned, ...(pinned ? { folder } : {}) }));
           }),
       }),
     ),
@@ -112,7 +175,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
         write((s) => {
           const t = thread(s, segment(rawId!));
           s.unkeepChat(r.viewer.email, t.id);
-          return ok({ kept: false });
+          return marked(ok({ kept: false }));
         }),
     },
     {
@@ -127,13 +190,13 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
               const hidden = input(r).hidden;
               if (typeof hidden !== "boolean") throw genericRefusal(400, "hidden must be a boolean");
               s.setChatHidden(viewer, t.id, hidden);
-              return ok({ hidden });
+              return marked(ok({ hidden }));
             }
             case "muted": {
               const muted = input(r).muted;
               if (typeof muted !== "boolean") throw genericRefusal(400, "muted must be a boolean");
               s.setChatMuted(viewer, t.id, muted);
-              return ok({ muted });
+              return marked(ok({ muted }));
             }
             case "read": {
               const n = whole(input(r).n, 0);
@@ -144,11 +207,12 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
             case "title": {
               if (t.surface !== STILLFAIL_SURFACE) throw saidRefusal(r.lang, 400, "station.admin.renameOnlyStillfail");
               s.setThreadTitle(t.id, title(input(r)));
-              return threadView(r, t.id);
+              const [answer, at] = await Promise.all([threadView(r, t.id), events?.whenSharedFlushed()]);
+              return withEvent(answer, at ?? null);
             }
             case "keep":
               s.keepChat(viewer, t.id);
-              return ok({ kept: true });
+              return marked(ok({ kept: true }));
             // A card (or a need) the viewer will not take up (its post's entry `n`): off their list, on every device of
             // theirs; still pending for everyone else.
             case "dismissed": {
@@ -159,7 +223,7 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
                 throw saidRefusal(r.lang, 404, "station.admin.nothingWaiting");
               }
               s.dismiss(viewer, t.id, n);
-              return ok({ dismissed: { thread: t.id, n } });
+              return marked(ok({ dismissed: { thread: t.id, n } }));
             }
             // End this question without sending a message or starting an agent turn.
             default: {
@@ -176,14 +240,18 @@ export const routes = ({ read, store, cardChoice }: Tools): Route[] => {
               const own = card === undefined || card === null ? undefined : cardChoice?.(card);
               const at = { thread: t.id, n, ts: asked?.ts ?? null };
               const why = own?.may(r.viewer, card, at) ?? null;
-              if (why !== null) throw new Refused(403, why);
-              if (!s.closeCard(viewer, t.id, n, option, r.lang, optionId || undefined)) throw saidRefusal(r.lang, 409, "station.admin.waitChanged");
-              // (the part is told the card's own label and only an id the card gives that option, never the words a
-              // device showed it in: an id asked for on a card from before ids decides nothing)
-              const matched = card !== undefined && card !== null ? matchCloseCardOption(card, option, optionId || undefined) : null;
-              own?.chosen(r.viewer, card, matched?.label ?? option, at, matched?.id);
+              if (why !== null) throw typeof why === "string" ? new Refused(403, why) : new Refused(403, why.message, { errorCode: why.errorCode });
+              checkWrite(s, members(s, r.viewer, t.id));
+              const closed = s.closeCardWithResult(viewer, t.id, n, option, r.lang, optionId || undefined);
+              if (closed === "rejected") throw saidRefusal(r.lang, 409, "station.admin.waitChanged");
+              if (closed === "closed") {
+                // (the part is told the card's own label and only an id the card gives that option, never the words a
+                // device showed it in: an id asked for on a card from before ids decides nothing)
+                const matched = card !== undefined && card !== null ? matchCloseCardOption(card, option, optionId || undefined) : null;
+                own?.chosen(r.viewer, card, matched?.label ?? option, at, matched?.id);
+              }
               s.setRead(viewer, t.id, n);
-              return ok({ closedCard: { thread: t.id, n } });
+              return withEvent(ok({ closedCard: { thread: t.id, n } }), await events?.whenSharedFlushed() ?? null);
             }
           }
         }),

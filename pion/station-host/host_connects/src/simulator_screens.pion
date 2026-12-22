@@ -172,15 +172,14 @@ pub fn ConnectsHandle::simulator_screen_request(self : ConnectsHandle, w : World
       if panel < typed.cases.length() {
         let art = typed.cases[panel]
         let cache_key = art.cache_stem(turn)
-        let cached = self.simulator_chrome_cache.lock().get(cache_key)
-        self.simulator_chrome_cache.unlock()
+        let cached = self.simulator_chrome_cache.with_lock(fn(cache) { cache.get(cache_key) })
         if let Some(body) = cached { return simulator_response(200,body) }
         let rendered = art.picture(stop,turn)
         if let Ok(body) = rendered {
-          let cache = self.simulator_chrome_cache.lock()
-          if cache.length() >= 64 { cache.clear() }
-          cache.set(cache_key,body)
-          self.simulator_chrome_cache.unlock()
+          self.simulator_chrome_cache.with_lock(fn(cache) {
+            if cache.length() >= 64 { cache.clear() }
+            cache.set(cache_key,body)
+          })
         }
         return simulator_debug_response(words,rendered)
       }

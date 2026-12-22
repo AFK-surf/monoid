@@ -1,0 +1,29 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// One thread session born in two threads of one Slack thread (two surfaces): showing it settles both births.
+test "show_session settles every birth thread of a session, not only the first" (w : World) {
+  station_sys::set_world(w)
+  let tmp = cold_test_tmp("births")
+  let db = match sql_db::Db::create(tmp + "/stillfail.db") { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic("init_schema: " + e.message) }
+  let seed = "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, archived_by) VALUES " +
+  "('b1:C1:100.1', 'b1', 'thread', 'claude', 'p1', '/ws/b1', 'tok-b1', 100, 100, 300, 'manual'), " +
+  "('b3:C1:100.1', 'b3', 'thread', 'claude', 'p1', '/ws/b3', 'tok-b3', 200, 200, NULL, NULL);" +
+  "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES " +
+  "(1, 'slack:T1', 'C1', '100.1', 'One', 100), (2, 'slack:T2', 'C1', '100.1', 'Two', 100);" +
+  "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES " +
+  "(1, 'b1:C1:100.1', 'b1', 100), (2, 'b1:C1:100.1', 'b1', 100), (2, 'b3:C1:100.1', 'b3', 200);"
+  match db.exec(seed) { Ok(_) => (); Err(e) => panic("seed: " + e.message) }
+  match show_session(db, "b1:C1:100.1", 500L) { Ok(_) => (); Err(e) => panic("show_session: " + e.message) }
+  match db.first("SELECT conv FROM sessions WHERE key = 'b3:C1:100.1'", []) {
+    Ok(Some(row)) => match row.get("conv") {
+      Some(base_codec::Json::Str(c)) if c == "b1:C1:100.1" => ()
+      _ => panic("the second birth thread was not settled: b3 is not in b1's conversation")
+    }
+    _ => panic("b3 not read")
+  }
+  cold_test_rm_rf(tmp)
+}

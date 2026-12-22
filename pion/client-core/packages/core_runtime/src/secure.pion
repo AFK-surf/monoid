@@ -408,7 +408,7 @@ fn bytes_same(a : Bytes, b : Bytes) -> Bool {
   true
 }
 
-/// MBUI_SECURE_TEST=1 (as apple_core.mm's `mb_core_secure_test`, win_core.c's and linux_core.c's): a key with a line
+/// STILLFAIL_SECURE_TEST=1 (as apple_core.mm's `mb_core_secure_test`, win_core.c's and linux_core.c's): a key with a line
 /// break refused, then secure.set, get
 /// (the same bytes), get as the person's ({none}, nobody asked), getMany, delete and get again ({none}) once, through
 /// the calls the core makes, its outcome as `SECURE_TEST …` lines on the core's log.
@@ -479,7 +479,7 @@ pub fn secure_self_test(value : Bytes) -> Unit {
   })
 }
 
-/// Whether MBUI_SECURE_TEST=1 asks for `secure_self_test` as the core starts.
+/// Whether STILLFAIL_SECURE_TEST=1 asks for `secure_self_test` as the core starts.
 pub fn secure_test_asked() -> Bool {
   pion_core_secure_test_asked() != 0
 }

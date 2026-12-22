@@ -1,0 +1,345 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn split_chat(db : sql::Sql, st : String, keys : Array[String]) -> Unit {
+  let agents : Array[base_codec::Json] = []
+  for key in keys { agents.push(co_agent(key)) }
+  let doc = base_codec::json_obj([("id", base_codec::json_str("id")), ("session", base_codec::json_str("sess")), ("thread", base_codec::json_int(7)), ("agents", base_codec::json_arr(agents))])
+  mt_run(db, "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,thread,json) VALUES (?,0,'id',1,'sess',7,?)",
+    params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(doc))])
+}
+
+fn split_collect(db : sql::Sql, st : String) -> String {
+  match views::collect_chat_jobs(db, st, 7, [], summary=true) {
+    sql::SqlResult::Ok(jobs) => base_codec::json_stringify(base_codec::json_arr(jobs))
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "split reads skip large snapshots and resolve a thread once" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-thread")
+  let db = core.db
+  let st = core.station
+  let param = [base_codec::json_str(st)]
+  mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?1,'z',1,'{}'),(?1,'a',1,'{}')", params=param)
+  mt_run(db, "INSERT INTO session_detail(station,key,detail) SELECT station,key,json_object('pad',hex(zeroblob(65536))) FROM session")
+  mt_run(db, "INSERT INTO session_detail_jobs SELECT station,key,CASE key WHEN 'z' THEN '[{\"id\":\"j\",\"state\":\"running\"}]' ELSE '[]' END FROM session")
+  let answer = fn() -> String {
+    let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }
+    match core.evaluate_chat_jobs_topic(1L, t) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("jobs topic unavailable")
+    }
+  }
+  for keys in [["z"], ["z", "a"]] {
+    split_chat(db, st, keys)
+    db.invalidate_caches()
+    let from = sh.ran.length()
+    let actual = answer()
+    ts_must(co_ran(sh, from, store::sql_jobs_thread()) == 1 && co_ran(sh, from, store::sql_chat_active_id_session_by_thread()) == 0, "one thread lookup")
+    ts_must(co_ran(sh, from, "session_detail_jobs") == 1 && co_ran(sh, from, "JOIN session_detail ") == 0 && co_ran(sh, from, "sd.detail") == 0, "split only")
+    db.set_read_only(true)
+    ts_must(answer() == actual, "document parity")
+    db.set_read_only(false)
+  }
+  mt_run(db, "UPDATE session_detail_jobs SET jobs='[{\"id\":\"j\",\"service\":true}]' WHERE key='a'")
+  let winner = split_collect(db, st)
+  ts_must(winner == "[{\"id\":\"j\",\"state\":\"running\"}]", "first agent wins")
+  db.set_read_only(true)
+  ts_must(split_collect(db, st) == winner, "collision parity")
+  db.set_read_only(false)
+  mt_run(db, "INSERT OR REPLACE INTO meta(key,value) VALUES (?,'1')", params=[base_codec::json_str(store::CHAT_REMAKE)])
+  mt_run(db, "DELETE FROM chat_agent")
+  for archived in [false, true] {
+    if archived { mt_run(db, "UPDATE chat SET archived=1") }
+    let start = sh.ran.length()
+    let actual = answer()
+    ts_must(co_ran(sh, start, store::sql_chat_active_id_session_by_thread()) == 0, "no extra lookup on fallback")
+    db.set_read_only(true)
+    ts_must(answer() == actual, "rebuilding or archived")
+    db.set_read_only(false)
+  }
+  sh.dispose()
+}
+
+test "split reads reuse cards and keep stray jobs separate from non-object cards" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "jobs-cards").db
+  let st = CF_WS + "/maple"
+  let keys = ["absent", "array", "empty", "none", "text"]
+  split_chat(db, st, keys)
+  for key in keys {
+    mt_run(db, "INSERT INTO session(station,key,listed,summary,detail) VALUES (?, ?, 1, '{}', CASE ?2 WHEN 'empty' THEN '{\"jobs\":[]}' WHEN 'absent' THEN '{}' WHEN 'text' THEN json_object('jobs','[{\"id\":\"text\"}]') WHEN 'array' THEN '{\"jobs\":[{\"id\":\"array\"}]}' END)", params=[base_codec::json_str(st), base_codec::json_str(key)])
+  }
+  let _ = store::session_agent_cards_many(db, st, keys)
+  let at = sh.ran.length()
+  let jobs = store::session_jobs_many(db, st, ["empty", "absent", "none", "text", "array", "array", ""])
+  ts_must(jobs.length() == 5 && jobs.get("empty").unwrap_or(None).is_some(), "empty array and unique keys")
+  for key in ["absent", "none"] { ts_must(jobs.get(key) is Some(None), "known absent " + key) }
+  for key in ["text", "array"] { ts_must(store::session_jobs(db, st, key).unwrap_or([]).length() == 1, "decoded " + key) }
+  ts_must(sh.ran.length() == at, "no SQL after cards")
+  let warm = split_collect(db, st)
+  db.set_read_only(true)
+  ts_must(warm == split_collect(db, st), "string parity")
+  db.set_read_only(false)
+  for key in ["non-object", "orphan"] {
+    split_chat(db, st, [key])
+    if key == "non-object" {
+      mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?,'non-object',1,'{}')", params=[base_codec::json_str(st)])
+      mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?,'non-object','[]')", params=[base_codec::json_str(st)])
+    }
+    let expected = "[{\"id\":\"stray\"}]"
+    mt_run(db, "INSERT INTO session_detail_jobs VALUES (?,?,?)", params=[base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(expected)])
+    ts_must(split_collect(db, st) == expected, "cold stray")
+    for single in [false, true] {
+      db.invalidate_caches()
+      match store::session_agent_cards_many(db, st, [key]).get(key) {
+        Some(c) => ts_must(key == "non-object" && !c.detail_is_obj && c.session_jobs.is_none(), "card ignores stray")
+        None => ts_must(key == "orphan", "only orphan has no card")
+      }
+      if single { ts_must(base_codec::json_stringify(base_codec::json_arr(store::session_jobs(db, st, key).unwrap_or([]))) == expected, "single stray") }
+      ts_must(split_collect(db, st) == expected, "warm stray")
+    }
+    db.set_read_only(true)
+    ts_must(split_collect(db, st) == expected, "read-only stray")
+    db.set_read_only(false)
+  }
+  sh.dispose()
+}
+
+test "split reads preserve unrelated cards across SSE, listing and rollback" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-summary")
+  let db = core.db
+  let st = core.station
+  let a = ad_json("{\"key\":\"a\",\"connect\":\"local\"}")
+  let b = ad_json("{\"key\":\"b\",\"connect\":\"remote\"}")
+  let c = ad_json("{\"key\":\"c\",\"connect\":\"remote\"}")
+  store::sessions_put(db, st, [c, a, b])
+  ts_must(store::session_detail_put(db, st, "a", ad_json("{\"jobs\":[]}")), "seed")
+  let heard = fn(key : String) -> Bool {
+    match store::elsewhere_probes_many(db, st, [key], true, fn(s : String) -> Bool { s == "local" }).get(key) {
+      Some(p) => p.heard
+      None => panic("missing probe")
+    }
+  }
+  let connect = fn(key : String) -> String {
+    match store::session_agent_cards_many(db, st, [key]).get(key) {
+      Some(card) => j_str(card.summary.unwrap_or(base_codec::Json::Null), "connect")
+      None => ""
+    }
+  }
+  let warm = fn() -> Unit {
+    let at = sh.ran.length()
+    ts_must(heard("c") && connect("c") == "remote" && store::session_jobs(db, st, "c").is_none(), "unrelated")
+    ts_must(store::session_jobs(db, st, "a").is_some() && sh.ran.length() == at, "summary preserves jobs and unrelated caches")
+  }
+  let _ = store::session_jobs_many(db, st, ["a", "b", "c"])
+  ts_must(!heard("a") && heard("b") && heard("c"), "initial probes")
+  b6b_event(core, "session", "{\"key\":\"a\",\"connect\":\"remote\"}")
+  warm()
+  ts_must(connect("a") == "remote" && heard("a"), "new SSE summary")
+  store::sessions_put(db, st, [c, a])
+  warm()
+  ts_must(connect("a") == "local" && !heard("a") && !heard("b"), "new summary and unlisted b")
+  let rolled = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = store::sessions_put_in_burst(tx, st, [c, b])
+    ts_must(heard("b"), "listed during transaction")
+    sql::SqlResult::Err(shell::ShellError::{ message: "rollback" })
+  })
+  ts_must(rolled is sql::SqlResult::Err(_) && !heard("b"), "rollback")
+  mt_run(db, "UPDATE session SET summary='{}' WHERE key='c'")
+  ts_must(connect("c") == "" && !heard("c"), "raw update")
+  let _ = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Bool] {
+    store::session_detail_job_in_burst(tx, st, "a", ad_json("{\"id\":\"new\"}"))
+  })
+  ts_must(store::session_jobs(db, st, "a").unwrap_or([]).length() == 1, "patch")
+  let _ = store::session_detail_put(db, st, "a", ad_json("{\"jobs\":[],\"rev\":2}"))
+  ts_must(store::session_jobs(db, st, "a").unwrap_or([]).is_empty(), "replace detail")
+  mt_run(db, "DELETE FROM session WHERE key='a'")
+  ts_must(store::session_jobs(db, st, "a").is_none() && connect("a") == "", "delete")
+  sh.dispose()
+}
+
+test "a schedule's prompt and what woke its runs a station's job event carried never reach the chat's jobs" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-prompt")
+  let db = core.db
+  let st = core.station
+  mt_run(db, "INSERT INTO session(station,key,listed,summary) VALUES (?1,'z',1,'{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail(station,key,detail) VALUES (?1,'z','{}')", params=[base_codec::json_str(st)])
+  mt_run(db, "INSERT INTO session_detail_jobs(station,key,jobs) VALUES (?1,'z','[]')", params=[base_codec::json_str(st)])
+  split_chat(db, st, ["z"])
+  // (what the topic makes of the chat's agents' jobs: `answer_collected_chat_jobs`, before its shape)
+  let answer = fn() -> String {
+    match views::collect_chat_jobs(db, st, 7, [], summary=false) {
+      sql::SqlResult::Ok(jobs) => base_codec::json_stringify(present::chat_jobs_of(jobs, core.station_clock()).0)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  let _ = answer()
+  let job = "{\"id\":\"j1\",\"session\":\"z\",\"state\":\"running\",\"startedAt\":1,\"kind\":\"schedule\",\"prompt\":\"beta\",\"runs\":[{\"id\":\"r1\",\"triggerKind\":\"schedule\",\"at\":1,\"outcome\":\"running\",\"triggerText\":\"alpha\"}],\"schedule\":{\"type\":\"interval\",\"everySec\":3600,\"atMs\":1,\"tz\":\"UTC\",\"mode\":\"wake\",\"paused\":false}}"
+  let _ = core.events.apply_sse_batch([wire::Event::{ name: "job", data: job, id: Some("p.1") }])
+  let _ = rt.run_ready()
+  db.invalidate_caches()
+  let shown = answer()
+  ts_must(shown.contains("\"j1\""), "the job listed: " + shown)
+  ts_must(!shown.contains("alpha") && !shown.contains("beta"), "neither its prompt nor what woke a run in the list: " + shown)
+  sh.dispose()
+}
+
+test "remote jobs follow their owning agent through SSE, including a sandbox on this station" {
+  let rt = effect::Runtime::new()
+  let core = cf_core(rt, sqlite_shell::SqliteShell::new(rt), "remote-chat-jobs")
+  let here = core.station
+  let ev = fn(name : String, data : String, id : String) -> wire::Event { wire::Event::{ name, data, id: Some(id) } }
+  let there = CF_WS + "/cedar"
+  core.register_station_transport(there, SimStation::new(rt).transport(), workspace=CF_WS)
+  let remote = match core.station_events(there) { Some(e) => e; None => panic("missing station") }
+  let roster = "{\"id\":\"ws-find\",\"name\":\"Jobs\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"},{\"id\":\"cedar\",\"name\":\"Cedar\"}]}"
+  let _ = store::upsert_workspace(core.db, CF_WS, roster, confirmed=Some(1000L))
+  split_chat(core.db, here, ["chat:a"])
+  core.db.invalidate_caches()
+  let answer = fn(summary : Bool) -> base_codec::Json {
+    let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(summary))] }
+    match core.evaluate_chat_jobs_topic(1L, t) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("missing chatJobs")
+    }
+  }
+  let briefs = [cf_brief(there, "Cedar"), cf_brief(here, "Maple"), cf_brief(there, "Cedar")]
+  let read = fn() -> Array[base_codec::Json] {
+    let jobs : Array[base_codec::Json] = []
+    core.append_remote_jobs(here, ["chat:a"], jobs, briefs)
+    jobs
+  }
+  let _ = remote.apply_jobs(base_codec::json_arr([]))
+  let _ = core.events.apply_jobs(base_codec::json_arr([]))
+  let _ = remote.apply_sse_batch([ev("job", "{\"id\":\"remote_1\",\"state\":\"running\",\"session\":\"remote:ws-find:maple:chat:a\",\"name\":\"build\"}", "ab.1")])
+  let _ = core.events.apply_sse_batch([ev("job", "{\"id\":\"remote_1\",\"state\":\"running\",\"session\":\"remote:ws-find:sandbox:colab-l4:chat:a\",\"name\":\"sandbox build\"}", "ab.2")])
+  let jobs = read()
+  ts_must(jobs.length() == 2, base_codec::json_stringify(base_codec::json_arr(jobs)))
+  ts_must(j_str(jobs[0], "station") == there && j_str(jobs[0], "stationName") == "Cedar", "remote route")
+  ts_must(j_str(jobs[1], "station") == here && j_str(jobs[1], "stationName") == "colab-l4", "sandbox route")
+  let shown = answer(false)
+  ts_must(present::cj_arr(shown, "jobs").length() == 2, base_codec::json_stringify(shown))
+  let summary = answer(true)
+  ts_must(present::cj_true(summary, "hasJobs") && present::cj_num(summary, "backgroundCount") == Some(2.0), "both counted")
+  let only = core.chat_jobs_changed(core.frame_touched.owners)
+  let topic = fn(key : String) -> protocol::Topic {
+    protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("session", base_codec::json_str(key))] }
+  }
+  ts_must(only(topic("chat:a")) && !only(topic("chat:b")) && only(topic("sess")), "only owning subscription")
+  let initial = b6e3_mk_wire(core, "{\"id\":81,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + here + "\",\"thread\":7}}")
+  ts_must(initial.contains("Cedar"), initial)
+  let _ = b6e3_mk_wire(core, "{\"id\":82,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + here + "\",\"session\":\"chat:b\"}}")
+  let _ = core.drain_pending_wire_events()
+  let check_link = fn(state : ConnectionState, online : Bool) -> Unit {
+    core.note_station_link(there, state)
+    let mut told = false
+    for event in core.drain_pending_wire_events() {
+      ts_must(!event.0.contains("\"id\":82,"), "unrelated subscription refreshed")
+      if event.0.contains("\"id\":81,") { told = true }
+    }
+    ts_must(told && base_codec::json_stringify(answer(false)).contains("Cedar") == online, "remote job follows link")
+  }
+  check_link(ConnectionState::Disconnected("offline"), false)
+  check_link(ConnectionState::Connected, true)
+  let _ = remote.apply_sse_batch([ev("job", "{\"id\":\"remote_1\",\"state\":\"exited\",\"session\":\"remote:ws-find:maple:chat:a\"}", "ab.3")])
+  ts_must(read().length() == 1 && present::cj_num(answer(true), "backgroundCount") == Some(1.0), "closed remote job removed")
+  core.stop()
+}
+
+test "chat_jobs skips brief SQL without a candidate and preserves each remote job source" (w : World) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-fastpath")
+  let here = core.station
+  let there = CF_WS + "/cedar"
+  let stations = [ad_json("{\"id\":\"maple\",\"name\":\"Maple\"}"), ad_json("{\"id\":\"cedar\",\"name\":\"Cedar\"}")]
+  for i in 0..<16 { stations.push(base_codec::json_obj([("id", base_codec::json_str("peer" + i.to_string()))])) }
+  let roster = base_codec::json_obj([("id", base_codec::json_str(CF_WS)), ("stations", base_codec::json_arr(stations))])
+  let _ = store::upsert_workspace(core.db, CF_WS, base_codec::json_stringify(roster), confirmed=Some(1000L))
+  split_chat(core.db, here, ["chat:a"])
+  let foreign = "ws-other/cedar"
+  core.register_station_transport(there, SimStation::new(rt).transport(), workspace=CF_WS)
+  core.register_station_transport(foreign, SimStation::new(rt).transport(), workspace="ws-other")
+  let remote = match core.station_events(there) { Some(e) => e; None => panic("missing cedar") }
+  let other = match core.station_events(foreign) { Some(e) => e; None => panic("missing foreign station") }
+  let session = "remote:ws-find:maple:chat:a"
+  let status = fn(id : String, sess : String) -> JobStatus { JobStatus::{ id, session: Some(sess), open: true, chat: None } }
+  let job = fn(id : String, sess : String) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str("build")), ("session", base_codec::json_str(sess)), ("state", base_codec::json_str("running")), ("startedAt", base_codec::json_int(1))])
+  }
+  let answer = fn(summary : Bool) -> base_codec::Json {
+    let t = protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(here)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(summary))] }
+    match core.evaluate_chat_jobs_topic(1L, t) { Some(protocol::CoreEvent::Value(_, v, _)) => v; _ => panic("missing chatJobs") }
+  }
+  for unrelated in [false, true] {
+    if unrelated {
+      other.track_job(status("foreign", session))
+      remote.track_job(status("elsewhere", "remote:ws-find:maple:chat:b"))
+    }
+    for summary in [false, true] {
+      core.db.invalidate_caches()
+      let from = sh.ran.length()
+      let value = answer(summary)
+      ts_must(co_ran(sh, from, "FROM station ") == 0 && co_ran(sh, from, "FROM workspace ") == 0, "brief SQL on negative preflight")
+      let start = sh.ran.length()
+      let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+      let jobs : Array[base_codec::Json] = []
+      core.append_remote_jobs(here, ["chat:a"], jobs, briefs)
+      ts_must(briefs.length() == 18 && sh.ran.length() > start && jobs.is_empty(), "reference scan traverses the workspace")
+      io_println(w, "chatJobs SQL across 18 stations, summary=" + summary.to_string() + ", unrelated=" + unrelated.to_string() + ": " + (sh.ran.length() - from).to_string() + " -> " + (start - from).to_string())
+      let clock = core.station_clock()
+      let expected = present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(jobs, clock, summary=summary).0, clock))
+      ts_must(base_codec::json_stringify(value) == base_codec::json_stringify(expected), "empty response parity")
+    }
+  }
+  for primary in [false, true] {
+    let ev = if primary { core.events } else { remote }
+    let name = if primary { "Maple" } else { "Cedar" }
+    core.note_station_link(if primary { here } else { there }, ConnectionState::Connected)
+    ev.invalidate_authoritative_jobs()
+    ev.track_job(status("build", session))
+    let shown = fn() -> Unit {
+      ts_must(core.has_remote_jobs_for_chat(here, ["chat:a"]), "candidate missing")
+      let jobs = present::cj_arr(answer(false), "jobs")
+      ts_must(jobs.length() == 1 && j_str(jobs[0], "stationName") == name, "remote station name " + name + ": " + base_codec::json_stringify(base_codec::json_arr(jobs)))
+      ts_must(present::cj_num(answer(true), "backgroundCount") == Some(1.0), "remote summary")
+    }
+    // A status alone has no job name. The legacy append still attributes it to the station,
+    // but the full Job shape requires a name. Preserve the exact existing projection.
+    let briefs = core.confirmed_station_briefs(CF_WS, key_prefix="jobs:", is_online=core.choose.online)
+    let raw : Array[base_codec::Json] = []
+    core.append_remote_jobs(here, ["chat:a"], raw, briefs)
+    ts_must(raw.length() == 1 && j_str(raw[0], "stationName") == name, "status-only attribution")
+    let clock = core.station_clock()
+    let reference = present::as_shaped("ChatJobsView", present::present_times(present::chat_jobs_of(raw, clock).0, clock))
+    ts_must(base_codec::json_stringify(answer(false)) == base_codec::json_stringify(reference) && present::cj_num(answer(true), "backgroundCount") == Some(1.0), "status-only parity")
+    ev.jobs.set("build", status("build", "different"))
+    ev.authoritative_jobs_by_id.set("build", job("build", session))
+    shown()
+    ev.authoritative_jobs_order.push("build")
+    ev.authoritative_jobs_loaded = true
+    shown()
+    ev.authoritative_jobs_loaded = false
+    ev.authoritative_jobs_by_id.remove("build")
+    ev.forget_job("build")
+  }
+  core.stop()
+  sh.dispose()
+}

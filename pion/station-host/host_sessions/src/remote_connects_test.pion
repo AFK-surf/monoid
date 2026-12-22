@@ -12,6 +12,7 @@ fn rc_test_dir(tag : String) -> String {
   let dir = station_sys::tmpdir() + "/host-sessions-rc-" + tag + "-" + host_shim::pid().to_string()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   debug_assert(station_sys::mkdir_p(dir), "mkdir rc test dir")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed rc profile config")
   dir
 }
 
@@ -38,10 +39,11 @@ fn rc_msg_event(channel : String, ts : String, text : String, addressed : Bool) 
   ])
 }
 
-test "kept replay enforces local connect config ownership and workspace isolation" {
+test "kept replay enforces local connect config ownership and workspace isolation" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("kept")
   let db = rc_test_db()
-  let cfg = "{\"connects\":[{\"id\":\"sl-migrated@origin1\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}},{\"id\":\"sl-home\",\"kind\":\"feishu\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\"}}]}"
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"sl-migrated@origin1\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}},{\"id\":\"sl-home\",\"kind\":\"feishu\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\"}}]}"
   debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
   // Also seed a remote-connects.json entry for another connect not in local config.json.
   let remote_desc = base_codec::json_obj([
@@ -103,7 +105,8 @@ test "decode_remote_post_ts unwraps Node remote.ts {result: ts} envelope and rej
   debug_assert(decode_remote_post_ts(base_codec::json_obj([])).is_err(), "missing result rejected")
 }
 
-test "connect.event ACKs legitimate ignored events but propagates SQLite persistence errors" {
+test "connect.event ACKs legitimate ignored events but propagates SQLite persistence errors" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("sqlerr")
   let db = rc_test_db()
   let described = base_codec::json_obj([
@@ -133,7 +136,8 @@ test "connect.event ACKs legitimate ignored events but propagates SQLite persist
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote_connect_post respects caller CancelToken and mesh stop instead of hanging" {
+test "remote_connect_post respects caller CancelToken and mesh stop instead of hanging" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("cancel")
   let described = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
@@ -152,7 +156,8 @@ test "remote_connect_post respects caller CancelToken and mesh stop instead of h
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC" {
+test "remote connect rejects cross-workspace overwrite and blocks mismatched want_ws post before any RPC" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("wsbind")
   let desc_a = base_codec::json_obj([
     ("kind", base_codec::json_str("slack")),
@@ -184,11 +189,12 @@ test "remote connect rejects cross-workspace overwrite and blocks mismatched wan
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a queued Hub event reaches the local connector after import" {
+test "a queued Hub event reaches the local connector after import" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("hub-import")
   let db = rc_test_db()
   let local = "support@hub.ws_a"
-  let cfg = "{\"connects\":[{\"id\":\"support@hub.ws_a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"hubImported\":\"support\",\"bind\":{\"runtime\":\"claude\"}}]}"
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"support@hub.ws_a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"hubImported\":\"support\",\"bind\":{\"runtime\":\"claude\"}}]}"
   debug_assert(station_sys::write_file_atomic(data + "/config.json",cfg.to_bytes(),mode=384),"seed imported connector")
   let desc = base_codec::json_obj([("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("ws_a")),("team",base_codec::json_str("T1"))])
   let request = base_codec::json_obj([("connect",base_codec::json_str("support@hub")),("described",desc),("event",rc_msg_event("C1","102.3","kept through import",true))])
@@ -202,7 +208,8 @@ test "a queued Hub event reaches the local connector after import" {
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "remote_connect_post rejects files outside session workspace before RPC" {
+test "remote_connect_post rejects files outside session workspace before RPC" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("wsfiles")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY, workspace TEXT)")
@@ -246,7 +253,8 @@ test "remote_connect_post rejects files outside session workspace before RPC" {
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "workspace-connects parity: remote Feishu and Group connect.event route sessions and remote_connect_post refuses attachments" {
+test "workspace-connects parity: remote Feishu and Group connect.event route sessions and remote_connect_post refuses attachments" (w : World) {
+  station_sys::set_world(w)
   let data = rc_test_dir("feishu-group")
   let db = rc_test_db()
   let feishu_desc = base_codec::json_obj([
@@ -289,6 +297,219 @@ test "workspace-connects parity: remote Feishu and Group connect.event route ses
   }
   // Unconfigured connect returns None (not a remote connect).
   debug_assert(remote_connect_post(stop, Some(plane), data, "ws_a", "unknown@peer-x", "C1", "1", "hi", None, []) is None, "unknown connect returns None")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "known Hub and remote bot notices are dropped and non-notices marked from_bot even when fromBot is omitted" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("hub-bot-notice")
+  let db = rc_test_db()
+  let ws = "ws_a"
+  let desc_a = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str("T1")),
+    ("botUserId", base_codec::json_str("UBOT_A")),
+    ("botId", base_codec::json_str("BBOT_A")),
+    ("requireMention", base_codec::json_bool(true)),
+  ])
+  let desc_b = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str(ws)),
+    ("team", base_codec::json_str("T1")),
+    ("botUserId", base_codec::json_str("UBOT_B")),
+    ("botId", base_codec::json_str("BBOT_B")),
+    ("requireMention", base_codec::json_bool(true)),
+  ])
+  let msg = fn(user : String, ts : String, text : String, addressed : Bool) -> base_codec::Json {
+    base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      (
+        "message",
+        base_codec::json_obj([
+          ("channel", base_codec::json_str("C1")),
+          ("ts", base_codec::json_str(ts)),
+          ("threadTs", base_codec::json_str("500.1")),
+          ("user", base_codec::json_str(user)),
+          ("text", base_codec::json_str(text)),
+          ("addressed", base_codec::json_bool(addressed)),
+        ]),
+      ),
+    ])
+  }
+  // Seed both Hub bots in the same Slack thread via human mentions.
+  let req_a_init = base_codec::json_obj([
+    ("connect", base_codec::json_str("bot-a@hub")),
+    ("described", desc_a),
+    ("event", msg("U_HUMAN", "500.1", "<@UBOT_A> start", true)),
+  ])
+  let req_b_init = base_codec::json_obj([
+    ("connect", base_codec::json_str("bot-b@hub")),
+    ("described", desc_b),
+    ("event", msg("U_HUMAN", "500.2", "<@UBOT_B> join", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some(ws), 1700001000000L, station_mesh::HUB_PEER, ws, req_a_init) == Ok(true), "bot A joins thread")
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some(ws), 1700001000100L, station_mesh::HUB_PEER, ws, req_b_init) == Ok(true), "bot B joins thread")
+
+  // Mark bot B's latest turn as failed so any non-mention bot message must stay record-only.
+  let sk_b = "bot-b@hub." + ws + ":C1:500.1"
+  debug_assert(db.run("INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at) VALUES('t-b-fail', ?1, 1, 'message', 'failed', 'model: runner missing', 1700001000100, 1700001000200)", [base_codec::json_str(sk_b)]).is_ok(), "seed failed turn for bot B")
+
+  // 1. Bot A's failure notice (with NOTICE_MARK, fromBot omitted) arriving on bot B is dropped and Hub inbox receipt is committed.
+  let k_notice = station_store::HubInboxScope::{ hub_id: "hub-1", station_id: "here-st", workspace_id: ws, seq: 1L, msg_id: "bot-a-notice-1" }
+  let dup_notice : Array[Bool] = []
+  let req_a_notice = base_codec::json_obj([
+    ("connect", base_codec::json_str("bot-b@hub")),
+    ("described", desc_b),
+    ("event", msg("UBOT_A", "500.3", "⚠️ runner missing" + station_connects::NOTICE_MARK, false)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some(ws), 1700001000300L, station_mesh::HUB_PEER, ws, req_a_notice, hub_inbox_key=Some(k_notice), hub_dup=dup_notice) == Ok(false), "known Hub bot notice dropped")
+  match db.first("SELECT COUNT(*) AS n FROM entries WHERE ts='500.3'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "dropped notice not inserted into entries")
+    _ => panic("entries count query failed")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='bot-a-notice-1' AND outcome='applied'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 1L, "hub inbox receipt committed for dropped bot notice")
+    _ => panic("hub receipt query failed")
+  }
+
+  // 2. Same protection when author is botId (BBOT_A), USLACKBOT, or in told_bots.
+  let req_bot_id_notice = base_codec::json_obj([
+    ("connect", base_codec::json_str("bot-b@hub")),
+    ("described", desc_b),
+    ("event", msg("BBOT_A", "500.4", "⚠️ failed via bot_id" + station_connects::NOTICE_MARK, false)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some(ws), 1700001000400L, station_mesh::HUB_PEER, ws, req_bot_id_notice) == Ok(false), "known botId notice dropped")
+
+  let tb : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
+  tb.with_lock(fn(m : Map[String, Array[String]]) -> Unit { m.set("peer-other", ["U_TOLD_BOT"]) })
+  let req_told_notice = base_codec::json_obj([
+    ("connect", base_codec::json_str("bot-b@hub")),
+    ("described", desc_b),
+    ("event", msg("U_TOLD_BOT", "500.5", "⚠️ failed on peer" + station_connects::NOTICE_MARK, false)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some(ws), 1700001000500L, station_mesh::HUB_PEER, ws, req_told_notice, told_bots=Some(tb)) == Ok(false), "told_bots notice dropped on Hub path")
+
+  // 3. Non-notice message from known Hub bot (fromBot omitted) is recorded with from_bot=1 and does not wake failed bot B.
+  let req_a_chatter = base_codec::json_obj([
+    ("connect", base_codec::json_str("bot-b@hub")),
+    ("described", desc_b),
+    ("event", msg("UBOT_A", "500.6", "ordinary bot reply", false)),
+  ])
+  let deliver_chatter = handle_connect_event_db(db, data, "here-st", Some(ws), 1700001000600L, station_mesh::HUB_PEER, ws, req_a_chatter)
+  debug_assert(deliver_chatter.is_ok(), "ordinary bot reply handled cleanly")
+  match db.first("SELECT from_bot FROM entries WHERE ts='500.6'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "from_bot") == 1L, "known Hub bot inferred from_bot=1")
+    _ => panic("ordinary bot reply missing")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='500.6' AND d.session=?1", [base_codec::json_str(sk_b)]) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "failed bot B not woken by unaddressed peer bot message")
+    _ => panic("deliveries count query failed")
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "peer-forwarded connect.event preserves described bind model and effort without policy while kept replay ignores described" (w : World) {
+  station_sys::set_world(w)
+  let data = rc_test_dir("peer-desc")
+  let db = rc_test_db()
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}],\"connects\":[{\"id\":\"local-kept\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
+  debug_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), mode=384), "write config")
+
+  // 1. Peer-forwarded connect.event (account=None) carries model and effort from request.described.bind into sessions.
+  let bound_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("claude-ember")), ("origin", base_codec::json_str("origin-a"))])),
+    (
+      "described",
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("ws_a")),
+        ("team", base_codec::json_str("T1")),
+        ("mode", base_codec::json_str("multi-session")),
+        ("requireMention", base_codec::json_bool(true)),
+        (
+          "bind",
+          base_codec::json_obj([
+            ("runtime", base_codec::json_str("claude")),
+            ("model", base_codec::json_str("claude-opus-5-6")),
+            ("effort", base_codec::json_str("medium")),
+          ]),
+        ),
+      ]),
+    ),
+    ("event", rc_msg_event("C1", "600.1", "hello", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000000L, "peer-a", "ws_a", bound_req) == Ok(true), "peer-forwarded bound event accepted")
+  match db.first("SELECT model, effort, scope FROM sessions WHERE key='claude-ember@origin-a:C1:600.1' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "model") == "claude-opus-5-6", "peer model persisted, got " + text_column(r, "model"))
+      debug_assert(text_column(r, "effort") == "medium", "peer effort persisted, got " + text_column(r, "effort"))
+      debug_assert(text_column(r, "scope") == "thread", "peer scope is thread")
+    }
+    _ => panic("peer-forwarded bound session missing")
+  }
+
+  // 2. Peer-forwarded connect.event without bind.model/bind.effort leaves both columns NULL.
+  let plain_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("claude-plain")), ("origin", base_codec::json_str("origin-a"))])),
+    (
+      "described",
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("ws_a")),
+        ("team", base_codec::json_str("T1")),
+        ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+      ]),
+    ),
+    ("event", rc_msg_event("C1", "600.2", "plain", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000100L, "peer-a", "ws_a", plain_req) == Ok(true), "peer-forwarded plain event accepted")
+  match db.first("SELECT model, effort FROM sessions WHERE key='claude-plain@origin-a:C1:600.2' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(matches_null(sql_db::row_val(r, "model")), "unset model stays NULL")
+      debug_assert(matches_null(sql_db::row_val(r, "effort")), "unset effort stays NULL")
+    }
+    _ => panic("peer-forwarded plain session missing")
+  }
+
+  // 3. kept: true keeps desc=null so request.described cannot override local bind or force single-session.
+  let kept_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("local-kept")), ("origin", base_codec::json_str("here-st"))])),
+    ("kept", base_codec::json_bool(true)),
+    (
+      "described",
+      base_codec::json_obj([
+        ("team", base_codec::json_str("T1")),
+        ("mode", base_codec::json_str("single-session")),
+        (
+          "bind",
+          base_codec::json_obj([
+            ("runtime", base_codec::json_str("claude")),
+            ("model", base_codec::json_str("claude-opus-5-6")),
+            ("effort", base_codec::json_str("high")),
+          ]),
+        ),
+      ]),
+    ),
+    ("event", rc_msg_event("C1", "600.3", "kept-replay", true)),
+  ])
+  debug_assert(handle_connect_event_db(db, data, "here-st", Some("ws_a"), 1700001000200L, "peer-a", "ws_a", kept_req) == Ok(true), "kept replay accepted")
+  match db.first("SELECT model, effort, scope FROM sessions WHERE connect='local-kept' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(matches_null(sql_db::row_val(r, "model")), "kept replay ignores described model")
+      debug_assert(matches_null(sql_db::row_val(r, "effort")), "kept replay ignores described effort")
+      debug_assert(text_column(r, "scope") == "thread", "kept replay ignores described single-session mode")
+    }
+    _ => panic("kept replay session missing")
+  }
+  match db.first("SELECT COUNT(*) AS n FROM bindings WHERE connect='local-kept'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "n") == 0L, "kept replay writes no binding")
+    _ => panic("bindings count query failed")
+  }
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)

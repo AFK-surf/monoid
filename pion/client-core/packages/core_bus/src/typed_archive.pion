@@ -1,0 +1,69 @@
+import "base_codec"
+
+#derive(Eq)
+pub struct TypedArchiveItem {
+  pub station : String
+  pub id : String
+  pub session : String
+  pub thread : Option[Double]
+  pub title : String
+  pub last : String
+  pub at : Double
+  pub clock : String
+  pub how : String
+  pub deletable : Bool
+  pub has_opened : Bool
+  pub place : String
+  pub station_emoji : String
+  pub station_icon : String
+}
+
+#derive(Eq)
+pub struct TypedArchiveDay {
+  pub label : String
+  pub items : ImmArray[TypedArchiveItem]
+}
+
+pub struct TypedArchiveView {
+  pub days : ImmArray[TypedArchiveDay]
+  pub head : BusJson
+}
+
+pub fn typed_archive_from_base(j : base_codec::Json) -> TypedArchiveView {
+  let groups = bitems(Some(j), "days")
+  let days : Array[TypedArchiveDay] = Array::with_capacity(groups.length())
+  for d in groups {
+    let rows = bitems(Some(d), "items")
+    let items : Array[TypedArchiveItem] = Array::with_capacity(rows.length())
+    for it in rows {
+      let v = Some(it)
+      items.push(TypedArchiveItem::{
+        station: btext(v, "station"), id: btext(v, "id"), session: btext(v, "session"),
+        thread: bnum_of(bfield(v, "thread")), title: btext(v, "title"), last: btext(v, "last"),
+        at: bnumber(v, "at"), clock: btext(v, "clock"), how: btext(v, "how"),
+        deletable: bflag(v, "deletable"), has_opened: bflag(v, "hasOpened"), place: btext(v, "place"),
+        station_emoji: btext(v, "stationEmoji"), station_icon: btext(v, "stationIcon"),
+      })
+    }
+    days.push(TypedArchiveDay::{ label: btext(Some(d), "label"), items: items.take_imm() })
+  }
+  TypedArchiveView::{ days: days.take_imm(), head: head_of_value(j, ["days"]) }
+}
+
+pub fn typed_archive_same(a : TypedArchiveView, b : TypedArchiveView) -> Bool {
+  if a.days.length() != b.days.length() { return false }
+  for i in 0..<a.days.length() {
+    let left = a.days[i]
+    let right = b.days[i]
+    if left.label != right.label || left.items.length() != right.items.length() { return false }
+    for k in 0..<left.items.length() {
+      let x = left.items[k]
+      let y = right.items[k]
+      if x.station != y.station || x.id != y.id || x.session != y.session || !bopt_double_eq(x.thread, y.thread) ||
+      x.title != y.title || x.last != y.last || !bdouble_eq(x.at, y.at) || x.clock != y.clock || x.how != y.how ||
+      x.deletable != y.deletable || x.has_opened != y.has_opened || x.place != y.place ||
+      x.station_emoji != y.station_emoji || x.station_icon != y.station_icon { return false }
+    }
+  }
+  bus_json_equal(a.head, b.head)
+}

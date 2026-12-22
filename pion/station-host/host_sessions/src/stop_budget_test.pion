@@ -1,0 +1,28 @@
+import "host_plugins"
+
+test "shared shutdown budget keeps normal waits and accounts for a slow exporter" (_w : World) {
+  let start = 10_000_000L
+  let cap = host_plugins::STOP_BUDGET_MS
+  debug_assert(sessions_stop_step_budget_ms(start, start + 200_000L, cap, 5000L, min_ms=250L) == cap, "full plugin wait")
+  debug_assert(sessions_stop_step_budget_ms(start, start + 2_200_000L, SETTLE_RUNNERS_MS, 2000L, min_ms=250L) == 5000L, "full runner wait")
+  debug_assert(sessions_stop_step_budget_ms(start, start + 7_200_000L, TAR_SETTLE_MS, 0L) == 5000L, "full tar wait")
+  let now = start + 11_900_000L
+  let plugin = sessions_stop_step_budget_ms(start, now, cap, 5000L, min_ms=250L)
+  let runner = sessions_stop_step_budget_ms(start, now + plugin * 1000L, SETTLE_RUNNERS_MS, 2000L, min_ms=250L)
+  let tar = sessions_stop_step_budget_ms(start, now + (plugin + runner) * 1000L, TAR_SETTLE_MS, 0L)
+  debug_assert(plugin == 1100L && runner == 3000L && tar == 2000L, "the three waits share the remaining 6100 ms")
+}
+
+test "shared shutdown budget handles missing starts and expired deadlines" (_w : World) {
+  let start = 1_000_000L
+  let deadline = start + 18_000_000L
+  debug_assert(sessions_stop_step_budget_ms(0L, deadline, SETTLE_RUNNERS_MS, 2000L) == SETTLE_RUNNERS_MS, "unset start")
+  debug_assert(sessions_stop_step_budget_ms(start, 0L, 18000L, 0L) == 18000L, "negative elapsed")
+  debug_assert(sessions_stop_step_budget_ms(start, deadline - 1000L, TAR_SETTLE_MS, 0L) == 1L, "last millisecond")
+  debug_assert(sessions_stop_step_budget_ms(start, deadline, TAR_SETTLE_MS, 0L) == 0L, "deadline")
+  let late = deadline + 1000L
+  debug_assert(sessions_stop_step_budget_ms(start, late, TAR_SETTLE_MS, 0L) == 0L, "no tar wait")
+  debug_assert(sessions_stop_step_budget_ms(start, late, host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L) == 250L, "plugin minimum")
+  debug_assert(sessions_stop_step_budget_ms(start, late, SETTLE_RUNNERS_MS, 2000L, min_ms=250L) == 250L, "runner minimum")
+  debug_assert(sessions_stop_step_budget_ms(start, late, 100L, 0L, min_ms=250L) == 100L, "cap below minimum")
+}

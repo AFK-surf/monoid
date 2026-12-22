@@ -1,0 +1,178 @@
+// D269: an `/events` stream the Hub handed to the P2P link (`station_offline`, a station restarting) whose P2P head
+// has not come as the Hub serves the station again is asked of the Hub again at once (`fallback_events_k`,
+// `events_again_k`), never ended as a stream that opened (`Exit::Succeeded`), which `StationEvents` takes as an open
+// failed (`eof`) and waits its backoff out; at most `HUB_REGAIN_MOST` times and never one sent past the Hub
+// (`HUB_BYPASS_HEADER`), its dial then alone answering until its head comes. And a traced `/events` stream ended before
+// any head says so on its span (`eof`), never `200`.
+import "base_codec"
+import "effect"
+import "outbox"
+import "present"
+import "sql"
+
+fn d269_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d269: " + msg)
+  }
+}
+
+/// An `/events` stream opened through the wrapping as `StationEvents` opens one (`open_live_k`): how many times it was
+/// told live and its head.
+fn FbRig::open_live(self : FbRig, path : String, lives : Array[Int], heads : Array[Int], headers : Array[(String, String)] = []) -> Unit {
+  let es = self.station.event_stream()
+  let open = match es.open_live_k {
+    Some(o) => o
+    None => panic("the wrapping opens live")
+  }
+  let _ = self.h.rt.fork_quiet_named("events", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    open(path, headers, fn(_) { heads[0] += 1 }, fn(_) {}, fn() -> Unit { lives[0] += 1 }, fn() -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
+      self.ended.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  self.h.drain()
+}
+
+/// The Hub said the station off its roster, and the open `/events` stream it carried reset `rst:1`.
+fn FbRig::station_restarts(self : FbRig, at : Int) -> Unit {
+  self.life("offline", at)
+  self.h.frame(hub_test_frame(HUB_RST, self.last_open_sid(), HUB_SSE_PRIO, hub_number(1L, 2)))
+}
+
+test "d269: an /events stream fallen back station_offline, its P2P head not come, goes on the Hub at once as the Hub serves it again" {
+  let r = FbRig::new()
+  r.heads[0] = false
+  r.life("offline", 10)
+  let lives = [0]
+  let heads = [0]
+  r.open_live("/events?since=5", lives, heads)
+  d269_must(r.codes == ["station_offline"] && r.hub_events() == 0, "the Hub not serving the station: on the P2P link, codes " + r.codes.length().to_string())
+  d269_must(r.station.fallen_back.length() == 1 && r.ended.length() == 0, "the P2P stream dials, no head yet")
+  r.life("online", 11)
+  d269_must(r.ended.length() == 0, "never ended as a stream that opened: ended " + r.ended.length().to_string())
+  d269_must(r.hub_events() == 1 && r.last_hub_path().contains("since=5"), "asked of the Hub again at once, from its cursor")
+  d269_must(r.station.fallen_back.length() == 0 && r.station.hub_return.is_none(), "its P2P dial let go of, nothing held for it")
+  r.h.frame(hub_test_res(r.last_open_sid(), HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  d269_must(lives[0] == 1 && heads[0] == 1, "live and headed once, over the Hub: lives " + lives[0].to_string() + ", heads " + heads[0].to_string())
+  d269_must(r.paths[r.paths.length() - 1] == "hub", "its way said hub")
+  d269_must(r.codes.length() == 1 && r.ended.length() == 0, "dialed once, still open")
+  r.h.stop()
+}
+
+test "d269: a Hub flapping HUB_REGAIN_MOST + 1 times is asked HUB_REGAIN_MOST times, then the P2P dial alone answers and is handed back after HUB_RETURN_MS" {
+  let r = FbRig::new()
+  r.heads[0] = false
+  r.life("offline", 10)
+  let lives = [0]
+  let heads = [0]
+  r.open_live("/events?since=5", lives, heads)
+  for i in 0..<HUB_REGAIN_MOST {
+    r.life("online", 11 + 2 * i)
+    d269_must(r.hub_events() == i + 1 && r.ended.length() == 0, "regain " + (i + 1).to_string() + ": asked of the Hub again")
+    r.station_restarts(12 + 2 * i)
+    d269_must(r.codes.length() == i + 2 && r.codes[i + 1] == "station_offline", "regain " + (i + 1).to_string() + ": back on the P2P link")
+  }
+  r.life("online", 11 + 2 * HUB_REGAIN_MOST)
+  d269_must(r.hub_events() == HUB_REGAIN_MOST, "never asked of the Hub more than HUB_REGAIN_MOST times: " + r.hub_events().to_string())
+  d269_must(r.ended.length() == 0, "its dial not let go of for a false eof")
+  d269_must(r.station.fallen_back.length() == 0, "nothing to hand back before its head")
+  r.pass(2 * HUB_RETURN_MS)
+  d269_must(r.ended.length() == 0 && r.hub_events() == HUB_REGAIN_MOST, "still its dial alone")
+  // Its head comes: it streams, handed back to the Hub after HUB_RETURN_MS as any stream fallen back while the Hub serves it.
+  (r.p2p_heads[r.p2p_heads.length() - 1])([])
+  r.h.drain()
+  let headed = r.h.rt.now()
+  d269_must(heads[0] == 1 && r.station.fallen_back.length() == 1 && r.station.hub_return.is_some(), "headed on P2P, waits to go back, its backoff armed")
+  let back = r.until(fn() -> Bool { r.ended.length() == 1 }, HUB_RETURN_MOST_MS)
+  d269_must(back >= 0L, "never handed back to the Hub")
+  fb_near(back - headed, HUB_RETURN_MS, "handed back to the Hub")
+  d269_must(r.ended[0] is effect::Exit::Succeeded(_) && r.station.fallen_back.length() == 0, "ended as a station ends one, nothing held")
+  r.h.stop()
+}
+
+test "d269: an /events stream sent past the Hub, its P2P head not come, is neither asked of the Hub nor ended by the backoff or an edge" {
+  let r = FbRig::new()
+  r.heads[0] = false
+  let lives = [0]
+  let heads = [0]
+  r.open_live("/events?since=5", lives, heads, headers=[(HUB_BYPASS_HEADER, "1")])
+  d269_must(r.codes == [HUB_TIMEOUT] && r.station.hub_return.is_some(), "sent past the Hub onto the P2P link, its backoff armed")
+  r.pass(HUB_RETURN_MS + 1000)
+  d269_must(r.ended.length() == 0 && r.hub_events() == 0, "the backoff out: not ended, not asked of the Hub")
+  r.life("offline", 10)
+  r.life("online", 11)
+  d269_must(r.ended.length() == 0 && r.hub_events() == 0, "an edge: not ended, not asked of the Hub")
+  (r.p2p_heads[0])([])
+  r.h.drain()
+  let headed = r.h.rt.now()
+  d269_must(heads[0] == 1 && lives[0] == 0, "headed on the P2P link")
+  let back = r.until(fn() -> Bool { r.ended.length() == 1 }, HUB_RETURN_MOST_MS)
+  d269_must(back >= 0L, "never handed back once headed")
+  fb_near(back - headed, HUB_RETURN_MS, "handed back to the Hub")
+  r.h.stop()
+}
+
+test "d269: StationEvents reconnecting while the station restarts opens over the Hub once, no eof, no backoff, its span the Hub's 200" {
+  let core = ch_core(effect::Runtime::new(), ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let r = FbRig::new(tell=fn(hs, path) { core.note_request_path(hs, path) })
+  r.heads[0] = false
+  let sim = SimAccountDb::new(r.h.rt)
+  let db = match sql::Sql::open(sim.sh, "d269-events") {
+    sql::SqlResult::Ok(d) => d
+    _ => panic("could not open account")
+  }
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  // (the station restarting: off the Hub's roster as the stream opens)
+  r.life("offline", 10)
+  let ev = StationEvents::new("a", "a/station", db, ob, r.station.transport())
+  ev.set_event_stream(Some(r.station.event_stream().with_client_trace("a/station", core.client_reports)))
+  ev.hub_alive = Some(fn() -> Bool { r.station.hub_alive() })
+  ev.start(r.h.rt)
+  r.pass(250)
+  d269_must(r.codes == ["station_offline"] && r.hub_events() == 0, "opened on the P2P link, the Hub not serving the station")
+  // (back on the Hub's roster before the P2P head came)
+  r.life("online", 11)
+  d269_must(r.hub_events() == 1 && r.codes.length() == 1, "asked of the Hub again at once, no second P2P dial")
+  r.h.frame(hub_test_res(r.last_open_sid(), HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", "id: ev-1\nevent: made\ndata: {}\n\n".to_bytes()))
+  r.pass(10000)
+  d269_must(ev.attempts == 0, "no open counted failed: attempts " + ev.attempts.to_string())
+  d269_must(r.hub_events() == 1 && r.codes.length() == 1, "no backoff and no second open: hub " + r.hub_events().to_string() + ", p2p " + r.codes.length().to_string())
+  let gets : Array[base_codec::Json] = []
+  for span in core.take_client_spans() {
+    if j_str(span_attrs(span), "url.path") == "/admin/api/events" { gets.push(span) }
+  }
+  d269_must(gets.length() == 1, "one GET /admin/api/events said, not " + gets.length().to_string())
+  let attrs = span_attrs(gets[0])
+  let text = base_codec::json_stringify(gets[0])
+  d269_must(present::hw_num(attrs, "http.response.status_code") == Some(200.0), "200: " + text)
+  d269_must(base_codec::json_get(attrs, "error.type").is_none() && base_codec::json_get(gets[0], "status_code").is_none(), "no failure: " + text)
+  d269_must(j_str(attrs, "stillfail.path") == "hub", "the Hub's way: " + text)
+  ev.stop()
+  r.h.stop()
+  core.stop()
+}
+
+test "d269: a traced /events stream ended before any head says eof, never 200; one ended after its head stays 200" {
+  let core = d250_core()
+  let o = d250_open(core)
+  (o.ends[0])(effect::Exit::Succeeded(()))
+  let get = d250_get(core)
+  let attrs = span_attrs(get)
+  let text = base_codec::json_stringify(get)
+  d269_must(present::hw_num(attrs, "http.response.status_code").is_none(), "no status: " + text)
+  d269_must(j_str(attrs, "error.type") == "eof", "error.type eof: " + text)
+  d269_must(present::hw_num(get, "status_code") == Some(2.0), "failed: " + text)
+  core.stop()
+  let core2 = d250_core()
+  let o2 = d250_open(core2)
+  (o2.heads[0])([])
+  (o2.ends[0])(effect::Exit::Succeeded(()))
+  let get2 = d250_get(core2)
+  let attrs2 = span_attrs(get2)
+  let text2 = base_codec::json_stringify(get2)
+  d269_must(present::hw_num(attrs2, "http.response.status_code") == Some(200.0), "200: " + text2)
+  d269_must(base_codec::json_get(attrs2, "error.type").is_none() && base_codec::json_get(get2, "status_code").is_none(), "no failure: " + text2)
+  core2.stop()
+}

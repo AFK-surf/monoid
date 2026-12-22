@@ -8,14 +8,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { signedBytes } from "../../../../client/core-ts/src/rig-form.ts";
+import { signedBytes } from "../../../../shared/rig-form.ts";
 import { type Entry, endpointBytes, entryHash } from "../../../../shared/lock.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
 import { Cloud } from "../../../../station/src/cloud/state.ts";
 import { LineReader, adminRaw, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { FakeCommaServer } from "./fake-comma.ts";
-import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, type Launched } from "./fault-replica-retire-harness.ts";
+import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, toldAgent, type Launched } from "./fault-replica-retire-harness.ts";
 import { Log, ed as movedEd, signed as movedSigned } from "../../../../station/test/lock-moved-world.ts";
 
 setupRetireHarness();
@@ -169,7 +169,9 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
     };
     const entriesOf = async (thread = tid) => (await ask(lee, "GET", `/threads/${thread}/entries`)).json.entries as any[];
     const cardsOf = async (rid: string, thread = tid) => (await entriesOf(thread)).filter((e) => e.card?.rig?.request === rid);
-    const toldOf = async (thread = tid) => (await entriesOf(thread)).filter((e) => e.authorKind === "station").map((e) => e.text as string);
+    // (what the station tells the agent is its station notice, hub.ts `notify`: never an entry of its chat)
+    const toldIs = (re: RegExp) => given(`the agent told ${re}`, () => toldAgent(out, re), station.err);
+    const noneInChat = async () => assert.deepEqual((await entriesOf()).filter((e) => e.authorKind === "station" && /^Your (request|grant) rq_/.test(e.text)).map((e) => e.text), []);
     const idOf = (text: string) => /request (rq_[0-9a-f]+)/.exec(text)![1]!;
 
     // 1. Asked: the card goes to the rig's person (not whoever started the chat), with what their device signs; the
@@ -189,7 +191,7 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
     assert.deepEqual({ ...rig, chat: undefined }, { request: id, rig: RIG_ID, name: "build-box", owner: "pat", reason: "run the GPU benchmark", timeout: { kind: "idle", seconds: 3600 }, ws: "w1", station: a.id, session, chat: undefined, title: "GPU chat", by: "lee@example.com" });
     assert.match(rig.chat, /^CHAT\//);
     assert.equal(idOf((await use({ station: "build-box", reason: "again" })).text), id);
-    assert.equal((await cardsOf(id)).length, 1);
+    assert.equal((await cardsOf(id)).filter((e) => e.kind === "message").length, 1);
 
     // 2. Only its person decides, and only for what was asked.
     const key = edKey();
@@ -200,47 +202,55 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
     };
     const decide = (c: typeof lee, rid: string, op: unknown) => ask(c, "POST", `/rigs/requests/${rid}/decide`, op);
     const one = { id, chat: rig.chat, timeout: rig.timeout };
-    const refusedWith = async (c: typeof lee, rid: string, op: unknown, why: RegExp) => {
+    const refusedWith = async (c: typeof lee, rid: string, op: unknown, why: RegExp, key?: string) => {
       const r = await decide(c, rid, op);
       assert.equal(r.status, 422, r.text);
       assert.match(r.json?.error ?? "", why, r.text);
+      // (the words say what they said; their code is beside them, and only the words a table knows have one)
+      assert.equal(r.json?.errorCode?.key, key, r.text);
     };
-    await refusedWith(lee, id, { allow: true, signed: grant(one) }, /^only the rig's owner decides who uses it$/);
+    await refusedWith(lee, id, { allow: true, signed: grant(one) }, /^only the rig's owner decides who uses it$/, "station.refused.rig.ownerOnly");
     await refusedWith(pat, id, { allow: true, signed: grant(one, { session: "other" }) }, /^signed for something else than this request$/);
     await refusedWith(pat, id, { allow: true, signed: grant(one, { exp: secs() + 40 * 86400 }) }, /^not a rig's grant$/);
     await refusedWith(pat, id, { allow: true, signed: { body: {}, sig: {} } }, /^not a rig's grant$/);
-    assert.equal((await cardsOf(id))[0].card.rig.outcome, undefined, "still asked");
+    assert.equal((await cardsOf(id)).at(-1).card.rig.outcome, undefined, "still asked");
 
     // 3. Approved for two hours fixed (their own choice) while the rig is not reached: the grant waits here, the agent
     //    told it is brought when the rig is back; decided again, refused.
     const ok = await decide(pat, id, { allow: true, signed: grant(one, {}, { kind: "fixed", seconds: 7200 }) });
     assert.equal(ok.status, 200, ok.text);
     assert.deepEqual([ok.json.request.status, ok.json.request.delivered], ["granted", false]);
-    assert.deepEqual((await cardsOf(id))[0].card.rig.outcome, { status: "granted", timeout: { kind: "fixed", seconds: 7200 }, delivered: false, until: ok.json.request.until });
-    assert.match((await toldOf()).at(-1)!, new RegExp(`Your request ${id} for the tasks-only station build-box was approved by pat@example\\.com, but it is not reached now`));
-    await refusedWith(pat, id, { allow: true, signed: grant(one) }, /^the request is granted already$/);
+    await given("the card granted", async () => (await cardsOf(id)).at(-1).card.rig.outcome?.status === "granted", station.err);
+    assert.deepEqual((await cardsOf(id)).at(-1).card.rig.outcome, { status: "granted", timeout: { kind: "fixed", seconds: 7200 }, delivered: false, until: ok.json.request.until });
+    await toldIs(new RegExp(`Your request ${id} for the tasks-only station build-box was approved by pat@example\\.com, but it is not reached now`));
+    await refusedWith(pat, id, { allow: true, signed: grant(one) }, /^the request is granted already$/, "station.refused.request.granted");
 
     // 4. Taken back by its person, on what they signed: only theirs, only for this grant.
     const revoke = (rid: string) => { const b = { v: 1, sub: "pat", ws: "w1", rig: RIG_ID, request: rid, at: secs() }; return { body: b, sig: { key: key.id, sig: key.sign(signedBytes("revoke", b, sha256)) } }; };
     const revokes = async (c: typeof lee, op: unknown) => ask(c, "POST", `/rigs/requests/${id}/revoke`, op);
-    for (const [c, op, why] of [[lee, { signed: revoke(id) }, /^only the rig's owner takes a grant of it back$/], [pat, { signed: revoke("other") }, /^signed for something else than this grant$/], [pat, {}, /^not a rig's revoke$/]] as const) {
+    for (const [c, op, why, key] of [[lee, { signed: revoke(id) }, /^only the rig's owner takes a grant of it back$/, "station.refused.rig.ownerOnly"], [pat, { signed: revoke("other") }, /^signed for something else than this grant$/, undefined], [pat, {}, /^not a rig's revoke$/, undefined]] as const) {
       const r = await revokes(c, op);
       assert.equal(r.status, 422, r.text);
       assert.match(r.json?.error ?? "", why, r.text);
+      assert.equal(r.json?.errorCode?.key, key, r.text);
     }
     const back = await revokes(pat, { signed: revoke(id) });
     assert.equal(back.status, 200, back.text);
     assert.deepEqual([back.json.request.status, back.json.request.why], ["ended", "所有者已收回"]);
-    assert.deepEqual((await cardsOf(id))[0].card.rig.outcome, { status: "ended", why: "所有者已收回" });
-    assert.match((await toldOf()).at(-1)!, new RegExp(`Your grant ${id} of the tasks-only station build-box ended \\(所有者已收回\\)`));
+    await given("the card ended", async () => (await cardsOf(id)).at(-1).card.rig.outcome?.status === "ended", station.err);
+    assert.deepEqual((await cardsOf(id)).at(-1).card.rig.outcome, { status: "ended", why: "所有者已收回" });
+    await toldIs(new RegExp(`Your grant ${id} of the tasks-only station build-box ended \\(所有者已收回\\)`));
 
     // 5. Refused (no signature needed): the agent told so.
     const two = idOf((await use({ station: "build-box", reason: "two" })).text);
     const no = await decide(pat, two, { allow: false });
     assert.equal(no.status, 200, no.text);
     assert.equal(no.json.request.status, "denied");
-    assert.equal((await cardsOf(two))[0].card.rig.outcome?.status, "denied");
-    assert.match((await toldOf()).at(-1)!, new RegExp(`Your request ${two} for the tasks-only station build-box was refused\\.`));
+    await given("the card denied", async () => (await cardsOf(two)).at(-1).card.rig.outcome?.status === "denied", station.err);
+    assert.equal((await cardsOf(two)).at(-1).card.rig.outcome?.status, "denied");
+    await toldIs(new RegExp(`Your request ${two} for the tasks-only station build-box was refused\\.`));
+
+    await noneInChat();
 
     // 6. station_use's own refusals: a station named, a reason, a vault's timeout (idle or fixed, whole minutes, a
     //    minute to 30 days).
@@ -275,15 +285,15 @@ test("blackbox: station_use asks the rig's person on a card; only they decide, o
     const five = idOf((await use2({ station: "build-box", reason: "five" })).text);
     assert.equal((await ask(lee, "POST", `/threads/${tid}/archive`, {})).status, 200);
     assert.equal((await ask(lee, "POST", `/threads/${other.json.thread.id}/archive`, {})).status, 200);
-    await given("the grant ended with its chat", async () => (await cardsOf(four))[0].card.rig.outcome?.status === "ended", station.err);
-    assert.deepEqual((await cardsOf(four))[0].card.rig.outcome, { status: "ended", why: "对话已归档" });
-    await given("the request dropped with its chat", async () => (await cardsOf(five, other.json.thread.id))[0].card.rig.outcome?.status === "denied", station.err);
-    assert.deepEqual((await cardsOf(five, other.json.thread.id))[0].card.rig.outcome, { status: "denied", why: "对话已归档" });
+    await given("the grant ended with its chat", async () => (await cardsOf(four)).at(-1).card.rig.outcome?.status === "ended", station.err);
+    assert.deepEqual((await cardsOf(four)).at(-1).card.rig.outcome, { status: "ended", why: "对话已归档" });
+    await given("the request dropped with its chat", async () => (await cardsOf(five, other.json.thread.id)).at(-1).card.rig.outcome?.status === "denied", station.err);
+    assert.deepEqual((await cardsOf(five, other.json.thread.id)).at(-1).card.rig.outcome, { status: "denied", why: "对话已归档" });
     // (its agent's door is shut to an archived chat: refused before any request is made, no card posted)
-    const cardsBefore = (await entriesOf(other.json.thread.id)).filter((e) => e.card?.rig).length;
+    const cardsBefore = (await entriesOf(other.json.thread.id)).filter((e) => e.kind === "message" && e.card?.rig).length;
     const six = await use2({ station: "build-box", reason: "six" });
     assert.ok(six.raw.error !== undefined || six.raw.result?.isError === true, JSON.stringify(six.raw));
-    assert.equal((await entriesOf(other.json.thread.id)).filter((e) => e.card?.rig).length, cardsBefore);
+    assert.equal((await entriesOf(other.json.thread.id)).filter((e) => e.kind === "message" && e.card?.rig).length, cardsBefore);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
@@ -367,8 +377,9 @@ const rigTakes = laneB(async () => {
         return { error: j.error?.message ?? (j.result?.isError ? String(j.result?.content?.[0]?.text ?? "") : null), text: String(j.result?.content?.[0]?.text ?? ""), raw: j };
       };
       const entriesOf = async () => (await ask(lee, "GET", `/threads/${tid}/entries`)).json.entries as any[];
-      const cardOf = async (rid: string) => (await entriesOf()).find((e) => e.card?.rig?.request === rid)!.card.rig;
-      const told = async () => (await entriesOf()).filter((e) => e.authorKind === "station").map((e) => e.text as string);
+      const cardOf = async (rid: string) => (await entriesOf()).findLast((e) => e.card?.rig?.request === rid)!.card.rig;
+      // (told as its station notice, hub.ts `notify`: never an entry of its chat)
+      const told = (re: RegExp) => given(`the agent told ${re}`, () => toldAgent(w.out, re), w.live.a!.err);
       const request = async (reason: string, timeout?: unknown) => {
         const r = await use({ station: "build-box", reason, ...(timeout ? { timeout } : {}) });
         assert.equal(r.error, null, JSON.stringify(r.raw));
@@ -385,12 +396,14 @@ const rigTakes = laneB(async () => {
     // 1. Approved for two hours fixed with pat's device key, their own lock brought with it: the rig takes it.
     const c1 = await chat("GPU chat");
     const { cardOf, told } = c1;
+    const exact = (t: string) => new RegExp("^" + t.replace(/[.*+?^$|()[\]{}\\]/g, "\\$&") + "$");
     const one = await c1.request("run the GPU benchmark");
     const ok = await decide(one.id, { allow: true, signed: signedFor(one, pat.app.key, { kind: "fixed", seconds: 7200 }), chain: pat.entries });
     assert.equal(ok.status, 200, ok.text);
     assert.deepEqual([ok.json.request.status, ok.json.request.delivered, ok.json.request.until], ["granted", true, ok.json.request.exp]);
+    await given("the grant delivered", async () => (await cardOf(one.id)).outcome?.delivered === true, w.live.a!.err);
     assert.deepEqual(await cardOf(one.id).then((r) => r.outcome), { status: "granted", timeout: { kind: "fixed", seconds: 7200 }, delivered: true, until: ok.json.request.until });
-    assert.match((await told()).at(-1)!, new RegExp(`Your request ${one.id} for the tasks-only station build-box was granted by pat@example\\.com \\(for 2 h\\): use it as any station, by its name, with station_task`));
+    await told(new RegExp(`Your request ${one.id} for the tasks-only station build-box was granted by pat@example\\.com \\(for 2 h\\): use it as any station, by its name, with station_task`));
 
     // 2. Another chat request signed with a key that is not on pat's own lock: the rig refuses it, so it ends refused.
     const stranger = movedEd();
@@ -400,8 +413,9 @@ const rigTakes = laneB(async () => {
     const refusedThere = "这台 station 拒绝了这份授权：signed by a key that is not on this rig's person's own lock";
     assert.equal(no.status, 200, no.text);
     assert.deepEqual([no.json.request.status, no.json.request.why], ["denied", refusedThere]);
+    await given("the refusal posted", async () => (await c2.cardOf(two.id)).outcome?.status === "denied", w.live.a!.err);
     assert.deepEqual((await c2.cardOf(two.id)).outcome, { status: "denied", why: refusedThere });
-    assert.equal((await c2.told()).at(-1), `Your request ${two.id} for the tasks-only station build-box was refused (${refusedThere}).`);
+    await c2.told(exact(`Your request ${two.id} for the tasks-only station build-box was refused (${refusedThere}).`));
 
     // 3. The rig away: approved, the grant waits here; the rig back, it is brought, and the agent told then.
     await w.stop("b");
@@ -410,12 +424,10 @@ const rigTakes = laneB(async () => {
     const away = await decide(three.id, { allow: true, signed: signedFor(three, pat.app.key), chain: pat.entries });
     assert.equal(away.status, 200, away.text);
     assert.deepEqual([away.json.request.status, away.json.request.delivered], ["granted", false]);
-    assert.match((await c3.told()).at(-1)!, /was approved by pat@example\.com, but it is not reached now/);
-    const toldAway = (await c3.told()).length;
+    await c3.told(new RegExp(`Your request ${three.id} .*was approved by pat@example\\.com, but it is not reached now`));
     await w.start("b");
     await given("the grant brought once the rig is back", async () => (await c3.cardOf(three.id)).outcome?.delivered === true, w.live.a!.err, 120_000);
-    await given("the agent told once it is brought", async () => (await c3.told()).length === toldAway + 1, w.live.a!.err);
-    assert.match((await c3.told()).at(-1)!, new RegExp(`Your request ${three.id} for the tasks-only station build-box was granted by pat@example\\.com \\(until this chat has used it for nothing for 1 h`));
+    await c3.told(new RegExp(`Your request ${three.id} for the tasks-only station build-box was granted by pat@example\\.com \\(until this chat has used it for nothing for 1 h`));
 
     // 4. A grant the rig ends there: pat takes the phone that signed it off their own lock, and the rig, brought that
     //    lock with another grant, ends what the phone signed. Said in that chat's card and to its agent, the rig not
@@ -434,7 +446,8 @@ const rigTakes = laneB(async () => {
     await given("the rig's end told here", async () => (await c4.cardOf(four.id)).outcome?.status === "ended", w.live.a!.err, 60_000);
     // (a device's removal is no reason module.ts words: the rig's end said as over)
     assert.deepEqual((await c4.cardOf(four.id)).outcome, { status: "ended", why: "已结束" });
-    assert.match((await c4.told()).at(-1)!, new RegExp(`Your grant ${four.id} of the tasks-only station build-box ended \\(已结束\\)`));
+    await c4.told(new RegExp(`Your grant ${four.id} of the tasks-only station build-box ended \\(已结束\\)`));
+    await given("the other grant posted", async () => (await c5.cardOf(five.id)).outcome?.status === "granted", w.live.a!.err);
     assert.equal((await c5.cardOf(five.id)).outcome?.status, "granted", "the other grant stands");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
@@ -473,7 +486,7 @@ const dayOld = laneB(async () => {
       })).json();
       return String(j.result?.content?.[0]?.text ?? JSON.stringify(j));
     };
-    const cardOf = async (rid: string) => ((await ask("GET", `/threads/${made.json.thread.id}/entries`)).json.entries as any[]).find((e) => e.card?.rig?.request === rid)!.card.rig;
+    const cardOf = async (rid: string) => ((await ask("GET", `/threads/${made.json.thread.id}/entries`)).json.entries as any[]).findLast((e) => e.card?.rig?.request === rid)!.card.rig;
     const first = /request (rq_[0-9a-f]+)/.exec(await use({ station: "build-box", reason: "a long wait" }))![1]!;
     assert.equal((await cardOf(first)).outcome, undefined);
     await w.stop("a");
@@ -769,7 +782,8 @@ const ledChild = laneA(async () => {
     const farLink = await opened({ key: "far-kid", title: "Far Kid", station: "c" });
     const secs = () => Math.floor(Date.now() / 1000);
     const cardsOf = async () => ((await ask(lee, "GET", `/threads/${tid}/entries`)).json.entries as any[]).filter((e) => e.card?.rig).map((e) => e.card.rig);
-    const told = async () => ((await ask(lee, "GET", `/threads/${tid}/entries`)).json.entries as any[]).filter((e) => e.authorKind === "station").map((e) => e.text as string);
+    // (told as its station notice, hub.ts `notify`: never an entry of its chat)
+    const told = (re: RegExp) => given(`the agent told ${re}`, () => toldAgent(w.out, re), w.live.a!.err);
     const grantFor = (rig: any, station: string) => grantOf(pat.app.key, { v: 1, sub: "pat", ws: "w1", rig: w.b.id, station, session: rig.session, chat: rig.chat, request: rig.request, title: rig.title, by: rig.by, timeout: rig.timeout, at: secs(), exp: secs() + rig.timeout.seconds });
     const decide = (rid: string, op: unknown) => ask(patDoor, "POST", `/rigs/requests/${rid}/decide`, op);
 
@@ -818,17 +832,18 @@ const ledChild = laneA(async () => {
     await w.stop("b");
     const farOk = await decide(farCard.request, { allow: true, signed: grantFor(farCard, w.c!.id), chain: pat.entries });
     assert.deepEqual([farOk.status, farOk.json?.request?.status, farOk.json?.request?.delivered], [200, "granted", false], farOk.text);
-    assert.match((await told()).at(-1)!, new RegExp(`Your request ${farCard.request} for child chat “Far Kid” \\(chat:[^)]+\\) to use build-box was approved by pat@example\\.com, but could not be delivered yet`));
+    await told(new RegExp(`Your request ${farCard.request} for child chat “Far Kid” \\(chat:[^)]+\\) to use build-box was approved by pat@example\\.com, but could not be delivered yet`));
     await w.start("b");
-    await given("brought through the child's station", async () => (await cardsOf()).find((c) => c.request === farCard.request)?.outcome?.delivered === true, w.live.a!.err, 60_000);
-    assert.equal((await cardsOf()).find((c) => c.request === farCard.request)?.outcome?.status, "granted");
-    assert.match((await told()).at(-1)!, new RegExp(`Your request ${farCard.request} for child chat “Far Kid” \\(chat:[^)]+\\) to use build-box was granted by pat@example\\.com`));
+    await given("brought through the child's station", async () => (await cardsOf()).findLast((c) => c.request === farCard.request)?.outcome?.delivered === true, w.live.a!.err, 60_000);
+    assert.equal((await cardsOf()).findLast((c) => c.request === farCard.request)?.outcome?.status, "granted");
+    await told(new RegExp(`Your request ${farCard.request} for child chat “Far Kid” \\(chat:[^)]+\\) to use build-box was granted by pat@example\\.com`));
 
     // 4. Handed back for a child (here and there): that child's alone, the parent's own grant standing.
     assert.equal((await tool("station_use", { done: true, chat: "same-kid" })).text, `Handed back for child chat Same Kid: build-box (${sameCard.request}). What it ran there is stopped.`);
     assert.equal((await tool("station_use", { done: true, chat: "far-kid" })).text, `Handed back for child chat Far Kid: build-box (${farCard.request}). What it ran there is stopped.`);
     assert.equal((await tool("station_use", { done: true, chat: "same-kid" })).text, "Child chat Same Kid holds no grant of a tasks-only station and asks for none.");
-    assert.equal((await cardsOf()).find((c) => c.request === ownCard.request)?.outcome?.status, "granted", "the parent's own grant stands");
+    await given("the parent's grant posted", async () => (await cardsOf()).findLast((c) => c.request === ownCard.request)?.outcome?.status === "granted", w.live.a!.err);
+    assert.equal((await cardsOf()).findLast((c) => c.request === ownCard.request)?.outcome?.status, "granted", "the parent's own grant stands");
 
     // 5. On the child's station: only its parent station asks for a child (a tasks-only station not at all); a grant
     //    adopted there for its child, its id never another request's, one grant a child; released by its id alone.
@@ -930,8 +945,9 @@ const commaTask = laneD(async () => {
       const r = await adminRaw(pat.conn, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
       return { status: r.status, text: r.body.toString("utf8") };
     };
-    const threads = () => ro.prepare("SELECT id, surface, channel || '/' || thread_ts AS chat, hidden_at FROM threads WHERE home = ? ORDER BY id").all(session) as { id: number; surface: string; chat: string; hidden_at: number | null }[];
-    const cardsIn = (thread: number) => (ro.prepare("SELECT text, card FROM entries WHERE thread = ? AND card IS NOT NULL").all(thread) as { text: string; card: string }[]).map((e) => ({ text: e.text, card: JSON.parse(e.card) }));
+    // (the Task's thread is no session's own, store.ts `openThread`: the session's threads are those it is in)
+    const threads = () => ro.prepare("SELECT t.id, t.surface, t.channel || '/' || t.thread_ts AS chat, t.hidden_at FROM threads t JOIN thread_sessions m ON m.thread = t.id WHERE m.session = ? ORDER BY t.id").all(session) as { id: number; surface: string; chat: string; hidden_at: number | null }[];
+    const cardsIn = (thread: number) => (ro.prepare("SELECT kind, text, card FROM entries WHERE thread = ? AND card IS NOT NULL ORDER BY n ASC").all(thread) as { kind: string; text: string; card: string }[]).map((e) => ({ kind: e.kind, text: e.text, card: JSON.parse(e.card) }));
     const commaThread = threads().find((t) => t.surface === "comma:cm")!;
     assert.equal(commaThread.chat, inv.result.thread);
     const idOf = (text: string) => /request (rq_[0-9a-f]+)/.exec(text)![1]!;
@@ -969,7 +985,7 @@ const commaTask = laneD(async () => {
     // Approved: the card in the still.fail chat settled.
     const ok = await ask("POST", `/rigs/requests/${first}/decide`, { allow: true, signed: signedFor(c1!.card.rig) });
     assert.equal(ok.status, 200, ok.text);
-    await given("the card settled", () => cardsIn(home.id).find((c) => c.card.rig.request === first)?.card.rig.outcome?.status === "granted", station.err);
+    await given("the card settled", () => cardsIn(home.id).findLast((c) => c.card.rig.request === first)?.card.rig.outcome?.status === "granted", station.err);
     await use({ done: true });
 
     // 2. Asked again, the station's language now Chinese: the same still.fail chat; refused, its card settled there.
@@ -992,15 +1008,15 @@ const commaTask = laneD(async () => {
     assert.equal(c2.text, title2);
     assert.deepEqual(c2.card.options, [{ label: "允许", detail: "这个对话的 agent 可以在这台 station 上运行任务", recommended: true }, { label: "拒绝", detail: "通知 agent 已拒绝" }]);
     assert.equal((await ask("POST", `/rigs/requests/${second}/decide`, { allow: false })).status, 200);
-    await given("its card settled", () => cardsIn(home.id).find((c) => c.card.rig.request === second)?.card.rig.outcome?.status === "denied", station.err);
+    await given("its card settled", () => cardsIn(home.id).findLast((c) => c.card.rig.request === second)?.card.rig.outcome?.status === "denied", station.err);
 
     // 3. That chat hidden by hand: no card goes into it, the words alone.
     const rw = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
     rw.prepare("UPDATE threads SET hidden_at = ?, hidden_by = 'manual' WHERE id = ?").run(Date.now(), home.id);
     rw.close();
-    const cardsBefore = cardsIn(home.id).length;
+    const cardsBefore = cardsIn(home.id).filter((c) => c.kind === "message").length;
     const third = idOf(await use({ station: "build-box", reason: "hidden fallback" }));
-    assert.equal(cardsIn(home.id).length, cardsBefore, "no card in the hidden chat");
+    assert.equal(cardsIn(home.id).filter((c) => c.kind === "message").length, cardsBefore, "no card in the hidden chat");
     assert.equal(threads().filter((t) => t.surface === "chat").length, 1, "no other chat made");
     assert.ok(third !== second);
     const title3 = "申请使用 station「build-box」：hidden fallback";
@@ -1008,12 +1024,14 @@ const commaTask = laneD(async () => {
     assert.deepEqual(cardsIn(commaThread.id), [], "the Comma task's chat carries no card");
     assert.deepEqual(kept().map((e) => e[1]), [title1 + hint.en, title2 + hint.zh, title3 + hint.zh]);
 
-    // 4. Comma refuses the words: station_use answers what it said, as Node's ask throws what postCard threw (the
-    //    request stays asked), and the station logs it; nothing is kept in the task's chat.
+    // 4. Comma refuses the words: station_use keeps the created request id and words while reporting the notice
+    //    failure (isError: true), and the station logs it; nothing is kept in the task's chat.
     fake.answer = (req) => (req.method === "task.post" ? Promise.reject(new Error("task cnv_rig is closed")) : {});
     assert.equal((await ask("POST", `/rigs/requests/${third}/decide`, { allow: false })).status, 200);
     const refusedPost = await useOf({ station: "build-box", reason: "comma refuses" });
     assert.equal(refusedPost.isError, true, refusedPost.text);
+    assert.match(refusedPost.text, /\brq_[a-zA-Z0-9_-]+/);
+    assert.match(refusedPost.text, /Notice could not be posted to/);
     assert.match(refusedPost.text, /task cnv_rig is closed/);
     assert.equal(kept().length, 3, "nothing kept of a post Comma refused");
     await given("the refused notice logged", () => /rigs: the notice of .* was not posted to .*task cnv_rig is closed/.test(station.said()), station.err);

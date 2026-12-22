@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair } from "jose";
-import { apnsPushAny } from "../src/apns.ts";
-import { fcmPushAny } from "../src/fcm.ts";
+import { apnsActivity, apnsPush, apnsPushAny } from "../src/apns.ts";
+import { fcmPush, fcmPushAny } from "../src/fcm.ts";
 
 for (const provider of ["apns", "fcm"] as const) {
   test(`${provider}: one app's transport failure does not stop another app's push or discard its token`, async (t) => {
@@ -75,3 +75,153 @@ for (const provider of ["apns", "fcm"] as const) {
     assert.deepEqual(told, []);
   });
 }
+
+for (const reason of ["ExpiredProviderToken", "InvalidProviderToken"] as const) {
+  test(`apnsPush and apnsActivity retry once on 403 ${reason} and succeed without calling told`, async (t) => {
+    const privateKey = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+    const key = { keyId: `retry-${reason}`, teamId: "TEAM", key: privateKey, topic: "app" };
+    const auths: string[] = [];
+    let calls = 0;
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      calls++;
+      auths.push(new Headers(init.headers).get("authorization") ?? "");
+      if (calls === 1) return Response.json({ reason }, { status: 403 });
+      return new Response(null, { status: 200 });
+    });
+    const told: unknown[] = [];
+    assert.equal(await apnsPush(key, "ab".repeat(32), false, { title: "Ready" }, (f) => told.push(f)), "sent");
+    assert.equal(calls, 2);
+    assert.equal(told.length, 0);
+    assert.notEqual(auths[0], auths[1], "retry signs a fresh provider JWT");
+
+    calls = 0;
+    auths.length = 0;
+    const actKey = { keyId: `retry-act-${reason}`, teamId: "TEAM", key: privateKey, topic: "app" };
+    const livePush = {
+      token: "cd".repeat(32),
+      app: "app",
+      sandbox: false,
+      urgent: true,
+      aps: { timestamp: 1, event: "update" as const, "stale-date": 2, "content-state": { rows: [], version: 1 } },
+    };
+    assert.equal(await apnsActivity(actKey, livePush), "sent");
+    assert.equal(calls, 2);
+    assert.notEqual(auths[0], auths[1]);
+  });
+}
+
+test("apnsPush persistent 403 ExpiredProviderToken retries at most once and calls told once", async (t) => {
+  const privateKey = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const key = { keyId: "persistent-expired", teamId: "TEAM", key: privateKey, topic: "app" };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({ reason: "ExpiredProviderToken" }, { status: 403 });
+  });
+  const told: unknown[] = [];
+  assert.equal(await apnsPush(key, "ab".repeat(32), false, { title: "Ready" }, (f) => told.push(f)), "failed");
+  assert.equal(calls, 2);
+  assert.deepEqual(told, [{ status: 403, error: "ExpiredProviderToken" }]);
+});
+
+test("fcmPush retries once on 401 with a fresh OAuth token and succeeds without calling told", async (t) => {
+  const privateKey = await exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey);
+  const account = { project_id: "fcm-retry-ok", client_email: "fcm-retry-ok@example.test", private_key: privateKey, token_uri: "https://oauth.example/token" };
+  let oauthCalls = 0;
+  let fcmCalls = 0;
+  const auths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url === "https://oauth.example/token") {
+      oauthCalls++;
+      return Response.json({ access_token: `access-${oauthCalls}`, expires_in: 3600 });
+    }
+    fcmCalls++;
+    auths.push(new Headers(init.headers).get("authorization") ?? "");
+    if (fcmCalls === 1) return Response.json({ error: { status: "UNAUTHENTICATED" } }, { status: 401 });
+    return new Response(null, { status: 200 });
+  });
+  const told: unknown[] = [];
+  assert.equal(await fcmPush(account, "device-token", { title: "Ready" }, (f) => told.push(f)), "sent");
+  assert.equal(oauthCalls, 2);
+  assert.equal(fcmCalls, 2);
+  assert.deepEqual(auths, ["Bearer access-1", "Bearer access-2"]);
+  assert.equal(told.length, 0);
+});
+
+test("fcmPush persistent 401 retries at most once and calls told once", async (t) => {
+  const privateKey = await exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey);
+  const account = { project_id: "fcm-retry-fail", client_email: "fcm-retry-fail@example.test", private_key: privateKey, token_uri: "https://oauth.example/token" };
+  let oauthCalls = 0;
+  let fcmCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "https://oauth.example/token") {
+      oauthCalls++;
+      return Response.json({ access_token: `access-${oauthCalls}`, expires_in: 3600 });
+    }
+    fcmCalls++;
+    return Response.json({ error: { status: "UNAUTHENTICATED" } }, { status: 401 });
+  });
+  const told: unknown[] = [];
+  assert.equal(await fcmPush(account, "device-token", { title: "Ready" }, (f) => told.push(f)), "failed");
+  assert.equal(oauthCalls, 2);
+  assert.equal(fcmCalls, 2);
+  assert.deepEqual(told, [{ status: 401, error: "UNAUTHENTICATED" }]);
+});
+
+test("apnsPush and fcmPush expose safe non-PII error codes via told and drop unsafe values", async (t) => {
+  const apnsPrivateKey = await exportPKCS8((await generateKeyPair("ES256", { extractable: true })).privateKey);
+  const fcmPrivateKey = await exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey);
+  const apnsKey = { keyId: "err-reason-key", teamId: "TEAM", key: apnsPrivateKey, topic: "app" };
+  const fcmAccount = { project_id: "err-code-proj", client_email: "err@example.test", private_key: fcmPrivateKey, token_uri: "https://oauth.example/token" };
+  const apnsToken = "ef".repeat(32);
+  const fcmToken = "fcm-secret-token-xyz";
+
+  let nextResponse: () => Response = () => new Response(null, { status: 200 });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === "https://oauth.example/token") return Response.json({ access_token: "access", expires_in: 3600 });
+    return nextResponse();
+  });
+
+  // APNs 403 InvalidProviderToken & BadCertificate
+  const apnsTold: unknown[] = [];
+  nextResponse = () => Response.json({ reason: "InvalidProviderToken" }, { status: 403 });
+  assert.equal(await apnsPush(apnsKey, apnsToken, false, { title: "Hi" }, (f) => apnsTold.push(f)), "failed");
+  nextResponse = () => Response.json({ reason: "BadCertificate" }, { status: 403 });
+  assert.equal(await apnsPush(apnsKey, apnsToken, false, { title: "Hi" }, (f) => apnsTold.push(f)), "failed");
+  // Unsafe reason containing token/spaces must not be forwarded
+  nextResponse = () => Response.json({ reason: `bad token ${apnsToken}` }, { status: 403 });
+  assert.equal(await apnsPush(apnsKey, apnsToken, false, { title: "Hi" }, (f) => apnsTold.push(f)), "failed");
+  assert.deepEqual(apnsTold, [
+    { status: 403, error: "InvalidProviderToken" },
+    { status: 403, error: "BadCertificate" },
+    { status: 403 },
+  ]);
+  assert.equal(JSON.stringify(apnsTold).includes(apnsToken), false);
+
+  // FCM 403 (details.errorCode) and 500 (error.status)
+  const fcmTold: unknown[] = [];
+  nextResponse = () => Response.json({
+    error: {
+      code: 403,
+      status: "PERMISSION_DENIED",
+      message: `denied for ${fcmToken}`,
+      details: [{ "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", errorCode: "THIRD_PARTY_AUTH_ERROR" }],
+    },
+  }, { status: 403 });
+  assert.equal(await fcmPush(fcmAccount, fcmToken, { title: "Hi" }, (f) => fcmTold.push(f)), "failed");
+  nextResponse = () => Response.json({
+    error: { code: 500, status: "INTERNAL", message: `internal ${fcmToken}` },
+  }, { status: 500 });
+  assert.equal(await fcmPush(fcmAccount, fcmToken, { title: "Hi" }, (f) => fcmTold.push(f)), "failed");
+  // Unsafe status string must not be forwarded
+  nextResponse = () => Response.json({
+    error: { status: `bad ${fcmToken}` },
+  }, { status: 500 });
+  assert.equal(await fcmPush(fcmAccount, fcmToken, { title: "Hi" }, (f) => fcmTold.push(f)), "failed");
+  assert.deepEqual(fcmTold, [
+    { status: 403, error: "THIRD_PARTY_AUTH_ERROR" },
+    { status: 500, error: "INTERNAL" },
+    { status: 500 },
+  ]);
+  assert.equal(JSON.stringify(fcmTold).includes(fcmToken), false);
+});

@@ -1,0 +1,148 @@
+// Keep checking after the first noncanonical tuple. A later invalid one refuses the whole answer.
+import "base_codec"
+
+enum PaceInspect {
+  Invalid
+  Canonical
+  ValidNonCanonical
+}
+
+fn pace_inspect_profile(t : base_codec::Json) -> PaceInspect {
+  let pair = match t {
+    base_codec::Json::Arr(a) if a.length() == 2 => a
+    _ => return PaceInspect::Invalid
+  }
+  let mut canonical = true
+  for side in 0..<2 {
+    let rows = match pair[side] {
+      base_codec::Json::Arr(a) => a
+      _ => return PaceInspect::Invalid
+    }
+    let mut last = 0
+    for i in 0..<rows.length() {
+      let r = match rows[i] {
+        base_codec::Json::Arr(a) if a.length() == 3 => a
+        _ => return PaceInspect::Invalid
+      }
+      let hour = match pace_int_opt(r[0]) { Some(h) => h; None => return PaceInspect::Invalid }
+      if !pace_int_canonical(r[0]) || (i > 0 && (hour < last || (hour == last && side == 1 && pace_cmp_key_str(rows[i - 1], rows[i]) > 0))) { canonical = false }
+      last = hour
+      if side == 0 {
+        if !pace_num(r[1]) { return PaceInspect::Invalid }
+        match r[2] {
+          base_codec::Json::Arr(ws) => { for w in ws {
+            if !pace_window_tuple_canonical(w) {
+              if !pace_window_tuple_ok(w) { return PaceInspect::Invalid }
+              canonical = false
+            }
+          } }
+          _ => return PaceInspect::Invalid
+        }
+      } else {
+        if !pace_str(r[1]) { return PaceInspect::Invalid }
+        match r[2] {
+          base_codec::Json::Num(w, _) => if pace_round6(w) != w { canonical = false }
+          _ => return PaceInspect::Invalid
+        }
+      }
+    }
+  }
+  if canonical { PaceInspect::Canonical } else { PaceInspect::ValidNonCanonical }
+}
+
+fn pace_inspect_speed(list : Option[base_codec::Json]) -> PaceInspect {
+  pace_inspect_list(list, false)
+}
+
+fn pace_inspect_cache(list : Option[base_codec::Json]) -> PaceInspect {
+  pace_inspect_list(list, true)
+}
+
+fn pace_inspect_list(list : Option[base_codec::Json], cache : Bool, checked_rows : Int = 0) -> PaceInspect {
+  let xs = match list {
+    Some(base_codec::Json::Arr(a)) => a
+    None => return PaceInspect::Canonical
+    _ => return PaceInspect::Invalid
+  }
+  let mut canonical = true
+  // A reused prefix is already canonical. Check the join as well as every new row.
+  let mut last = if checked_rows > 0 { pace_tuple_key(xs[checked_rows - 1]) } else { 0 }
+  for i in checked_rows..<xs.length() {
+    let r = match xs[i] { base_codec::Json::Arr(a) => a; _ => return PaceInspect::Invalid }
+    if cache {
+      if (r.length() != 12 && r.length() != 13) || !pace_str(r[2]) { return PaceInspect::Invalid }
+    } else if r.length() != 4 { return PaceInspect::Invalid }
+    let hour = match pace_int_opt(r[0]) { Some(h) => h; None => return PaceInspect::Invalid }
+    if !pace_str(r[1]) { return PaceInspect::Invalid }
+    let start = if cache { 3 } else { 2 }
+    for k in start..<r.length() {
+      match r[k] {
+        base_codec::Json::Num(n, _) => if k == 12 && pace_round6(n) != n { canonical = false }
+        _ => return PaceInspect::Invalid
+      }
+    }
+    if !pace_int_canonical(r[0]) || (i > 0 && hour < last) { canonical = false }
+    if i > 0 && hour == last {
+      let d = if cache { pace_cmp_cache(xs[i - 1], xs[i]) } else { pace_cmp_key_str(xs[i - 1], xs[i]) }
+      if d > 0 { canonical = false }
+    }
+    last = hour
+  }
+  if canonical { PaceInspect::Canonical } else { PaceInspect::ValidNonCanonical }
+}
+
+fn pace_last(list : Option[base_codec::Json], floor : Int) -> Int {
+  match list {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => {
+      let h = pace_tuple_key(xs[xs.length() - 1])
+      if h > floor { h } else { floor }
+    }
+    _ => floor
+  }
+}
+
+fn pace_bounds_canonical(c : base_codec::Json) -> (Int, Int, Int) {
+  let fh = pace_opt_int(base_codec::json_get(c, "fromHour")).unwrap_or(0)
+  let mut mh = fh
+  let mut mq = (fh + 184) * 4
+  match pace_fields(c, "profiles") {
+    Some(fs) => { for f in fs {
+      mh = pace_last(pace_side(f.1, 0), mh)
+      mh = pace_last(pace_side(f.1, 1), mh)
+    } }
+    None => ()
+  }
+  mh = pace_last(base_codec::json_get(c, "speedHours"), mh)
+  mh = pace_last(base_codec::json_get(c, "cacheHours"), mh)
+  mq = pace_last(base_codec::json_get(c, "speedQuarters"), mq)
+  mq = pace_last(base_codec::json_get(c, "cacheQuarters"), mq)
+  (fh, mh, mq)
+}
+
+fn pace_tail_after(xs : Array[base_codec::Json], since : Int) -> Bool {
+  for r in xs { if pace_tuple_key(r) < since { return false } }
+  true
+}
+
+// A persisted compact body may predate the current ordering. Keep every row that
+// pace_compact_ok accepts, but use endpoint bounds only for proven order.
+fn pace_inspect_cold(c : base_codec::Json) -> PaceInspect {
+  if pace_opt_int(base_codec::json_get(c, "compact")) != Some(1) { return PaceInspect::Invalid }
+  let fs = match pace_fields(c, "profiles") { Some(a) => a; None => return PaceInspect::Invalid }
+  let mut result = PaceInspect::Canonical
+  for f in fs {
+    match pace_inspect_profile(f.1) {
+      PaceInspect::Invalid => return PaceInspect::Invalid
+      PaceInspect::ValidNonCanonical => result = PaceInspect::ValidNonCanonical
+      PaceInspect::Canonical => ()
+    }
+  }
+  for i in 3..<7 {
+    match pace_inspect_list(base_codec::json_get(c, PACE_KEYS[i]), i >= 5) {
+      PaceInspect::Invalid => return PaceInspect::Invalid
+      PaceInspect::ValidNonCanonical => result = PaceInspect::ValidNonCanonical
+      PaceInspect::Canonical => ()
+    }
+  }
+  result
+}

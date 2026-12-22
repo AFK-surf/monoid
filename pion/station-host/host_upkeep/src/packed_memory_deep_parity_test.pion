@@ -7,6 +7,7 @@ import "builders_core"
 import "host_native"
 import "memory"
 import "station_sys"
+import "host_shim"
 
 fn pmd_write_octal(buf : Bytes, off : Int, width : Int, num : Int) -> Unit {
   let mut v = num
@@ -87,7 +88,8 @@ fn pmd_compress_tar(client : builders_core::ShellClient, tmp : String, tag : Str
   }
 }
 
-test "reader-contract-packed deep: crafted USTAR traversal refusal and truncated/trailing/non-zstd archive rejection" {
+test "reader-contract-packed deep: crafted USTAR traversal refusal and truncated/trailing/non-zstd archive rejection" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("packed-deep")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   let client = builders_core::ShellClient::new()
@@ -233,7 +235,8 @@ test "reader-contract-packed deep: crafted USTAR traversal refusal and truncated
   brd_rm_rf(root)
 }
 
-test "reader-contract-memory deep: pipelined mid-UTF-8 framing, 3-way merge/conflict, and scan/hash/have/asides" {
+test "reader-contract-memory deep: pipelined mid-UTF-8 framing, 3-way merge/conflict, and scan/hash/have/asides" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("mem-deep")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   let blobs_dir = root + "/blobs"

@@ -17,7 +17,7 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
   let in_back_bar = parent.lent(back_bar_lent).unwrap_or(false)
   if in_back_bar && !glass::in_liquid_pill(parent) {
     let btn_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-    bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=3.0, gap=0.0, adaptive=true, fn(pill) {
+    nav_pill_group_node(loc=loc, parent, gap=0.0, adaptive=true, fn(pill) {
       btn_v.v = Some(about_mark_node(loc=loc, pill, words, label, tips))
     })
     |> ignore
@@ -26,8 +26,9 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
   let press_ref : signals::Ref[(Bool) -> Unit] = signals::ref_new(fn(_) { })
   headless::button(made_for=loc, parent, label, fn(_) { (press_ref.v)(false) }, fn(v, b) {
     let lit = fn() { b.focus_shown() || b.hovered() || b.pressed() }
-    let side = if in_back_bar { 34.0 } else { ui::Space::px(.S5) }
-    let icon_sz = if in_back_bar { 20.0 } else { about_icon }
+    let lent_key = parent.lent(bar_keys_lent)
+    let side = if in_back_bar { lent_key.unwrap_or(34.0) } else { ui::Space::px(.S5) }
+    let icon_sz = if in_back_bar { if lent_key is Some(_) { nav_icon_size(touch_size=20.0) } else { 20.0 } } else { about_icon }
     v
     .width(.Is(Some(side)), loc="src/controls/about_mark_node.pion@ui")
     .height(.Is(Some(side)), loc="src/controls/about_mark_node.pion@ui")

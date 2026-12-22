@@ -50,27 +50,27 @@ fn VaultActor::boxed_in_db(
   let cand_ids : Array[String] = []
   let cand_fields : Map[String, String] = Map::new()
   let scoped_ids : Map[String, Bool] = Map::new()
-  let staged = self.unsaved.lock()
-  for key in staged.keys() {
-    let (k_ws, req_id) = split_unsaved_key(key)
-    if k_ws == ws {
-      scoped_ids.set(req_id, true)
-      let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-      if entry_owner != "" && entry_owner != owner_email { continue }
-      if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
-      cand_fields.set(req_id, raw_fields)
+  self.unsaved.with_lock(fn(staged) {
+    for key in staged.keys() {
+      let (k_ws, req_id) = split_unsaved_key(key)
+      if k_ws == ws {
+        scoped_ids.set(req_id, true)
+        let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
+        if entry_owner != "" && entry_owner != owner_email { continue }
+        if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
+        cand_fields.set(req_id, raw_fields)
+      }
     }
-  }
-  for key in staged.keys() {
-    let (k_ws, req_id) = split_unsaved_key(key)
-    if k_ws == "" && !scoped_ids.contains(req_id) {
-      let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-      if entry_owner != "" && entry_owner != owner_email { continue }
-      if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
-      cand_fields.set(req_id, raw_fields)
+    for key in staged.keys() {
+      let (k_ws, req_id) = split_unsaved_key(key)
+      if k_ws == "" && !scoped_ids.contains(req_id) {
+        let (entry_owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
+        if entry_owner != "" && entry_owner != owner_email { continue }
+        if !cand_fields.contains(req_id) { cand_ids.push(req_id) }
+        cand_fields.set(req_id, raw_fields)
+      }
     }
-  }
-  self.unsaved.unlock()
+  })
   if cand_ids.length() == 0 { return true }
   cand_ids.sort()
 
@@ -125,7 +125,7 @@ fn VaultActor::boxed_in_db(
     }, storage)
     match sealed_res {
       Ok(Some(updated)) => {
-        self.publish_reboxed_request(ws, req_id, updated)
+        self.publish_vault_request(ws, req_id, updated)
         match on_told { Some(f) => f(req_id); None => () }
       }
       Ok(None) => ()

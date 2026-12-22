@@ -206,9 +206,9 @@ pub fn test_presence_tools(w : World, tmp_dir : String) -> Unit {
       for _ in 0..<7 {
         match admin_inbox.input.recv_timeout(5000L) {
           Ok(Some(ToolMemberAsk(viewer, method, path, body, reply))) => {
-            let log = seen_asks.lock()
-            log.push(viewer.email + "|" + viewer.workspace + "|" + method + "|" + path + "|" + body)
-            seen_asks.unlock()
+            seen_asks.with_lock(fn(log) {
+              log.push(viewer.email + "|" + viewer.workspace + "|" + method + "|" + path + "|" + body)
+            })
             if path == "/sessions" {
               let _ = reply.send((200, "{\"key\":\"chat:c-1\",\"thread\":{\"id\":7}}"))
             } else if path == "/threads/7/messages" {
@@ -255,12 +255,12 @@ pub fn test_presence_tools(w : World, tmp_dir : String) -> Unit {
     debug_assert(base_codec::json_get(err_404, "ok") is Some(Bool(false)), "session.say 404 returns ok=false")
     let err_obj = base_codec::json_get(err_404, "error").unwrap_or(base_codec::json_null())
     debug_assert(station_common::json_str_field(err_obj, "code") == Some("not_found"), "session.say 404 maps to not_found")
-    let asks_log = seen_asks.lock()
-    debug_assert(asks_log.length() == 4, "4 ToolMemberAsk calls observed")
-    debug_assert(asks_log[0].contains("a@x|ws-it|POST|/sessions|") && asks_log[0].contains("\"runtime\":\"claude\""), "POST /sessions uses configured claude runtime")
-    debug_assert(asks_log[1].contains("a@x|ws-it|POST|/threads/7/messages|") && asks_log[1].contains("\"text\":\"fix it\""), "POST /threads/7/messages prompt")
-    debug_assert(asks_log[2].contains("b@x|ws-it|POST|/threads/7/messages|") && asks_log[2].contains("\"text\":\"more\""), "session.say requester_email override")
-    seen_asks.unlock()
+    seen_asks.with_lock(fn(asks_log) {
+      debug_assert(asks_log.length() == 4, "4 ToolMemberAsk calls observed")
+      debug_assert(asks_log[0].contains("a@x|ws-it|POST|/sessions|") && asks_log[0].contains("\"runtime\":\"claude\""), "POST /sessions uses configured claude runtime")
+      debug_assert(asks_log[1].contains("a@x|ws-it|POST|/threads/7/messages|") && asks_log[1].contains("\"text\":\"fix it\""), "POST /threads/7/messages prompt")
+      debug_assert(asks_log[2].contains("b@x|ws-it|POST|/threads/7/messages|") && asks_log[2].contains("\"text\":\"more\""), "session.say requester_email override")
+    })
     io_println(w, "    [ok] session.start and session.say round-trip through handle_async + ToolMemberAsk")
     local_tools.stop_all(w)
     tools.stop_all(w)

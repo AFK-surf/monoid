@@ -28,6 +28,103 @@ let g_rl_o_chat : regex::Regex = rl_re("^[Hh][Tt][Tt][Pp][Ss]?://(" + rl_part() 
 
 let g_rl_service : regex::Regex = rl_re("^(?:[Hh][Tt][Tt][Pp][Ss]?://[^/?#" + RL_S + "]+)?/o/(" + rl_part() + "+)/(" + rl_part() + "+)/" + rl_part() + "+/?\\?([^#]*)")
 
+let g_rl_station : regex::Regex = rl_re("^https?://" + rl_part() + "+/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)$")
+
+/// Only a trusted station root is a mention. Chats, screens and services have their own targets.
+pub fn station_of_ref(href : String, origin~ : String = "") -> Option[String] {
+  if href.index_of("/w/") < 0 { return None }
+  match rl_groups(g_rl_station, href, 2) {
+    Some(m) if is_same_or_cloud_origin(href, origin~) => rl_station(m[1], m[2])
+    _ => None
+  }
+}
+
+fn is_station_ref(href : String, origin~ : String) -> Bool {
+  station_of_ref(href, origin~).is_some()
+}
+
+/// Shared strict email validator used by `words` (`member_email_of_link`), `station_refs` (composer candidates),
+/// and mirrored verbatim in `readops_chats/notices.pion` (`mn_valid_email`).
+/// Rules: 5..=200 ASCII chars, exactly one `@`, non-empty local part, domain contains `.` with no leading/trailing `.`
+/// or `..`, and no whitespace, control chars, or `< > ( ) [ ] \ " ' ? # , ;`.
+pub fn is_valid_member_email(raw : String) -> Bool {
+  let m = raw.length()
+  if m < 5 || m > 200 {
+    return false
+  }
+  let mut at = -1
+  for i in 0..<m {
+    let c = raw.code_unit_at(i)
+    if c <= 32 || c >= 127 || c == 63 || c == 35 || c == 40 || c == 41 || c == 91 || c == 92 || c == 93 || c == 34 || c == 39 || c == 44 || c == 59 || c == 60 || c == 62 {
+      return false
+    }
+    if c == 64 {
+      if at >= 0 {
+        return false
+      }
+      at = i
+    }
+  }
+  if at <= 0 || at + 3 > m {
+    return false
+  }
+  let mut has_dot = false
+  let mut prev_dot = false
+  for i in (at + 1)..<m {
+    let c = raw.code_unit_at(i)
+    if c == 46 {
+      if i == at + 1 || i == m - 1 || prev_dot {
+        return false
+      }
+      has_dot = true
+      prev_dot = true
+    } else {
+      prev_dot = false
+    }
+  }
+  has_dot
+}
+
+/// Whether `href` is a bare `mailto:<email>` member link (no `?` query, `#` fragment, or whitespace).
+pub fn member_email_of_link(href : String) -> Option[String] {
+  let n = href.length()
+  if n < 12 || n > 207 {
+    return None
+  }
+  if rl_lower_ascii(href.slice(0, 7)) != "mailto:" {
+    return None
+  }
+  let raw = href.slice(7, n)
+  if !is_valid_member_email(raw) {
+    return None
+  }
+  Some(raw)
+}
+
+/// Whether `href` is a valid member `mailto:` link.
+pub fn is_member_link(href : String) -> Bool {
+  member_email_of_link(href).is_some()
+}
+
+/// A workspace member mention (`[@Name](mailto:email)`): returns the email when `title` starts with `@` (non-empty name)
+/// and `href` is a bare `mailto:<email>` link with no `?` query. Pure parse, no roster lookup.
+pub fn member_email_of_ref(title : String, href : String) -> Option[String] {
+  if title.length() <= 1 || title.code_unit_at(0) != 64 || title.contains("[") || title.contains("]") || title.contains("\n") {
+    return None
+  }
+  member_email_of_link(href)
+}
+
+/// Whether `[title](href)` is a workspace member mention.
+pub fn is_member_ref(title : String, href : String) -> Bool {
+  member_email_of_ref(title, href).is_some()
+}
+
+/// The `mailto:` link for a workspace member mention.
+pub fn member_ref_link(email : String) -> String {
+  "mailto:" + email
+}
+
 let g_rl_screen : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/screen/(" + rl_part() + "+)/?$")
 
 let g_rl_terminal : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/terminal/(" + rl_part() + "+)/?$")
@@ -58,56 +155,80 @@ fn rl_groups(re : regex::Regex, s : String, n : Int) -> Option[Array[String]] {
   }
 }
 
-/// `decodeURIComponent`, or `None` where it throws (a `%` not followed by two hex digits, or bytes that are not
-/// UTF-8).
-pub fn decode_uri_component(s : String) -> Option[String] {
-  let bs = s.to_bytes()
-  let out : Array[Int] = []
-  let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
-    if b == 0x25 {
-      if i + 2 >= bs.length() {
-        return None
-      }
-      let hi = rl_hex(bs[i + 1].to_int())
-      let lo = rl_hex(bs[i + 2].to_int())
-      if hi < 0 || lo < 0 {
-        return None
-      }
-      out.push(hi * 16 + lo)
-      i += 3
-    } else {
-      out.push(b)
-      i += 1
-    }
-  }
-  // the bytes must be UTF-8, each sequence whole and shortest, no surrogate
+/// Whether the bytes of `s` are UTF-8, each sequence whole and shortest, no surrogate (what `decodeURIComponent`
+/// asks of what it decodes), read in place.
+fn rl_is_utf8(s : String) -> Bool {
+  let n = s.length()
   let mut k = 0
-  while k < out.length() {
-    let b = out[k]
-    let n = if b < 0x80 { 1 } else if (b & 0xE0) == 0xC0 && b >= 0xC2 { 2 } else if (b & 0xF0) == 0xE0 { 3 } else if (b & 0xF8) == 0xF0 && b <= 0xF4 { 4 } else { 0 }
-    if n == 0 || k + n > out.length() {
-      return None
+  while k < n {
+    let b = s.code_unit_at(k)
+    if b < 0x80 {
+      k += 1
+      continue
     }
-    let mut cp = if n == 1 { b } else if n == 2 { b & 0x1F } else if n == 3 { b & 0x0F } else { b & 0x07 }
-    for m in 1..<n {
-      let c = out[k + m]
+    let w = if (b & 0xE0) == 0xC0 && b >= 0xC2 { 2 } else if (b & 0xF0) == 0xE0 { 3 } else if (b & 0xF8) == 0xF0 && b <= 0xF4 { 4 } else { 0 }
+    if w == 0 || k + w > n {
+      return false
+    }
+    let mut cp = if w == 2 { b & 0x1F } else if w == 3 { b & 0x0F } else { b & 0x07 }
+    for m in 1..<w {
+      let c = s.code_unit_at(k + m)
       if (c & 0xC0) != 0x80 {
-        return None
+        return false
       }
       cp = (cp << 6) | (c & 0x3F)
     }
-    if (n == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF)) {
-      return None
+    if (w == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (w == 4 && (cp < 0x10000 || cp > 0x10FFFF)) {
+      return false
     }
-    k += n
+    k += w
+  }
+  true
+}
+
+/// `decodeURIComponent`, or `None` where it throws (a `%` not followed by two hex digits, or bytes that are not
+/// UTF-8). A text without `%` decodes to itself.
+pub fn decode_uri_component(s : String) -> Option[String] {
+  let n = s.length()
+  let mut first = -1
+  for i in 0..<n {
+    if s.code_unit_at(i) == 0x25 {
+      first = i
+      break
+    }
+  }
+  if first < 0 {
+    return if rl_is_utf8(s) { Some(s) } else { None }
   }
   let sb = StringBuilder::new()
-  for m in 0..<out.length() {
-    sb.write_byte(out[m] as Byte)
+  sb.write_substring(s, 0, first)
+  let mut i = first
+  let mut run = first
+  while i < n {
+    if s.code_unit_at(i) == 0x25 {
+      if i + 2 >= n {
+        return None
+      }
+      let hi = rl_hex(s.code_unit_at(i + 1))
+      let lo = rl_hex(s.code_unit_at(i + 2))
+      if hi < 0 || lo < 0 {
+        return None
+      }
+      if i > run {
+        sb.write_substring(s, run, i)
+      }
+      sb.write_byte((hi * 16 + lo) as Byte)
+      i += 3
+      run = i
+    } else {
+      i += 1
+    }
   }
-  Some(sb.to_string())
+  if n > run {
+    sb.write_substring(s, run, n)
+  }
+  let out = sb.to_string()
+  if rl_is_utf8(out) { Some(out) } else { None }
 }
 
 fn rl_hex(c : Int) -> Int {
@@ -125,6 +246,10 @@ fn rl_station(ws : String, st : String) -> Option[String] {
 /// The web service a link names (`…/o/<workspace>/<station>/<chat>?service=<job>`, after a host or alone): its
 /// station and its job (`serviceOfLink`).
 pub fn service_of_link(href : String) -> Option[(String, String)] {
+  // Its path holds `/o/`, its query `service=`: a link without them is none, without running the pattern.
+  if href.index_of("/o/") < 0 || href.index_of("?") < 0 || href.index_of("service=") < 0 {
+    return None
+  }
   let m = match rl_groups(g_rl_service, href, 3) {
     Some(m) => m
     None => return None
@@ -166,9 +291,8 @@ fn rl_is_digits(s : String) -> Bool {
   if s == "" {
     return false
   }
-  let bs = s.to_bytes()
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
     if c < 48 || c > 57 {
       return false
     }
@@ -177,10 +301,10 @@ fn rl_is_digits(s : String) -> Bool {
 }
 
 fn rl_last_byte(s : String, ch : Byte) -> Int {
-  let bs = s.to_bytes()
-  let mut i = bs.length() - 1
+  let want = ch.to_int()
+  let mut i = s.length() - 1
   while i >= 0 {
-    if bs[i] == ch {
+    if s.code_unit_at(i) == want {
       return i
     }
     i -= 1
@@ -260,10 +384,15 @@ pub fn is_chat_link(href : String, origin~ : String = "") -> Bool {
   if href == "" || service_of_link(href).is_some() {
     return false
   }
-  if g_rl_chats.is_match(href) {
+  rl_is_chat_path(href, origin~)
+}
+
+/// `isChatLink` of a link already found to be no web service's: each pattern runs only where its literal is there.
+fn rl_is_chat_path(href : String, origin~ : String) -> Bool {
+  if href.index_of("/chats/") >= 0 && g_rl_chats.is_match(href) {
     return true
   }
-  if !g_rl_o_chat.is_match(href) {
+  if href.index_of("/o/") < 0 || !g_rl_o_chat.is_match(href) {
     return false
   }
   is_same_or_cloud_origin(href, origin~)
@@ -271,6 +400,9 @@ pub fn is_chat_link(href : String, origin~ : String = "") -> Bool {
 
 /// The screen a link names (`…/w/<workspace>/s/<station>/screen/<id>`): its station and its id (`screenOfLink`).
 pub fn screen_of_link(href : String) -> Option[(String, String)] {
+  if href.index_of("/w/") < 0 || href.index_of("/screen/") < 0 {
+    return None
+  }
   match rl_groups(g_rl_screen, href, 3) {
     Some(m) => match (rl_station(m[1], m[2]), decode_uri_component(m[3])) {
       (Some(st), Some(id)) => Some((st, id))
@@ -282,6 +414,9 @@ pub fn screen_of_link(href : String) -> Option[(String, String)] {
 
 /// The terminal a link names (`…/w/<workspace>/s/<station>/terminal/<id>`) (`terminalOfLink`).
 pub fn terminal_of_link(href : String) -> Option[(String, String)] {
+  if href.index_of("/w/") < 0 || href.index_of("/terminal/") < 0 {
+    return None
+  }
   match rl_groups(g_rl_terminal, href, 3) {
     Some(m) => match (rl_station(m[1], m[2]), decode_uri_component(m[3])) {
       (Some(st), Some(id)) => Some((st, id))
@@ -293,6 +428,9 @@ pub fn terminal_of_link(href : String) -> Option[(String, String)] {
 
 /// The station whose 共享调试 a link names (`…/w/<workspace>/s/<station>/adb`) (`adbOfLink`).
 pub fn adb_of_link(href : String) -> Option[String] {
+  if href.index_of("/w/") < 0 || href.index_of("/adb") < 0 {
+    return None
+  }
   match rl_groups(g_rl_adb, href, 2) {
     Some(m) => rl_station(m[1], m[2])
     None => None
@@ -300,21 +438,59 @@ pub fn adb_of_link(href : String) -> Option[String] {
 }
 
 fn rl_lower_ascii(s : String) -> String {
-  let bs = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<bs.length() {
-    let b = bs[i].to_int()
+  let n = s.length()
+  let mut first = -1
+  for i in 0..<n {
+    let b = s.code_unit_at(i)
     if b >= 65 && b <= 90 {
-      sb.write_byte((b + 32) as Byte)
-    } else {
-      sb.write_byte(bs[i])
+      first = i
+      break
     }
+  }
+  if first < 0 {
+    return s
+  }
+  let sb = StringBuilder::new()
+  sb.write_substring(s, 0, first)
+  for i in first..<n {
+    let b = s.code_unit_at(i)
+    sb.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
   }
   sb.to_string()
 }
 
+/// Whether `s` holds `lit` (lower-case ASCII) with its ASCII letters folded, read in place. Only for a `lit` whose
+/// letters no other letter folds to under `(?i)` (not `k` or `s`: `K`, `ſ`), so it says what the pattern's
+/// `(?i:…)` would.
+fn rl_contains_ascii_ci(s : String, lit : String) -> Bool {
+  let n = s.length()
+  let m = lit.length()
+  let mut i = 0
+  while i + m <= n {
+    let mut k = 0
+    while k < m {
+      let mut c = s.code_unit_at(i + k)
+      if c >= 65 && c <= 90 {
+        c += 32
+      }
+      if c != lit.code_unit_at(k) {
+        break
+      }
+      k += 1
+    }
+    if k == m {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
 /// A GitHub pull request's or issue's link: which (`pull`, `issue`), its repository and its number (`githubOf`).
 pub fn github_of(url : String) -> Option[(String, String, Int64)] {
+  if !rl_contains_ascii_ci(url, "github.com") {
+    return None
+  }
   match rl_groups(g_rl_github, url, 4) {
     Some(m) => {
       let kind = if rl_lower_ascii(m[3]) == "pull" { "pull" } else { "issue" }
@@ -340,46 +516,62 @@ pub fn link_to(href : String, origin~ : String = "") -> Option[base_codec::Json]
     ]))
     None => ()
   }
+  // `isChatLink` without asking `serviceOfLink` again: it said none above.
+  let chat = href != "" && rl_is_chat_path(href, origin~)
+  let card = rl_card_of(href)
+  if !chat && card.is_none() {
+    return None
+  }
   let out : Array[(String, base_codec::Json)] = []
-  if is_chat_link(href, origin~) {
+  if chat {
     out.push(("chat", base_codec::json_bool(true)))
   }
-  match screen_of_link(href) {
-    Some((st, id)) => {
-      out.push(("card", base_codec::json_str("screen")))
-      out.push(("station", base_codec::json_str(st)))
-      out.push(("screen", base_codec::json_str(id)))
-      return Some(base_codec::json_obj(out))
+  match card {
+    Some(fields) => {
+      for f in fields {
+        out.push(f)
+      }
     }
     None => ()
   }
-  match terminal_of_link(href) {
-    Some((st, id)) => {
-      out.push(("card", base_codec::json_str("terminal")))
-      out.push(("station", base_codec::json_str(st)))
-      out.push(("terminal", base_codec::json_str(id)))
-      return Some(base_codec::json_obj(out))
+  Some(base_codec::json_obj(out))
+}
+
+/// What `linkTo` says of a link beside `chat`: a screen's, a terminal's, a 共享调试's card, or a run's, a pull
+/// request's or an issue's peek, the first that matches.
+fn rl_card_of(href : String) -> Option[Array[(String, base_codec::Json)]] {
+  if href.index_of("/w/") >= 0 {
+    match screen_of_link(href) {
+      Some((st, id)) =>
+      return Some([
+        ("card", base_codec::json_str("screen")),
+        ("station", base_codec::json_str(st)),
+        ("screen", base_codec::json_str(id)),
+      ])
+      None => ()
     }
-    None => ()
+    match terminal_of_link(href) {
+      Some((st, id)) =>
+      return Some([
+        ("card", base_codec::json_str("terminal")),
+        ("station", base_codec::json_str(st)),
+        ("terminal", base_codec::json_str(id)),
+      ])
+      None => ()
+    }
+    match adb_of_link(href) {
+      Some(st) => return Some([("card", base_codec::json_str("adb")), ("station", base_codec::json_str(st))])
+      None => ()
+    }
   }
-  match adb_of_link(href) {
-    Some(st) => {
-      out.push(("card", base_codec::json_str("adb")))
-      out.push(("station", base_codec::json_str(st)))
-      return Some(base_codec::json_obj(out))
-    }
-    None => ()
+  if !rl_contains_ascii_ci(href, "github.com") {
+    return None
   }
   if g_rl_run.is_match(href) {
-    out.push(("peek", base_codec::json_str("run")))
-    return Some(base_codec::json_obj(out))
+    return Some([("peek", base_codec::json_str("run"))])
   }
   match github_of(href) {
-    Some((kind, _, _)) => {
-      out.push(("peek", base_codec::json_str(kind)))
-      return Some(base_codec::json_obj(out))
-    }
-    None => ()
+    Some((kind, _, _)) => Some([("peek", base_codec::json_str(kind))])
+    None => None
   }
-  if out.length() > 0 { Some(base_codec::json_obj(out)) } else { None }
 }

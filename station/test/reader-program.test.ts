@@ -20,6 +20,7 @@ import { Store } from "../src/store/store.ts";
 import { retireAfterPrevious } from "../src/usage/module.ts";
 import { UseIndex } from "../src/vault/use-index.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { readerSkip } from "./prereq.ts";
 
 const tempDirs: string[] = [];
 after(() => {
@@ -80,7 +81,7 @@ async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () 
 
 const pion = pinnedPion();
 
-test("READER_MODES are exactly the modes stillfail-pion --version runs, besides the launcher's forward", { skip: pion === undefined ? "no Pion reader given (native.ts run pion-reader)" : false }, () => {
+test("READER_MODES are exactly the modes stillfail-pion --version runs, besides the launcher's forward", { skip: readerSkip(pion, "no Pion reader given (native.ts run pion-reader)") }, () => {
   const version = execFileSync(pion!, ["--version"], { encoding: "utf8" }).trim();
   const match = / modes:([a-z0-9,-]+)$/.exec(version);
   assert.ok(match, `stillfail-pion --version says its modes: ${JSON.stringify(version)}`);

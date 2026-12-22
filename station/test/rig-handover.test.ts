@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type GrantBody, type RevokeBody, type SettingsBody, latest, signedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { type GrantBody, type RevokeBody, type SettingsBody, latest, signedBytes } from "../../shared/rig-form.ts";
 import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/lock.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { PeerBus, Refused } from "../src/mesh/bus.ts";
@@ -269,4 +269,21 @@ test("monotonic (boot, rev) stamps on rig snapshots drop stale rig.hello / rig.c
   } finally {
     await w.close();
   }
+});
+
+test("delegated grants report the latest accepted rig boot and revision", () => {
+  const order = new RigSnapshotOrder();
+  const key = "ws\0rig";
+  assert.equal(order.current(key), undefined);
+  assert.equal(order.accept(key, "first", 3), true);
+  const cur = order.current(key);
+  assert.deepEqual(cur, { boot: "first", rev: 3 });
+  cur.rev = 0;
+  assert.equal(order.accept(key, "first", 2), false);
+  assert.deepEqual(order.current(key), { boot: "first", rev: 3 });
+  assert.equal(order.accept(key, "second", 1), true);
+  assert.equal(order.accept(key, "first", 4), false);
+  assert.deepEqual(order.current(key), { boot: "second", rev: 1 });
+  order.forget(key);
+  assert.equal(order.current(key), undefined);
 });

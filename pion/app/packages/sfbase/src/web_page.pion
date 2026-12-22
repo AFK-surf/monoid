@@ -105,13 +105,21 @@ pub fn web_owner_now() -> Option[String] {
 pub struct WebTap {
   pub owner : String
   pub epoch : Int
+  // A detached chat may be closed and its id reused before link.parse or the browser store replies.
+  origin : Option[(Int, Int, ChatRef)]
 }
 
 ///|
 /// The account a link tapped now is of, with its sign-in (web_owner_now, web_owner_epoch).
-pub fn web_tap_now() -> Option[WebTap] {
+pub fn web_tap_now(in_app~ : Bool = false) -> Option[WebTap] {
+  if in_app && chat_display() {
+    let id = display_in.v
+    guard window_here_page(id) is Some(.Chat(r)) && window_here_owner_matches(id, r.station) else { return None }
+    guard windows_here_owner.get(id) is Some(owner) else { return None }
+    return Some(WebTap::{ owner: owner, epoch: web_owner_epoch(owner), origin: Some((id, shell_gen_of(id), r)) })
+  }
   match web_owner_now() {
-    Some(o) => Some(WebTap::{ owner: o, epoch: web_owner_epoch(o) })
+    Some(o) => Some(WebTap::{ owner: o, epoch: web_owner_epoch(o), origin: None })
     Option::None => Option::None
   }
 }
@@ -494,7 +502,7 @@ pub fn web_link_is_page(href : String) -> Bool {
 let cloud_app_hosts : Array[String] = ["app.still.fail", "app.youdid.wtf", "ember.3720.org", "app.monoid.build", "app.monoid.zone"]
 
 ///|
-/// Whether `path` (before `?` and `#`) is an app route that `web/src/mbui/core.ts` hands back to the desktop app on
+/// Whether `path` (before `?` and `#`) is an app route that `web/src/app/core.ts` hands back to the desktop app on
 /// initial load (`/o/…`, `/w/…`, `/invite`).
 fn is_app_link_path(path : String) -> Bool {
   path.starts_with("/o/") || path.starts_with("/w/") || path == "/invite"
@@ -1216,6 +1224,29 @@ pub fn web_page_held_at(url : String, owner? : String) -> Option[WebPageAt] {
 }
 
 ///|
+/// Only a window opened for this chat can already have the right quote action. A tab in another
+/// chat and an address held in the shell's history keep their own views.
+fn web_from_chat(url : String, tap : WebTap, r : ChatRef, from_window? : Int) -> Bool {
+  if !web_browser_here() || web_cleartext_refused(url) { return false }
+  let address = web_scheme_lowered(url)
+  let key = web_url_key(address)
+  for s in web_sessions.values() {
+    if s.at.owner == tap.owner && s.at.epoch == tap.epoch && web_chats.get(s.at.id) is Some(chat) &&
+    chat.station == r.station && chat.session == r.session &&
+    web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key &&
+    window_showing(.WebPage(s.at)) is Some(wid) && ui::window_front_here(wid) {
+      return true
+    }
+  }
+  let at = web_page_new_at(address, tap.owner, epoch=tap.epoch)
+  guard web_session(at) is Some(_) else { return false }
+  web_chats.set(at.id, r)
+  if open_window(.WebPage(at), from_window?=from_window) { return true }
+  web_page_left(at)
+  false
+}
+
+///|
 /// A link tapped (a message's) that is not one of still.fail's, `tap` the account of the workspace it was tapped in and
 /// its sign-in as it was tapped (web_tap_now; None: not known, still read or revoked): opened nowhere where that
 /// sign-in ended since it was tapped (signed out, switched from: neither here nor by the system, as the person left
@@ -1246,6 +1277,14 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
     (WebLink::Inside(url), Some(t)) =>
     if !in_app {
       open_in_system(url)
+    } else if t.origin is Some((id, gen, r)) {
+      guard shell_gen_of(id) == gen && window_here_page(id) is Some(.Chat(now)) &&
+      now.station == r.station && now.session == r.session && window_here_owner_matches(id, r.station) else { return }
+      let leave = shell_enter(id)
+      // (said by the chat's window: opened later, from the first window's frame, it still goes on that window's display)
+      let opened = web_from_chat(url, t, r, from_window=id)
+      leave()
+      if !opened { open_in_system(url) }
     } else if !open_web_page(url, t.owner, epoch=t.epoch) {
       open_in_system(url)
     }
@@ -1503,7 +1542,7 @@ pub fn web_tab_left(id : String) -> Unit {
 pub fn web_session_drawn(n : view::View, id : String) -> Unit {
   web_drawn.set(id, web_drawn.get(id).unwrap_or(0) + 1)
   // (the window it is drawn in, as the node is made: where its asks to leave by are asked, web_window_of)
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   match web_drawn_in.get(id) {
     Some(ws) => ws.push(wid)
     Option::None => web_drawn_in.set(id, [wid])
@@ -1668,8 +1707,14 @@ pub let web_zoom_steps : Array[Double] = [0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 
 ///|
 /// Page `s` drawn a step larger (`way` 1), smaller (-1), or as it is (0).
 pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
-  let now = s.zoom.untracked()
-  let next = if way == 0 {
+  let next = web_zoom_next(s.zoom.untracked(), way)
+  s.zoom.set(next)
+  s.view.set_scale(next)
+}
+
+///|
+pub fn web_zoom_next(now : Double, way : Int) -> Double {
+  if way == 0 {
     1.0
   } else {
     let mut at = 4
@@ -1682,8 +1727,6 @@ pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
     let to = if at + way < 0 { 0 } else if at + way > web_zoom_steps.length() - 1 { web_zoom_steps.length() - 1 } else { at + way }
     web_zoom_steps[to]
   }
-  s.zoom.set(next)
-  s.view.set_scale(next)
 }
 
 ///|
