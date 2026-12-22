@@ -4,15 +4,16 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
+import { cleanupTestRoot } from "./runner_cleanup.mjs";
 
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 const binary = process.argv[2];
@@ -27,7 +28,32 @@ async function until(check) {
   throw reason;
 }
 
+async function stopCleanly(child, ended, label, { throwOnTimeout = true, detail = () => "" } = {}) {
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  let timedOut = false;
+  const killTimer = setTimeout(() => {
+    timedOut = true;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }, 5000);
+  killTimer.unref();
+  const status = await ended;
+  clearTimeout(killTimer);
+  if (timedOut && throwOnTimeout) {
+    const tail = detail();
+    throw new Error(`${label} did not exit within 5000ms after SIGTERM; sent SIGKILL (status=${JSON.stringify(status)})${tail ? `\n${tail}` : ""}`);
+  }
+  return status;
+}
+
 describe("peers", { concurrency: 2 }, () => {
+// Once every case ended, the file ends: what a failed case left open (a station, a socket, an endpoint) is named and the
+// process exits rather than waiting on it until the job's deadline cuts it.
+after(() => {
+  setTimeout(() => {
+    process.stderr.write(`peers: still open after every case ended: ${JSON.stringify(process.getActiveResourcesInfo())}\n`);
+    process.exit(process.exitCode || 1);
+  }, 5000).unref();
+});
 test("peers serve chats, skills, search, load and queued tasks over QUIC", async () => {
   const root = await mkdtemp(join(tmpdir(), "n3-peer-"));
   const server = createServer((req, res) => {
@@ -511,8 +537,7 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
       assert.equal(row.pgid, null);
       assert.equal(row.ran_at, null);
     } finally { persisted.close(); }
-    beta.child.kill("SIGTERM");
-    assert.deepEqual(await beta.ended, [0, null]);
+    assert.deepEqual(await stopCleanly(beta.child, beta.ended, "beta", { detail: () => beta.stderr }), [0, null]);
     // The host sampler publishes the config change to the Hub below. Sample sooner on this boot.
     await boot(beta, { STILLFAIL_TEST_LOAD_SAMPLE_MS: "500" });
     await until(async () => {
@@ -679,19 +704,16 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     await writeFile(join(beta.dir, "config.json"), JSON.stringify({ ...betaConfig, acceptAutoChats: false }));
     await until(() => assert.equal(hubState.get(beta.id)?.acceptAutoChats, false));
     await writeFile(fifo,"");
-    beta.child.kill("SIGTERM");
-    assert.deepEqual(await beta.ended, [0, null]);
+    assert.deepEqual(await stopCleanly(beta.child, beta.ended, "beta", { detail: () => beta.stderr }), [0, null]);
     assert.equal((await describe()).isError, true);
   } finally {
     const children = [...live];
-    for (const p of children) p.child.kill("SIGTERM");
-    const deadline = setTimeout(() => { for (const p of live) p.child.kill("SIGKILL"); }, 5000);
-    const exits = await Promise.all(children.map((p) => p.ended));
-    clearTimeout(deadline);
+    const exits = await Promise.all(children.map((p) => stopCleanly(p.child, p.ended, p.name, { throwOnTimeout: false })));
     for (const client of sockets.clients) client.terminate();
     sockets.close();
+    server.closeAllConnections();
     server.close();
-    await rm(root, { recursive: true, force: true });
+    await cleanupTestRoot(root);
     for (const status of exits) assert.deepEqual(status, [0, null]);
   }
 });
@@ -733,10 +755,7 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     // Wait until the background release-feed/catalog watcher has an active stalled HTTP request in flight.
     const url = await Promise.race([httpSeen, delay(5000).then(() => { throw new Error("expected cloud HTTP request"); })]);
     assert.match(url, /^\/(releases\/station(?:-beta)?\.json|v1\/models)$/);
-    child.kill("SIGTERM");
-    const killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
-    const status = await ended;
-    clearTimeout(killTimer);
+    const status = await stopCleanly(child, ended, "alpha (http-cancel)");
     assert.deepEqual(status, [0, null], `expected clean SIGTERM exit, got ${JSON.stringify(status)}`);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
@@ -746,8 +765,9 @@ test("SIGTERM exits promptly while cloud HTTP requests hang", async () => {
     for (const sock of stalled) sock.destroy();
     for (const client of sockets.clients) client.terminate();
     sockets.close();
+    server.closeAllConnections();
     server.close();
-    await rm(root, { recursive: true, force: true });
+    await cleanupTestRoot(root);
   }
 });
 });
