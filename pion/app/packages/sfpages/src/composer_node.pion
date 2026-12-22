@@ -25,19 +25,93 @@ import "words"
 // (sfbase's chat_view_now: a message patched in place reads none of it again).
 
 ///|
-/// What a chat's composer made as nodes keeps of its own, each its draft's: when the cursor left it (it stays a box a
-/// moment, let_go_ms), when typing last warmed its agent, the quotes' comment fields, the restores asked.
+/// What a window's composers made as nodes keep of their own: which draft is shown in the main pane vs side pane,
+/// which composer key waits for focus once mounted, and cache-choice popovers open.
 struct ComposingNode {
-  held : sf::LiveMap[String, Bool]
-  warmed : collections::OrderedMap[String, (Int, Double)]
   mut shown : String
-  mut quiet : Bool
-  quiet_n : signals::Signal[Int]
+  mut side_shown : String
   mut focus_waits : String
   choosing_cache : sf::LiveMap[String, Bool]
-  // Draft keys with a submit queued by composer_node_submit: Enter pressed again in the same event tick, before
-  // ui::after_frame runs composer_submit and clears the local draft, is coalesced into that one submit.
-  submitting : collections::OrderedSet[String]
+}
+
+///|
+/// Why a composer's morph target is changing within the current flush: quiet focus snaps immediately; user acts animate
+/// even when an ambient transition scope is wiped by `view::answering` in the same flush.
+enum ComposerShapeIntent {
+  QuietFocus
+  User
+}
+
+///|
+/// Per-composer morph state machine owned by one mounted composer instance (`ChatBoxShared` for chat/new-chat
+/// composers, local fallback inside `composer_box_node` for `composer_alone_node`).
+struct ComposerShapeState {
+  held : signals::Signal[Bool]
+  morph : motion::NodeWay
+  mut quiet_depth : Int
+  mut quiet_focus_pending : Bool
+  mut next_intent : Option[ComposerShapeIntent]
+  mut intent_gen : Int
+  quiet_n : signals::Signal[Int]
+  focus_wait_rev : signals::Signal[Int]
+  let_go_cancel : signals::Ref[Option[() -> Unit]]
+}
+
+///|
+fn ComposerShapeState::new(morph_init : Double) -> ComposerShapeState {
+  ComposerShapeState::{
+    held: signals::signal(false, same=fn(a, b) { a == b }),
+    morph: motion::NodeWay::new(morph_init),
+    quiet_depth: 0,
+    quiet_focus_pending: false,
+    next_intent: Option::None,
+    intent_gen: 0,
+    quiet_n: signals::signal(0),
+    focus_wait_rev: signals::signal(0),
+    let_go_cancel: signals::ref_new(Option::None),
+  }
+}
+
+///|
+/// Record a morph intent scoped to the current flush so an unchanged target never leaks a stale intent into a later act.
+fn ComposerShapeState::set_intent(self : ComposerShapeState, intent : ComposerShapeIntent) -> Unit {
+  self.next_intent = Some(intent)
+  self.intent_gen += 1
+  let gen = self.intent_gen
+  signals::after_flush(fn() {
+    if self.intent_gen == gen {
+      self.next_intent = Option::None
+    }
+  })
+}
+
+///|
+fn ComposerShapeState::cancel_let_go(self : ComposerShapeState) -> Unit {
+  match self.let_go_cancel.v {
+    Some(stop) => {
+      self.let_go_cancel.v = Option::None
+      stop()
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Run a programmatic focus request quietly so initial page arrival snaps instead of animating; keep
+/// `quiet_focus_pending` across batched flushes until focus lands or the flush finishes unfocused.
+fn ComposerShapeState::quiet_focus(self : ComposerShapeState, focused : () -> Bool, bump : Bool, f : () -> Unit) -> Unit {
+  self.quiet_depth += 1
+  self.quiet_focus_pending = true
+  if bump {
+    self.quiet_n.set(self.quiet_n.untracked() + 1)
+  }
+  f()
+  self.quiet_depth -= 1
+  signals::after_flush(fn() {
+    if !signals::untracked(focused) {
+      self.quiet_focus_pending = false
+    }
+  })
 }
 
 ///|
@@ -70,12 +144,13 @@ fn composing_node_reset() -> Unit {
   composer_extra_heights.untracked().clear()
   composer_sent_holds.untracked().clear()
   composer_departed.untracked().v = Option::None
-  composing_node.held.clear(loc="src/sfpages/composer_node.pion@stillfail")
-  composing_node.warmed.clear()
-  composing_node.shown = ""
-  composing_node.focus_waits = ""
-  composing_node.choosing_cache.clear(loc="src/sfpages/composer_node.pion@stillfail")
-  composing_node.submitting.clear()
+  composing_warmed.clear()
+  composing_submitting.clear()
+  let cn = composing_node.untracked()
+  cn.shown = ""
+  cn.side_shown = ""
+  cn.focus_waits = ""
+  cn.choosing_cache.clear(loc="src/sfpages/composer_node.pion@stillfail")
   composer_recall_reset()
 }
 
@@ -244,7 +319,7 @@ pub fn new_composer_node(v : view::View, src : sfbase::Source, station : () -> S
 /// it (`sent_over`).
 struct ChatBoxShared {
   extras_alive : signals::Signal[Bool]
-  morph : motion::NodeWay
+  shape_state : ComposerShapeState
   sent_over : motion::NodeWay
 }
 
@@ -259,7 +334,11 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     Some(m) => m.draft
     Option::None => r.station + ":" + r.session
   }
+  let cn = composing_node.untracked()
+  let in_side = side_pane_is(v)
+  let node_key = composer_node_key(v, draft)
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
+  let shape_state = ComposerShapeState::new(0.0)
   let head = fn() { if made is Some(_) { None } else { sfbase::chat_view_now(src, r) } }
   // (a new chat's while nothing can run it; a chat's while it goes to another station: shut, saying so in its place)
   let locked : () -> Bool = match made {
@@ -283,8 +362,12 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   // (its field's focus as it was, so a composer made again for another screen takes it back: let go as it is taken down)
   let had_field_focus = signals::ref_new(false)
   v.owns(fn() {
-    if had_field_focus.v && composing_node.shown == draft {
-      composing_node.shown = ""
+    if had_field_focus.v {
+      if in_side {
+        if cn.side_shown == draft { cn.side_shown = "" }
+      } else if cn.shown == draft {
+        cn.shown = ""
+      }
     }
   })
   |> ignore
@@ -305,8 +388,12 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
       }
     }
     guard on && !signals::untracked(locked) else { return }
-    let come = composing_node.shown != draft
-    composing_node.shown = draft
+    let come = if in_side { cn.side_shown != draft } else { cn.shown != draft }
+    if in_side {
+      cn.side_shown = draft
+    } else {
+      cn.shown = draft
+    }
     // (and the new chat it was, become it under the cursor where its composer had it: that cursor kept, the keyboard as
     // it was; sent from it without it (its send pressed alone), none, as the old composer's)
     let became = made is Option::None &&
@@ -314,16 +401,20 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     ui::field_has_focus()
     if composing.wanted || (come && became) || (come && !sf::soft_keyboard() && !ui::field_focused_here_node(v)) {
       // (as its page comes: opened at once, as what the page is as it comes, no way of its own)
-      composing_node.quiet = true
-      composing_node.quiet_n.set(composing_node.quiet_n.untracked() + 1)
-      // (its field made by the room its foot is given, after this: taken as it is made, where it is not yet)
-      composing_node.focus_waits = draft
-      w.field.focus()
-      composing_node.quiet = false
+      shape_state.quiet_focus(fn() { w.field.focused() }, true, fn() {
+        // (its field made by the room its foot is given, after this: taken as it is made, where it is not yet)
+        cn.focus_waits = node_key
+        w.field.focus()
+      })
     }
   })
-  // (asked for and taken: asked no more)
-  v.reacts(fn() { w.field.focused() }, fn(on) {
+  // (asked for and taken: asked no more; focus_wait_rev re-notifies readers when invar clears pending_focus_field
+  // without changing hand.focus_id, e.g. pre-mount focus blocked by an inert layer)
+  let focused = fn() {
+    shape_state.focus_wait_rev.get() |> ignore
+    w.field.focused()
+  }
+  v.reacts(focused, fn(on) {
     if v.alive() {
       had_field_focus.v = on
     }
@@ -353,13 +444,15 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   let extras_alive = signals::signal(signals::untracked(fn() { w.files.get().length() > 0 || w.quotes.get().length() > 0 }), same=fn(a, b) { a == b })
   let multiline = fn() {
     let st = if r.station != "" { r.station } else { station_at() }
-    composer_wants_open(w, roomy=roomy(), focused=w.field.focused(), lingers=composing_node.held.get(draft).unwrap_or(false)) ||
+    let foc = focused()
+    composer_wants_open(w, roomy=roomy(), focused=foc, lingers=if foc { false } else { shape_state.held.get() }) ||
     extras_alive.get() ||
     sfbase::classic_on_station(st, "composerOpen")
   }
-  let morph = motion::NodeWay::new(if signals::untracked(multiline) || composing_node.focus_waits == draft { 1.0 } else { 0.0 })
+  let morph = shape_state.morph
+  morph.put(if signals::untracked(multiline) || cn.focus_waits == node_key { 1.0 } else { 0.0 }, loc="src/sfpages/composer_node.pion@stillfail")
   let sent_over = motion::NodeWay::new(0.0)
-  let shared : ChatBoxShared = ChatBoxShared::{ extras_alive: extras_alive, morph: morph, sent_over: sent_over }
+  let shared : ChatBoxShared = ChatBoxShared::{ extras_alive: extras_alive, shape_state: shape_state, sent_over: sent_over }
   // (what stands over its box as tall as its least keeps for it (`over_tall`, its row of capsules); an error
   // under it making it taller than its least, its foot laid out as tall as what it holds: no room over them)
   let has_extra = fn() { composer_wrong(w) != "" }
@@ -562,7 +655,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
       let one_line = sf::dmax(sf::theme().round.side, node_field_line(u.words_scale()))
       let shut_h = one_line + 2.0 * stand.place().capsule_pad
       let open_h = stand.at(fn() { node_open_room(stand, wide) - 12.0 - seam })
-      let k = shared.morph.shown(u)
+      let k = shared.shape_state.morph.shown(u)
       let drop_at_0 = (if has_extra() || ui::system_tabletop() is Some(_) {
         shut_h + b + 64.0
       } else {
@@ -587,7 +680,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
       foot_shift.shown(u) -
       composer_backdrop_over
     }
-    composer_foot_scrim_node(foot, roomy, made, backdrop_top, lift_backdrop_top, fn(u) { shared.morph.shown(u) }, fn(u) { shared.sent_over.shown(u) })
+    composer_foot_scrim_node(foot, roomy, made, backdrop_top, lift_backdrop_top, fn(u) { shared.shape_state.morph.shown(u) }, fn(u) { shared.sent_over.shown(u) })
     // (a chat going to another station: its whole foot one card saying so (chat_moving_node), what stands over its
     // composer and the composer laid out nowhere meanwhile, kept as they are, its draft with them, till it is there)
     let moving_now = fn() { made is None && locked() }
@@ -866,8 +959,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let composer_extra_heights = composer_extra_heights.untracked()
   let composer_sent_holds = composer_sent_holds.untracked()
   let composer_departed = composer_departed.untracked()
-  let will_focus = composing_node.focus_waits == draft
-  let focused = fn() { w.field.focused() }
+  let cn = composing_node.untracked()
+  let will_focus = cn.focus_waits == node_key
   // (roomy, a new chat's in the page's middle: a box all along, its words over its row)
   let roomy = fn() {
     match own {
@@ -888,7 +981,15 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }
   }
   // (a box while it has the cursor; lost, a capsule a moment later, let_go_ms: kept so by the cursor's leaving)
-  let held = fn() { composing_node.held.get(draft).unwrap_or(false) }
+  let shape_state = match shared {
+    Some(sh) => sh.shape_state
+    Option::None => ComposerShapeState::new(0.0)
+  }
+  let focused = fn() {
+    shape_state.focus_wait_rev.get() |> ignore
+    w.field.focused()
+  }
+  let held = fn() { shape_state.held.get() }
   // (opened, and whether what is written can go: composer_state.mbt's, the old view's as well; and while what waits to
   // go still shows in it, leaving too: a box till that is gone, its padding and corners as they were, what is in it
   // concentric with it all the way, composer_extras_node's)
@@ -906,7 +1007,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       multiline_was.v
     } else {
       let st = if r.station != "" { r.station } else { station_at() }
-      let on = composer_wants_open(w, roomy=spec.roomy || roomy(), focused=focused(), lingers=held()) ||
+      let foc = focused()
+      let on = composer_wants_open(w, roomy=spec.roomy || roomy(), focused=foc, lingers=if foc { false } else { held() }) ||
       extras_alive.get() ||
       (spec.chat && sfbase::classic_on_station(st, "composerOpen"))
       multiline_was.v = on
@@ -995,15 +1097,13 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // cursor come or let go, a line typed or taken out, a file or a quote put in by a hand here (View::resizes); what an
   // answer of the core's puts in is there at once, as an answer is)
   let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  // (how far it is a box (1) or a capsule (0), on the way its height goes as it opens or is let go)
-  let shape = motion::NodeWay::new(if signals::untracked(multiline) { 1.0 } else { 0.0 })
   // (how far it is drawn as a box (1) or a capsule (0) where it is opened from a capsule with nothing in it or let go to
   // one, a box of one line: laid out at once, its foot's least (node_open_room) keeping what is round it where it
   // stood, its ground, its words, ＋ and send drawn from where they stood in the shape it had, on the old one's clock
   // (composer_shape_ms), never a resize; at its end, as laid out)
-  let morph = match shared {
-    Some(sh) => sh.morph
-    Option::None => motion::NodeWay::new(signals::untracked(fn() { shape.target() }))
+  let morph = shape_state.morph
+  if shared is Option::None {
+    morph.put(if signals::untracked(multiline) || will_focus { 1.0 } else { 0.0 }, loc="src/sfpages/composer_node.pion@stillfail")
   }
   // (where its parts stand `k` of the way from its capsule (0) to its box of one line (1), from the left and the foot
   // of the box it is laid in opened: its capsule as far in as its place's capsule_in, its parts as far in as its
@@ -1076,7 +1176,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (whether its way was said now: none where another change of the same moment said it first, `reshaped_at`)
   let resize = fn(way : Option[(Double, (Double) -> Double)]) -> Bool {
     // (none before it is first drawn: what it is as its page comes in is there at once)
-    guard foot.was_placed() && !composing_node.quiet && !foot_at_rest.v else { return false }
+    guard foot.was_placed() && shape_state.quiet_depth == 0 && !foot_at_rest.v else { return false }
     guard foot.cause_at() != reshaped_at.v else { return false }
     reshaped_at.v = foot.cause_at()
     // (a chat's kept to its foot as it grows; elsewhere to its top, as a card is)
@@ -1101,7 +1201,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // something over it (what is said over it, what went wrong) has it taller than that least, the room it grows or
   // shrinks by goes its way, the messages over it going with it as one, never at once)
   let shape_way = fn() {
-    guard foot.was_placed() && !composing_node.quiet && !foot_at_rest.v else { return }
+    guard foot.was_placed() && shape_state.quiet_depth == 0 && !foot_at_rest.v else { return }
     guard foot.cause_at() != reshaped_at.v else { return }
     // (taller than its least, opened or not, only with something under it (what went wrong): its shape moves it then)
     guard spec.chat &&
@@ -1119,6 +1219,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (taken out too, as the core answers what a hand here asked (its ✕): from that answer's moment; not what goes as
   // it is sent, which leaves at once, its ground held as it was: sent_from_node, `sent_at`)
   let sent_at = signals::ref_new(-1.0)
+  let stop_shape_ways : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   // (what is given its draft from outside (a pick, a share, a quote, a drop): capsule-to-box opening is handled by
   // `morph` + `quotes_room`/`files_room` `resizes(uncut=true)` so `area` is never clipped by `box.resizes(foot=true)`)
   before_take_in.v = fn() { }
@@ -1143,7 +1244,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // input method's words and then its choice in one change) add to the way said then)
   let regrew_at = signals::ref_new(-1.0)
   let regrow = fn(by : Double) {
-    guard foot.was_placed() && !composing_node.quiet && !foot_at_rest.v else { return }
+    guard foot.was_placed() && shape_state.quiet_depth == 0 && !foot_at_rest.v else { return }
     // (nothing of its words drawn moving as they leave it, its ground held as it was: sent_from_node)
     let at = foot.cause_at()
     guard at != sent_at.v else { return }
@@ -1180,7 +1281,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     let user_change = is_user_move(foot)
     if foot.cause_at() != sent_at.v &&
     foot.was_placed() &&
-    !composing_node.quiet &&
+    shape_state.quiet_depth == 0 &&
     !foot_at_rest.v &&
     !view::answering_now() &&
     (user_change || (qn_was + fn_was > 0 && qn + fn_ > 0)) {
@@ -1540,7 +1641,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     let box_radius = fn() {
       let k = sf::composer_box_corner(stand.place().corner)
       let pill = sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale())
-      let p = shape.shown(box)
+      let p = morph.shown(box)
       pill + (k - pill) * p
     }
     // (its ground the floating glass, the accent's over it while a file is dragged over: a 文件 tab's row, files from
@@ -1566,7 +1667,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }, extra_blur=fn() {
       // (frosted more as it opens, on its shape's way: words written over it read clear of what lies behind; as a
       // capsule the bottom bar's 1.1, shared with the capsule over it)
-      let open = shape.shown(box)
+      let open = morph.shown(box)
       if open > 0.0 {
         (composer_open_blur - sf::glass_floating().blur) * open
       } else {
@@ -1621,7 +1722,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       |> ignore
     }
     // (what waits to go over its words: its quotes, its files)
-    composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
+    composer_extras_node(box, src, r, station_at, w, tips, stand, extras_alive, extras_mounted, foot_at_rest, sent_at, reshaped_at, is_user_move, fn() { shape_state.quiet_depth > 0 }, // (only a chat's kept to its foot as it grows: elsewhere its top stays, its words and what is over them with it,
       // `resize`)
       fn(v) { if spec.chat { grow.shown(v) } else { 0.0 } }, morph_dy, pad_room, quotes_room, files_room)
     // (`@` and a few letters: the chats they find, over it: a chat's)
@@ -1768,29 +1869,18 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           } else {
             words.drawn_while(fn(t) { t < away_until.v }) < away_until.v
           }
-        }, spec, submit, fn(on) {
-          if on {
-            // (the cursor come in by a person's act: what it changes goes its way; as its page comes (`quiet`), at once)
-            let opened = fn() {
-              // (from a capsule: opened as the cursor comes in, a box of one line, drawn from the capsule: `morph`)
-              // (a capsule till now: kept by nothing, holding nothing)
-              let shut = signals::untracked(fn() {
-                !held() && w.text.get() == "" && w.files.get().length() == 0 && w.quotes.get().length() == 0
-              })
-              if shut {
-                shape_way()
-              }
-              composing_node.held.set(draft, true)
+        }, spec, submit, fn(_) { }, regrow, placeholder?=chat_placeholder, status_hint=status_hint, locked=locked, no_files=no_files, on_skill_edit=mount_skills, recall?=recall_thread, quiet_focus=fn(f) {
+          shape_state.quiet_focus(focused, false, f)
+        }, focus_rev=fn() { shape_state.focus_wait_rev.get() }, on_focus_wait_done=fn() {
+          if !w.field.focused() {
+            shape_state.quiet_focus_pending = false
+            // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id;
+            // bump focus_wait_rev so pre-mount layout/hint/multiline readers re-evaluate as unfocused.
+            shape_state.focus_wait_rev.set(shape_state.focus_wait_rev.untracked() + 1)
+            if !signals::untracked(multiline) {
+              (stop_shape_ways.v)()
+              morph.put(0.0, loc="src/sfpages/composer_node.pion@stillfail")
             }
-            if composing_node.quiet {
-              opened()
-            } else {
-              view::transition(opened)
-            }
-          }
-        }, regrow, placeholder?=chat_placeholder, status_hint=status_hint, locked=locked, no_files=no_files, on_skill_edit=mount_skills, recall?=recall_thread, on_focus_wait_done=fn() {
-          if !w.field.focused() && !signals::untracked(multiline) {
-            morph.put(0.0, loc="src/sfpages/composer_node.pion@stillfail")
           }
         })
       }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -1990,45 +2080,105 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   |> ignore
   // (its corners going from a capsule's to its box's as it opens, and back as it is let go, as far as its height
   // goes then: a Move over the height between them)
-  let quiet_was = signals::ref_new(signals::untracked(fn() { composing_node.quiet_n.get() }))
+  let quiet_was = signals::ref_new(signals::untracked(fn() { shape_state.quiet_n.get() }))
   let first = signals::ref_new(true)
-  let shape_ways = FirstFrameWays::new(foot, [shape, morph])
+  let shape_ways = FirstFrameWays::new(foot, [morph])
+  stop_shape_ways.v = fn() { shape_ways.stop() }
   // (whether anything is in it: what is written, what waits to go)
   let held_in = fn() { w.text.get() != "" || w.field.composing() || w.files.get().length() > 0 || w.quotes.get().length() > 0 }
+  // (the cursor gone: a box a moment more, then a capsule; back in it before then, still a box; gone to its notice's
+  // choice's menu, a box while that is open, and let go so once it shuts, the cursor not back)
+  // (and while a picture is open over the window or something is presented over it: let go once that is gone, nothing
+  // of it going its way unseen behind; over it, not the sheet it is in itself (a chat's drawer), or it is never let go
+  // there)
+  let presented_over = sf::presenting_over_of(foot)
+  let held_behind = fn() {
+    cn.choosing_cache.get(draft).unwrap_or(false) || sfbase::viewer.get() is Option::Some(_) || presented_over()
+  }
+  let let_go = fn() {
+    shape_state.cancel_let_go()
+    let stop = foot.at_moment(foot.cause_at() + let_go_ms, fn() {
+      shape_state.let_go_cancel.v = Option::None
+      if !w.field.focused() && !w.field.parked() && !foot_at_rest.v && !signals::untracked(held_behind) {
+        // (the cursor let go a moment ago, a person's act: what it changes goes its way)
+        let empty = !signals::untracked(held_in)
+        if empty {
+          shape_state.set_intent(.User)
+        }
+        view::transition(fn() {
+          // (let go to a capsule now, drawn from its box of one line: `morph`)
+          if empty {
+            shape_way()
+          }
+          shape_state.held.set(false)
+        })
+      }
+    }, loc="src/sfpages/composer_node.pion@stillfail")
+    shape_state.let_go_cancel.v = Some(stop)
+  }
+  foot.owns(fn() { shape_state.cancel_let_go() }) |> ignore
+  foot.reacts(held_behind, fn(open) { if !open && signals::untracked(held) && !w.field.focused() { let_go() } }, at_start=false)
+  // Registered before the morph reaction below so focus changes set next_intent and held before multiline() reacts.
+  // (from what it comes to: as it is made unfocused, nothing to let go of, no wake asked)
+  foot.reacts(focused, fn(now) {
+    if now {
+      shape_state.cancel_let_go()
+      if !signals::untracked(held) {
+        if shape_state.quiet_depth > 0 || shape_state.quiet_focus_pending {
+          shape_state.quiet_focus_pending = false
+          shape_state.set_intent(.QuietFocus)
+          shape_state.held.set(true)
+        } else {
+          let shut = signals::untracked(fn() {
+            w.text.get() == "" && w.files.get().length() == 0 && w.quotes.get().length() == 0
+          })
+          if shut || morph.target() < 0.5 {
+            shape_state.set_intent(.User)
+          }
+          view::transition(fn() {
+            if shut {
+              shape_way()
+            }
+            shape_state.held.set(true)
+          })
+        }
+      } else {
+        shape_state.quiet_focus_pending = false
+      }
+    } else {
+      shape_state.quiet_focus_pending = false
+      if signals::untracked(held) {
+        let_go()
+      }
+    }
+  })
   // (roomy as the window's width has it: crossed by the window resized, its shape there at once, no motion)
   let roomy_was = signals::ref_new(signals::untracked(roomy))
-  foot.reacts(fn() { (multiline(), composing_node.quiet_n.get(), roomy()) }, fn(now) {
+  foot.reacts(fn() { (multiline(), shape_state.quiet_n.get(), roomy()) }, fn(now) {
     let (on, quiet, roomy_now) = now
     let resized = roomy_now != roomy_was.v
     roomy_was.v = roomy_now
     let to = if on { 1.0 } else { 0.0 }
-    // (opened as its page came, the cursor put in it then: there at once; ignore quiet_n bumped by another page's
-    // composer mounting, e.g. the incoming Chat composer while a departing NewChat's choices fade out; so too as the
-    // window resized changes it)
     let quiet_changed = quiet != quiet_was.v
     quiet_was.v = quiet
-    if first.v || (quiet_changed && composing_node.shown == draft) || !foot.was_placed() || resized {
+    let intent = shape_state.next_intent
+    shape_state.next_intent = Option::None
+    let snap_intent = intent is Some(.QuietFocus)
+    if first.v || quiet_changed || !foot.was_placed() || resized || snap_intent {
       let is_first = first.v
       first.v = false
       shape_ways.stop()
-      shape.put(to, loc="src/sfpages/composer_node.pion@stillfail")
       if !(is_first && will_focus && !on) {
         morph.put(to, loc="src/sfpages/composer_node.pion@stillfail")
       }
-    } else if to != shape.target() {
-      // (opened from a capsule or let go to one with nothing in it before or after, the cursor come or gone: a box of
-      // one line, in its foot's least, drawn there; with something put in or taken out, its height its way, laid out;
-      // changed by no person's act (the window resized), there at once)
-      // (emptied by words sent from it, in the very frame they are sent: its foot closing on its way, not at once,
-      // under what it holds as it was sent: sent_hold's)
+    } else if to != morph.target() {
       let on_send = foot.cause_at() == sent_at.v
-      if !is_user_move(foot) && !on_send {
+      let animate = intent is Some(.User) || is_user_move(foot) || on_send
+      if !animate {
         shape_ways.stop()
-        shape.put(to, loc="src/sfpages/composer_node.pion@stillfail")
         morph.put(to, loc="src/sfpages/composer_node.pion@stillfail")
       } else {
-        // det-ok(motion-length): the field opening past ＋ and send kept off them on this clock, as the old one's; smooth
-        // morph between capsule and expanded box even when attachments arrive or leave
+        // det-ok(motion-length): smooth morph between capsule and expanded box even when attachments arrive or leave
         // (from the first frame that draws it, so a frame come late takes nothing of it; with something in it or sent,
         // on its cause's clock, as what goes with it: its files' room, what was sent flying up)
         shape_ways.go(to, composer_shape_ms, waits=!on_send && !signals::untracked(fn() { held_in() || composer_wrong(w) != "" }))
@@ -2100,41 +2250,6 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       }
     }
   })
-  // (the cursor gone: a box a moment more, then a capsule; back in it before then, still a box; gone to its notice's
-  // choice's menu, a box while that is open, and let go so once it shuts, the cursor not back)
-  // (and while a picture is open over the window or something is presented over it: let go once that is gone, nothing
-  // of it going its way unseen behind; over it, not the sheet it is in itself (a chat's drawer), or it is never let go
-  // there)
-  let presented_over = sf::presenting_over_of(foot)
-  let held_behind = fn() {
-    composing_node.choosing_cache.get(draft).unwrap_or(false) || sfbase::viewer.get() is Option::Some(_) || presented_over()
-  }
-  let let_go = fn() {
-    foot.at_moment(foot.cause_at() + let_go_ms, fn() {
-      if !w.field.focused() && !w.field.parked() && !foot_at_rest.v && !signals::untracked(held_behind) {
-        // (the cursor let go a moment ago, a person's act: what it changes goes its way)
-        view::transition(fn() {
-          // (let go to a capsule now, drawn from its box of one line: `morph`)
-          if !signals::untracked(held_in) {
-            shape_way()
-          }
-          composing_node.held.set(draft, false)
-        })
-      }
-    }, loc="src/sfpages/composer_node.pion@stillfail")
-    |> ignore
-  }
-  foot.reacts(held_behind, fn(open) { if !open && signals::untracked(held) && !w.field.focused() { let_go() } }, at_start=false)
-  // (from what it comes to: as it is made unfocused, nothing to let go of, no wake asked)
-  foot.reacts(focused, fn(now) {
-    if now {
-      if !signals::untracked(held) {
-        composing_node.held.set(draft, true)
-      }
-    } else if signals::untracked(held) {
-      let_go()
-    }
-  })
 }
 
 ///|
@@ -2171,7 +2286,11 @@ fn cc_shown(h : Option[sfbase::ChatView]) -> Bool {
 /// focused the key that brings the cursor back; typed, told to the core (its agent warmed once a minute); Enter sends
 /// (⌘Enter where chosen), ⇧Enter a new line; with nothing typed ↑ / ↓ go to the chat above or below. What it says while
 /// empty shows as far as `hint_in()` says.
-fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, scale : () -> Double, hint_in : () -> Double, away : () -> Bool, spec : BoxSpec, submit : () -> Unit, focus_told : (Bool) -> Unit, regrow : (Double) -> Unit, placeholder? : () -> String, status_hint? : () -> Bool, locked? : () -> Bool, no_files? : () -> Bool, on_skill_edit? : () -> Unit, on_focus_wait_done? : () -> Unit, recall? : () -> Option[Double]) -> Unit {
+fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, scale : () -> Double, hint_in : () -> Double, away : () -> Bool, spec : BoxSpec, submit : () -> Unit, focus_told : (Bool) -> Unit, regrow : (Double) -> Unit, placeholder? : () -> String, status_hint? : () -> Bool, locked? : () -> Bool, no_files? : () -> Bool, on_skill_edit? : () -> Unit, quiet_focus? : (() -> Unit) -> Unit, focus_rev? : () -> Int, on_focus_wait_done? : () -> Unit, recall? : () -> Option[Double]) -> Unit {
+  let cn = composing_node.untracked()
+  let node_key = composer_node_key(words, w.key)
+  let quiet_focus = match quiet_focus { Some(f) => f, None => fn(f) { f() } }
+  let focus_rev = match focus_rev { Some(f) => f, None => fn() { 0 } }
   let status_hint = match status_hint { Some(x) => x, None => fn() { false } }
   let locked = match locked { Some(x) => x, None => fn() { false } }
   let no_files = match no_files { Some(x) => x, None => fn() { false } }
@@ -2188,6 +2307,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   let wid = ui::reactive_window_id()
   // (nothing at all where it says nothing: a new chat's while it is away)
   let hint = fn() {
+    focus_rev() |> ignore
     let said = written()
     if spec.placeholder != "" {
       spec.placeholder
@@ -2247,6 +2367,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       regrow(h1 - h0)
     }
   }
+  let had_pending_focus = signals::untracked(fn() { w.field.focused() })
   let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }), colors_by=fn() {
     let p = sf::theme().p
     // (its caret away while what was sent from it leaves it: composer_box_node's `away`)
@@ -2325,22 +2446,25 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
   // kept for the one that takes its place, as an old view's editor of the same draft keeps it)
   typed.owns(fn() {
     if had_focus.v {
-      composing_node.focus_waits = w.key
+      cn.focus_waits = node_key
     }
   })
   |> ignore
   // (the cursor given it as its page came, before it was made: taken now, as what the page is as it comes)
-  if composing_node.focus_waits == w.key {
-    composing_node.focus_waits = ""
+  let cleared_pending_focus = had_pending_focus && !signals::untracked(fn() { w.field.focused() })
+  if cn.focus_waits == node_key {
+    cn.focus_waits = ""
     // (once what it is made in is held from the window's root, as the change that makes it is told)
     signals::after_flush(fn() {
-      if !w.field.focused() {
-        composing_node.quiet = true
-        w.field.focus()
-        composing_node.quiet = false
+      // Validate pre-mount pending_focus_field against tree.can_focus: if an inert layer blocks focus,
+      // w.field.focus() clears pending_focus_field so on_focus_wait_done resets morph instead of sticking open.
+      if typed.tree.focused_now().0 != Some(typed.id()) {
+        quiet_focus(fn() { w.field.focus() })
       }
       on_focus_wait_done()
     })
+  } else if cleared_pending_focus {
+    signals::after_flush(on_focus_wait_done)
   }
   // (what the input method composes, its words as they were: `edit` is told of no such change, so its lines are
   // followed here. Words set from outside (the core's draft, Field::set and Field::follow) are laid out at once,
@@ -2381,11 +2505,11 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
 /// the last (warm's, at moment `at`).
 fn composer_warm(src : sfbase::Source, r : sfbase::ChatRef, at : Double) -> Unit {
   guard sfbase::chat_view_now(src, r) is Some(h) && !h.archived && !h.offline && !src.read_only && h.moving is None && !sfbase::chat_move_asked(r.station, r.session) else { return }
-  let (n, last) = collections::ordered_map_get_mapkey(composing_node.warmed, r.session).unwrap_or((0, dmath::neg_inf()))
+  let (n, last) = collections::ordered_map_get_mapkey(composing_warmed, r.session).unwrap_or((0, dmath::neg_inf()))
   if n > 0 && at - last < warm_every_ms {
     return
   }
-  composing_node.warmed.set(r.session, (n + 1, at))
+  composing_warmed.set(r.session, (n + 1, at))
   (src.call)("session.warm", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("key", codec::Json::String(r.session))])), sfbase::answer_unread)
 }
 
@@ -2397,7 +2521,7 @@ fn composer_warm(src : sfbase::Source, r : sfbase::ChatRef, at : Double) -> Unit
 /// words as they flew), composer_submit's (composer_state.mbt): `send` where it is ready (a chat's send_in_chat_node, a
 /// new chat's its own), not while it is `locked`.
 fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : String, locked : () -> Bool, send : (sfbase::Writing) -> Unit) -> Unit {
-  guard !collections::ordered_set_contains_mapkey(composing_node.submitting, w.key) else { return }
+  guard !collections::ordered_set_contains_mapkey(composing_submitting, w.key) else { return }
   guard signals::untracked(fn() { composer_ready(w, locked=locked()) }) else { return }
   let quote_had = signals::untracked(fn() {
     let mut had = false
@@ -2415,9 +2539,9 @@ fn composer_node_submit(src : sfbase::Source, w : sfbase::Writing, station : Str
   if quote_had {
     w.field.focus()
   }
-  composing_node.submitting.insert(w.key)
+  composing_submitting.insert(w.key)
   ui::after_frame(fn() {
-    composing_node.submitting.remove(w.key)
+    composing_submitting.remove(w.key)
     signals::start_batch()
     composer_submit(src, w, station, locked=signals::untracked(locked), send) |> ignore
     signals::end_batch()
@@ -2541,7 +2665,7 @@ fn cc_mark_node(parent : view::View, via : String) -> Unit {
 /// said about it (the one the core asks the focus for takes it; Enter in it goes back to the words), then the files: a
 /// picture as its tile, pasted words, a station's file, a link or any other file as its card; each with its ✕ hung on
 /// its corner. Made while there is any, coming in and going down the composer's column as what comes does.
-fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, stand : Stand, alive : signals::Signal[Bool], extras_mounted : signals::Signal[Bool], foot_at_rest : signals::Ref[Bool], sent_at : signals::Ref[Double], reshaped_at : signals::Ref[Double], is_user_move : (view::View) -> Bool, grown : (view::View) -> Double, morph_dy : (view::View) -> Double, pad_room : signals::Ref[Option[view::View]], quotes_room : signals::Ref[Option[view::View]], files_room : signals::Ref[Option[view::View]]) -> Unit {
+fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, stand : Stand, alive : signals::Signal[Bool], extras_mounted : signals::Signal[Bool], foot_at_rest : signals::Ref[Bool], sent_at : signals::Ref[Double], reshaped_at : signals::Ref[Double], is_user_move : (view::View) -> Bool, is_quiet : () -> Bool, grown : (view::View) -> Double, morph_dy : (view::View) -> Double, pad_room : signals::Ref[Option[view::View]], quotes_room : signals::Ref[Option[view::View]], files_room : signals::Ref[Option[view::View]]) -> Unit {
   let inner = fn() { stand.at(fn() { sf::composer_inner() }) }
   let live_count = signals::ref_new(0)
   let track_live = fn(v : view::View) {
@@ -2658,7 +2782,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
     let user_change = is_user_move(box)
     let first_animate = box.was_placed() &&
     user_change &&
-    !composing_node.quiet &&
+    !is_quiet() &&
     !foot_at_rest.v &&
     !view::answering_now() &&
     box.cause_at() != sent_at.v &&

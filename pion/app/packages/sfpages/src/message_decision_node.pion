@@ -979,6 +979,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
         |> ignore
         // (its change on its way to the station: a ring before it)
         at.show(fn() { sfbase::doing(doing()) }, fn(r) { sf::spinner_node(r, size=sf::spinner_size, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_decision_node.pion@stillfail")
+        let cn = composing_node.untracked()
         sf::capsule_chooser_node(at, fn() {
           if collections::opt_map(cold(), fn(c) { c.3 }).unwrap_or(false) {
             sf::t("web-main.chat.afresh")
@@ -995,9 +996,9 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
           }
         }, side=view::Side::Top, disabled=held, on_open=fn(on) {
           if on {
-            composing_node.choosing_cache.set(key, true)
-          } else if composing_node.choosing_cache.contains(key) {
-            composing_node.choosing_cache.remove(key, loc="src/sfpages/message_decision_node.pion@stillfail")
+            cn.choosing_cache.set(key, true)
+          } else if cn.choosing_cache.contains(key) {
+            cn.choosing_cache.remove(key, loc="src/sfpages/message_decision_node.pion@stillfail")
           }
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore

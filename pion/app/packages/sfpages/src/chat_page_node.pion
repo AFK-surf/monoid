@@ -317,10 +317,17 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           Some(build) => {
             // (whether its field had the cursor, as it last said: what its field's going tells first is not the person's)
             let had = signals::ref_new(false)
+            let cn = composing_node.untracked()
+            let in_side = side_pane_is(o)
+            let draft = r.station + ":" + r.session
             o.owns(fn() {
               if had.v || w.field.focused() || composing.wanted {
                 composer_take_focus()
-                composing_node.shown = ""
+                if in_side {
+                  if cn.side_shown == draft { cn.side_shown = "" }
+                } else if cn.shown == draft {
+                  cn.shown = ""
+                }
               }
             })
             |> ignore
