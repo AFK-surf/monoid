@@ -110,7 +110,7 @@ pub let BODY_BASE64 : String = "base64"
 pub enum Effect {
   HttpRequest(Int64, String, String, Array[Header], String, String, String) // id, method, url, headers, body, secret_ref, body_encoding
   WsConnect(Int64, String, String) // id, url, secret_ref
-  WsSend(Int64, Int64, String, Bool) // id, conn_id, payload, binary (payload base64, sent as a binary frame)
+  WsSend(Int64, Int64, String, Bool, String) // id, conn_id, payload, binary (payload base64, sent as a binary frame), secret_ref (text frame placeholder substitution)
   WsClose(Int64, Int64) // id, conn_id
   SetTimer(Int64, Int64) // id, delay_ms
   KvGet(Int64, String)
@@ -146,7 +146,7 @@ pub fn effect_id(e : Effect) -> Int64 {
   match e {
     Effect::HttpRequest(id, _, _, _, _, _, _) => id
     Effect::WsConnect(id, _, _) => id
-    Effect::WsSend(id, _, _, _) => id
+    Effect::WsSend(id, _, _, _, _) => id
     Effect::WsClose(id, _) => id
     Effect::SetTimer(id, _) => id
     Effect::KvGet(id, _) => id
@@ -167,7 +167,7 @@ pub fn effect_kind(e : Effect) -> String {
   match e {
     Effect::HttpRequest(_, _, _, _, _, _, _) => "http"
     Effect::WsConnect(_, _, _) => "ws_connect"
-    Effect::WsSend(_, _, _, _) => "ws_send"
+    Effect::WsSend(_, _, _, _, _) => "ws_send"
     Effect::WsClose(_, _) => "ws_close"
     Effect::SetTimer(_, _) => "timer"
     Effect::KvGet(_, _) => "kv_get"
@@ -211,7 +211,7 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
     match e {
       Effect::HttpRequest(_, _, _, _, _, _, _) => true
       Effect::WsConnect(_, _, _) => true
-      Effect::WsSend(_, _, _, _) => true
+      Effect::WsSend(_, _, _, _, _) => true
       Effect::WsClose(_, _) => true
       Effect::SetTimer(_, _) => true
       _ => false
@@ -301,11 +301,15 @@ pub fn effect_json(e : Effect) -> Json {
       obj(fs)
     }
     Effect::WsConnect(_, url, secret) => obj([("id", ji(id)), ("kind", kind), ("url", js(url)), ("secretRef", js(secret))])
-    Effect::WsSend(_, conn, payload, binary) =>
-    if binary {
-      obj([("id", ji(id)), ("kind", kind), ("conn", ji(conn)), ("payload", js(payload)), ("binary", Json::Bool(true))])
-    } else {
-      obj([("id", ji(id)), ("kind", kind), ("conn", ji(conn)), ("payload", js(payload))])
+    Effect::WsSend(_, conn, payload, binary, secret) => {
+      let fs = [("id", ji(id)), ("kind", kind), ("conn", ji(conn)), ("payload", js(payload))]
+      if binary {
+        fs.push(("binary", Json::Bool(true)))
+      }
+      if secret.length() > 0 {
+        fs.push(("secretRef", js(secret)))
+      }
+      obj(fs)
     }
     Effect::WsClose(_, conn) => obj([("id", ji(id)), ("kind", kind), ("conn", ji(conn))])
     Effect::SetTimer(_, ms) => obj([("id", ji(id)), ("kind", kind), ("delayMs", ji(ms))])
@@ -394,7 +398,12 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
       Some(Json::Bool(b)) => b
       Some(_) => return Err("effect field `binary` must be a boolean")
     }
-    return Ok(Effect::WsSend(id, need_i(j, "conn")?, need_s(j, "payload")?, binary))
+    let secret = match jget(j, "secretRef") {
+      None => ""
+      Some(Json::Str(s)) => s
+      Some(_) => return Err("effect field `secretRef` must be a string")
+    }
+    return Ok(Effect::WsSend(id, need_i(j, "conn")?, need_s(j, "payload")?, binary, secret))
   }
   if kind == "ws_close" {
     return Ok(Effect::WsClose(id, need_i(j, "conn")?))
