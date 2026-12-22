@@ -212,10 +212,14 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
     let st_gen_before = b.db.table_generation("station")
     match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(next))]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
+      sql::SqlResult::Ok(n) => if n > 0 {
+        store::station_brief_committed(b.db, st, next, st_gen_before)
+        store::station_overview_row_written(b.db, st, st_gen_before, has_valid=Some(true))
+      } else {
+        store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
-        store::station_overview_row_written(b.db, st, st_gen_before)
+        store::station_overview_row_preserved(b.db, st_gen_before)
       }
     }
     if b.db.verified_tables.contains("station_fit") {

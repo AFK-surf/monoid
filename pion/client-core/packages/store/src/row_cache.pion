@@ -572,27 +572,138 @@ pub fn changing_for_chat_rows(db : sql::Sql, stations : Array[String]) -> sql::S
 
 // --- `station_has_overview` ---
 
-/// Whether `address` has a `station(kind='overview')` row with valid JSON, cached per station against `station`
-/// table generation so reconnect/fetch checks avoid reading overflow JSON pages and re-running `json_valid`.
-pub fn station_has_overview_doc(db : sql::Sql, address : String) -> Bool {
-  let (read_gen, hit) = row_cache_lookup_opt_str(db, CACHE_STATION_HAS_OVERVIEW, "station", address)
-  match hit {
-    Some((_, v)) => return v.is_some()
-    None => ()
-  }
+let STATION_HAS_OVERVIEW_COMPLETE : String = "c"
+let STATION_HAS_OVERVIEW_ADDR_PREFIX : String = "a:"
+
+fn station_has_overview_key(address : String) -> String {
+  STATION_HAS_OVERVIEW_ADDR_PREFIX + address
+}
+
+fn station_has_overview_point_fallback(
+  db : sql::Sql,
+  read_gen : Int64,
+  key : String,
+  address : String,
+) -> Bool {
   match row_typed(db, "SELECT 1 FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1", [sql::SqlParam::Text(address)], fn(_ : sql::SqlRow) -> Bool { true }) {
     sql::SqlResult::Ok(found) => {
       let has = found.is_some()
-      row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, address, if has { Some("") } else { None })
+      row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, key, if has { Some("") } else { None })
       has
     }
     sql::SqlResult::Err(_) => false
   }
 }
 
-/// Advance `CACHE_STATION_HAS_OVERVIEW` across a single `station` overview write/delete for `address`, dropping only
-/// `address` while keeping every other station's cached answer. Leaves the cache to lapse on multi-step or rollback.
-fn station_has_overview_on_write(db : sql::Sql, before_gen : Int64, after_gen : Int64, address : String) -> Unit {
+/// Whether `address` has a `station(kind='overview')` row with valid JSON, cached per station against `station`
+/// table generation so reconnect/fetch checks avoid reading overflow JSON pages and re-running `json_valid`.
+/// When `station_part` is verified, cold loads run a single bounded covering-index preheat and single-row misses
+/// query `station_part` first, falling back to `json_valid(json)` only when `station_part` is absent.
+pub fn station_has_overview_doc(db : sql::Sql, address : String) -> Bool {
+  let key = station_has_overview_key(address)
+  let (read_gen, hit) = row_cache_lookup_opt_str(db, CACHE_STATION_HAS_OVERVIEW, "station", key)
+  match hit {
+    Some((_, v)) => return v.is_some()
+    None => ()
+  }
+  if !db.verified_tables.contains("station_part") {
+    return station_has_overview_point_fallback(db, read_gen, key, address)
+  }
+  // Invariant: `upsert_overview_with_parts` is the only writer that changes `station.made` and guards
+  // `value is Json::Obj(_)`; all other writers keep `made`, so `station_part_put`/`station_part_set` drop invalid JSON.
+  let trusted = read_gen >= 0L
+  let warm = if trusted {
+    match db.row_caches.get(CACHE_STATION_HAS_OVERVIEW) {
+      Some((cached_gen, map)) if cached_gen == read_gen => {
+        if map.contains(STATION_HAS_OVERVIEW_COMPLETE) {
+          return false
+        }
+        true
+      }
+      _ => false
+    }
+  } else {
+    false
+  }
+  let mut need_fallback = false
+  if trusted && !warm {
+    let limit = ROW_CACHE_MAX - 1
+    let stmt = "SELECT s.address, p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.kind = 'overview' LIMIT " + limit.to_string()
+    let rows = match rows_typed(db, stmt, [], fn(r : sql::SqlRow) -> (String, Bool) {
+      (r.col_text(0), r.col_int(1) != 0)
+    }) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(_) => return false
+    }
+    let map : Map[String, (Option[Int64], String)] = Map::new()
+    let tag = Some(row_cache_batch_tag(db))
+    let mut unverified = 0
+    for item in rows {
+      let (addr, has_part) = item
+      if has_part {
+        map.set(station_has_overview_key(addr), (tag, ""))
+      } else {
+        unverified += 1
+        if addr == address {
+          need_fallback = true
+        }
+      }
+    }
+    let complete = rows.length() < limit && unverified == 0
+    if complete {
+      map.set(STATION_HAS_OVERVIEW_COMPLETE, (None, ""))
+    }
+    let (now_gen, _) = row_cache_lookup_opt_str(db, CACHE_STATION_HAS_OVERVIEW, "station", STATION_HAS_OVERVIEW_COMPLETE)
+    if now_gen == read_gen {
+      db.row_caches.set(CACHE_STATION_HAS_OVERVIEW, (read_gen, map))
+    }
+    match map.get(key) {
+      Some((Some(_), _)) => return true
+      _ => ()
+    }
+    if rows.length() < limit && !need_fallback {
+      if !complete && now_gen == read_gen {
+        row_cache_bounded_set(map, key, (None, ""))
+      }
+      return false
+    }
+  }
+  if !need_fallback {
+    match row_typed(
+      db,
+      "SELECT p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p ON p.address = s.address WHERE s.address = ? AND s.kind = 'overview' LIMIT 1",
+      [sql::SqlParam::Text(address)],
+      fn(r : sql::SqlRow) -> Bool { r.col_int(0) != 0 },
+    ) {
+      sql::SqlResult::Ok(Some(true)) => {
+        if trusted {
+          row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, key, Some(""))
+        }
+        return true
+      }
+      sql::SqlResult::Ok(None) => {
+        if trusted {
+          row_cache_put_opt_str_read(db, CACHE_STATION_HAS_OVERVIEW, "station", read_gen, key, None)
+        }
+        return false
+      }
+      sql::SqlResult::Ok(Some(false)) => ()
+      sql::SqlResult::Err(_) => return false
+    }
+  }
+  station_has_overview_point_fallback(db, read_gen, key, address)
+}
+
+/// Advance `CACHE_STATION_HAS_OVERVIEW` across a single `station` overview write/delete for `address`.
+/// Known-valid writes write through in place; known-invalid/deleted writes drop only `address`; unknown writes
+/// also drop the full-scan completeness marker so subsequent misses re-verify (fail-closed).
+fn station_has_overview_on_write(
+  db : sql::Sql,
+  before_gen : Int64,
+  after_gen : Int64,
+  address : String,
+  has_valid : Option[Bool] = None,
+) -> Unit {
   if !row_cache_trusted(db) || db.is_closed() || after_gen == before_gen {
     return
   }
@@ -601,7 +712,15 @@ fn station_has_overview_on_write(db : sql::Sql, before_gen : Int64, after_gen : 
   }
   match db.row_caches.get(CACHE_STATION_HAS_OVERVIEW) {
     Some((cached_gen, map)) if cached_gen == before_gen => {
-      map.remove(address)
+      let key = station_has_overview_key(address)
+      match has_valid {
+        Some(true) => row_cache_bounded_set(map, key, (Some(row_cache_batch_tag(db)), ""))
+        Some(false) => map.remove(key)
+        None => {
+          map.remove(key)
+          map.remove(STATION_HAS_OVERVIEW_COMPLETE)
+        }
+      }
       db.row_caches.set(CACHE_STATION_HAS_OVERVIEW, (after_gen, map))
     }
     _ => ()

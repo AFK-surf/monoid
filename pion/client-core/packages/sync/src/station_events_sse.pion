@@ -904,7 +904,7 @@ fn StationEvents::write_overview(
         }
       }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
-      store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen))
+      store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen), has_valid=if value is base_codec::Json::Obj(_) { Some(true) } else { None })
       self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
       if edited.is_none() {
         self.rd.kept = match value {
