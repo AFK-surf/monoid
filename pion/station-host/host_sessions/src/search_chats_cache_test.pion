@@ -738,3 +738,156 @@ test "search_chats_cache: checkpointed fill, refresh and overflow read text befo
   writer.close()
   db.close()
 }
+
+test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : World) {
+  station_sys::set_world(w)
+  let db = match sqlite_ffi::Db::open(":memory:", sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open memory db: " + e.message)
+  }
+  let sql = "SELECT NULL, '', X'', CAST(X'610062' AS TEXT), X'00010002', 'café😀İSTANBULΟΔΥΣΣΕΥΣ', X'FF00FE'"
+  let stmt = match db.prepare(sql) {
+    Ok(s) => s
+    Err(e) => panic("prepare: " + e.message)
+  }
+  debug_assert(stmt.step() == sqlite_ffi::SQLITE_ROW, "row")
+  let len_buf = sqlite_ffi::alloc_len_buf()
+
+  // Multi-byte UTF-8 and repeated reads first so len_buf holds non-zero before NULL/empty checks.
+  let utf8_want = "café😀İSTANBULΟΔΥΣΣΕΥΣ"
+  let utf8_bytes = utf8_want.to_bytes()
+  for _ in 0..<3 {
+    debug_assert(stmt.column_text(5) == utf8_want, "utf8 text repeat")
+    debug_assert(stmt.column_text_with(5, len_buf) == utf8_want, "utf8 text_with repeat")
+    debug_assert(stmt.column_text_bytes(5) == utf8_bytes, "utf8 text_bytes repeat")
+    debug_assert(stmt.column_text_bytes_with(5, len_buf) == utf8_bytes, "utf8 text_bytes_with repeat")
+  }
+  let raw_blob = Bytes::new(3)
+  raw_blob[0] = 0xFF as Byte
+  raw_blob[1] = 0x00 as Byte
+  raw_blob[2] = 0xFE as Byte
+  for _ in 0..<3 {
+    debug_assert(stmt.column_blob(6) == raw_blob, "raw blob repeat")
+    debug_assert(stmt.column_blob_with(6, len_buf) == raw_blob, "raw blob_with repeat")
+  }
+
+  // SQL NULL
+  debug_assert(stmt.column_text(0) == "", "null text")
+  debug_assert(stmt.column_text_with(0, len_buf) == "", "null text_with")
+  debug_assert(stmt.column_text_bytes(0) == Bytes::new(0), "null text_bytes")
+  debug_assert(stmt.column_text_bytes_with(0, len_buf) == Bytes::new(0), "null text_bytes_with")
+  debug_assert(stmt.column_blob(0) == Bytes::new(0), "null blob")
+  debug_assert(stmt.column_blob_with(0, len_buf) == Bytes::new(0), "null blob_with")
+
+  // Empty string and empty blob
+  debug_assert(stmt.column_text(1) == "", "empty text")
+  debug_assert(stmt.column_text_with(1, len_buf) == "", "empty text_with")
+  debug_assert(stmt.column_text_bytes(1) == Bytes::new(0), "empty text_bytes")
+  debug_assert(stmt.column_text_bytes_with(1, len_buf) == Bytes::new(0), "empty text_bytes_with")
+  debug_assert(stmt.column_blob(2) == Bytes::new(0), "empty blob")
+  debug_assert(stmt.column_blob_with(2, len_buf) == Bytes::new(0), "empty blob_with")
+
+  // Embedded NUL in text and blob
+  let nul_text = Bytes::new(3)
+  nul_text[0] = 0x61 as Byte
+  nul_text[1] = 0x00 as Byte
+  nul_text[2] = 0x62 as Byte
+  debug_assert(stmt.column_text_bytes(3) == nul_text, "nul text_bytes")
+  debug_assert(stmt.column_text_bytes_with(3, len_buf) == nul_text, "nul text_bytes_with")
+  debug_assert(stmt.column_text(3) == nul_text.to_string(), "nul text")
+  debug_assert(stmt.column_text_with(3, len_buf) == nul_text.to_string(), "nul text_with")
+
+  let nul_blob = Bytes::new(4)
+  nul_blob[0] = 0x00 as Byte
+  nul_blob[1] = 0x01 as Byte
+  nul_blob[2] = 0x00 as Byte
+  nul_blob[3] = 0x02 as Byte
+  debug_assert(stmt.column_blob(4) == nul_blob, "nul blob")
+  debug_assert(stmt.column_blob_with(4, len_buf) == nul_blob, "nul blob_with")
+
+  // Finalized/stale handle returns empty without freeing invalid memory
+  let _ = stmt.finalize()
+  debug_assert(stmt.column_text(5) == "", "stale text")
+  debug_assert(stmt.column_text_with(5, len_buf) == "", "stale text_with")
+  debug_assert(stmt.column_text_bytes(5) == Bytes::new(0), "stale text_bytes")
+  debug_assert(stmt.column_text_bytes_with(5, len_buf) == Bytes::new(0), "stale text_bytes_with")
+  debug_assert(stmt.column_blob(6) == Bytes::new(0), "stale blob")
+  debug_assert(stmt.column_blob_with(6, len_buf) == Bytes::new(0), "stale blob_with")
+
+  sqlite_ffi::free_ptr(len_buf)
+  let _ = db.close()
+}
+
+test "search_chats_cache: uncached fallback matches cache across every field, cross-field spaces, Unicode folding and large text" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-fallback-parity")
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title,model,created_by,archived_at) VALUES\n" +
+      "('s-uniqsess','chat','s-uniqsess','claude','cc','/w','tok-u',100,100,'ws-a','MemberStart UniqMemberTok','claude-opus-5','lin@example.com',NULL),\n" +
+      "('s-nulltitle','chat','s-nulltitle','claude','cc','/w','tok-n',100,100,'ws-a',NULL,'claude-opus-5','lin@example.com',NULL)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,auto_title,created_by,created_at,home,hidden_at,project) VALUES\n" +
+      "(201,'chat','CHAT','t-201','Head UniqTitleEnd','UniqAutoStart UniqAutoEnd','lin@example.com',3000,'s-uniqsess',NULL,'p'),\n" +
+      "(202,'chat','CHAT','t-202','NullSeamEnd',NULL,'lin@example.com',3001,'s-nulltitle',NULL,'p'),\n" +
+      "(203,'chat','CHAT','t-203','UniTitleEnd İSTANBUL','ΟΔΥΣΣΕΥΣ AutoTail','lin@example.com',3002,'s-uniqsess',NULL,'p')",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES\n" +
+      "(201,'s-uniqsess','chat',10),\n" +
+      "(202,'s-nulltitle','chat',20),\n" +
+      "(203,'s-uniqsess','chat',30)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES\n" +
+      "(201,1,'message','201.1','person','lin@example.com','UniqFirstStart UniqFirstEnd',3100),\n" +
+      "(201,2,'message','201.2','agent','s-uniqsess','UniqSaidStart UniqSaidEnd',3200),\n" +
+      "(202,1,'message','202.1','person','lin@example.com','NullSeamStart',3300),\n" +
+      "(203,1,'message','203.1','person','lin@example.com','ΟΔΥΣΣΕΥΣ First',3400),\n" +
+      "(203,2,'message','203.2','agent','s-uniqsess','İSTANBUL SaidEnd',3500)",
+      [],
+    )?
+    Ok(())
+  })
+  debug_assert(tx_res.is_ok(), "seed parity rows")
+  let queries : Array[(String, String)] = [
+    ("title", "uniqtitleend"),
+    ("auto_title", "uniqautostart"),
+    ("first_text", "uniqfirststart"),
+    ("first_text_hit", "uniqfirstend"),
+    ("member_title", "uniqmembertok"),
+    ("said", "uniqsaidstart"),
+    ("session", "s-uniqsess"),
+    ("seam_title_auto", "uniqtitleend uniqautostart"),
+    ("seam_auto_first", "uniqautoend uniqfirststart"),
+    ("seam_first_member", "uniqfirstend memberstart"),
+    ("seam_member_said", "uniqmembertok uniqsaidstart"),
+    ("seam_said_session", "uniqsaidend s-uniqsess"),
+    ("seam_null_gap", "nullseamend nullseamstart"),
+    ("seam_double_space_miss", "nullseamend  nullseamstart"),
+    ("unicode_istanbul", jscase::lower("İSTANBUL")),
+    ("unicode_sigma", jscase::lower("ΟΔΥΣΣΕΥΣ")),
+    ("unicode_cross_seam", jscase::lower("İSTANBUL ΟΔΥΣΣΕΥΣ")),
+    ("single_miss", "nosuchtokenanywhere"),
+    ("multi_miss", "uniqtitleend nope"),
+  ]
+  // Check both cached and uncached paths (also covers filtered uncached batch_texts branch).
+  for q in queries {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1)), ("project", base_codec::json_str("p"))]), SCC_NOW, q.0 + "+proj")
+  }
+  // Large-text boundary: title exceeds SEARCH_CORPUS_MAX_BYTES so cached path falls back to uncached.
+  scc_ok(db.run_outflow_thread("UPDATE threads SET title=hex(zeroblob(8388609)) || ' largetailtok' WHERE id=201", [], 201L), "grow 201")
+  let large_queries : Array[(String, String)] = [
+    ("large_hit_tail", "largetailtok"),
+    ("large_cross_seam", "largetailtok uniqautostart"),
+  ]
+  for q in large_queries {
+    let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+  }
+  db.close()
+}
