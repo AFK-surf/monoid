@@ -1,0 +1,729 @@
+// Real 4 KiB WAL correctness, R16 boundary, rollback, >64 waits degradation and EQP tests for Wave 200.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn w200_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w200_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn w200_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn w200_rmdir(path : Ptr) -> Int = "rmdir"
+
+let W200_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+let W200_EMAIL : String = "lin@example.com"
+let W200_VIEWER : String = "u-lin"
+
+fn w200_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("w200: " + what) }
+}
+
+fn w200_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w200 sql err: " + e.message)
+  }
+}
+
+fn w200_fnv1a64(s : String) -> String {
+  let bs = s.to_bytes()
+  let mut h : Int64 = -3750763034362895579L // 0xcbf29ce484222325
+  let prime : Int64 = 1099511628211L // 0x100000001b3
+  for i in 0..<bs.length() {
+    h = (h ^ bs[i].to_int().to_int64()) * prime
+  }
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  let mut shift = 60
+  while shift >= 0 {
+    let nib = ((h >> shift) & 15L).to_int()
+    sb.write_byte(hex.code_unit_at(nib).to_byte())
+    shift -= 4
+  }
+  sb.to_string()
+}
+
+fn w200_tmp_dir(tag : String) -> (String, String) {
+  let tmp = w200_getenv(str_data_ptr("TMPDIR\u{0}"))
+  let mut root = if ptr_is_null(tmp) || cstr_to_str(tmp) == "" { "/tmp" } else { cstr_to_str(tmp) }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(w200_mkdtemp(bytes_data_ptr(tmpl))) { panic("w200 mkdtemp failed") }
+  let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
+  (dir, dir + "/account.db")
+}
+
+fn w200_wal_cleanup(dir : String, path : String) -> Unit {
+  let _ = w200_unlink(path.as_cstr())
+  let _ = w200_unlink((path + "-wal").as_cstr())
+  let _ = w200_unlink((path + "-shm").as_cstr())
+  let _ = w200_rmdir(dir.as_cstr())
+}
+
+fn w200_wal_open(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
+  let (dir, path) = w200_tmp_dir(tag)
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(tag, path)
+  let db = w200_ok(store::open_account_db(sh.sh, tag)).db
+  let page = sql::col_int(w200_ok(db.all("PRAGMA page_size"))[0], 0)
+  let mode = sql::col_text(w200_ok(db.all("PRAGMA journal_mode"))[0], 0)
+  w200_must(page == 4096 && mode == "wal", "expected 4096 WAL, got " + page.to_string() + " " + mode)
+  w200_ok(store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true }))
+  (db, sh, dir, path)
+}
+
+fn w200_roster(db : sql::Sql, n : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    rows.push(base_codec::json_obj([("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string()))]))
+  }
+  let j = base_codec::json_obj([("id", base_codec::json_str(W200_WS)), ("name", base_codec::json_str("Core")), ("role", base_codec::json_str("owner")), ("stations", base_codec::json_arr(rows))])
+  let _ = w200_ok(store::upsert_workspace(db, W200_WS, base_codec::json_stringify(j), confirmed=Some(1000L)))
+}
+
+fn w200_st(i : Int) -> String { W200_WS + "/st" + i.to_string() }
+
+fn w200_opened_blob(approx_bytes : Int) -> String {
+  let items : Array[String] = []
+  let mut total = 0
+  let mut i = 0
+  while total < approx_bytes {
+    let part = "{\"thread\":" + i.to_string() + ",\"title\":\"sub-" + i.to_string() + "-payload-0123456789abcdef\",\"agents\":[{\"key\":\"a" + i.to_string() + "\"}]}"
+    items.push(part)
+    total += part.length() + 1
+    i += 1
+  }
+  "[" + items.join(",") + "]"
+}
+
+fn w200_chat_json(id : String, th : Int, kind : Int, at : Int64, title : String, opened : String, extra : String = "") -> String {
+  let mine = if th % 4 == 0 { "false" } else { "true" }
+  let head = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() + ",\"title\":\"" + title + "\",\"mine\":" + mine + ",\"lastActiveAt\":" + at.to_string() + ",\"opened\":" + opened
+  match kind {
+    0 => head + ",\"unread\":true,\"agents\":[{\"key\":\"" + id + "\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":100}}]" + extra + "}"
+    1 => head + ",\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"" + W200_EMAIL + "\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]},\"thread\":\"t-4\",\"text\":\"choose\"}" + extra + "}"
+    2 => head + ",\"unread\":true,\"agents\":[]" + extra + "}"
+    3 => head + ",\"unread\":true,\"opener\":{\"led\":true},\"agents\":[]" + extra + "}"
+    4 => head + ",\"unread\":true,\"agents\":[]" + extra + "}"
+    _ => head + ",\"unread\":false,\"agents\":[]" + extra + "}"
+  }
+}
+
+fn w200_put_chat(db : sql::Sql, st : String, id : String, th : Int, kind : Int, title : String, opened : String, extra : String = "") -> Unit {
+  let at = 1795460000000L - (th * 1000).to_int64()
+  let k = kind % 6
+  let (tone, asks, unread, led, archived) = match k {
+    0 => ("'alert'", 0, 1, 0, 0)
+    1 => ("'wait'", 1, 0, 0, 0)
+    2 => ("'done'", 0, 1, 0, 0)
+    3 => ("'done'", 0, 1, 1, 0)
+    4 => ("'done'", 0, 1, 0, 1)
+    _ => ("'done'", 0, 0, 0, 0)
+  }
+  let j = w200_chat_json(id, th, k, at, title, opened, extra~)
+  let _ = w200_ok(db.run(
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, last_active, unread, tone, asks, led, json) VALUES (?, ?, " +
+    archived.to_string() + ", ?, ?, ?, ?, ?, " + tone + ", " + asks.to_string() + ", " + led.to_string() + ", ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(th), base_codec::json_int(th), base_codec::json_str(id),
+      base_codec::json_int64(at), base_codec::json_int(unread), base_codec::json_str(j)],
+  ))
+}
+
+fn w200_project(db : sql::Sql, memo : MarksMemo, summary : Bool, keys : Array[String] = []) -> String {
+  let find : Option[(String) -> Array[String]] = if summary { Some(fn(_ : String) -> Array[String] { keys }) } else { None }
+  let v = w200_ok(project_workspace_marks(db, W200_EMAIL, viewer_id=W200_VIEWER, memo=Some(memo), summary=summary, summary_keys=find))
+  base_codec::json_stringify(v)
+}
+
+fn w200_count_sql(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i] == needle { n += 1 }
+  }
+  n
+}
+
+fn w200_cold_oracle(db : sql::Sql, keys : Array[String] = []) -> String {
+  let _ = w200_ok(db.exec("SAVEPOINT w200_oracle"))
+  let _ = w200_ok(db.run("DELETE FROM chat_marks_sum"))
+  let _ = w200_ok(db.run("DELETE FROM chat_marks_row"))
+  let out = w200_project(db, MarksMemo::new(), true, keys~)
+  let _ = w200_ok(db.exec("ROLLBACK TO w200_oracle; RELEASE w200_oracle"))
+  out
+}
+
+fn w200_sum_row(db : sql::Sql, st : String) -> Option[(Int, String)] {
+  let rows = w200_ok(db.all("SELECT ver, base FROM chat_marks_sum WHERE station = ?", params=[base_codec::json_str(st)]))
+  if rows.length() == 0 { None } else { Some((sql::col_int(rows[0], 0), sql::col_text(rows[0], 1))) }
+}
+
+fn w200_row_exists(db : sql::Sql, st : String, id : String) -> Option[String] {
+  let rows = w200_ok(db.all("SELECT json FROM chat_marks_row WHERE station = ? AND id = ?", params=[base_codec::json_str(st), base_codec::json_str(id)]))
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn w200_answer_entry(db : sql::Sql, st : String, th : Int, seq : Int) -> Unit {
+  let _ = w200_ok(db.run("INSERT OR REPLACE INTO thread(station,id,surface,json,last,read,unread) VALUES (?,?,'chat','{}',?,0,0)", params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(seq)]))
+  let _ = w200_ok(db.run("INSERT OR REPLACE INTO entry(station,thread,n,json) VALUES (?,?,?,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(seq)]))
+}
+
+test "w200 warm updates restore chat_marks_sum and chat_marks_row with byte and FNV-1a64 parity" {
+  let (db, sh, dir, path) = w200_wal_open("w200-warm-parity")
+  w200_roster(db, 3)
+  let big = w200_opened_blob(2048)
+  for s in 1..<4 {
+    let st = w200_st(s)
+    for k in 0..<12 { w200_put_chat(db, st, "c" + k.to_string(), s * 100 + k, k, "T" + k.to_string(), big) }
+  }
+  w200_put_chat(db, w200_st(1), "c_login", 150, 1, "Login", big)
+  let _ = w200_ok(db.run("UPDATE chat SET json=json_set(json,'$.card.card.type','login','$.card.card.login','lg1') WHERE station=? AND id='c_login'", params=[base_codec::json_str(w200_st(1))]))
+  w200_put_chat(db, w200_st(1), "c_del", 151, 0, "DropMe", big)
+  w200_put_chat(db, w200_st(1), "c_to_plain", 152, 2, "FlipPlain", big)
+  // Pre-settle one waiting card via entry so unsettled_waits still tracks raw waits.
+  w200_answer_entry(db, w200_st(1), 101, 6)
+  let _ = w200_ok(store::derive_chat_step_in(db, 512))
+
+  // Cold open summary to install chat_marks_sum + triggers and populate baseline.
+  let cold_memo = MarksMemo::new()
+  let _ = w200_project(db, cold_memo, true)
+  let _ = w200_ok(cold_memo.flush_marks_rows(db))
+  w200_must(w200_sum_row(db, w200_st(1)).is_some() && w200_sum_row(db, w200_st(2)).is_some() && w200_sum_row(db, w200_st(3)).is_some(), "initial sums")
+
+  // Build warm memo holding full MarksStation state (sum_snapshot = None).
+  let memo = MarksMemo::new()
+  let _ = w200_project(db, memo, false)
+  let st1 = w200_st(1)
+  let st2 = w200_st(2)
+  let st3 = w200_st(3)
+
+  // Diverse mutations that trigger chat_marks_row_drop_ins/upd/del.
+  w200_put_chat(db, st1, "c_new_alert", 160, 0, "NewAlert", big)
+  w200_put_chat(db, st1, "c0", 100, 0, "UpdatedTitle", big)
+  let _ = w200_ok(db.run("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'c_unmarked', 0, 161, 161, 'c_unmarked', 1795460000000, 0, NULL, 0, 0, '{\"id\":\"c_unmarked\"}')", params=[base_codec::json_str(st1)]))
+  let _ = w200_ok(db.run("UPDATE chat SET tone=NULL, asks=0, unread=0 WHERE station=? AND id='c_to_plain'", params=[base_codec::json_str(st1)]))
+  w200_put_chat(db, st1, "c_wait_new", 162, 1, "WaitNew", big)
+  let _ = w200_ok(db.run("DELETE FROM chat WHERE station=? AND id='c_del'", params=[base_codec::json_str(st1)]))
+  let _ = w200_ok(db.run("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'c_sparse', 0, 163, 163, 'c_sparse', 1795460000000, 1, 'done', 0, 0, '{\"id\":\"c_sparse\",\"title\":\"Sparse\",\"unread\":true}')", params=[base_codec::json_str(st1)]))
+  // Non-mark change on st2 (marked_row_same == true) must still restore chat_marks_row and chat_marks_sum.
+  let _ = w200_ok(db.run("UPDATE chat SET json=json_set(json,'$.opened',json('[1,2,3]')) WHERE station=? AND id='c0'", params=[base_codec::json_str(st2)]))
+  // Single-station cold load path (of_station_state) on st3 after dropping sum via unmarked INSERT.
+  let _ = w200_ok(db.run("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'c_u3', 0, 361, 361, 'c_u3', 1795460000000, 0, NULL, 0, 0, '{\"id\":\"c_u3\"}')", params=[base_codec::json_str(st3)]))
+  w200_must(w200_sum_row(db, st1).is_none() && w200_sum_row(db, st2).is_none() && w200_sum_row(db, st3).is_none(), "triggers cleared sums")
+
+  let rev2_before = match memo.stations.get(st2) { Some(s) => s.rev; None => panic("missing st2") }
+  memo.changed(st1, ["c_new_alert", "c0", "c_unmarked", "c_to_plain", "c_wait_new", "c_del", "c_sparse"])
+  memo.changed(st2, ["c0"])
+  memo.stations.remove(st3)
+  let warm_from = sh.ran.length()
+  let warm_out = w200_project(db, memo, true)
+  let rev2_after = match memo.stations.get(st2) { Some(s) => s.rev; None => panic("missing st2") }
+  w200_must(rev2_after == rev2_before, "non-mark edit preserved st2 rev")
+  w200_must(w200_count_sql(sh, warm_from, MARKS_MANY) == 0, "warm path did not run MARKS_MANY")
+  let _ = w200_ok(memo.flush_marks_rows(db))
+
+  // Verify persisted chat_marks_sum and slimmed chat_marks_row.
+  w200_must(w200_sum_row(db, st1).is_some() && w200_sum_row(db, st2).is_some() && w200_sum_row(db, st3).is_some(), "all sums restored")
+  for id in ["c_new_alert", "c0", "c_wait_new", "c_sparse"] {
+    match w200_row_exists(db, st1, id) {
+      Some(j) => w200_must(!j.contains("\"opened\""), "slimmed row " + id)
+      None => panic("missing restored chat_marks_row " + id)
+    }
+  }
+  w200_must(w200_row_exists(db, st1, "c_del").is_none() && w200_row_exists(db, st1, "c_to_plain").is_none() && w200_row_exists(db, st1, "c_unmarked").is_none(), "non-marked absent")
+  w200_must(w200_row_exists(db, st2, "c0").is_some(), "st2 row restored even when marked_row_same=true")
+
+  // Brand-new cold MarksMemo must read strictly from chat_marks_sum + chat_marks_row.
+  let reopen_from = sh.ran.length()
+  let reopen_out = w200_project(db, MarksMemo::new(), true)
+  let reopen_to = sh.ran.length()
+  w200_must(w200_count_sql(sh, reopen_from, MARKS_MANY) == 0, "reopen MARKS_MANY==0")
+  w200_must(w200_count_sql(sh, reopen_from, MARKS_ONE) == 0, "reopen MARKS_ONE==0")
+  w200_must(w200_count_sql(sh, reopen_from, MARKS_MISSES) == 0, "reopen MARKS_MISSES==0")
+  let oracle_out = w200_cold_oracle(db)
+  w200_must(reopen_out == oracle_out && w200_fnv1a64(reopen_out) == w200_fnv1a64(oracle_out), "reopen parity")
+  w200_must(warm_out == oracle_out, "warm parity")
+
+  // Raw waiting card cleared on server while settled view stays identical (marked_row_same == true).
+  let _ = w200_ok(db.run("UPDATE chat SET asks=0, tone='done', unread=0, json=json_remove(json_set(json,'$.unread',json('false')),'$.card') WHERE station=? AND id='c1'", params=[base_codec::json_str(st1)]))
+  memo.changed(st1, ["c1"])
+  let _ = w200_project(db, memo, true)
+  let _ = w200_ok(memo.flush_marks_rows(db))
+  let after_clear = match w200_sum_row(db, st1) { Some((_, b)) => b; None => panic("missing st1 sum") }
+  w200_must(!after_clear.contains("\"c1\""), "raw wait removed from sum even when settled unchanged: " + after_clear)
+  let reopen2 = w200_project(db, MarksMemo::new(), true)
+  let oracle2 = w200_cold_oracle(db)
+  w200_must(reopen2 == oracle2 && w200_fnv1a64(reopen2) == w200_fnv1a64(oracle2), "post-clear parity")
+  let _ = reopen_to
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w200 R16-1: MarksRowPending 10000-round overlap, cap >1024, overwrite, drop_sum and advance_over_chat_writes" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-pending")
+  let p = store::MarksRowPending::new()
+  let slim = match store::chat_marks_slim_parsed("{\"id\":\"c\",\"title\":\"T\",\"opened\":[1]}") { Some(j) => j; None => panic("slim") }
+  let cap = store::MARKS_ROW_PENDING_MOST
+  w200_must(cap == 1024, "expected MARKS_ROW_PENDING_MOST == 1024")
+
+  // Fill exact cap, verify existing station overwrites in place while new station past cap is dropped.
+  for i in 0..<cap {
+    p.hold_sum(db, "ws/s" + i.to_string(), "v", 1, "b0-" + i.to_string())
+  }
+  w200_must(p.sums.length() == cap, "filled to cap")
+  p.hold_sum(db, "ws/s42", "v", 2, "updated-42")
+  p.hold_sum(db, "ws/overflow", "v", 1, "ignored")
+  w200_must(p.sums.length() == cap && p.sums_idx.length() == cap, "no overflow or dup")
+  let idx42 = match p.sums_idx.get("ws/s42") { Some(i) => i; None => panic("missing s42") }
+  w200_must(p.sums[idx42].2 == 2 && p.sums[idx42].3 == "updated-42", "in-place overwrite past cap")
+  w200_must(!p.sums_idx.contains("ws/overflow"), "new station rejected at cap")
+
+  // drop_sum frees a slot via swap-remove and keeps swapped station index valid.
+  let last_station = p.sums[cap - 1].0
+  p.drop_sum("ws/s10")
+  w200_must(p.sums.length() == cap - 1 && !p.sums_idx.contains("ws/s10"), "dropped s10")
+  let moved_idx = match p.sums_idx.get(last_station) { Some(i) => i; None => panic("missing swapped") }
+  w200_must(p.sums[moved_idx].0 == last_station, "swapped index valid")
+  p.hold_sum(db, last_station, "v", 2, "swapped-updated")
+  w200_must(p.sums.length() == cap - 1 && p.sums[moved_idx].3 == "swapped-updated", "updated swapped in place")
+  p.hold_sum(db, "ws/new-slot", "v", 1, "reclaimed")
+  w200_must(p.sums.length() == cap && p.sums_idx.contains("ws/new-slot"), "slot reclaimed")
+
+  // Verify hold_slim stays first-wins.
+  p.hold_parsed(db, "ws/s0", "r1", 10L, Some(1L), slim)
+  p.hold_parsed(db, "ws/s0", "r1", 99L, None, slim)
+  w200_must(p.fills.length() == 1 && p.fills[0].at == 10L && p.fills[0].unread == Some(1L), "hold_slim first-wins")
+
+  // 10,000 overlapping rounds across 1,200 stations (coprime stride breaks 1200 % 5 congruence) + periodic advance_over_chat_writes.
+  for r in 0..<10000 {
+    let st = "ws/s" + ((r * 17 + r / 5) % 1200).to_string()
+    let mode = (r + r / 1200) % 5
+    if mode == 0 || mode == 1 || mode == 2 {
+      p.hold_sum(db, st, "v", 2, "r" + r.to_string())
+    } else if mode == 3 {
+      p.drop_sum(st)
+    } else {
+      p.hold_parsed(db, st, "id-" + (r % 1400).to_string(), r.to_int64(), None, slim)
+    }
+    w200_must(p.sums.length() <= cap && p.fills.length() <= cap, "bounds at round " + r.to_string())
+    if r % 500 == 499 {
+      let g0 = p.gen
+      let _ = w200_ok(db.run("UPDATE chat SET unread=0 WHERE 1=0"))
+      let g1 = g0 + 1L
+      let touched : Map[String, Bool] = Map::new()
+      touched.set("id-" + (r % 1400).to_string(), true)
+      p.advance_over_chat_writes(db, st, touched, g0, g1, marks_noop=(r % 1000 == 499), extra_stations=["ws/s1"])
+      w200_must(p.sums.length() == 0 && p.fills.length() == 0 || p.gen == g1, "advance updated pending gen")
+      w200_must(p.sums_idx.length() == p.sums.length(), "sums_idx cardinality")
+      for i, s in p.sums {
+        w200_must(p.sums_idx.get(s.0) == Some(i), "sums_idx drift at " + i.to_string())
+      }
+    }
+  }
+  w200_must(p.sums_idx.length() == p.sums.length(), "final sums_idx cardinality")
+  for i, s in p.sums {
+    w200_must(p.sums_idx.get(s.0) == Some(i), "final sums_idx match")
+  }
+  p.clear()
+  w200_must(p.sums.length() == 0 && p.sums_idx.length() == 0 && p.fills.length() == 0, "clear empty")
+
+  // Deterministic advance_over_chat_writes semantics via probe MarksRowPending.
+  let probe = store::MarksRowPending::new()
+  let step_chat = fn() -> (Int64, Int64) {
+    probe.hold_sum(db, "ws/probe", "v", 1, "b")
+    let g0 = probe.gen
+    let _ = w200_ok(db.run("UPDATE chat SET unread=0 WHERE 1=0"))
+    probe.hold_sum(db, "ws/probe", "v", 1, "b")
+    let g1 = probe.gen
+    w200_must(g1 > g0, "real chat write advanced gen")
+    (g0, g1)
+  }
+  let q = store::MarksRowPending::new()
+  q.hold_sum(db, "ws/target", "v", 1, "t0")
+  q.hold_sum(db, "ws/ctrl", "v", 1, "c0")
+  q.hold_sum(db, "ws/extra", "v", 1, "e0")
+  q.hold_sum(db, "ws/tail", "v", 1, "z0")
+  let empty_t : Map[String, Bool] = Map::new()
+  // (1) marks_noop=true keeps target and control.
+  let (g0, g1) = step_chat()
+  q.advance_over_chat_writes(db, "ws/target", empty_t, g0, g1, marks_noop=true)
+  w200_must(q.sums_idx.contains("ws/target") && q.sums_idx.contains("ws/ctrl") && q.sums_idx.contains("ws/extra") && q.sums_idx.contains("ws/tail"), "marks_noop kept all")
+  // (2) marks_noop=false drops target and keeps control.
+  let (g2, g3) = step_chat()
+  q.advance_over_chat_writes(db, "ws/target", empty_t, g2, g3, marks_noop=false)
+  w200_must(!q.sums_idx.contains("ws/target") && q.sums_idx.contains("ws/ctrl") && q.sums_idx.contains("ws/extra") && q.sums_idx.contains("ws/tail"), "marks_noop=false dropped target")
+  // (3) extra_stations drops extra and keeps control.
+  let (g4, g5) = step_chat()
+  q.advance_over_chat_writes(db, "", empty_t, g4, g5, extra_stations=["ws/extra"])
+  w200_must(!q.sums_idx.contains("ws/extra") && q.sums_idx.contains("ws/ctrl") && q.sums_idx.contains("ws/tail"), "extra_stations dropped extra")
+  // (4) After compaction + swap-remove, moved station updates in place with exact sums_idx.
+  let tail_before = q.sums.length()
+  q.hold_sum(db, "ws/tail", "v", 2, "z-updated")
+  let tidx = match q.sums_idx.get("ws/tail") { Some(i) => i; None => panic("missing tail") }
+  w200_must(q.sums.length() == tail_before && q.sums[tidx].2 == 2 && q.sums[tidx].3 == "z-updated", "tail overwritten in place after compaction")
+  q.drop_sum("ws/ctrl")
+  q.hold_sum(db, "ws/tail", "v", 3, "z-after-swap")
+  let tidx2 = match q.sums_idx.get("ws/tail") { Some(i) => i; None => panic("missing tail after swap") }
+  w200_must(q.sums.length() == 1 && tidx2 == 0 && q.sums[0].0 == "ws/tail" && q.sums[0].2 == 3 && q.sums[0].3 == "z-after-swap", "tail overwritten in place after swap-remove")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w200 R16-2: outer soon_tx rollback discards pending warm sums and rows" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-rollback")
+  w200_roster(db, 1)
+  let st = w200_st(1)
+  let big = w200_opened_blob(1024)
+  for k in 0..<6 { w200_put_chat(db, st, "c" + k.to_string(), 100 + k, k, "T" + k.to_string(), big) }
+  let _ = w200_ok(store::derive_chat_step_in(db, 256))
+  let init = MarksMemo::new()
+  let _ = w200_project(db, init, true)
+  let _ = w200_ok(init.flush_marks_rows(db))
+  w200_must(w200_sum_row(db, st).is_some(), "seed sum")
+
+  let memo = MarksMemo::new()
+  let _ = w200_project(db, memo, false)
+  w200_put_chat(db, st, "c_added", 120, 0, "Added", big)
+  memo.changed(st, ["c_added"])
+  let _ = w200_project(db, memo, true)
+  w200_must(memo.has_pending_marks_rows(), "pending held before savepoint")
+
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let losses_before = db.soon_rollback_count()
+  let saved = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Int] { memo.flush_marks_rows(db) })
+  w200_must(saved is sql::SqlResult::Ok(_) && db.has_soon_open(), "savepoint released")
+  sh.fail_commits = 1
+  w200_must(db.flush_soon() is sql::SqlResult::Err(_), "forced outer commit fail")
+  w200_must(db.soon_rollback_count() == losses_before + 1L, "rollback counter incremented")
+  w200_must(w200_row_exists(db, st, "c_added").is_none() && w200_sum_row(db, st).is_none(), "rolled back rows and sum not persisted")
+
+  // Next read recovers cleanly and persists valid caches.
+  let recover = MarksMemo::new()
+  let out = w200_project(db, recover, true)
+  let _ = w200_ok(recover.flush_marks_rows(db))
+  w200_must(w200_sum_row(db, st).is_some() && w200_row_exists(db, st, "c_added").is_some(), "recovered caches")
+  let oracle = w200_cold_oracle(db)
+  w200_must(out == oracle && w200_fnv1a64(out) == w200_fnv1a64(oracle), "recovered parity")
+
+  // Stale pending flushed after a SAVEPOINT rollback emits zero writes.
+  let stale = MarksMemo::new()
+  let _ = w200_project(db, stale, false)
+  w200_put_chat(db, st, "c_sp", 121, 0, "SP", big)
+  stale.changed(st, ["c_sp"])
+  let _ = w200_project(db, stale, true)
+  let _ = w200_ok(db.exec("BEGIN; ROLLBACK"))
+  w200_must(stale.flush_marks_rows(db) is sql::SqlResult::Ok(0), "stale snapshot refused")
+  w200_must(w200_row_exists(db, st, "c_sp").is_none(), "stale row not written")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w200 R16-2b: same MarksMemo drops revoked unsettled_base after outer soon_tx rollback while keeping sent_in" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-same-memo-rb")
+  w200_roster(db, 1)
+  let st = w200_st(1)
+  let big = w200_opened_blob(1024)
+  for k in 0..<6 { w200_put_chat(db, st, "c" + k.to_string(), 100 + k, k, "T" + k.to_string(), big) }
+  let _ = w200_ok(store::derive_chat_step_in(db, 256))
+  let init = MarksMemo::new()
+  let _ = w200_project(db, init, true)
+  let _ = w200_ok(init.flush_marks_rows(db))
+  w200_must(w200_sum_row(db, st).is_some(), "initial sum persisted")
+
+  let memo = MarksMemo::new()
+  let _ = w200_project(db, memo, false)
+  memo.outbox_resolved(st, 199, 10)
+  w200_must(memo.sent_in_of(st, 199) == 10, "sent_in seeded")
+
+  // Inside in_soon_tx: insert non-waiting alert A, notify memo, warm-read into memo, then fail outer flush_soon.
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let losses_before = db.soon_rollback_count()
+  let tx_res = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    w200_put_chat(db, st, "alert_A", 140, 0, "RevokedA", big)
+    memo.changed(st, ["alert_A"])
+    let _ = w200_project(db, memo, true)
+    sql::SqlResult::Ok(())
+  })
+  w200_must(tx_res is sql::SqlResult::Ok(()) && db.has_soon_open(), "savepoint held alert_A")
+  sh.fail_commits = 1
+  w200_must(db.flush_soon() is sql::SqlResult::Err(_), "outer commit failed")
+  w200_must(db.soon_rollback_count() == losses_before + 1L, "rollback counted")
+  w200_must(w200_ok(db.all("SELECT 1 FROM chat WHERE station=? AND id='alert_A'", params=[base_codec::json_str(st)])).length() == 0, "alert_A rolled back")
+
+  // Commit change B on the same station notifying ONLY B (not A) on the SAME memo.
+  w200_put_chat(db, st, "alert_B", 141, 0, "CommittedB", big)
+  memo.changed(st, ["alert_B"])
+  let same_out = w200_project(db, memo, true)
+  let _ = w200_ok(memo.flush_marks_rows(db))
+
+  w200_must(memo.sent_in_of(st, 199) == 10, "sent_in preserved across rollback reset")
+  w200_must(w200_sum_row(db, st).is_some(), "chat_marks_sum persisted after recovery")
+  let from = sh.ran.length()
+  let reopen = w200_project(db, MarksMemo::new(), true)
+  w200_must(w200_count_sql(sh, from, MARKS_MANY) == 0 && w200_count_sql(sh, from, MARKS_ONE) == 0 && w200_count_sql(sh, from, MARKS_MISSES) == 0, "clean reopen after same-memo recovery")
+  let oracle = w200_cold_oracle(db)
+  w200_must(same_out == oracle && reopen == oracle && w200_fnv1a64(reopen) == w200_fnv1a64(oracle), "no ghost alert_A counted: " + same_out + " vs " + oracle)
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w200 R16-2c: inner savepoint rollback drops revoked unsettled_base while outer soon_tx stays open" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-inner-sp")
+  w200_roster(db, 1)
+  let st = w200_st(1)
+  let big = w200_opened_blob(1024)
+  for k in 0..<6 { w200_put_chat(db, st, "c" + k.to_string(), 100 + k, k, "T" + k.to_string(), big) }
+  let _ = w200_ok(store::derive_chat_step_in(db, 256))
+  let init = MarksMemo::new()
+  let _ = w200_project(db, init, true)
+  let _ = w200_ok(init.flush_marks_rows(db))
+  w200_must(w200_sum_row(db, st).is_some(), "initial sum persisted")
+
+  let memo = MarksMemo::new()
+  let _ = w200_project(db, memo, false)
+  memo.outbox_resolved(st, 199, 10)
+  w200_must(memo.sent_in_of(st, 199) == 10, "sent_in seeded")
+
+  // Keep an outer soon_tx open, then abort an inner Burst::in_tx savepoint after mutating chat + warming memo.
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let losses_before = db.soon_rollback_count()
+  let alert_a_json = w200_chat_json("alert_A", 140, 0, 1795459860000L, "RevokedA", big)
+  let outer = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = w200_ok(b.run(
+        "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, last_active, unread, tone, asks, led, json) VALUES (?, 'alert_A', 0, 140, 140, 'alert_A', 1795459860000, 1, 'alert', 0, 0, ?)",
+        params=[base_codec::json_str(st), base_codec::json_str(alert_a_json)],
+      ))
+      memo.changed(st, ["alert_A"])
+      w200_must(db.in_savepoint(), "db1 inside savepoint before alert_A project")
+      let _ = w200_project(db, memo, true)
+      match b.run("INSERT INTO no_such_table_w200 VALUES (1)") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected inner abort")
+      }
+    })
+    w200_must(inner is sql::SqlResult::Err(_), "inner savepoint rolled back")
+    sql::SqlResult::Ok(())
+  })
+  w200_must(outer is sql::SqlResult::Ok(()) && db.has_soon_open(), "outer soon_tx stayed open")
+  w200_must(db.soon_rollback_count() == losses_before, "inner rollback did not bump soon_rollback_count")
+  w200_must(w200_ok(db.all("SELECT 1 FROM chat WHERE station=? AND id='alert_A'", params=[base_codec::json_str(st)])).length() == 0, "alert_A rolled back")
+  w200_must(memo.sent_in_of(st, 199) == 10, "sent_in preserved across inner savepoint rollback")
+
+  // Commit alert_B on the same station notifying ONLY alert_B on the same memo, then flush.
+  w200_put_chat(db, st, "alert_B", 141, 0, "CommittedB", big)
+  memo.changed(st, ["alert_B"])
+  let same_out = w200_project(db, memo, true)
+  let _ = w200_ok(memo.flush_marks_rows(db))
+  let _ = w200_ok(db.flush_soon())
+  w200_must(w200_sum_row(db, st).is_some(), "chat_marks_sum persisted after inner rollback")
+  let from = sh.ran.length()
+  let reopen = w200_project(db, MarksMemo::new(), true)
+  w200_must(w200_count_sql(sh, from, MARKS_MANY) == 0 && w200_count_sql(sh, from, MARKS_ONE) == 0 && w200_count_sql(sh, from, MARKS_MISSES) == 0, "clean reopen after inner rollback recovery")
+  let oracle = w200_cold_oracle(db)
+  w200_must(same_out == oracle && reopen == oracle && w200_fnv1a64(reopen) == w200_fnv1a64(oracle), "no ghost alert_A after inner rollback: " + same_out + " vs " + oracle)
+
+  // Cross-DB isolation: open db2 on the same shell so db2.id != db.id; db1 inner rollback must not clear db2 memo.
+  let (dir2, path2) = w200_tmp_dir("w200-r16-inner-sp-db2")
+  sqlite_shell::seed_empty_account_file(path2)
+  sh.keep_wal_file("w200-r16-inner-sp-db2", path2)
+  let db2 = w200_ok(store::open_account_db(sh.sh, "w200-r16-inner-sp-db2")).db
+  w200_ok(store::ensure_chat_indexes_later(db2, fn(_ : String) -> Bool { true }))
+  w200_roster(db2, 1)
+  w200_put_chat(db2, st, "db2_c0", 100, 0, "Db2Only", big)
+  let _ = w200_ok(store::derive_chat_step_in(db2, 64))
+  let memo2 = MarksMemo::new()
+  let _ = w200_project(db, memo2, true)
+  let db1_id = memo2.db_id
+  let switched_outer = db.in_soon_tx(schedule, fn(_ : sql::Burst) -> sql::SqlResult[Unit] {
+    let inner = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = w200_ok(b.begin())
+      w200_must(db.in_savepoint(), "db1 inside savepoint before warm project")
+      let _ = w200_project(db, memo2, true)
+      let _ = w200_project(db2, memo2, false)
+      w200_must(memo2.db_id == db2.id && memo2.db_id != db1_id && memo2.stations.contains(st), "memo2 switched to db2")
+      match b.run("INSERT INTO no_such_table_w200 VALUES (1)") {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => panic("expected db1 abort")
+      }
+    })
+    w200_must(inner is sql::SqlResult::Err(_), "db1 savepoint rolled back")
+    w200_must(db.has_soon_open() && !db.in_savepoint(), "outer soon_tx open and inner savepoint closed")
+    w200_must(memo2.db_id == db2.id && memo2.stations.contains(st), "db1 rollback did not clear db2 memo stations")
+    sql::SqlResult::Ok(())
+  })
+  w200_must(switched_outer is sql::SqlResult::Ok(()), "cross-db outer soon_tx ok")
+  let _ = w200_ok(db.flush_soon())
+  db2.close()
+  w200_wal_cleanup(dir2, path2)
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+test "w200 R16-3: sparse/invalid JSON rows and >64 waits drop_sum degradation and recovery" {
+  let (db, sh, dir, path) = w200_wal_open("w200-r16-waits")
+  w200_roster(db, 1)
+  let st = w200_st(1)
+  let big = w200_opened_blob(512)
+  for i in 0..<3 { w200_put_chat(db, st, "w" + i.to_string(), 200 + i, 1, "W" + i.to_string(), big) }
+  // Sparse rows without opened/state and invalid/non-object JSON rows.
+  let _ = w200_ok(db.run("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'no_fields', 0, 290, 290, 'no_fields', 1795460000000, 1, 'done', 0, 0, '{\"id\":\"no_fields\"}')", params=[base_codec::json_str(st)]))
+  let _ = w200_ok(db.run("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'arr_json', 0, 292, 292, 'arr_json', 1795460000000, 1, 'done', 0, 0, '[]')", params=[base_codec::json_str(st)]))
+  w200_must(store::chat_marks_slim_parsed("{broken}").is_none(), "malformed json falls back to None")
+  let _ = w200_ok(store::derive_chat_step_in(db, 512))
+
+  let init = MarksMemo::new()
+  let _ = w200_project(db, init, true)
+  let _ = w200_ok(init.flush_marks_rows(db))
+  w200_must(match w200_sum_row(db, st) { Some((2, _)) => true; _ => false }, "initial v2 sum with 3 waits")
+
+  // Ramp waits 3 -> 65 BEFORE flushing: pending 3-wait sum must be dropped by drop_sum!
+  let memo = MarksMemo::new()
+  let _ = w200_project(db, memo, false)
+  let extra_ids : Array[String] = []
+  for i in 3..<65 {
+    let id = "w" + i.to_string()
+    extra_ids.push(id)
+    w200_put_chat(db, st, id, 200 + i, 1, "W" + i.to_string(), big)
+  }
+  memo.changed(st, ["no_fields", "arr_json"])
+  let _ = w200_project(db, memo, true)
+  w200_must(memo.marks_pending.sums_idx.contains(st), "3-wait sum queued before overflow")
+  memo.changed(st, extra_ids)
+  let over_out = w200_project(db, memo, true)
+  w200_must(!memo.marks_pending.sums_idx.contains(st), "drop_sum removed queued sum at 65 waits")
+  let _ = w200_ok(memo.flush_marks_rows(db))
+  w200_must(w200_sum_row(db, st).is_none(), "no sum written for 65 waits")
+  w200_must(w200_row_exists(db, st, "arr_json") == Some("[]"), "non-object json preserved in chat_marks_row")
+  w200_must(over_out == w200_cold_oracle(db), "65-wait parity")
+
+  // Drop back to 3 waits: warm refresh regenerates valid v2 sum and cold reopen hits 0 MARKS_MANY/ONE/MISSES.
+  let _ = w200_ok(db.run("DELETE FROM chat WHERE station=? AND thread >= 203 AND thread < 265", params=[base_codec::json_str(st)]))
+  memo.changed(st, extra_ids)
+  let back_out = w200_project(db, memo, true)
+  let _ = w200_ok(memo.flush_marks_rows(db))
+  match w200_sum_row(db, st) {
+    Some((2, b)) => w200_must(b.ends_with(";[\"w0\",\"w1\",\"w2\"]"), "sorted v2 sum restored: " + b)
+    _ => panic("expected restored v2 sum")
+  }
+  let from = sh.ran.length()
+  let reopen = w200_project(db, MarksMemo::new(), true)
+  w200_must(w200_count_sql(sh, from, MARKS_MANY) == 0 && w200_count_sql(sh, from, MARKS_ONE) == 0 && w200_count_sql(sh, from, MARKS_MISSES) == 0, "clean reopen after recovery")
+  let oracle = w200_cold_oracle(db)
+  w200_must(back_out == oracle && reopen == oracle && w200_fnv1a64(reopen) == w200_fnv1a64(oracle), "recovery parity")
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}
+
+fn w200_assert_thread_before_entry(db : sql::Sql, sql_text : String, param_json : String, label : String, walk_most : Option[Int] = None) -> Unit {
+  let ps : Array[base_codec::Json] = [base_codec::json_str(param_json)]
+  match walk_most { Some(n) => ps.push(base_codec::json_int(n)); None => () }
+  let rows = w200_ok(db.all("EXPLAIN QUERY PLAN " + sql_text, params=ps))
+  let lines : Array[String] = []
+  let mut t_pos = -1
+  let mut e_pos = -1
+  for i, r in rows {
+    let d = sql::col_text(r, 3)
+    lines.push(d)
+    if t_pos < 0 && d.contains("SEARCH t ") { t_pos = i }
+    if e_pos < 0 && (d.contains("SEARCH e ") || d.contains("SCAN e ")) { e_pos = i }
+  }
+  let plan = lines.join(" | ")
+  w200_must(t_pos >= 0 && e_pos > t_pos, label + " expected SEARCH t before entry scan: " + plan)
+}
+
+test "w200 person_said_after_many EQP, dedup and semantics across spanned, indexed and fallback" {
+  let (db, sh, dir, path) = w200_wal_open("w200-person-eqp")
+  let st_a = "ws/st:1"
+  let st_b = "ws/st\u{1}2"
+  // Ensure entry_span is ready on the fresh DB.
+  w200_must(db.verified_tables.contains(store::ENTRY_SPAN_READY), "entry_span ready")
+  let ins_th = fn(st : String, id : Int, surf : String) -> Unit {
+    let _ = w200_ok(db.run("INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,?,'{}',50,0,0)", params=[base_codec::json_str(st), base_codec::json_int(id), base_codec::json_str(surf)]))
+  }
+  let ins_e = fn(st : String, th : Int, n : Int, ak : String) -> Unit {
+    let _ = w200_ok(db.run("INSERT INTO entry(station,thread,n,json) VALUES(?,?,?,json_object('kind','message','authorKind',?))", params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(ak)]))
+  }
+  ins_th(st_a, 1, "chat")
+  ins_e(st_a, 1, 2, "person")
+  ins_e(st_a, 1, 6, "agent")
+  ins_e(st_a, 1, 8, "person")
+  ins_th(st_a, 2, "chat")
+  ins_e(st_a, 2, 3, "person")
+  ins_e(st_a, 2, 6, "agent")
+  ins_th(st_a, 3, "slack")
+  ins_e(st_a, 3, 10, "person")
+  ins_th(st_b, 1, "feishu")
+  ins_e(st_b, 1, 10, "person")
+  ins_th(st_b, 4, "chat")
+  ins_e(st_b, 4, 12, "person")
+  // Thread 6 genuinely has no entry_span row (spanned returns false, indexed/fallback return true).
+  ins_th(st_b, 6, "chat")
+  ins_e(st_b, 6, 12, "person")
+  let _ = w200_ok(db.run("DELETE FROM entry_span WHERE station=? AND thread=6", params=[base_codec::json_str(st_b)]))
+  w200_must(w200_ok(db.all("SELECT 1 FROM entry_span WHERE station=? AND thread=6", params=[base_codec::json_str(st_b)])).length() == 0, "thread 6 span deleted")
+  // Delete max entry on thread 5 to leave entry_span.max_n genuinely NULL.
+  ins_e(st_a, 5, 1, "person")
+  ins_th(st_a, 5, "chat")
+  ins_e(st_a, 5, 20, "person")
+  ins_e(st_a, 5, 30, "agent")
+  let _ = w200_ok(db.run("DELETE FROM entry WHERE station=? AND thread=5 AND n=30", params=[base_codec::json_str(st_a)]))
+  let span5 = w200_ok(db.all("SELECT max_n FROM entry_span WHERE station=? AND thread=5", params=[base_codec::json_str(st_a)]))
+  w200_must(span5.length() == 1 && sql::col_opt_int64(span5[0], 0).is_none(), "thread 5 span exists with NULL max_n")
+  // Fallback ANSWER_WALK_MOST = 256 boundary: seq=1 -> n=257 included, n=258 excluded.
+  ins_th(st_a, 7, "chat")
+  ins_e(st_a, 7, 257, "person")
+  ins_th(st_a, 8, "chat")
+  ins_e(st_a, 8, 258, "person")
+
+  let asked : Array[(String, Int, Int)] = [
+    (st_a, 1, 4), // 0: true (n=8)
+    (st_a, 1, 4), // 1: dup true
+    (st_a, 1, 8), // 2: false
+    (st_a, 2, 4), // 3: false (only agent at 6)
+    (st_a, 3, 1), // 4: false (slack)
+    (st_b, 1, 1), // 5: false (feishu)
+    (st_b, 4, 5), // 6: true (has span, n=12)
+    (st_b, 4, 5), // 7: dup true
+    (st_a, 99, 1), // 8: false (missing thread)
+    (st_a, 5, 10), // 9: true (max_n NULL, n=20)
+    (st_a, 5, 20), // 10: false (max_n NULL)
+    (st_b, 6, 5), // 11: spanned=false (missing entry_span), indexed/fallback=true
+    (st_a, 7, 1), // 12: spanned/indexed=true, fallback=true (n=257 == seq + 256)
+    (st_a, 8, 1), // 13: spanned/indexed=true, fallback=false (n=258 > seq + 256)
+  ]
+  let want_spanned : Array[Bool] = [true, true, false, false, false, false, true, true, false, true, false, false, true, true]
+  let want_indexed : Array[Bool] = [true, true, false, false, false, false, true, true, false, true, false, true, true, true]
+  let want_fallback : Array[Bool] = [true, true, false, false, false, false, true, true, false, true, false, true, true, false]
+  let check_mode = fn(label : String, expect_fallback : Bool, want : Array[Bool]) -> String {
+    let from = sh.ran.length()
+    let got = w200_ok(store::person_said_after_many(db, asked))
+    for i, w in want { w200_must(got.contains(i) == w, label + " idx=" + i.to_string() + " got=" + got.contains(i).to_string() + " want=" + w.to_string()) }
+    let mut picked = ""
+    for i in from..<sh.ran.length() {
+      let q = sh.ran[i]
+      if q.contains("json_each(?1)") && q.contains("authorKind") { picked = q }
+    }
+    w200_must(picked != "", label + " query captured")
+    if expect_fallback { w200_must(!picked.contains("INDEXED BY"), label + " fallback dropped INDEXED BY") }
+    picked
+  }
+  let q_spanned = check_mode("spanned", false, want_spanned)
+  w200_assert_thread_before_entry(db, q_spanned, "[[\"ws/st:1\",1,4]]", "spanned")
+  db.verified_tables.remove(store::ENTRY_SPAN_READY)
+  let q_indexed = check_mode("indexed", false, want_indexed)
+  w200_assert_thread_before_entry(db, q_indexed, "[[\"ws/st:1\",1,4]]", "indexed")
+  let _ = w200_ok(db.exec("DROP INDEX entry_person"))
+  let q_fallback = check_mode("fallback", true, want_fallback)
+  w200_assert_thread_before_entry(db, q_fallback, "[[\"ws/st:1\",1,4]]", "fallback", walk_most=Some(256))
+  db.close()
+  sh.dispose()
+  w200_wal_cleanup(dir, path)
+}

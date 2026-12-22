@@ -24,18 +24,35 @@ pub fn person_said_after(db : sql::Sql, station : String, thread : Int, seq : In
 pub fn person_said_after_many(db : sql::Sql, asked : Array[(String, Int, Int)]) -> sql::SqlResult[Map[Int, Bool]] {
   let said : Map[Int, Bool] = Map::new()
   if asked.length() == 0 { return sql::SqlResult::Ok(said) }
-  let items : Array[base_codec::Json] = []
-  for a in asked {
-    items.push(base_codec::json_arr([base_codec::json_str(a.0), base_codec::json_int(a.1), base_codec::json_int(a.2)]))
+  let single = asked.length() == 1
+  let (listed, origins) : (sql::SqlParam, Array[Array[Int]]) = if single {
+    let a = asked[0]
+    (sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr([base_codec::json_arr([base_codec::json_str(a.0), base_codec::json_int(a.1), base_codec::json_int(a.2)])]))), [])
+  } else {
+    let unique_items : Array[base_codec::Json] = []
+    let idx_by_key : Map[String, Int] = Map::new()
+    let groups : Array[Array[Int]] = []
+    for i, a in asked {
+      let k = a.0.length().to_string() + ":" + a.0 + ":" + a.1.to_string() + ":" + a.2.to_string()
+      match idx_by_key.get(k) {
+        Some(ui) => groups[ui].push(i)
+        None => {
+          let ui = unique_items.length()
+          idx_by_key.set(k, ui)
+          unique_items.push(base_codec::json_arr([base_codec::json_str(a.0), base_codec::json_int(a.1), base_codec::json_int(a.2)]))
+          groups.push([i])
+        }
+      }
+    }
+    (sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(unique_items))), groups)
   }
-  let listed = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(items)))
   let of = fn(r : sql::SqlRow) -> Int { r.col_int(0) }
   // (where each thread's span is kept whole, only a thread holding entries past what was asked is sought, its thread a
-  // still.fail chat's: a list's rows of no such thread read one key each; a span let go of (`NULL`) is not known)
+  // still.fail chat's: non-chat surfaces stop at `thread` PK before touching `entry_person` or `entry`)
   // (`IS` the same as `=` on its key, whose columns are never NULL: still one point read, two NULL checks a row less)
-  let spanned = "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread WHERE t.surface = 'chat' AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) AND EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = s.station AND e.thread = s.thread AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
-  let indexed = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = j.value ->> 0 AND e.thread = j.value ->> 1 AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person') AND EXISTS (SELECT 1 FROM thread t WHERE t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat')"
-  let fallback = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM entry e  WHERE e.station = j.value ->> 0 AND e.thread = j.value ->> 1 AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' AND e.n <= (j.value ->> 2) + ?2) AND EXISTS (SELECT 1 FROM thread t WHERE t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat')"
+  let spanned = "SELECT j.key FROM json_each(?1) j CROSS JOIN entry_span s ON s.station IS (j.value ->> 0) AND s.thread IS (j.value ->> 1) AND (s.max_n IS NULL OR s.max_n > j.value ->> 2) CROSS JOIN thread t ON t.station = s.station AND t.id = s.thread AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
+  let indexed = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e INDEXED BY entry_person WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person')"
+  let fallback = "SELECT CAST(j.key AS INTEGER) FROM json_each(?1) j CROSS JOIN thread t ON t.station = j.value ->> 0 AND t.id = j.value ->> 1 AND t.surface = 'chat' WHERE EXISTS (SELECT 1 FROM entry e WHERE e.station = t.station AND e.thread = t.id AND e.n > j.value ->> 2 AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' AND e.n <= (j.value ->> 2) + ?2)"
   let found = match rows_typed(db, if db.verified_tables.contains(ENTRY_SPAN_READY) { spanned } else { indexed }, [listed], of) {
     sql::SqlResult::Err(e) if e.message.contains("no such index") => rows_typed(db, fallback, [listed, sql::SqlParam::Int(ANSWER_WALK_MOST)], of)
     other => other
@@ -43,7 +60,17 @@ pub fn person_said_after_many(db : sql::Sql, asked : Array[(String, Int, Int)]) 
   match found {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(ks) => {
-      for k in ks { said.set(k, true) }
+      if single {
+        for k in ks {
+          if k == 0 { said.set(0, true) }
+        }
+      } else {
+        for k in ks {
+          if k >= 0 && k < origins.length() {
+            for orig in origins[k] { said.set(orig, true) }
+          }
+        }
+      }
       sql::SqlResult::Ok(said)
     }
   }

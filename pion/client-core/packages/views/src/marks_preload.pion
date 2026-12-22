@@ -93,6 +93,7 @@ fn marks_topology_station(prior : Map[String, (String, String)], next : Map[Stri
 /// Keep only the fields that marks use. The caller selects the database and viewer first.
 /// Apply access checks and summary preferences on each read, including a cache hit.
 fn MarksMemo::marks_topology(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[MarksTopology] {
+  self.sync_rollback_losses(db)
   let workspace_gen = db.table_generation("workspace")
   let station_gen = db.table_generation("station")
   match self.topology {
@@ -206,7 +207,7 @@ fn MarksMemo::preload_cold(
   for st in cold { if !rows_needed.contains(st) { candidates.push(st) } }
   if candidates.length() == 0 && cold.length() == 1 { return sql::SqlResult::Ok(merged) }
   let viewer = if candidates.length() > 0 {
-    let key = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(self.viewer), base_codec::json_str(ascii_lower(self.email))]))
+    let key = self.marks_sum_viewer_key()
     match store::marks_sum_ready(db) {
       Some(true) => { self.read_sums(db, candidates, key, wants, me, lang); Some(key) }
       Some(false) => Some(key)
@@ -214,7 +215,7 @@ fn MarksMemo::preload_cold(
     }
   } else if store::marks_sum_ready(db) == Some(true) {
     // (a station read whole keeps its counts too, where the counts' table is made: never made by a read that keeps none)
-    Some(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(self.viewer), base_codec::json_str(ascii_lower(self.email))])))
+    Some(self.marks_sum_viewer_key())
   } else { None }
   let missing : Array[String] = []
   for st in cold { if !self.stations.contains(st) { missing.push(st) } }
@@ -266,33 +267,14 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   answered_ahead(db, self, asked)
   // (what is kept as counts: those of the rows that wait on no card, and the ids of those that do, told apart before
   // `answered_ahead` settled any, as an entry or a message sent can settle a card for this read alone)
-  let waiting : Map[String, Array[String]] = Map::new()
-  let counted : Map[String, MarksStationBase] = Map::new()
   for pair in read {
     let (row, r) = pair
     match made.get(r.station) {
       Some(st) => {
-        if row.waits {
-          match waiting.get(r.station) {
-            Some(ids) => ids.push(r.id)
-            None => waiting.set(r.station, [r.id])
-          }
-        }
-        match self.cold_marked_answered(db, r, row, me, lang, need.get(r.station).unwrap_or(false)) {
-          Some(settled) => {
-            st.put_row(settled)
-            if !row.waits {
-              let c = match counted.get(r.station) {
-                Some(c) => c
-                None => {
-                  let c = MarksStationBase::new()
-                  counted.set(r.station, c)
-                  c
-                }
-              }
-              let _ = row_contrib(c, settled, false, false, false, false, 1)
-            }
-          }
+        let settled_opt = self.cold_marked_answered(db, r, row, me, lang, need.get(r.station).unwrap_or(false))
+        st.unsettled_put(row.waits, r.id, settled_opt)
+        match settled_opt {
+          Some(settled) => st.put_row(settled)
           None => ()
         }
       }
@@ -312,10 +294,7 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
         self.stations.set(station, st)
         if let Some(key) = viewer {
           if cached.is_some() {
-            match marks_sum_pack(counted.get(station).unwrap_or(MarksStationBase::new()), waiting.get(station).unwrap_or([])) {
-              Some((ver, text)) => self.marks_pending.hold_sum(db, station, key, ver, text)
-              None => ()
-            }
+            self.hold_station_sum(db, station, st, key)
           }
         }
       }
