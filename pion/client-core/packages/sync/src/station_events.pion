@@ -791,8 +791,6 @@ pub struct StationEvents {
   mut last_connects_overview : Option[base_codec::Json]
   /// Its `station_fit` readable as last written here: the handle, its overview row's and its fit row's generations then.
   mut last_fit_readable : Option[(Int, Int64, Int64, Bool)]
-  /// The handle and sync_tag generation when this station dropped its overview tag.
-  mut overview_tag_gone : Option[(Int, Int64)]
   /// This station's part revisions as last read or written here (`read_part_revisions`): the handle, its overview
   /// row's generation, its row generation in each projection (`store::station_part_row_gen_sync`), then what they said.
   mut last_part_revs : Option[(Int, Int64, Int64, Int64, Map[String, Int64], Option[String])]
@@ -962,7 +960,6 @@ pub fn StationEvents::new(
     last_row_overview: None,
     last_connects_overview: None,
     last_fit_readable: None,
-    overview_tag_gone: None,
     last_part_revs: None,
     burst_overview_delta: None,
     pending_overview_delta: None,
@@ -974,8 +971,8 @@ pub fn StationEvents::new(
 /// (called on `reset_state()`, SQL rollback, or any out-of-band overview write bypassing `write_overview`).
 pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.woke.overview_dirty_gen += 1
-  if clear_disk && self.db.verified_tables.contains("sync_tag") {
-    let _ = self.db.run("DELETE FROM sync_tag WHERE station = ? AND kind = 'overview'", params=[base_codec::json_str(self.station)])
+  if clear_disk {
+    let _ = store::clear_sync_tag(self.db, self.station, "overview")
   }
   self.last_page_fields = None
   self.last_model_overview = None
@@ -986,7 +983,6 @@ pub fn StationEvents::clear_overview_baselines(self : StationEvents, clear_disk 
   self.last_row_overview = None
   self.last_connects_overview = None
   self.last_fit_readable = None
-  self.overview_tag_gone = None
   self.rd.kept_json = None
   self.last_part_revs = None
   self.burst_overview_delta = None

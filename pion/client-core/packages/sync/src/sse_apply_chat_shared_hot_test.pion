@@ -168,11 +168,12 @@ fn csh_audit(core : ClientCore, step : String) -> (Int, Int) {
       marks += 1
     }
   }
-  match rd.shared_tag_gone {
-    Some((id, gen, losses)) if id == db.id && gen == db.table_generation("sync_tag") && losses == db.soon_rollback_count() =>
-    csh_must(mt_rows(db, "SELECT 1 FROM sync_tag WHERE station = '" + TS_ST + "' AND kind = 'shared'").length() == 0, step + ": the shared tag held gone is gone")
-    _ => ()
-  }
+  let tag_row = mt_rows(db, "SELECT etag, scope FROM sync_tag WHERE station = '" + TS_ST + "' AND kind = 'shared'")
+  let expected_tag = if tag_row.length() == 1 {
+    let etag = sql::col_text(tag_row[0], 0)
+    if etag.length() > 0 { Some((etag, sql::col_text(tag_row[0], 1))) } else { None }
+  } else { None }
+  csh_must(store::read_sync_tag(db, TS_ST, "shared") == expected_tag, step + ": shared tag matches sync_tag table")
   (rows, marks)
 }
 
@@ -194,6 +195,7 @@ struct CshPair {
 /// One step run on both: what each says of it, what each told and keeps, the same; what `hot` holds, as kept.
 fn CshPair::step(self : CshPair, name : String, f : (ClientCore) -> String) -> Unit {
   self.cold.events.rd.clear_hot()
+  self.cold.db.invalidate_caches()
   let cold_from = self.cold_ran.length()
   let hot_from = self.hot_ran.length()
   let ran_cold = self.sh.ran.length()

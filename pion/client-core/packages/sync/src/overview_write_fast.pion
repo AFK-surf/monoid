@@ -4,7 +4,7 @@
 // beside its readings (the companions written, the readings still held, the `station` row asked nothing where it is
 // proved as written here: `profiles_patch_held`), its text made again only of the
 // top-level fields that moved (as the station's `station/src/api/events.ts` `serializeRawOverview` keeps them), and
-// what it read of this station's `station_fit` readable and `sync_tag` gone, each held while the
+// what it read of this station's `station_fit` readable, held while the
 // generations that would move with any write of it stand (fail closed: a write this core does not follow, a write of
 // the TypeScript core, a rollback or a deferred commit lost moves one). What is written, read and told is what the
 // write whole says: `client/core-ts/src/station/sync.ts` writes it each time, the database left the same.
@@ -488,7 +488,7 @@ fn StationEvents::overview_whole_shortcut(
     if written_same {
       self.readings_let_go()
       let tagged = match overview_tag {
-        Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag)
+        Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag, keep_soon=self.mirror.commit_timer.is_some())
         None => self.overview_tag_let_go(b)
       }
       return match tagged {
@@ -580,23 +580,10 @@ fn baselines_after(db : sql::Sql, station : String, made : Bool) -> Option[(Int,
   if made && store::row_cache_trusted(db) { Some((db.id, store::station_overview_row_gen_sync(db, station))) } else { None }
 }
 
-/// This station's overview tag let go of (a write of it told, not read): no statement where it is known gone since
-/// this let it go, nothing having written `sync_tag` since.
+/// This station's overview tag let go of (a write of it told, not read): delegated to the DB-level `sync_tag` cache
+/// so writes on other stations never force a redundant delete.
 fn StationEvents::overview_tag_let_go(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Unit] {
-  if !b.db.verified_tables.contains("sync_tag") {
-    return sql::SqlResult::Ok(())
-  }
-  match self.overview_tag_gone {
-    Some((id, at)) if id == b.db.id && store::row_cache_trusted(b.db) && at == b.db.table_generation("sync_tag") => return sql::SqlResult::Ok(())
-    _ => ()
-  }
-  match write_sync_tag_in_burst(b, self.station, "overview", None) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      self.overview_tag_gone = Some((b.db.id, b.db.table_generation("sync_tag")))
-      sql::SqlResult::Ok(())
-    }
-  }
+  write_sync_tag_in_burst(b, self.station, "overview", None, keep_soon=self.mirror.commit_timer.is_some())
 }
 
 /// Our last write removed every other shape, either in the station trigger or in the companion update.

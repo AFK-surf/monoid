@@ -618,6 +618,8 @@ test "w189 11: fail-closed on led=1, archive, delete, apply_marks_to_db, rollbac
   // Rollback reset: a failed marked burst must clear burst_marks_touched/committed_marks_noop so the next unmarked burst stays 0 SQL.
   w189_install_sums(core)
   let _ = w189_eval_summary(core)
+  // Seed a real `shared` tag so `drop_shared_tag_in_burst` executes DELETE and hits `fail_sync_tag` (absent tags skip SQL).
+  w189_must(store::set_sync_tag(core.db, st1, "shared", "e-w189-rb", "s-w189-rb") is sql::SqlResult::Ok(_), "seed shared sync_tag for rollback")
   fail_sync_tag[0] = true
   let parsed_fail = ev.prepare_sse_chunk_parsed([w189_ev_chat("u-ok", 2605, "Rollback Alert", 1795460020000L, mine=true, unread=true, tone_kind="alert")])
   w189_must(ev.apply_sse_batch_parsed(parsed_fail, already_coalesced=true) is sql::SqlResult::Err(_), "forced rollback")
