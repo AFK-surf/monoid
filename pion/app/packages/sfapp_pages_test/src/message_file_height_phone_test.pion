@@ -1,0 +1,13 @@
+import "collections"
+import "sfapptest"
+
+///|
+test "phone chat file cards have room for their words at large system text sizes" {
+  let file = "发布包.zip"
+  for scale in [1.0, 2.0] {
+    let t = sfapptest::screen_in("chat-download", ("phone", 360.0, 740.0, 2, ""), "zh", font_scale=scale, loc="src/sfapp_pages_test/message_file_height_phone_test.pion@stillfail")
+    let faults = collections::arr_filter(t.fixed_outgrown(), fn(f) { f.contains(file) })
+    if !faults.is_empty() { panic(faults.join("\n")) }
+    if t.find(file) is Option::None { panic("The file name should be present") }
+  }
+}
