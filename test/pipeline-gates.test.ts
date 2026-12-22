@@ -3549,3 +3549,136 @@ test("deploy-enterprise.yml deploys org only to monoid and rejects org on stillf
   assert.equal(res.status, 1);
   assert.equal(res.stderr.trim(), "::error::org console only deploys to monoid (org.monoid.build)");
 });
+
+test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gates, and strict main-only save guards", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  const uiCheck = jobBlock(pionUi, "pion-ui-check");
+  const gateSpecs = [
+    {
+      out: "py_plan",
+      id: "py-plan",
+      env: "PY_PLAN",
+      inputs: [
+        ".github/workflows/pion-ui.yml",
+        ".github/workflows/testflight.yml",
+        "pion/app/scripts/ci_plan_pion_ui.py",
+        "pion/app/scripts/test_ci_plan_pion_ui.py",
+        "pion/app/scripts/build-stillfail.sh",
+        "pion/app/scripts/check-toolchain.sh",
+        "scripts/native.ts",
+        ".github/actions/",
+        "pion/app/web/",
+        "/pion.toml",
+        "/pion.lock",
+      ],
+    },
+    {
+      out: "py_sharded",
+      id: "py-sharded",
+      env: "PY_SHARDED",
+      inputs: [
+        "pion/app/scripts/ci_run_sharded_tests.py",
+        "pion/app/scripts/test_ci_run_sharded_tests.py",
+        "pion/app/scripts/replay-flows-weights.json",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+        "pion/app/scripts/check-toolchain.sh",
+        "pion/app/scripts/ci_build_pion_toolchain.sh",
+        "pion/app/packages/sfreplay_flows/",
+        ".github/actions/linux-linker/",
+      ],
+    },
+    {
+      out: "py_git_mq",
+      id: "py-git-mq",
+      env: "PY_GIT_MQ",
+      inputs: [
+        "pion/app/scripts/ci_mq_artifact.py",
+        "pion/app/scripts/test_ci_mq_artifact.py",
+        "pion/app/scripts/ci_mac_reuse.py",
+        "pion/app/scripts/test_ci_mac_reuse.py",
+        "pion/app/scripts/ci_plan_pion_ui.py",
+        "scripts/git-sparse-expand.sh",
+        "scripts/with-timeout.sh",
+        ".github/workflows/pipeline.yml",
+        "pion/updater/packages/",
+        "pion/base/packages/base_codec/",
+        ".github/actions/natives/",
+      ],
+    },
+  ];
+  for (const g of gateSpecs) {
+    assert.match(planJob, new RegExp(`${g.out}:\\s*\\$\\{\\{\\s*steps\\.${g.id}\\.outputs\\.${g.out}\\s*\\}\\}`));
+    const m = planJob.match(new RegExp(`id: ${g.id}\\n[\\s\\S]*?(?=\\n      - name:|$)`));
+    assert.ok(m, `missing step id: ${g.id}`);
+    const step = m[0];
+    assert.match(step, /changed\.z\.ok/);
+    assert.match(step, /sys\.exit\(1 if hit else 0\)/);
+    assert.match(step, new RegExp(`then\\s*\\n\\s*echo "${g.out}=false" >> "\\$GITHUB_OUTPUT"\\s*\\n\\s*else\\s*\\n\\s*echo "${g.out}=true" >> "\\$GITHUB_OUTPUT"`));
+    for (const inp of g.inputs) {
+      assert.ok(step.includes(inp), `${g.id} missing input ${inp}`);
+    }
+    assert.match(uiCheck, new RegExp(`${g.env}:\\s*\\$\\{\\{\\s*needs\\.plan\\.outputs\\.${g.out}\\s*\\}\\}`));
+    assert.match(uiCheck, new RegExp(`"\\$\\{${g.env}:-true\\}"\\s*=\\s*"false"`));
+  }
+
+  // Zero loose workflow_dispatch cache save guards anywhere in pion-ui.yml.
+  assert.doesNotMatch(pionUi, /github\.ref\s*==\s*'refs\/heads\/main'\s*\|\|\s*github\.event_name\s*==\s*'workflow_dispatch'/);
+  assert.doesNotMatch(pionUi, /refs\/heads\/main\s*\]\s*\|\|\s*\[\s*"\$GITHUB_EVENT_NAME"\s*=\s*workflow_dispatch\s*\]/);
+  const pionUiDoc = docs[".github/workflows/pion-ui.yml"]!;
+  for (const [jobName, job] of Object.entries(pionUiDoc.jobs ?? {})) {
+    for (const step of job.steps ?? []) {
+      if (step.uses?.startsWith("actions/cache/save@")) {
+        assert.equal(step.uses, "actions/cache/save@v6", `${jobName}: ${step.name}`);
+        assert.match(
+          step.if ?? "",
+          /github\.ref == 'refs\/heads\/main'/,
+          `${jobName}: ${step.name} cache save must gate on refs/heads/main`,
+        );
+        if ((step.if ?? "").includes("github.event_name")) {
+          assert.match(
+            step.if ?? "",
+            /github\.event_name == 'schedule'/,
+            `${jobName}: ${step.name} cache save must keep schedule warm-cache allowed`,
+          );
+        }
+      }
+    }
+  }
+
+  // All 14 Linux x86_64 link jobs use ./.github/actions/linux-linker and check out the action.
+  const linkerJobs = [
+    "pion-ui-check",
+    "pion-ui-cold-cas",
+    "pion-app-sfpages",
+    "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
+    "pion-rules-sched",
+    "pion-app-ui-motion",
+    "pion-app-pages-motion",
+    "pion-app-realsize",
+    "pion-app-fullstack",
+    "pion-app-replay-flows",
+    "pion-app-host-build",
+    "pion-client-core-test",
+    "pion-client-core-contract",
+  ];
+  assert.doesNotMatch(pionUi, /for ld_name in lld gold/);
+  for (const jobName of linkerJobs) {
+    const blk = jobBlock(pionUi, jobName);
+    assert.equal((blk.match(/- uses: \.\/\.github\/actions\/linux-linker\b/g) ?? []).length, 1, jobName);
+    assert.ok(
+      blk.includes("/.github/**") || blk.includes("/.github/actions/linux-linker/**"),
+      `${jobName}: sparse-checkout must include /.github/actions/linux-linker/**`,
+    );
+  }
+  const linkerAction = readFileSync(".github/actions/linux-linker/action.yml", "utf8");
+  assert.match(linkerAction, /uses: actions\/cache\/restore@v6/);
+  assert.match(linkerAction, /uses: actions\/cache\/save@v6/);
+  assert.match(linkerAction, /key: pion-linux-linker-x64-v1-mold-2\.42\.1/);
+  assert.match(linkerAction, /github\.ref == 'refs\/heads\/main'/);
+  const linkerScript = readFileSync(".github/actions/linux-linker/setup-linux-linker.sh", "utf8");
+  assert.match(linkerScript, /6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855/);
+  assert.match(linkerScript, /x86_64/);
+  assert.match(linkerScript, /Using fast linker:/);
+});

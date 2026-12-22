@@ -1521,7 +1521,7 @@ class WorkflowTableTest(unittest.TestCase):
         steps = self.blocks["pion-app-ui-motion"].split("\n      - ")
         ui_motion = [s for s in steps if "uses: actions/cache/save@" in s]
         self.assertEqual(len(ui_motion), 1)
-        self.assertIn("if: (github.ref == 'refs/heads/main'", ui_motion[0])
+        self.assertIn("if: github.ref == 'refs/heads/main'", ui_motion[0])
         budget = [s for s in steps if s.startswith("name: Check ui-motion cache save budget")]
         self.assertEqual(len(budget), 1)
         for step in (budget[0], ui_motion[0]):
@@ -1942,7 +1942,7 @@ class MainPlanTest(unittest.TestCase):
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             wf_text = fh.read()
         used_actions = sorted(set(re.findall(r"uses:\s*\./\.github/actions/([A-Za-z0-9_.-]+)", wf_text)))
-        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "node"])
+        self.assertEqual(used_actions, ["apt", "ensure-sqlite-dev", "linux-linker", "node"])
         ignored_prefixes = set(m._MAIN_IGNORED_ACTION_PREFIXES)
         for name in used_actions:
             prefix = f".github/actions/{name}/"
