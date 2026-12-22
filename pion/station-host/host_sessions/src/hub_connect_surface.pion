@@ -180,8 +180,8 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   )
 }
 
-fn hub_connect_begin_checked(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, text : String, title : String = "", session~ : String = "", idempotency_key~ : String = "") -> Result[RemotePostOut, RemotePostFail] {
-  let connect = remote_hub_wire_id(data, local)
+fn hub_connect_begin_checked(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, text : String, title : String = "", session~ : String = "", idempotency_key~ : String = "", wire_id~ : String = "") -> Result[RemotePostOut, RemotePostFail] {
+  let connect = if wire_id != "" { wire_id } else { remote_hub_wire_id(data, local) }
   let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) }
   hub_connect_begin_and_route_checked(
     ask,

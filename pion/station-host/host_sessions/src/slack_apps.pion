@@ -125,19 +125,23 @@ fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> R
 }
 
 // A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`).
-fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
+fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, timeout_ms~ : Int = 30000) -> Result[(Int,base_codec::Json),String] {
   let parts : Array[String] = []
   for p in params { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
   let headers : Array[(String,String)] = [("Content-Type","application/x-www-form-urlencoded")]
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let url = host_connects::slack_base_url(w) + "/" + method
   let body = parts.join("&")
+  let eff_ms = if timeout_ms <= 0 { 1 } else if timeout_ms > 30000 { 30000 } else { timeout_ms }
+  let deadline = clock_monotonic_us() + eff_ms.to_int64() * 1000L
   let mut tries = 0
   while true {
     match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
+    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if rem <= 0 { return Err("slack " + method + ": timed out") }
     let (status,text,head) = match stop {
-      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,30000)?
-      None => host_connects::http_request_head("POST",url,headers,body,30000)?
+      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,rem)?
+      None => host_connects::http_request_head("POST",url,headers,body,rem)?
     }
     slack_record_scopes(token,head)
     if status == 429 {
@@ -158,8 +162,8 @@ fn slack_app(w : World, method : String, token : String, params : Array[(String,
 }
 
 // A Web API call as a bot or app-level token (`api`): its answer, or `slack <method>: <code>`.
-fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
-  let (_,data) = slack_send(w,method,token,params,stop=stop)?
+fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, timeout_ms~ : Int = 30000) -> Result[base_codec::Json,String] {
+  let (_,data) = slack_send(w,method,token,params,stop=stop,timeout_ms~)?
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   Err("slack " + method + ": " + match prop(data,"error") { Str(e) => e; Null => "undefined"; other => base_codec::json_stringify(other) })
 }

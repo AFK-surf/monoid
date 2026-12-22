@@ -73,8 +73,6 @@ fn Plane::hub_connector_answered(self : Plane, frame : base_codec::Json, kind : 
       let msg = station_common::json_str_field(frame, "error").unwrap_or(code)
       if code == "unavailable" {
         ask.reply.tell(Err(if msg == "" || msg == "unavailable" { "unavailable" } else { "hub unavailable: " + msg }))
-      } else if code != "" && msg != "" && msg != code && !msg.starts_with(code + ":") {
-        ask.reply.tell(Err(code + ": " + msg))
       } else {
         ask.reply.tell(Err(if msg != "" { msg } else { code }))
       }

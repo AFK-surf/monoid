@@ -28,29 +28,36 @@ fn place_json(id : String, name : String, kind : String, private : Bool) -> base
   base_codec::json_obj(fs)
 }
 
-fn feishu_token(w : World, v : RelayVia) -> Result[String,String] {
+fn feishu_token(w : World, v : RelayVia, timeout_ms~ : Int = 30000, stop~ : Option[host_runtime::CancelToken] = None) -> Result[String,String] {
   let f = v.own()
-  let got = feishu_raw(w,host_connects::feishu_base_url(w,field(f,"domain")),"POST","/open-apis/auth/v3/tenant_access_token/internal",base_codec::json_obj([("app_id",prop(f,"appId")),("app_secret",prop(f,"appSecret"))]),"")?
+  let got = feishu_raw(w,host_connects::feishu_base_url(w,field(f,"domain")),"POST","/open-apis/auth/v3/tenant_access_token/internal",base_codec::json_obj([("app_id",prop(f,"appId")),("app_secret",prop(f,"appSecret"))]),"",timeout_ms~,stop~)?
   match prop(got,"tenant_access_token") { Str(t) if t != "" => Ok(t); _ => Err("feishu gave no tenant_access_token") }
 }
 
-fn feishu_get(w : World, v : RelayVia, token : String, path : String, query : Array[(String,String)]) -> Result[base_codec::Json,String] {
+fn feishu_get(w : World, v : RelayVia, token : String, path : String, query : Array[(String,String)], timeout_ms~ : Int = 30000, stop~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
   let q : Array[String] = []
   for p in query { q.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
-  feishu_raw(w,host_connects::feishu_base_url(w,field(v.own(),"domain")),"GET",path + (if q.length() > 0 { "?" + q.join("&") } else { "" }),base_codec::json_null(),token)
+  feishu_raw(w,host_connects::feishu_base_url(w,field(v.own(),"domain")),"GET",path + (if q.length() > 0 { "?" + q.join("&") } else { "" }),base_codec::json_null(),token,timeout_ms~,stop~)
 }
 
 // The places its bot is in (`places`): Slack's channels (users.conversations), Feishu's groups but direct chats, the
 // group spaces.
 fn relay_places_of(w : World, groups : host_connects::GroupBridge, v : RelayVia, stop : Option[host_runtime::CancelToken] = None, budget_ms : Int64 = 15000L) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
+  let eff_budget = if budget_ms > 0L { budget_ms } else { 15000L }
+  let deadline = clock_monotonic_us() + eff_budget * 1000L
+  let cancelled = fn() -> Bool { match stop { Some(tok) => host_runtime::cancelled(tok); None => false } }
+  let rem_ms = fn() -> Int64 { (deadline - clock_monotonic_us() + 999L) / 1000L }
   match v.kind {
     "slack" => {
       let mut cursor = ""
       for _ in 0..<10 {
+        if cancelled() { return Err("HTTP request cancelled") }
+        let rem = rem_ms()
+        if rem <= 0L { return Err("slack places timed out") }
         let params : Array[(String,String)] = [("types","public_channel,private_channel"),("exclude_archived","true"),("limit","200")]
         if cursor != "" { params.push(("cursor",cursor)) }
-        let d = slack_web(w,"users.conversations",field(v.own(),"botToken"),params,stop=stop)?
+        let d = slack_web(w,"users.conversations",field(v.own(),"botToken"),params,stop=stop,timeout_ms=rem.to_int())?
         let channels = match prop(d,"channels") { Arr(cs) => cs; _ => [] }
         for c in channels { if field(c,"id") != "" { out.push(place_json(field(c,"id"),field(c,"name"),"channel",prop(c,"is_private") is Bool(true))) } }
         cursor = field(prop(d,"response_metadata"),"next_cursor")
@@ -58,9 +65,12 @@ fn relay_places_of(w : World, groups : host_connects::GroupBridge, v : RelayVia,
       }
     }
     "group" => {
+      if cancelled() { return Err("HTTP request cancelled") }
+      let rem = rem_ms()
+      if rem <= 0L { return Err("the group connect did not answer") }
       let reply : Channel[Result[String,String]] = Channel::new(1)
       if !groups.send_outbound(v.id,host_connects::GroupOutboundCmd::Places(reply)) { return Err("the group connect is not connected") }
-      let wait_ms = if budget_ms > 0L && budget_ms < 15000L { budget_ms } else { 15000L }
+      let wait_ms = if rem < 15000L { rem } else { 15000L }
       match reply.recv_timeout(wait_ms) {
         Ok(Some(Ok(text))) => match base_codec::json_parse(text) { Ok(Arr(xs)) => { for x in xs { out.push(x) } }; _ => () }
         Ok(Some(Err(e))) => return Err(e)
@@ -68,22 +78,36 @@ fn relay_places_of(w : World, groups : host_connects::GroupBridge, v : RelayVia,
       }
     }
     _ => {
-      let token = feishu_token(w,v)?
+      if cancelled() { return Err("HTTP request cancelled") }
+      let rem0 = rem_ms()
+      if rem0 <= 0L { return Err("feishu places timed out") }
+      let token = feishu_token(w,v,timeout_ms=rem0.to_int(),stop=stop)?
       let found : Array[(String,String)] = []
       let mut page = ""
       for _ in 0..<10 {
+        if cancelled() { return Err("HTTP request cancelled") }
+        let rem = rem_ms()
+        if rem <= 0L { return Err("feishu places timed out") }
         let q : Array[(String,String)] = [("page_size","100")]
         if page != "" { q.push(("page_token",page)) }
-        let d = prop(feishu_get(w,v,token,"/open-apis/im/v1/chats",q)?,"data")
+        let d = prop(feishu_get(w,v,token,"/open-apis/im/v1/chats",q,timeout_ms=rem.to_int(),stop=stop)?,"data")
         let items = match prop(d,"items") { Arr(xs) => xs; _ => [] }
         for c in items { if field(c,"chat_id") != "" { found.push((field(c,"chat_id"),field(c,"name"))) } }
         page = field(d,"page_token")
         if !(prop(d,"has_more") is Bool(true)) || page == "" { break }
       }
       for c in found {
-        // (each as Feishu says of it: a direct chat left out, a topic group a topic group; one that cannot be read a group)
-        let info = match feishu_get(w,v,token,"/open-apis/im/v1/chats/" + station_common::encode_uri_component(c.0),[]) { Ok(i) => prop(i,"data"); Err(_) => base_codec::json_null() }
-        if field(info,"chat_mode") == "p2p" { continue }
+        if cancelled() { return Err("HTTP request cancelled") }
+        let rem = rem_ms()
+        if rem <= 0L { return Err("feishu places timed out") }
+        // Only expose chats whose mode Feishu confirmed: skip p2p and skip chats whose detail lookup failed
+        // or returned an empty `chat_mode` so a topic group is never silently downgraded to `"group"`.
+        let info = match feishu_get(w,v,token,"/open-apis/im/v1/chats/" + station_common::encode_uri_component(c.0),[],timeout_ms=rem.to_int(),stop=stop) {
+          Ok(i) => prop(i,"data")
+          Err(_) => continue
+        }
+        let mode = field(info,"chat_mode")
+        if mode == "" || mode == "p2p" { continue }
         let topics = host_connects::feishu_chat_is_topic(info)
         out.push(place_json(c.0,if field(info,"name") != "" { field(info,"name") } else { c.1 },if topics { "topics" } else { "group" },false))
       }
@@ -93,14 +117,19 @@ fn relay_places_of(w : World, groups : host_connects::GroupBridge, v : RelayVia,
 }
 
 // The public channels a Slack bot is not in (`openPlaces`, conversations.list); none elsewhere.
-fn relay_open_places(w : World, v : RelayVia, stop : Option[host_runtime::CancelToken] = None) -> Result[Array[base_codec::Json],String] {
+fn relay_open_places(w : World, v : RelayVia, stop : Option[host_runtime::CancelToken] = None, budget_ms : Int64 = 15000L) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
   if v.kind != "slack" { return Ok(out) }
+  let eff_budget = if budget_ms > 0L { budget_ms } else { 15000L }
+  let deadline = clock_monotonic_us() + eff_budget * 1000L
   let mut cursor = ""
   for _ in 0..<10 {
+    match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
+    let rem = (deadline - clock_monotonic_us() + 999L) / 1000L
+    if rem <= 0L { return Err("slack open places timed out") }
     let params : Array[(String,String)] = [("types","public_channel"),("exclude_archived","true"),("limit","200")]
     if cursor != "" { params.push(("cursor",cursor)) }
-    let d = slack_web(w,"conversations.list",field(v.own(),"botToken"),params,stop=stop)?
+    let d = slack_web(w,"conversations.list",field(v.own(),"botToken"),params,stop=stop,timeout_ms=rem.to_int())?
     let channels = match prop(d,"channels") { Arr(cs) => cs; _ => [] }
     for c in channels { if field(c,"id") != "" && !(prop(c,"is_member") is Bool(true)) { out.push(place_json(field(c,"id"),field(c,"name"),"channel",false)) } }
     cursor = field(prop(d,"response_metadata"),"next_cursor")
@@ -270,7 +299,7 @@ fn slack_post_in(w : World, v : RelayVia, channel : String, thread_ts : String, 
     if root != "" { params.push(("thread_ts",root)) }
     let posted = slack_web(w,"chat.postMessage",field(v.own(),"botToken"),params,stop=stop)?
     let ts = field(posted,"ts")
-    if ts == "" { return Err("slack chat.postMessage gave no ts") }
+    if ts == "" { return Err("Slack post returned no ts") }
     if root == "" { root = ts }
     if first == "" { first = ts }
   }
@@ -350,19 +379,30 @@ fn relay_begin(w : World, data : String, groups : host_connects::GroupBridge, v 
       let meta = host_connects::GroupPostMeta::{session:"",identity:"",state:""}
       let deadline = clock_monotonic_us() / 1000L + 60000L
       if !groups.send_outbound(v.id,host_connects::GroupOutboundCmd::Post(ws,channel,at,message,None,[],meta,deadline,AtomicInt::new(0),reply)) { return Err("the group connect is not connected") }
-      let ts = match reply.recv_timeout(65000L) { Ok(Some(Ok(t))) => t; Ok(Some(Err(e))) => return Err(e); _ => return Err("the group connect did not answer") }
+      let ts = match reply.recv_timeout(65000L) { Ok(Some(Ok(t))) => t; Ok(Some(Err(e))) => return Err(e); _ => return Err("group begin timed out") }
       let (ch,thread) = host_connects::group_thread_of(channel,at)
       Ok((ch,thread,ts))
     }
     _ => {
-      let token = feishu_token(w,v)?
+      let token = feishu_token(w,v,stop=stop)?
       let base = host_connects::feishu_base_url(w,field(v.own(),"domain"))
       let posts = station_connects::feishu_text_posts(message)
       if posts.length() == 0 { return Err("nothing to post") }
-      let first = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[0]))]),token)?
+      let topics = if place_kind == "topics" {
+        true
+      } else if place_kind == "" && channel.starts_with("oc_") {
+        let info = match feishu_get(w,v,token,"/open-apis/im/v1/chats/" + station_common::encode_uri_component(channel),[],stop=stop) {
+          Ok(i) => prop(i,"data")
+          Err(_) => return Err("connect_refused: Feishu chat info lookup failed")
+        }
+        if field(info,"chat_mode") == "" { return Err("connect_refused: Feishu chat info lookup failed") }
+        host_connects::feishu_chat_is_topic(info)
+      } else {
+        false
+      }
+      let first = feishu_raw(w,base,"POST","/open-apis/im/v1/messages?receive_id_type=chat_id",base_codec::json_obj([("receive_id",base_codec::json_str(channel)),("msg_type",base_codec::json_str("post")),("content",base_codec::json_str(posts[0]))]),token,stop=stop)?
       let id = field(prop(first,"data"),"message_id")
-      if id == "" { return Err("feishu gave no message_id") }
-      let topics = place_kind == "topics"
+      if id == "" { return Err("Feishu post missing message_id") }
       let mut topic = if topics { field(prop(first,"data"),"thread_id") } else { "" }
       if topics && topic == "" {
         match feishu_raw(w,base,"GET","/open-apis/im/v1/messages/" + station_common::encode_uri_component(id),base_codec::json_null(),token) {

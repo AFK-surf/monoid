@@ -1721,15 +1721,13 @@ fn remote_connect_begin_checked(
   if !remote_connect_has_op(d, "begin") {
     return Some(Err(RemoteFailRefused("remote connect " + local + " no longer supports begin")))
   }
-  if station == station_mesh::HUB_PEER && expected_wire_id != "" {
-    let cur_wire = remote_hub_wire_id(data, local)
-    if cur_wire != expected_wire_id {
-      return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
-    }
+  let cur_wire = if station == station_mesh::HUB_PEER { remote_hub_wire_id(data, local) } else { "" }
+  if station == station_mesh::HUB_PEER && expected_wire_id != "" && cur_wire != expected_wire_id {
+    return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
   }
   let p = match plane { Some(p) => p; None => return Some(Err(RemoteFailRefused("station mesh unavailable"))) }
   if station == station_mesh::HUB_PEER {
-    return Some(hub_connect_begin_checked(stop, p, data, route_ws, local, channel, text, title=title, session~, idempotency_key~))
+    return Some(hub_connect_begin_checked(stop, p, data, route_ws, local, channel, text, title=title, session~, idempotency_key~, wire_id=cur_wire))
   }
   let here = here_of(p).0
   let (id, origin) = connect_known_of(local, here)
@@ -1745,6 +1743,9 @@ fn remote_connect_begin_checked(
   let reply = p.ask_cancel_reply(stop, Some(route_ws), station, begin_req, None)
   match reply.result {
     Err(e) if is_missing_connect_peer_err(e) && reply.refused => {
+      if expected_station != "" {
+        return Some(Err(RemoteFailRefused("remote connect changed concurrently; retry")))
+      }
       match try_fallback_connect_to_hub_live(plane, data, home_ws, route_ws, if want_kind != "" { want_kind } else { field(d, "kind") }, local, allow_replace_peer=true) {
         Some(_) => return Some(hub_connect_begin_checked(stop, p, data, route_ws, local, channel, text, title=title, session~, idempotency_key~))
         None => return Some(Err(RemoteFailRefused(format_missing_connect_user_error(local, e))))

@@ -499,6 +499,7 @@ pub fn feishu_begin_message_checked(
   files : Array[String],
   card : Option[base_codec::Json],
   base_override : String = "",
+  require_chat_info~ : Bool = false,
 ) -> Result[(String, String, String, Bool), FeishuBeginError] {
   let cfg = match find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws) {
     Ok(c) => c
@@ -576,14 +577,17 @@ pub fn feishu_begin_message_checked(
     match http_request("GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(target), [("Authorization", "Bearer " + tok)], "", 15000) {
       Ok((cst, cbody, _)) if cst >= 200 && cst < 300 => match feishu_parse_chat_info_ok(cbody) {
         Some(info) => (feishu_chat_is_topic(info), j_str(info, "chat_mode") == "p2p")
-        None => (false, false)
+        None => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (false, false) }
       }
-      _ => (false, false)
+      _ => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (false, false) }
     }
   } else { (false, false) }
   let (st, resp, _) = match http_request("POST", post_url, hdrs, body, 15000) {
     Ok(r) => r
     Err(_) => return Err(FeishuBeginUnknown("Feishu post failed"))
+  }
+  if st >= 500 {
+    return Err(FeishuBeginUnknown("Feishu post failed (HTTP " + st.to_string() + ")"))
   }
   let parsed = if resp.trim() == "" {
     return Err(FeishuBeginUnknown("Feishu post empty response (HTTP " + st.to_string() + ")"))

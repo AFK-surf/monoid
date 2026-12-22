@@ -887,7 +887,9 @@ pub fn slack_post_message(
       if !j_bool(j, "ok", false) {
         return Err("Slack post failed: " + j_str(j, "error"))
       }
-      Ok(j_str(j, "ts"))
+      let ts = j_str(j, "ts")
+      if ts == "" { return Err("Slack post returned no ts") }
+      Ok(ts)
     }
     Err(_) => Err("invalid Slack response")
   }

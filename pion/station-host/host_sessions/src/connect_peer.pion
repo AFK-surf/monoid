@@ -423,7 +423,7 @@ fn execute_connect_call(
           }
           Err(e) => Err(e)
         }
-        (Some(w), "feishu") => match host_connects::feishu_begin_message_checked(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base) {
+        (Some(w), "feishu") => match host_connects::feishu_begin_message_checked(w, data, local, workspace, home_str, target, text, kept_paths, card_opt, base_override=feishu_base, require_chat_info=(prop(request, "routed") is Bool(true))) {
           Ok(v) => Ok(v)
           Err(host_connects::FeishuBeginBeforePost(e)) => Err("connect_refused: " + e)
           Err(host_connects::FeishuBeginUnknown(e)) => Err(e)

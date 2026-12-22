@@ -176,7 +176,8 @@ fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> 
   let vias = relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,job.stop,job.plane)
   let preferred = relay_preferred(c,vias)
   let here = field(remote_connects_here(job.data),"station")
-  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,cancel=job.cancel)
+  let places_deadline = clock_monotonic_us() + RELAY_READ_TIMEOUT_MS * 1000L
+  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,timeout_ms=RELAY_READ_TIMEOUT_MS,cancel=job.cancel)
   let out : Array[base_codec::Json] = []
   for i in 0..<vias.length() {
     let v = vias[i]
@@ -187,13 +188,16 @@ fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> 
         let marked : Array[base_codec::Json] = []
         for p in places { marked.push(match used.get(field(p,"id")) { Some(at) => with_key(p,"used",base_codec::json_num(at)); None => p }) }
         shown.push(("places",base_codec::json_arr(sort_places(marked))))
-        if !v.route.is_remote() && v.kind == "slack" && slack_token_has_scope(field(v.own(),"botToken"),"channels:join") {
-          match relay_open_places(w,v,stop=Some(job.stop)) {
-            Ok(open_places) => {
-              shown.push(("joins",base_codec::json_bool(true)))
-              shown.push(("open",base_codec::json_arr(open_places)))
+        if !v.route.is_remote() && v.kind == "slack" && slack_token_has_scope(field(v.own(),"botToken"),"channels:join") && !job.is_cancelled() {
+          let rem_ms = (places_deadline - clock_monotonic_us() + 999L) / 1000L
+          if rem_ms > 0L {
+            match relay_open_places(w,v,stop=Some(job.stop),budget_ms=rem_ms) {
+              Ok(open_places) => {
+                shown.push(("joins",base_codec::json_bool(true)))
+                shown.push(("open",base_codec::json_arr(open_places)))
+              }
+              Err(e) => io_eprintln(w,"relay: open channels for " + v.id + " were not read: " + e)
             }
-            Err(e) => io_eprintln(w,"relay: open channels for " + v.id + " were not read: " + e)
           }
         }
       }
@@ -240,6 +244,7 @@ fn relay_target_with(
   stop : host_runtime::CancelToken,
   rpc : RelayRpc,
   input : base_codec::Json,
+  cancel~ : Option[host_runtime::CancelToken] = None,
 ) -> Result[(RelayVia,String,String,base_codec::Json),String] {
   let link = jtext(prop(input,"link")).trim()
   let named = jtext(prop(input,"connect")).trim()
@@ -293,9 +298,16 @@ fn relay_target_with(
   let mut place = base_codec::json_null()
   for p in relay_fetch_places_one(w,groups,v,ws,here,stop,rpc)? { if field(p,"id") == channel { place = p } }
   // (a public channel it is not in, where it was asked to join it: joined now, as it relays there)
+  let target_cancelled = fn() -> Bool {
+    host_runtime::cancelled(stop) || match cancel { Some(c) => host_runtime::cancelled(c); None => false }
+  }
   if place is Null && link == "" && prop(input,"join") is Bool(true) && v.kind == "slack" && !v.route.is_remote() {
+    if target_cancelled() { return Err("request cancelled") }
     for p in relay_open_places(w,v,stop=Some(stop))? { if field(p,"id") == channel { place = p } }
-    if !(place is Null) { relay_join(w,v,channel,stop=Some(stop))? }
+    if !(place is Null) {
+      if target_cancelled() { return Err("request cancelled") }
+      relay_join(w,v,channel,stop=Some(stop))?
+    }
   }
   if place is Null { return Err("the bot is not in " + channel) }
   Ok((v,existing,channel,place))
@@ -303,7 +315,7 @@ fn relay_target_with(
 
 fn relay_target(w : World, job : MemberConnects, vias : Array[RelayVia], ws : String, input : base_codec::Json) -> Result[(RelayVia,String,String,base_codec::Json),String] {
   let here = field(remote_connects_here(job.data),"station")
-  relay_target_with(w,job.groups,vias,ws,here,job.stop,relay_rpc_from_plane(job.plane),input)
+  relay_target_with(w,job.groups,vias,ws,here,job.stop,relay_rpc_from_plane(job.plane),input,cancel=job.cancel)
 }
 
 fn relay_vias(w : World, job : MemberConnects, asker : Asker, id : String, filter_id~ : String = "", filter_kind~ : String = "") -> Result[(RelayChat,Array[RelayVia]),Refusal] {
@@ -546,7 +558,14 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   }
   let kind_of = field(place,"kind")
   let (th_channel,th_ts,begun_ts) = if existing != "" {
-    match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop)) { Ok(ts) => (channel,existing,ts); Err(e) => { release_claim(); return Err(fail(e)) } }
+    match slack_post_in(w,v,channel,existing,opening,stop=Some(job.stop)) {
+      Ok(ts) => (channel,existing,ts)
+      Err(e) => {
+        release_claim()
+        if is_relay_definite_refusal_err(e) { return Err(fail(e)) }
+        return Err(RelayPostFail::RelayOutcomeUnknown(e))
+      }
+    }
   } else if v.route.is_remote() {
     let idem = if job.call.idempotency_key != "" {
       relay_hub_idempotency_key(asker.viewer.email,asker.viewer.sub,chat.ws,from_thread_id,chat.session,v.id,channel,job.call.idempotency_key)
@@ -575,7 +594,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
         release_claim()
         match decode_relay_route_failed_err(e) {
           Some((ch,tts,ts,err)) => return Err(RelayPostFail::RelayRouteFailed(ch,tts,ts,err))
-          None => return Err(fail(e))
+          None => if is_relay_definite_refusal_err(e) { return Err(fail(e)) } else { return Err(RelayPostFail::RelayOutcomeUnknown(e)) }
         }
       }
     }
@@ -641,6 +660,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
     }
   }
   let mut origin_record_error = ""
+  let mut origin_record_unconfirmed = false
   // 3. Persist the origin entry (with real platform `ts`) without ever rolling back the committed target thread.
   if from_posted && from_thread_id > 0L {
     let orig_ch : Channel[Result[Unit,String]] = Channel::new(1)
@@ -650,7 +670,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
       match orig_ch.recv_timeout(10000L) {
         Ok(Some(Ok(_))) => ()
         Ok(Some(Err(e))) => { io_eprintln(w,"relay: failed to store origin notice: " + e); origin_record_error = e }
-        _ => { let e = "storing origin notice timed out"; io_eprintln(w,"relay: " + e); origin_record_error = e }
+        _ => { let e = "storing origin notice timed out"; io_eprintln(w,"relay: " + e); origin_record_error = e; origin_record_unconfirmed = true }
       }
     } else {
       let e = "station stopping while storing origin notice"
@@ -658,10 +678,10 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
       origin_record_error = e
     }
   }
-  Ok(relay_post_response_json(tid,rwrite,origin_post_error,origin_record_error))
+  Ok(relay_post_response_json(tid,rwrite,origin_post_error,origin_record_error,origin_record_unconfirmed~))
 }
 
-fn relay_post_response_json(tid : Int64, r : RelayWrite, origin_post_error : String, origin_record_error : String) -> base_codec::Json {
+fn relay_post_response_json(tid : Int64, r : RelayWrite, origin_post_error : String, origin_record_error : String, origin_record_unconfirmed~ : Bool = false) -> base_codec::Json {
   let out_fields : Array[(String,base_codec::Json)] = [
     ("thread",sql_db::int64_to_json(tid)),
     ("to",base_codec::json_str(r.to)),
@@ -671,6 +691,10 @@ fn relay_post_response_json(tid : Int64, r : RelayWrite, origin_post_error : Str
   if origin_post_error != "" {
     out_fields.push(("originNotified",base_codec::json_bool(false)))
     out_fields.push(("originError",base_codec::json_str(origin_post_error)))
+  } else if origin_record_unconfirmed {
+    out_fields.push(("originNotified",base_codec::json_bool(true)))
+    out_fields.push(("originRecordUnconfirmed",base_codec::json_bool(true)))
+    out_fields.push(("originRecordError",base_codec::json_str(origin_record_error)))
   } else if origin_record_error != "" {
     out_fields.push(("originNotified",base_codec::json_bool(true)))
     out_fields.push(("originRecorded",base_codec::json_bool(false)))
@@ -775,28 +799,4 @@ fn keep_relay_origin(w : World, db : sql_db::Db, req : RelayOriginPostedReq) -> 
     Ok(())
   })
   match kept { Ok(_) => Ok(()); Err(e) => Err(e.message) }
-}
-
-// Convenience wrapper used by unit tests to commit both target and (when posted) origin entries.
-fn keep_relay(w : World, db : sql_db::Db, owner : TurnOwner, home : String, r : RelayWrite) -> Result[base_codec::Json,String] {
-  let tid = keep_relay_target(w,db,owner,home,r)?
-  let mut origin_err = r.origin_error
-  if r.from_thread > 0L && r.from_posted {
-    let req = RelayOriginPostedReq::{from_thread:r.from_thread,from_ts:r.from_ts,from_text:r.from_text,from_code:r.from_code,reply:Channel::new(1)}
-    match keep_relay_origin(w,db,req) {
-      Ok(_) => ()
-      Err(e) => { origin_err = e }
-    }
-  }
-  let out_fields : Array[(String,base_codec::Json)] = [
-    ("thread",sql_db::int64_to_json(tid)),
-    ("to",base_codec::json_str(r.to)),
-    ("place",base_codec::json_str(r.place)),
-    ("link",if r.link == "" { base_codec::json_null() } else { base_codec::json_str(r.link) }),
-  ]
-  if origin_err != "" {
-    out_fields.push(("originNotified",base_codec::json_bool(false)))
-    out_fields.push(("originError",base_codec::json_str(origin_err)))
-  }
-  Ok(base_codec::json_obj(out_fields))
 }

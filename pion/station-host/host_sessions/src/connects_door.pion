@@ -53,8 +53,6 @@ pub struct ConnectsDone {
   changed : Bool
   reconnect : String
   clear_binding : String
-  // A chat relayed: what is kept of it, its answer made of it (relay.pion `keep_relay`).
-  relay : Option[RelayWrite]
 }
 
 struct MemberConnects {
@@ -75,12 +73,8 @@ fn MemberConnects::is_cancelled(self : MemberConnects) -> Bool {
 }
 
 fn MemberConnects::told(self : MemberConnects, status : Int, body : base_codec::Json, overview : String, changed : Bool, reconnect : String, clear_binding : String = "") -> Unit {
-  let done = ConnectsDone::{token:self.token,status:status,body:base_codec::json_stringify(body),overview:overview,changed:changed,reconnect:reconnect,clear_binding:clear_binding,relay:None}
+  let done = ConnectsDone::{token:self.token,status:status,body:base_codec::json_stringify(body),overview:overview,changed:changed,reconnect:reconnect,clear_binding:clear_binding}
   if self.box.send(Request::ConnectsDone(done)) { wake() }
-}
-
-fn MemberConnects::relayed(self : MemberConnects, r : RelayWrite) -> Unit {
-  if self.box.send(Request::ConnectsDone(ConnectsDone::{token:self.token,status:200,body:"{}",overview:"",changed:false,reconnect:"",clear_binding:"",relay:Some(r)})) { wake() }
 }
 
 fn MemberConnects::refused(self : MemberConnects, r : Refusal) -> Unit { self.told(r.status,station_ops::refusal_json(r.words,r.code),"",false,"") }
@@ -284,7 +278,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     }
     match apply_connect_edit(w,s,engine,db,owner,self.data,asker_words,cid,input,existing) {
       Err(r) => return Some(refused_reply(r))
-      Ok(_) => return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
+      Ok(_) => return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:""})
     }
   }
   if call.method == "DELETE" && n == 2 && parts[0] == "connects" {
@@ -298,7 +292,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)
         let _ = owner.group_bridge.begin_disconnect(cid)
-        return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:"",relay:None})
+        return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:true,reconnect:"",clear_binding:""})
       }
     }
   }
@@ -324,7 +318,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
         } else {
           let _ = identity_optout_add(self.data, viewer.email, user)
         }
-        self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",clear_binding:"",relay:None})
+        self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{}",overview:"*",changed:false,reconnect:"",clear_binding:""})
       }
       Err(e) => Some(said_error(500,e.message))
     }
@@ -336,7 +330,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     }
   }
   if call.method == "POST" && n == 3 && parts[0] == "connects" && parts[2] == "reconnect" {
-    return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{\"ok\":true}",overview:"",changed:false,reconnect:seg(parts[1]),clear_binding:"",relay:None})
+    return self.later(db,pending,call,asker,ConnectsDone::{token:0L,status:200,body:"{\"ok\":true}",overview:"",changed:false,reconnect:seg(parts[1]),clear_binding:""})
   }
   // Pre-write admission check ONLY for routes whose success response actually assembles an overview
   // (prevents 503-after-write duplicate creation on retry without blocking `/slack/verify`, `/feishu/verify`, etc.).
@@ -446,15 +440,6 @@ fn ConnectsDoor::done(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
   let (asker,call,reserved) = match kept { Some(a) => { let _ = self.asks.remove(done.token); a }; None => return false }
   let live = if reserved { match asker { ByMember(a) => pending.finish_reserved(a.token()); _ => true } } else { true }
   let viewer = if call.local { None } else { Some(call.viewer) }
-  match done.relay {
-    Some(r) => {
-      let res = keep_relay(w,db,owner,home_workspace(w,self.data).unwrap_or(""),r)
-      release_relay_slot(owner,self.relay_claims,r.session,r.claim_key,r.claim_token)
-      match res { Ok(v) => asker.answer(200,base_codec::json_stringify(v)); Err(e) => asker.answer(500,base_codec::json_stringify(relay_local_commit_failed_json(r,e))) }
-      return true
-    }
-    None => ()
-  }
   if done.status == 200 && done.overview != "" {
     let kind = if done.overview == "*" { PendingOverviewKind::Direct } else { PendingOverviewKind::MergeField(done.body, done.overview) }
     match asker {

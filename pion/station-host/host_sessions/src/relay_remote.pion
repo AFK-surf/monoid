@@ -10,7 +10,7 @@ import "station_mesh"
 // independent origin resolution, and honest failure classification for chat relay (`/threads/:id/relay`).
 
 let RELAY_READ_TIMEOUT_MS : Int64 = 10000L
-let RELAY_PLACES_CONCURRENCY : Int = 4
+let RELAY_READ_CONCURRENCY : Int = 4
 
 enum RelayRoute {
   Local
@@ -142,7 +142,7 @@ fn relay_drain_describe_queue(
 }
 
 /// Concurrently refreshes multiple incomplete Hub connect descriptions using one shared `ReplyQueue`
-/// and one shared `RELAY_READ_TIMEOUT_MS` deadline (zero spawned threads).
+/// with a sliding window of at most `RELAY_READ_CONCURRENCY` in-flight RPCs under one shared deadline.
 fn relay_describe_hub_batch_async(
   plane : host_mesh::PlaneInbox,
   ws : String,
@@ -155,22 +155,27 @@ fn relay_describe_hub_batch_async(
   let pending : Map[Int, Bool] = Map::new()
   let eff = if timeout_ms > 0L { timeout_ms } else { RELAY_READ_TIMEOUT_MS }
   let deadline = clock_monotonic_us() + eff * 1000L
-  for item in items {
-    let (idx, wire_id) = item
-    if host_runtime::cancelled(stop) {
-      out.set(idx, Err("station stopping"))
-      continue
-    }
-    let reply = host_mesh::Reply::{ queue: queue, token: idx.to_int64(), wake: 0L }
-    let req = hub_surface_request(wire_id, "describe", base_codec::json_arr([]))
-    if plane.connector_ask_to(ws, "connect.call", req, reply) {
-      pending.set(idx, true)
-    } else {
-      out.set(idx, Err("station mesh stopped"))
+  let mut next_at = 0
+  let refill = fn() -> Unit {
+    while pending.length() < RELAY_READ_CONCURRENCY && next_at < items.length() {
+      let (idx, wire_id) = items[next_at]
+      if host_runtime::cancelled(stop) { break }
+      let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+      if rem_ms <= 0L { break }
+      next_at = next_at + 1
+      let reply = host_mesh::Reply::{ queue: queue, token: idx.to_int64(), wake: 0L }
+      let req = hub_surface_request(wire_id, "describe", base_codec::json_arr([]))
+      if plane.connector_ask_to(ws, "connect.call", req, reply) {
+        pending.set(idx, true)
+      } else {
+        out.set(idx, Err("station mesh stopped"))
+      }
     }
   }
+  refill()
   while pending.length() > 0 {
     if !relay_drain_describe_queue(queue, pending, out) { break }
+    refill()
     if pending.length() == 0 || host_runtime::cancelled(stop) { break }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L { break }
@@ -186,13 +191,17 @@ fn relay_describe_hub_batch_async(
       Ok(None) => break
       Err(_) => ()
     }
+    refill()
   }
   let _ = relay_drain_describe_queue(queue, pending, out)
-  if pending.length() > 0 {
-    let reason = if host_runtime::cancelled(stop) { "station stopping" } else { "hub describe timed out" }
-    for idx in pending.keys() {
-      out.set(idx, Err(reason))
-    }
+  let reason = if host_runtime::cancelled(stop) { "station stopping" } else { "hub describe timed out" }
+  for idx in pending.keys() {
+    out.set(idx, Err(reason))
+  }
+  while next_at < items.length() {
+    let (idx, _) = items[next_at]
+    next_at = next_at + 1
+    out.set(idx, Err(reason))
   }
   out
 }
@@ -476,23 +485,6 @@ fn relay_fetch_places_one(
   }
 }
 
-/// Fetches places for all candidate connects using an injectable `RelayRpc`, isolating per-connect errors.
-fn relay_places_collect(
-  w : World,
-  groups : host_connects::GroupBridge,
-  vias : Array[RelayVia],
-  ws : String,
-  here : String,
-  stop : host_runtime::CancelToken,
-  rpc : RelayRpc,
-) -> Array[Result[Array[base_codec::Json], String]] {
-  let out : Array[Result[Array[base_codec::Json], String]] = []
-  for v in vias {
-    out.push(relay_fetch_places_one(w, groups, v, ws, here, stop, rpc))
-  }
-  out
-}
-
 /// Drains all already-arrived remote `places` replies from `queue` without blocking.
 /// Returns `false` if the queue was closed.
 fn relay_drain_places_queue(
@@ -523,9 +515,9 @@ fn relay_drain_places_queue(
 }
 
 /// Fetches places for all candidate connects with zero-thread async fan-out for peer/Hub RPCs
-/// (dispatched concurrently via `PlaneInbox::ask_to` / `PlaneInbox::connector_ask_to` into one shared
-/// `ReplyQueue` drained under a single `RELAY_READ_TIMEOUT_MS` deadline), isolating per-connect failures/timeouts
-/// while running local connects directly on the caller's wait-pool worker with remaining budget.
+/// capped at `RELAY_READ_CONCURRENCY` in-flight requests into one shared `ReplyQueue` drained under
+/// a single deadline, isolating per-connect failures/timeouts while running local connects directly
+/// on the caller's wait-pool worker with remaining budget.
 fn relay_places_collect_async(
   w : World,
   groups : host_connects::GroupBridge,
@@ -536,6 +528,8 @@ fn relay_places_collect_async(
   plane : Option[host_mesh::PlaneInbox],
   timeout_ms~ : Int64 = RELAY_READ_TIMEOUT_MS,
   cancel~ : Option[host_runtime::CancelToken] = None,
+  dispatch_remote~ : Option[(Int, RelayVia, host_mesh::Reply) -> Result[Bool, String]] = None,
+  fetch_local~ : Option[(RelayVia, Int64) -> Result[Array[base_codec::Json], String]] = None,
 ) -> Array[Result[Array[base_codec::Json], String]] {
   let n = vias.length()
   if n == 0 { return [] }
@@ -548,44 +542,62 @@ fn relay_places_collect_async(
   let is_cancelled = fn() -> Bool {
     host_runtime::cancelled(stop) || match cancel { Some(c) => host_runtime::cancelled(c); None => false }
   }
-  // 1. Dispatch all remote/Hub `places` RPCs concurrently without spawning threads.
+  let remote_idxs : Array[Int] = []
   for i in 0..<n {
     let v = vias[i]
     if !v.route.is_remote() { continue }
     if v.remote_error != "" {
       out[i] = Err(v.remote_error)
-      continue
+    } else {
+      remote_idxs.push(i)
     }
-    if is_cancelled() {
-      out[i] = Err("station stopping")
-      continue
-    }
-    match plane {
-      None => out[i] = Err("station mesh unavailable")
-      Some(p) => {
-        let reply = host_mesh::Reply::{ queue: queue, token: i.to_int64(), wake: 0L }
-        let sent = match v.route {
-          Peer(st) => {
-            let req = base_codec::json_obj([
-              ("method", base_codec::json_str("connect.call")),
-              ("workspace", base_codec::json_str(ws)),
-              ("connect", relay_remote_connect_ref(v.id, here)),
-              ("op", base_codec::json_str("places")),
-              ("args", base_codec::json_arr([])),
-            ])
-            p.ask_to(Some(ws), st, req, None, reply)
+  }
+  let mut next_remote = 0
+  let refill_remote = fn() -> Unit {
+    while pending.length() < RELAY_READ_CONCURRENCY && next_remote < remote_idxs.length() {
+      if is_cancelled() { break }
+      let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
+      if rem_ms <= 0L { break }
+      let i = remote_idxs[next_remote]
+      next_remote = next_remote + 1
+      let v = vias[i]
+      let reply = host_mesh::Reply::{ queue: queue, token: i.to_int64(), wake: 0L }
+      let dispatched = match dispatch_remote {
+        Some(f) => f(i, v, reply)
+        None => match plane {
+          None => Err("station mesh unavailable")
+          Some(p) => {
+            let sent = match v.route {
+              Peer(st) => {
+                let req = base_codec::json_obj([
+                  ("method", base_codec::json_str("connect.call")),
+                  ("workspace", base_codec::json_str(ws)),
+                  ("connect", relay_remote_connect_ref(v.id, here)),
+                  ("op", base_codec::json_str("places")),
+                  ("args", base_codec::json_arr([])),
+                ])
+                p.ask_to(Some(ws), st, req, None, reply)
+              }
+              Hub(wire_id) => {
+                let req = hub_surface_request(wire_id, "places", base_codec::json_arr([]))
+                p.connector_ask_to(ws, "connect.call", req, reply)
+              }
+              Local => false
+            }
+            if sent { Ok(true) } else { Err("station mesh stopped") }
           }
-          Hub(wire_id) => {
-            let req = hub_surface_request(wire_id, "places", base_codec::json_arr([]))
-            p.connector_ask_to(ws, "connect.call", req, reply)
-          }
-          Local => false
         }
-        if sent { pending.set(i, true) } else { out[i] = Err("station mesh stopped") }
+      }
+      match dispatched {
+        Ok(true) => pending.set(i, true)
+        Ok(false) => out[i] = Err("station mesh stopped")
+        Err(e) => out[i] = Err(e)
       }
     }
   }
-  // 2. While remote RPCs are in flight, fetch local connects directly with remaining budget.
+  // 1. Dispatch initial window of remote/Hub `places` RPCs (at most RELAY_READ_CONCURRENCY in flight).
+  refill_remote()
+  // 2. While remote RPCs are in flight, fetch local connects with remaining budget (stop immediately on expiry/cancel).
   for i in 0..<n {
     let v = vias[i]
     if v.route.is_remote() { continue }
@@ -595,13 +607,22 @@ fn relay_places_collect_async(
       out[i] = Err("station stopping")
     } else {
       let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
-      let budget = if rem_ms > 0L { rem_ms } else { 1L }
-      out[i] = relay_places_of(w, groups, v, stop=Some(stop), budget_ms=budget)
+      if rem_ms <= 0L {
+        out[i] = Err("remote connect places timed out")
+      } else {
+        out[i] = match fetch_local {
+          Some(f) => f(v, rem_ms)
+          None => relay_places_of(w, groups, v, stop=Some(stop), budget_ms=rem_ms)
+        }
+      }
     }
+    let _ = relay_drain_places_queue(queue, pending, out)
+    refill_remote()
   }
-  // 3. Always drain all already-arrived remote/Hub replies BEFORE checking deadline expiry.
+  // 3. Always drain all already-arrived remote/Hub replies BEFORE checking deadline expiry, refilling the window as slots free.
   while pending.length() > 0 {
     if !relay_drain_places_queue(queue, pending, out) { break }
+    refill_remote()
     if pending.length() == 0 || is_cancelled() { break }
     let rem_ms = (deadline - clock_monotonic_us() + 999L) / 1000L
     if rem_ms <= 0L { break }
@@ -623,13 +644,17 @@ fn relay_places_collect_async(
       Ok(None) => break
       Err(_) => ()
     }
+    refill_remote()
   }
   let _ = relay_drain_places_queue(queue, pending, out)
-  if pending.length() > 0 {
-    let reason = if is_cancelled() { "station stopping" } else { "remote connect places timed out" }
-    for idx in pending.keys() {
-      out[idx] = Err(reason)
-    }
+  let reason = if is_cancelled() { "station stopping" } else { "remote connect places timed out" }
+  for idx in pending.keys() {
+    out[idx] = Err(reason)
+  }
+  while next_remote < remote_idxs.length() {
+    let idx = remote_idxs[next_remote]
+    next_remote = next_remote + 1
+    out[idx] = Err(reason)
   }
   out
 }
@@ -679,7 +704,9 @@ fn is_relay_outcome_unknown_err(err : String) -> Bool {
   low.contains("peer gone") ||
   low.contains("peergone") ||
   low.contains("disconnected") ||
-  low.contains("reset by peer")
+  low.contains("reset by peer") ||
+  low.contains("returned no ts") ||
+  low.contains("missing message_id")
 }
 
 /// Fail-closed classifier for `begin` errors: returns `true` ONLY when the error is a definite pre-send

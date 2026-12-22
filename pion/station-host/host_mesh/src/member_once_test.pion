@@ -254,4 +254,14 @@ test "member_once: caches relay 504 outcome_unknown and 500 route_failed/local_c
   let s503 = once_slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"gen-503\"}", "/threads/10/relay")
   once.keep(s503, host_http::Reply::{ status: 503, body: "{\"error\":\"stopping\"}" }, 1000L)
   debug_assert(once.live(s503, 1500L) is None, "503 must NOT be cached")
+
+  // Full under/waiter/settle/kept replay path on /threads/10/relay: concurrent retry waits on `under`,
+  // then settle delivers 504 outcome_unknown to all waiters and keeps it so later replay never re-executes.
+  let s_full = once.slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-under-1\"}", "/threads/10/relay")
+  once.under.set(s_full, [-11L])
+  debug_assert(once.kept(s_full, 2000L).is_none() && once.under.contains(s_full), "in-flight relay holds concurrent retry")
+  let waiters = once.settle(s_full, 504, "application/json", b504_unc, 2100L)
+  debug_assert(waiters.length() == 1 && waiters[0] == -11L, "waiter receives settled 504 reply")
+  debug_assert(!once.under.contains(s_full), "slot cleared from under after settle")
+  debug_assert(match once.kept(s_full, 2200L) { Some(r) => r.status == 504 && r.body == b504_unc; None => false }, "subsequent replay hits kept without second external call")
 }
