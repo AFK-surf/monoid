@@ -43,7 +43,7 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
   let boundCongestion: string | undefined;
   // The cloud's state as the mesh reads it once bound: a workspace, no relays, no other stations.
   // (`data`: where it keeps what the mesh keeps of the locks, mesh/person-chains.ts)
-  const cloud = { state: { workspace_name: "ws" }, data: mkdtempSync(join(tmpdir(), "mesh-handover-")), relays: () => [], memberships: () => [], fullMemberships: () => [], rigIn: () => null, peersCurrent: false, listen: () => () => {}, toolCalls: null, removed: () => false };
+  const cloud = { state: { workspace_name: "ws" }, data: mkdtempSync(join(tmpdir(), "mesh-handover-")), relays: () => [], memberships: () => [], fullMemberships: () => [], rigIn: () => null, peersCurrent: false, listen: () => () => {}, toolCalls: null, removed: () => false, isRigOnly: () => false };
   // The mesh it is bound on: what a test binds there too reaches it.
   const mesh = memoryMesh();
   const store = scenario.store ?? DbStore.open(":memory:");
