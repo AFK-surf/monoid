@@ -99,6 +99,7 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
     }
     for which in [0, 1] {
       if !open[which] { continue }
+      if which == 1 && (host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline) { break }
       // (each stream waited on a little in turn: a command's output is another program's, read as it comes)
       let got = if which == 0 { proc::child_read_stdout_timeout(w, child, 65536, 100) } else { proc::child_read_stderr_timeout(w, child, 65536, 100) }
       match got { Ok(Data(b)) => take(which, b); Ok(Timeout) => (); Ok(Eof) | Err(_) => open[which] = false }
