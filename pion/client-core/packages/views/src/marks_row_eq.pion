@@ -64,6 +64,7 @@ fn marked_row_same(old : MarkedRow, next : MarkedRow, lang : String) -> Bool {
 /// Read all replacements before changing any index. An unrelated chat edit keeps the ordered rows and their revision.
 fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : String,
   me : base_codec::Json, lang : String, need_ordered : Bool) -> sql::SqlResult[MarksStation] {
+  self.sync_rollback_losses(db)
   let st = match self.stations.get(station) {
     None => return self.of_station_state(db, station, me, lang, need_ordered)
     Some(st) => st
@@ -75,9 +76,8 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
   let dirty = st.dirty.keys()
   let where = " WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
   let fields = "SELECT c.id, c.last_active, c.json, c.unread FROM "
-  // (its id, when, its JSON and its unread)
   let of = fn(r : sql::SqlRow) -> ColdMarkRow {
-    ColdMarkRow::{ station, id: r.col_text(0), last_active: r.col_int64(1), text: r.col_text(2), parsed: None, unread: r.col_opt_int64(3) }
+    warm_mark_row(station, r)
   }
   let ids : Array[base_codec::Json] = []
   for key in dirty { ids.push(base_codec::json_str(key)) }
@@ -87,7 +87,9 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  self.hold_warm_rows(db, held)
   let next_rows : Map[String, MarkedRow] = Map::new()
+  let next_waits : Map[String, Bool] = Map::new()
   let read : Array[(MarkedRow, ColdMarkRow)] = []
   for r in held {
     match cold_marked_row(r, me, lang, need_ordered) {
@@ -99,6 +101,7 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
   self.marked_ahead(db, station, read)
   for pair in read {
     let (row, r) = pair
+    if row.waits { next_waits.set(r.id, true) }
     match self.cold_marked_answered(db, r, row, me, lang, need_ordered) {
       Some(row) => next_rows.set(row.id, row)
       None => ()
@@ -106,6 +109,10 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
   }
   let mut changed = false
   for key in dirty {
+    if st.sum_snapshot.is_none() {
+      st.unsettled_remove(key)
+      st.unsettled_put(next_waits.contains(key), key, next_rows.get(key))
+    }
     match (st.rows.get(key), next_rows.get(key)) {
       (None, None) => ()
       (Some(_), None) => { let _ = st.remove_row(key); changed = true }
@@ -122,5 +129,8 @@ fn MarksMemo::refresh_station_state(self : MarksMemo, db : sql::Sql, station : S
     st.ensure_ordered(self)
   }
   st.dirty.clear()
+  if st.sum_snapshot.is_none() && !db.is_read_only() && store::marks_sum_ready(db) == Some(true) {
+    self.hold_station_sum(db, station, st, self.marks_sum_viewer_key())
+  }
   sql::SqlResult::Ok(st)
 }

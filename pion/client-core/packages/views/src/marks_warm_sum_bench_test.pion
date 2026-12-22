@@ -1,0 +1,370 @@
+// Dual-binary 5-round AB/BA benchmark on real 4 KiB WAL (enabled with W200_BENCH=1).
+// Uses only APIs identical in both baseline and patched trees so the exact same source compiles in both binaries.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+extern "C" fn w200b_getenv(name : Ptr) -> Ptr = "getenv"
+extern "C" fn w200b_puts(line : Ptr) -> Int = "puts"
+extern "C" fn w200b_mkdtemp(template : Ptr) -> Ptr = "mkdtemp"
+extern "C" fn w200b_unlink(path : Ptr) -> Int = "unlink"
+extern "C" fn w200b_rmdir(path : Ptr) -> Int = "rmdir"
+
+let W200B_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+let W200B_EMAIL : String = "lin@example.com"
+let W200B_VIEWER : String = "u-lin"
+
+fn w200b_env(key : String) -> String {
+  let held = key + "\u{0}"
+  let p = w200b_getenv(str_data_ptr(held))
+  if ptr_is_null(p) { "" } else { cstr_to_str(p) }
+}
+
+fn w200b_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = w200b_puts(str_data_ptr(held))
+}
+
+fn w200b_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w200b sql err: " + e.message)
+  }
+}
+
+let W200B_FNV_INIT : Int64 = -3750763034362895579L
+let W200B_FNV_PRIME : Int64 = 1099511628211L
+
+fn w200b_fnv_step(seed : Int64, s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut h = seed
+  for i in 0..<bs.length() { h = (h ^ bs[i].to_int().to_int64()) * W200B_FNV_PRIME }
+  (h ^ 255L) * W200B_FNV_PRIME
+}
+
+fn w200b_fnv_hex(h : Int64) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  let mut shift = 60
+  while shift >= 0 {
+    sb.write_byte(hex.code_unit_at(((h >> shift) & 15L).to_int()).to_byte())
+    shift -= 4
+  }
+  sb.to_string()
+}
+
+fn w200b_wal_open(tag : String) -> (sql::Sql, sqlite_shell::SqliteShell, String, String) {
+  let mut root = w200b_env("TMPDIR")
+  if root == "" { root = "/tmp" }
+  while root.ends_with("/") { root = root.slice(0, root.length() - 1) }
+  let tmpl = (root + "/" + tag + "-XXXXXX\u{0}").to_bytes()
+  if ptr_is_null(w200b_mkdtemp(bytes_data_ptr(tmpl))) { panic("mkdtemp") }
+  let dir = bytes_from_ptr(bytes_data_ptr(tmpl), tmpl.length() - 1).to_string()
+  let path = dir + "/account.db"
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(tag, path)
+  let db = w200b_ok(store::open_account_db(sh.sh, tag)).db
+  w200b_ok(store::ensure_chat_indexes_later(db, fn(_ : String) -> Bool { true }))
+  (db, sh, dir, path)
+}
+
+fn w200b_wal_cleanup(dir : String, path : String) -> Unit {
+  let _ = w200b_unlink(path.as_cstr())
+  let _ = w200b_unlink((path + "-wal").as_cstr())
+  let _ = w200b_unlink((path + "-shm").as_cstr())
+  let _ = w200b_rmdir(dir.as_cstr())
+}
+
+fn w200b_roster(db : sql::Sql, n : Int) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    rows.push(base_codec::json_obj([("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string()))]))
+  }
+  let j = base_codec::json_obj([("id", base_codec::json_str(W200B_WS)), ("name", base_codec::json_str("Core")), ("role", base_codec::json_str("owner")), ("stations", base_codec::json_arr(rows))])
+  let _ = w200b_ok(store::upsert_workspace(db, W200B_WS, base_codec::json_stringify(j), confirmed=Some(1000L)))
+}
+
+fn w200b_st(i : Int) -> String { W200B_WS + "/st" + i.to_string() }
+
+fn w200b_opened_blob(approx_bytes : Int) -> String {
+  let items : Array[String] = []
+  let mut total = 0
+  let mut i = 0
+  while total < approx_bytes {
+    let part = "{\"thread\":" + i.to_string() + ",\"title\":\"sub-" + i.to_string() + "-payload-0123456789abcdef\",\"agents\":[{\"key\":\"a" + i.to_string() + "\"}]}"
+    items.push(part)
+    total += part.length() + 1
+    i += 1
+  }
+  "[" + items.join(",") + "]"
+}
+
+fn w200b_put_chat(db : sql::Sql, st : String, id : String, th : Int, kind : Int, title : String, opened : String) -> Unit {
+  let at = 1795460000000L - (th * 1000).to_int64()
+  let mine = if th % 4 == 0 { "false" } else { "true" }
+  let head = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + th.to_string() + ",\"title\":\"" + title + "\",\"mine\":" + mine + ",\"lastActiveAt\":" + at.to_string() + ",\"opened\":" + opened
+  let (json, tone, asks, unread) = match kind {
+    0 => (head + ",\"unread\":true,\"agents\":[{\"key\":\"" + id + "\",\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":100}}]}", "'alert'", 0, 1)
+    1 => (head + ",\"card\":{\"seq\":4,\"card\":{\"type\":\"options\",\"assignee\":\"" + W200B_EMAIL + "\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]},\"thread\":\"t-4\",\"text\":\"choose\"}}", "'wait'", 1, 0)
+    2 => (head + ",\"unread\":true,\"agents\":[]}", "'done'", 0, 1)
+    _ => (head + ",\"unread\":false,\"agents\":[]}", "'done'", 0, 0)
+  }
+  let _ = w200b_ok(db.run(
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, last_active, unread, tone, asks, led, json) VALUES (?, ?, 0, ?, ?, ?, ?, ?, " + tone + ", " + asks.to_string() + ", 0, ?)",
+    params=[base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(th), base_codec::json_int(th), base_codec::json_str(id),
+      base_codec::json_int64(at), base_codec::json_int(unread), base_codec::json_str(json)],
+  ))
+}
+
+fn w200b_summary(db : sql::Sql, memo : MarksMemo) -> String {
+  let find = Some(fn(_ : String) -> Array[String] { [] })
+  base_codec::json_stringify(w200b_ok(project_workspace_marks(db, W200B_EMAIL, viewer_id=W200B_VIEWER, memo=Some(memo), summary=true, summary_keys=find)))
+}
+
+fn w200b_stats(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int64, Int, Int, Int, Int) {
+  let n_sql = sh.ran.length() - from
+  let mut steps = 0L
+  let mut many = 0
+  let mut one = 0
+  let mut misses = 0
+  let mut points = 0
+  for i in from..<sh.ran.length() {
+    let q = sh.ran[i]
+    steps += sh.ran_steps[i]
+    if q == MARKS_MANY { many += 1 }
+    if q == MARKS_ONE { one += 1 }
+    if q == MARKS_MISSES { misses += 1 }
+    if q == MARKS_POINTS { points += 1 }
+  }
+  (n_sql, steps, many, one, misses, points)
+}
+
+fn w200b_run_s1(arm : String) -> Unit {
+  let (db, sh, dir, path) = w200b_wal_open("w200b-s1")
+  w200b_roster(db, 10)
+  let big = w200b_opened_blob(2048)
+  let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
+  for s in 1..<11 {
+    let st = w200b_st(s)
+    for k in 0..<120 {
+      let kind = if k < 3 { 1 } else if k < 20 { 0 } else if k < 70 { 2 } else { 3 }
+      w200b_put_chat(db, st, "c" + k.to_string(), s * 1000 + k, kind, "Chat-" + k.to_string(), big)
+    }
+  }
+  let _ = w200b_ok(store::derive_chat_step_in(db, 4096))
+  let _ = w200b_ok(db.exec("COMMIT"))
+  // Initial cold build populates chat_marks_sum + chat_marks_row for all 10 stations.
+  let init = MarksMemo::new()
+  let _ = w200b_summary(db, init)
+  let _ = w200b_ok(init.flush_marks_rows(db))
+  // Warm memo holds full MarksStation state (sum_snapshot = None) so warm dirty updates run refresh_station_state.
+  let warm = MarksMemo::new()
+  let _ = w200b_ok(project_workspace_marks(db, W200B_EMAIL, viewer_id=W200B_VIEWER, memo=Some(warm), summary=false))
+  for s in 1..<7 {
+    let st = w200b_st(s)
+    w200b_put_chat(db, st, "c10", s * 1000 + 10, 0, "Mutated-" + s.to_string(), big)
+    warm.changed(st, ["c10"])
+  }
+  let _ = w200b_summary(db, warm)
+  let _ = w200b_ok(warm.flush_marks_rows(db))
+  // Also exercise single-station cold load (of_station_state) on station 7 after an unmarked write drops its sum.
+  let st7 = w200b_st(7)
+  let _ = w200b_ok(db.run("INSERT INTO chat(station,id,archived,ord,thread,session,last_active,unread,tone,asks,led,json) VALUES(?, 'u7', 0, 7999, 7999, 'u7', 1795460000000, 0, NULL, 0, 0, '{\"id\":\"u7\"}')", params=[base_codec::json_str(st7)]))
+  warm.stations.remove(st7)
+  let _ = w200b_summary(db, warm)
+  let _ = w200b_ok(warm.flush_marks_rows(db))
+  // Measure brand-new cold MarksMemo reopen across 5 internal reps after 1 warmup (cumulative FNV across all 5 reps).
+  let mut us_sum = 0L
+  let mut total_bytes = 0
+  let mut fnv_acc = W200B_FNV_INIT
+  let mut last_stats = (0, 0L, 0, 0, 0, 0)
+  for rep in 0..<6 {
+    let from = sh.ran.length()
+    let t0 = store::md_now_us()
+    let out = w200b_summary(db, MarksMemo::new())
+    let dt = store::md_now_us() - t0
+    if rep > 0 {
+      us_sum += dt
+      total_bytes += out.length()
+      fnv_acc = w200b_fnv_step(fnv_acc, out)
+      last_stats = w200b_stats(sh, from)
+    }
+  }
+  let avg_us = us_sum / 5L
+  w200b_say("W200B S1 arm=" + arm + " us=" + avg_us.to_string() + " sql=" + last_stats.0.to_string() + " steps=" + last_stats.1.to_string() +
+    " many=" + last_stats.2.to_string() + " one=" + last_stats.3.to_string() + " misses=" + last_stats.4.to_string() + " points=" + last_stats.5.to_string() +
+    " bytes=" + total_bytes.to_string() + " fnv=" + w200b_fnv_hex(fnv_acc))
+  db.close()
+  sh.dispose()
+  w200b_wal_cleanup(dir, path)
+}
+
+fn w200b_run_s2_mode(arm : String, scene : String, with_flush : Bool) -> Unit {
+  let (db, sh, dir, path) = w200b_wal_open("w200b-" + scene)
+  w200b_roster(db, 6)
+  let big = w200b_opened_blob(3072)
+  let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
+  for s in 1..<7 {
+    let st = w200b_st(s)
+    for k in 0..<60 {
+      let kind = if k < 2 { 1 } else if k < 15 { 0 } else if k < 40 { 2 } else { 3 }
+      w200b_put_chat(db, st, "c" + k.to_string(), s * 1000 + k, kind, "Init-" + k.to_string(), big)
+    }
+  }
+  let _ = w200b_ok(store::derive_chat_step_in(db, 2048))
+  let _ = w200b_ok(db.exec("COMMIT"))
+  let init = MarksMemo::new()
+  let _ = w200b_summary(db, init)
+  let _ = w200b_ok(init.flush_marks_rows(db))
+  // Load full MarksStation state (sum_snapshot = None) so refresh_station_state runs on dirty keys.
+  let warm = MarksMemo::new()
+  let _ = w200b_ok(project_workspace_marks(db, W200B_EMAIL, viewer_id=W200B_VIEWER, memo=Some(warm), summary=false))
+  let dirty_ids : Array[String] = []
+  for k in 0..<30 { dirty_ids.push("c" + k.to_string()) }
+  let mut us_sum = 0L
+  let mut total_bytes = 0
+  let mut fnv_acc = W200B_FNV_INIT
+  let mut last_stats = (0, 0L, 0, 0, 0, 0)
+  for rep in 0..<6 {
+    let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
+    for s in 1..<7 {
+      let st = w200b_st(s)
+      for k in 0..<30 {
+        let kind = if k < 2 { 1 } else if k < 15 { 0 } else { 2 }
+        w200b_put_chat(db, st, "c" + k.to_string(), s * 1000 + k, kind, "R" + rep.to_string() + "-" + k.to_string(), big)
+      }
+      warm.changed(st, dirty_ids)
+    }
+    let _ = w200b_ok(db.exec("COMMIT"))
+    let from = sh.ran.length()
+    let t0 = store::md_now_us()
+    let out = w200b_summary(db, warm)
+    if with_flush { let _ = w200b_ok(warm.flush_marks_rows(db)) }
+    let dt = store::md_now_us() - t0
+    if rep > 0 {
+      us_sum += dt
+      total_bytes += out.length()
+      fnv_acc = w200b_fnv_step(fnv_acc, out)
+      last_stats = w200b_stats(sh, from)
+    }
+  }
+  let avg_us = us_sum / 5L
+  w200b_say("W200B " + scene + " arm=" + arm + " us=" + avg_us.to_string() + " sql=" + last_stats.0.to_string() + " steps=" + last_stats.1.to_string() +
+    " many=" + last_stats.2.to_string() + " one=" + last_stats.3.to_string() + " misses=" + last_stats.4.to_string() + " points=" + last_stats.5.to_string() +
+    " bytes=" + total_bytes.to_string() + " fnv=" + w200b_fnv_hex(fnv_acc))
+  db.close()
+  sh.dispose()
+  w200b_wal_cleanup(dir, path)
+}
+
+fn w200b_run_s2(arm : String) -> Unit {
+  w200b_run_s2_mode(arm, "S2", false)
+  w200b_run_s2_mode(arm, "S2-flush", true)
+}
+
+fn w200b_run_s3(arm : String) -> Unit {
+  let (db, sh, dir, path) = w200b_wal_open("w200b-s3")
+  let st = w200b_st(1)
+  let _ = w200b_ok(db.exec("BEGIN IMMEDIATE"))
+  for t in 1..<21 {
+    let _ = w200b_ok(db.run("INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,'chat','{}',50,0,0)", params=[base_codec::json_str(st), base_codec::json_int(t)]))
+    for n in 1..<11 {
+      let _ = w200b_ok(db.run("INSERT INTO entry(station,thread,n,json) VALUES(?,?,?,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(st), base_codec::json_int(t), base_codec::json_int(n)]))
+    }
+  }
+  for t in 21..<51 {
+    let surf = if t % 2 == 0 { "slack" } else { "feishu" }
+    let _ = w200b_ok(db.run("INSERT INTO thread(station,id,surface,json,last,read,unread) VALUES(?,?,?,'{}',50,0,0)", params=[base_codec::json_str(st), base_codec::json_int(t), base_codec::json_str(surf)]))
+    for n in 1..<51 {
+      let _ = w200b_ok(db.run("INSERT INTO entry(station,thread,n,json) VALUES(?,?,?,json_object('kind','message','authorKind','person'))", params=[base_codec::json_str(st), base_codec::json_int(t), base_codec::json_int(n)]))
+    }
+  }
+  let _ = w200b_ok(db.exec("COMMIT"))
+  let unique_asked : Array[(String, Int, Int)] = []
+  for t in 1..<21 { unique_asked.push((st, t, if t % 2 == 0 { 5 } else { 10 })) }
+  for t in 21..<51 { unique_asked.push((st, t, 1)) }
+  let dup_asked = unique_asked.copy()
+  for t in 1..<11 { dup_asked.push((st, t, if t % 2 == 0 { 5 } else { 10 })) }
+  let single_asked : Array[(String, Int, Int)] = []
+  for t in 1..<11 { single_asked.push((st, t, if t % 2 == 0 { 5 } else { 10 })) }
+  for t in 21..<41 { single_asked.push((st, t, 1)) }
+
+  for mode in ["spanned", "indexed"] {
+    if mode == "spanned" { db.verified_tables.set(store::ENTRY_SPAN_READY, true) } else { db.verified_tables.remove(store::ENTRY_SPAN_READY) }
+    for grp in [("unique", unique_asked), ("dup", dup_asked)] {
+      let (gname, batch) = grp
+      let mut us_sum = 0L
+      let mut total_bytes = 0
+      let mut fnv_acc = W200B_FNV_INIT
+      let mut last_hits = 0
+      let mut last_steps = 0L
+      let mut last_sql = 0
+      for rep in 0..<21 {
+        let from = sh.ran.length()
+        let t0 = store::md_now_us()
+        let got = w200b_ok(store::person_said_after_many(db, batch))
+        let dt = store::md_now_us() - t0
+        if rep > 0 {
+          us_sum += dt
+          let stats = w200b_stats(sh, from)
+          last_sql = stats.0
+          last_steps = stats.1
+          let ks = got.keys()
+          ks.sort()
+          let parts : Array[String] = []
+          for k in ks { parts.push(k.to_string()) }
+          let sig = parts.join(",")
+          last_hits = ks.length()
+          total_bytes += sig.length()
+          fnv_acc = w200b_fnv_step(fnv_acc, sig)
+        }
+      }
+      let avg_us = us_sum / 20L
+      w200b_say("W200B S3-" + gname + "-" + mode + " arm=" + arm + " us=" + avg_us.to_string() + " sql=" + last_sql.to_string() + " steps=" + last_steps.to_string() +
+        " hits=" + last_hits.to_string() + " bytes=" + total_bytes.to_string() + " fnv=" + w200b_fnv_hex(fnv_acc))
+    }
+    let mut us_sum = 0L
+    let mut total_bytes = 0
+    let mut fnv_acc = W200B_FNV_INIT
+    let mut last_hits = 0
+    let mut last_steps = 0L
+    let mut last_sql = 0
+    for rep in 0..<21 {
+      let from = sh.ran.length()
+      let t0 = store::md_now_us()
+      let parts : Array[String] = []
+      for i, a in single_asked {
+        if w200b_ok(store::person_said_after(db, a.0, a.1, a.2)) { parts.push(i.to_string()) }
+      }
+      let dt = store::md_now_us() - t0
+      if rep > 0 {
+        us_sum += dt
+        let stats = w200b_stats(sh, from)
+        last_sql = stats.0
+        last_steps = stats.1
+        let sig = parts.join(",")
+        last_hits = parts.length()
+        total_bytes += sig.length()
+        fnv_acc = w200b_fnv_step(fnv_acc, sig)
+      }
+    }
+    let avg_us = us_sum / 20L
+    w200b_say("W200B S3-single-" + mode + " arm=" + arm + " us=" + avg_us.to_string() + " sql=" + last_sql.to_string() + " steps=" + last_steps.to_string() +
+      " hits=" + last_hits.to_string() + " bytes=" + total_bytes.to_string() + " fnv=" + w200b_fnv_hex(fnv_acc))
+  }
+  db.close()
+  sh.dispose()
+  w200b_wal_cleanup(dir, path)
+}
+
+test "w200 dual-binary WAL benchmark (W200_BENCH=1)" {
+  if w200b_env("W200_BENCH") != "1" { return }
+  let arm = match w200b_env("W200_BENCH_ARM") { "" => "run"; a => a }
+  w200b_run_s1(arm)
+  w200b_run_s2(arm)
+  w200b_run_s3(arm)
+}
