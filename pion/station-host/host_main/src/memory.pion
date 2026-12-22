@@ -188,6 +188,9 @@ fn emit_memory_heartbeat_if_due(w : World, heartbeat : MemoryHeartbeatState, sam
   match heartbeat.on_sample(
     sample,
     sample_slab_classes=fn() -> Array[os::SlabClassStats] { os::allocator_slab_class_stats(w) },
+    sample_slab_slots=fn(class_index : Int, stride : Int, max_slots : Int) -> os::SlabSampleReport {
+      os::allocator_slab_sample(w, class_index, stride=stride, max_slots=max_slots)
+    },
     read_live_count=host_runtime::live_count,
   ) {
     Some(fields) => {
