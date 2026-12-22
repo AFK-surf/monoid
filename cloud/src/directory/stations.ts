@@ -411,15 +411,17 @@ export class DirectoryStations {
    * managed station whose sandbox its provider already deleted (directory/l4es.ts `deleted`), let go whatever the lock
    * says (it can never come back to say otherwise).
    */
-  async removeStation(sub: string, workspace: string, station: string, gone = false): Promise<void> {
+  async removeStation(sub: string, workspace: string, station: string, gone = false): Promise<WorkspaceView> {
     const mine = this.#db.role(sub, workspace);
     const row = this.#db.one("SELECT rig, enrolled_by FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     if (!MANAGERS.includes(mine) && !(row?.rig === 1 && row.enrolled_by === sub)) fail(403, "forbidden");
-    if (!row) this.#db.enterprise.checkWorkspaceWritable(workspace);
-    else this.#db.enterprise.checkStationNotManaged(workspace, station);
+    if (!row) {
+      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      return this.#host.view(sub, workspace);
+    }
+    this.#db.enterprise.checkStationNotManaged(workspace, station);
     const was = this.#db.memberships(station);
     const home = was[0];
-    if (!row) return;
     // (a whole station a linear lock on holds is taken out of it first, by a manager's device there: else the cloud's
     // list would part from the lock's; a rig is no station of the lock)
     if (!gone && row.rig !== 1 && this.#host.lockStations(workspace)?.has(station)) fail(409, "lock_station_required");
@@ -434,7 +436,7 @@ export class DirectoryStations {
       this.#host.sendState(station, true);
     }
     await this.#host.delivered();
-    this.#host.changed(workspace, true, [], null, row.rig === 1 ? "full" : "all", shared);
+    const kept = this.#host.changed(workspace, true, [], null, row.rig === 1 ? "full" : "all", shared);
     const after = this.#db.memberships(station);
     if (after.length > 0) {
       const promoted = after[0] !== home ? after[0]! : null;
@@ -443,6 +445,7 @@ export class DirectoryStations {
         if (other !== promoted) this.#host.changed(other, false, [], null, "none", true);
       }
     }
+    return this.#host.view(sub, workspace, kept);
   }
 
   /**

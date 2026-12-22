@@ -65,6 +65,7 @@ pub fn ClientCore::commit_cloud_me(
   effective_me_out : Option[Array[base_codec::Json]] = None,
   cached_station_counts : Option[Map[String, Int]] = None,
   cached_rig_counts : Option[Map[String, Int]] = None,
+  cached_revs : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if me.sub.length() == 0 {
     return Err("account_sub_mismatch: empty /v1/me sub")
@@ -256,6 +257,15 @@ pub fn ClientCore::commit_cloud_me(
           _ => 0
         }
         rigs_map.set(wid, rig_n)
+      }
+      if cached_revs is Some(revs_map) {
+        match base_codec::json_get(row, "rev") {
+          Some(rv) => match json_non_neg_int64(rv) {
+            Some(r) => revs_map.set(wid, r)
+            None => ()
+          }
+          None => ()
+        }
       }
     }
     if !applies(wid) {
