@@ -552,8 +552,8 @@ fn SharedHubLink::complete_roster(self : SharedHubLink, ready : effect::Deferred
     let _ = self.ready.succeed(())
     (self.probe_ready)()
     (self.presence)()
-    if self.connectors || self.superseded {
-      for ws in self.workspaces { self.connector_changed(ws, self.connectors) }
+    if self.connectors {
+      for ws in self.workspaces { self.connector_changed(ws, true) }
     }
   } else {
     (self.presence)()

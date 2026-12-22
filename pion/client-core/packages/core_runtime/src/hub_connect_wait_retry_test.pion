@@ -844,6 +844,23 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   hcw_ws_reply_for(h1, 83, "{\"type\":\"error\",\"id\":\"" + list1_forb + "\",\"code\":\"forbidden\",\"error\":\"denied\"}")
   let v1_forb = emitted_view(95L, previous=v1_timeout)
   hcw_must(present::cj_arr(v1_forb, "items").length() == 0, "connect.list forbidden clears retained rows immediately")
+  let forb_calls = [
+    ("930", "connect.hubUpsert", "{\"workspace\":\"" + IT_WS1 + "\",\"id\":\"hub-ok\",\"revision\":1,\"config\":{\"enabled\":false}}"),
+    ("931", "connect.hubDelete", "{\"workspace\":\"" + IT_WS1 + "\",\"id\":\"hub-ok\",\"revision\":1}"),
+    ("932", "connect.hubVerify", "{\"workspace\":\"" + IT_WS1 + "\",\"id\":\"hub-ok\"}"),
+    ("933", "connect.hubReconnect", "{\"workspace\":\"" + IT_WS1 + "\",\"id\":\"hub-ok\"}"),
+    ("934", "connect.hubMoveOut", "{\"workspace\":\"" + IT_WS1 + "\",\"id\":\"hub-ok\",\"revision\":1,\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\"}"),
+  ]
+  for entry in forb_calls {
+    pion_rt_test_emitted_clear()
+    send(h1, sess1, "{\"id\":" + entry.0 + ",\"call\":\"" + entry.1 + "\",\"params\":" + entry.2 + "}")
+    hcw_must(emitted_text().contains("hub_connector_changed"), entry.1 + " must fail closed after forbidden clears snapshot: " + emitted_text())
+  }
+  hcw_must(!hcw_has_pending_send(h1, "connect.upsert"), "no connect.upsert sent after forbidden")
+  hcw_must(!hcw_has_pending_send(h1, "connect.delete"), "no connect.delete sent after forbidden")
+  hcw_must(!hcw_has_pending_send(h1, "connect.verify"), "no connect.verify sent after forbidden")
+  hcw_must(!hcw_has_pending_send(h1, "connect.reconnect"), "no connect.reconnect sent after forbidden")
+  hcw_must(!hcw_has_pending_send(h1, "connect.admin"), "no connect.admin sent after forbidden")
   clear_hub_pool(sess1)
   let _ = h1.rt.run_ready()
 
@@ -968,4 +985,39 @@ test "hub_connect_wait_retry: review guards cover error display, welcomed-stale 
   hcw_must(present::cj_arr(present::cj_at(v4_err, "wait"), "failing").length() == 1, "C error surfaces in wait.failing after ignored draining reply")
   clear_hub_pool(sess4)
   let _ = h4.rt.run_ready()
+
+  // 5. Rotating from A (with connectors) to B (without connectors) clears list and detail immediately upon swap
+  //    with no extra event, and disconnecting B does not bring retained rows back.
+  let h5 = Harness::new(hub_key=true)
+  let sess5 = signed_in_session(h5)
+  read_me(h5, sess5)
+  rsm_answer_me(h5, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h5, IT_WS1, [])
+  let now5 = h5.rt.now() / 1000L
+  hcw_connect_hub_ws(h5, url, 91, [IT_WS1], org_exp=now5 + 500L, expires_at=now5 + 3600L)
+  let list5_init = hcw_ws_sent_for(h5, 91, "connect.list")
+  hcw_ws_reply_for(h5, 91, "{\"type\":\"connect.list.ok\",\"id\":\"" + list5_init + "\",\"connects\":[" + hcw_hub_row("hub-rot-bot") + "]}")
+  pion_rt_test_emitted_clear()
+  send(h5, sess5, "{\"id\":100,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  send(h5, sess5, "{\"id\":101,\"subscribe\":{\"topic\":\"connect\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"hub\",\"id\":\"hub-rot-bot\"}}")
+  let v5 = emitted_view(100L)
+  let d5 = emitted_view(101L)
+  hcw_must(hcw_find_item(v5, "hub", "hub-rot-bot").is_some() && hcw_hub_available(d5), "initial row and detail loaded on A")
+  pion_rt_test_emitted_clear()
+  h5.rt.advance(5000)
+  let _ = h5.rt.run_ready()
+  hcw_connect_hub_ws(h5, url, 92, [IT_WS1], caps="[\"streams-v1\"]", org_exp=now5 + 3600L, expires_at=now5 + 7200L)
+  let _ = h5.rt.run_ready()
+  let v5_nocap = emitted_view(100L, previous=v5)
+  let d5_nocap = emitted_view(101L, previous=d5)
+  hcw_must(present::cj_arr(v5_nocap, "items").length() == 0, "rotation to Hub without connectors clears list immediately")
+  hcw_must(!present::cj_true(present::cj_at(v5_nocap, "wait"), "reading"), "rotation without connectors clears wait.reading")
+  hcw_must(present::cj_true(present::cj_at(v5_nocap, "wait"), "empty"), "rotation without connectors settles empty")
+  hcw_must(d5_nocap is base_codec::Json::Null, "rotation without connectors clears detail immediately")
+  pion_rt_test_emitted_clear()
+  hcw_disconnect_ws_for(h5, 92)
+  let v5_disc = emitted_view(100L, previous=v5_nocap)
+  hcw_must(present::cj_arr(v5_disc, "items").length() == 0, "disconnecting rotated Hub without connectors does not restore old rows")
+  clear_hub_pool(sess5)
+  let _ = h5.rt.run_ready()
 }

@@ -93,16 +93,27 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
   if moving && self.hub_connects.moving.get(target).is_some() {
     return Some(protocol::CoreEvent::Err(id, hub_connect_fault(lang, "hub_migration_pending").error))
   }
-  let existing_row_op = (name == "connect.hubUpsert" && cid != "") || name == "connect.hubDelete" || name == "connect.hubVerify" || name == "connect.hubReconnect" || name == "connect.hubMoveOut"
+  let strict_live_op = (name == "connect.hubUpsert" && cid != "") || name == "connect.hubDelete" || name == "connect.hubMoveOut"
+  let verify_or_reconnect = name == "connect.hubVerify" || name == "connect.hubReconnect"
   let changed = hub_connect_fault(lang, "hub_connector_changed").error
-  if existing_row_op && self.hub_snapshot_retains(ws) && self.hub_connector_snapshot(ws).is_none() {
+  let existing_row_ok = fn() -> Bool {
+    if strict_live_op {
+      return self.hub_connector_snapshot(ws).is_some()
+    }
+    if verify_or_reconnect {
+      return self.hub_connector_snapshot(ws).is_some()
+      || (!self.hub_snapshot_retains(ws) && self.hub_connects.list_seen.get(ws).is_none())
+    }
+    true
+  }
+  if !existing_row_ok() {
     return Some(protocol::CoreEvent::Err(id, changed))
   }
   let epoch = self.account_epoch
   let gen = self.auth.workspace_auth_gen(ws)
   let may = fn() -> Bool {
     self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.hub_can_manage(ws)
-    && (!existing_row_op || !(self.hub_snapshot_retains(ws) && self.hub_connector_snapshot(ws).is_none()))
+    && existing_row_ok()
   }
   let io = HubConnectIo::{
     lang,
@@ -220,9 +231,11 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
       })) })
     }
     "connect.hubDelete" if hub_connect_id(cid) && revision > 0L => {
-      if let Some(snapshot) = self.hub_connector_snapshot(ws) {
-        if hub_snapshot_row(snapshot, cid, revision).is_none() { return Some(protocol::CoreEvent::Err(id, changed)) }
+      let snapshot = match self.hub_connector_snapshot(ws) {
+        Some(value) => value
+        None => return Some(protocol::CoreEvent::Err(id, changed))
       }
+      if hub_snapshot_row(snapshot, cid, revision).is_none() { return Some(protocol::CoreEvent::Err(id, changed)) }
       hub_delete(io, cid, revision, fn(r) { report(hub_result_map(r, fn(_) { base_codec::Json::Null })) })
     }
     "connect.hubVerify" | "connect.hubReconnect" if hub_connect_id(cid) =>
@@ -234,9 +247,11 @@ fn ClientCore::call_hub_connect(self : ClientCore, id : Int64, name : String, pa
       hub_move_in(io, cid, report, source_station=source_station)
     }
     "connect.hubMoveOut" if hub_connect_id(cid) && revision > 0L => {
-      if let Some(snapshot) = self.hub_connector_snapshot(ws) {
-        if hub_snapshot_row(snapshot, cid, revision).is_none() { return Some(protocol::CoreEvent::Err(id, changed)) }
+      let snapshot = match self.hub_connector_snapshot(ws) {
+        Some(value) => value
+        None => return Some(protocol::CoreEvent::Err(id, changed))
       }
+      if hub_snapshot_row(snapshot, cid, revision).is_none() { return Some(protocol::CoreEvent::Err(id, changed)) }
       self.hub_connects.moving.set(target, true)
       hub_move_out(io, cid, revision, report)
     }

@@ -10,6 +10,7 @@ struct HubConnectState {
   reading : Map[String, Bool]
   read_seq : Map[String, Int64]
   mut next_read_seq : Int64
+  list_seen : Map[String, Bool]
   moving : Map[String, Bool]
   retry_attempts : Map[String, Int]
   retry_timers : Map[String, effect::Fiber[Unit]]
@@ -37,7 +38,7 @@ struct HubConnectSnapshot {
 
 fn HubConnectState::new() -> HubConnectState {
   HubConnectState::{
-    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), read_seq: Map::new(), next_read_seq: 0L, moving: Map::new(),
+    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), read_seq: Map::new(), next_read_seq: 0L, list_seen: Map::new(), moving: Map::new(),
     retry_attempts: Map::new(), retry_timers: Map::new(), list_errors: Map::new(), waiting_shown: Map::new(),
     hub_samplers: Map::new(), hub_turn: 0L, hub_values: Map::new(), hub_last: Map::new(), hub_samples: Map::new(),
     hub_paused: Map::new(),
@@ -67,6 +68,7 @@ fn ClientCore::hub_connects_let_go(self : ClientCore) -> Unit {
   held.retry_timers.clear()
   held.retry_attempts.clear()
   held.read_seq.clear()
+  held.list_seen.clear()
   held.list_errors.clear()
   held.waiting_shown.clear()
 }
@@ -219,6 +221,7 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
         }
         match ok_rows {
           Some(rows) => {
+            held.list_seen.set(ws, true)
             held.retry_attempts.remove(ws)
             held.list_errors.remove(ws)
             held.waiting_shown.remove(ws)
@@ -234,6 +237,7 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
               err_msg = hub_connect_fault(self.lang, "hub_connectors_unavailable").error.message
             }
             if forbidden {
+              held.list_seen.set(ws, true)
               self.cancel_hub_connect_retry(ws)
               held.snapshots.remove(ws)
               held.waiting_shown.remove(ws)
