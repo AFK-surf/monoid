@@ -921,7 +921,7 @@ fn station_overview_flag(db : sql::Sql, address : String, cache_key : String, re
 // Only the missing or unfinished projection of an older writer needs the overview.
 fn origin_column(db : sql::Sql) -> String {
   "CASE WHEN p.origin_rev IS NOT NULL THEN json_extract(p.origin,'$') WHEN json_valid(s.json) THEN json_extract((" +
-  part_of("origin", overview_fields_sql(db)) + "),'$') END"
+  overview_origin_expr_sql(db, "s") + "),'$') END"
 }
 
 fn mesh_origin(value : base_codec::Json) -> Option[String] {
@@ -1253,7 +1253,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
   let profiles = if split { "json(coalesce(" + overview_profiles_sql(db) + ",s.json->'$.profiles'))" } else { "s.json->'$.profiles'" }
   let cols = match page {
     "software" => common + ",'software',coalesce(s.json->'$.software',s.json->'$.overview.software',json(p.software)),'dismissedUpdate',coalesce(s.json->'$.dismissedUpdate',s.json->'$.overview.dismissedUpdate')"
-    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh',(" + overview_fields_sql(db) + ")->'$.mesh','profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
+    "profiles" => common + ",'profiles'," + profiles + ",'sharing',s.json->'$.sharing','shareAllowAuto',s.json->'$.shareAllowAuto','autoChats',s.json->'$.autoChats','mesh'," + overview_field_json_sql(db, "s", "mesh") + ",'profileMode',s.json->'$.profileMode','overview',CASE WHEN json_type(s.json,'$.overview')='object' THEN json_object('profiles',s.json->'$.overview.profiles','sharing',s.json->'$.overview.sharing') END"
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
@@ -1274,7 +1274,7 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     if !read_station_parts(db, stmt, 5, fn() -> String {
       "SELECT s.address,s.confirmed,coalesce(" + brief + ",json_object(" + cols + "))," +
       "json_extract(CASE WHEN p.origin_rev IS NULL THEN CASE WHEN json_valid(s.json) THEN (" +
-      part_of("origin", overview_fields_sql(db)) + ") END ELSE p.origin END,'$'),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')" +
+      overview_origin_expr_sql(db, "s") + ") END ELSE p.origin END,'$'),json_type(coalesce(p.brief,s.json),'$.schedulingEnforced')" +
       MISSING_STATIONS + " LEFT JOIN station_part p ON p.address=s.address AND p.brief_rev IS NOT NULL WHERE (p.brief IS NOT NULL OR json_valid(s.json))"
     }, fn(r : sql::SqlRow) -> Unit {
       parts.push(read(r))

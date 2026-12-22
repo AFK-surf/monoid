@@ -898,7 +898,7 @@ pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> 
   let stmt = if !has_overview {
     "SELECT s.address, s.kind, s.json, s.confirmed, NULL, NULL FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
   } else {
-    "SELECT s.address, s.kind, " + overview_fields_sql(db) + ", s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", NULL" +
+    "SELECT s.address, s.kind, s.json, s.confirmed, " + (if has_overview_profiles(db) { overview_profiles_sql(db) } else { "NULL" }) + ", " + overview_fields_json_sql(db) +
     " FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
   }
   match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
