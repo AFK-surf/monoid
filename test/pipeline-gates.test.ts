@@ -3182,6 +3182,25 @@ for (const frag of ${JSON.stringify(fragments)}) {
   }
 }
 
+// The directory actions/upload-artifact drops from several paths: the longest one all of them share, a pattern
+// counting from the directory before its first wildcard.
+function artifactRoot(paths: string[]): string {
+  assert.ok(paths.length > 1, "one path alone has a root of its own");
+  const parts = paths.map(path => {
+    const all = path.split("/");
+    const wild = all.findIndex(part => /[*?[]/.test(part));
+    return wild < 0 ? all : all.slice(0, wild);
+  });
+  const differs = parts[0]!.findIndex((part, i) => parts.some(other => other[i] !== part));
+  return parts[0]!.slice(0, differs < 0 ? undefined : differs).join("/");
+}
+
+test("artifactRoot shrinks and grows with the paths uploaded", () => {
+  assert.equal(artifactRoot(["pion/app/out/*.exe", "pion/app/e2e/win"]), "pion/app");
+  assert.equal(artifactRoot(["pion/app/out/*.exe", "pion/app/e2e/win", "pion/updater/native"]), "pion");
+  assert.equal(artifactRoot(["pion/app/out/*.exe", "pion/app/out/*.sha256"]), "pion/app/out");
+});
+
 test("preview runs the ARM64 installer from the build artifact with its relative inputs", t => {
   const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
   const name = "app-windows-arm64-${{ github.sha }}";
@@ -3197,9 +3216,13 @@ test("preview runs the ARM64 installer from the build artifact with its relative
   assert.ok(!steps.some(s => s.uses?.startsWith("actions/checkout@") || s.run?.includes("rm -rf .git")));
   const download = steps.find(s => s.uses?.startsWith("actions/download-artifact@"));
   assert.equal(download?.with?.name, name);
-  assert.equal(download?.with?.path, "${{ runner.temp }}/setup");
+  // Where an uploaded path is once downloaded, under runner.temp: the steps below must read it there.
+  const root = artifactRoot(paths);
+  const into = String(download?.with?.path).replace(/^\$\{\{ runner\.temp \}\}\//, "");
+  const landed = (path: string) => posix.join(into, posix.relative(root, path));
+  assert.equal(landed("pion/app"), "setup/app");
   const runs = steps.map(s => s.run).join("\n");
-  for (const path of paths.slice(2, 4)) assert.ok(runs.includes('"$RUNNER_TEMP/setup/' + path.slice(5) + '"'));
+  for (const path of paths.slice(2, 4)) assert.ok(runs.includes(`"$RUNNER_TEMP/${landed(path)}"`));
   assert.ok(runs.includes('exe=$(ls "$RUNNER_TEMP"/setup/app/out/setup-arm64/stillfail-setup-*.exe)'));
   assert.ok(runs.includes('bash "$RUNNER_TEMP/setup/app/e2e/win/setup.sh" "$exe"'));
   const logs = steps.find(s => s.uses?.startsWith("actions/upload-artifact@"));
@@ -3207,11 +3230,10 @@ test("preview runs the ARM64 installer from the build artifact with its relative
     "${{ runner.temp }}/setup/app/out/setup-arm64/*.log", "${{ runner.temp }}/setup/app/out/setup-arm64/result.txt",
   ]);
 
-  // The artifact strips the common pion/ directory.
   const dir = mkdtempSync(join(tmpdir(), "arm64-setup-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, path.slice(5)), { recursive: true });
-  const d = join(dir, "app/e2e/win");
+  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, landed(path)), { recursive: true });
+  const d = join(dir, "setup/app/e2e/win");
   const setup = readFileSync(join(d, "setup.sh"), "utf8");
   assert.ok(setup.includes('"$D/../../scripts/waitfor.mjs"'));
   assert.ok(existsSync(join(d, "../../scripts/waitfor.mjs")));
