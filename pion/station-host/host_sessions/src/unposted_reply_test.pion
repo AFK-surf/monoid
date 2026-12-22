@@ -252,7 +252,7 @@ test "StateWriteDone with posted=true clears has_unposted_said while posted=fals
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let engine = r2_test_engine(dir, owner.events)
   let rep_ch1 : Channel[host_http::Reply] = Channel::new(1)
-  debug_assert(box.send(Request::StateWriteDone("s1", "t1", "", 0L, false, false, false, 0L, 0L, Some((host_http::Pending::waiting(rep_ch1), reply(200, "{\"ok\":1}"))))), "enqueue posted=false")
+  debug_assert(box.send(Request::StateWriteDone("s1", "t1", "", 0L, false, false, false, 0L, 0L, "", Some((host_http::Pending::waiting(rep_ch1), reply(200, "{\"ok\":1}"))))), "enqueue posted=false")
   let _ = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
   debug_assert(has_unposted_said(owner, "s1", "t1"), "posted=false must not clear unposted state")
 
@@ -260,7 +260,7 @@ test "StateWriteDone with posted=true clears has_unposted_said while posted=fals
   let box2_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box2 = match box2_r { Ok(m) => m; Err(e) => panic(e) }
   let rep_ch2 : Channel[host_http::Reply] = Channel::new(1)
-  debug_assert(box2.send(Request::StateWriteDone("s1", "t1", "", 0L, false, true, true, 0L, 1L, Some((host_http::Pending::waiting(rep_ch2), reply(200, "{\"ok\":2}"))))), "enqueue posted=true")
+  debug_assert(box2.send(Request::StateWriteDone("s1", "t1", "", 0L, false, true, true, 0L, 1L, "", Some((host_http::Pending::waiting(rep_ch2), reply(200, "{\"ok\":2}"))))), "enqueue posted=true")
   let _ = settle_for_handover_at(None, engine, db, owner, box2, fn() -> Int64 { 2010L }, wait_ms=20L)
   debug_assert(!has_unposted_said(owner, "s1", "t1"), "posted=true must clear unposted state")
 

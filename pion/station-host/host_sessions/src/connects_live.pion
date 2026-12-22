@@ -1283,7 +1283,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   match posted.weixin_partial {
                     Some(outcome) => {
                       let pseq = persist_weixin_partial_outbound(w, job, outcome)
-                      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, true, 0L, pseq, None)) { wake() }
+                      if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, true, 0L, pseq, "", None)) { wake() }
                     }
                     None => ()
                   }
@@ -1405,6 +1405,8 @@ fn try_post_connect_async(
   drive_state : Option[host_connects::DriveHttpState] = None,
   // (where a card withdrawn here is told: the actor's events, by a caller on the actor)
   on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
+  held_id~ : String = "",
+  active_turn_id~ : String = "",
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1454,13 +1456,14 @@ fn try_post_connect_async(
   }
   // (a card goes with the words that ask it: conversations.ts)
   if text.trim() == "" { return Some(Some(text_result(if prop(args, "card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" }, true))) }
-  let turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [sender]) {
+  let db_turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [sender]) {
     Ok(Some(r)) => text_column(r, "id")
     _ => ""
   }
-  if kind != "" && turn_id == "" {
+  if kind != "" && db_turn_id == "" {
     return Some(Some(text_result("no active turn", true)))
   }
+  let turn_id = if db_turn_id != "" { db_turn_id } else if held_id != "" { active_turn_id } else { "" }
   let sess_row = match db.first("SELECT connect, profile, model, effort, runtime, workspace FROM sessions WHERE key=?1 AND archived_at IS NULL LIMIT 1", [sender]) {
     Ok(Some(r)) => r
     _ => return Some(Some(text_result("unknown chat", true)))
@@ -1555,6 +1558,7 @@ fn try_post_connect_async(
     why: why,
     about: about,
     turn_id: turn_id,
+    held_id: held_id,
     identity: identity,
     is_progress: kind == "",
     args_str: base_codec::json_stringify(args),

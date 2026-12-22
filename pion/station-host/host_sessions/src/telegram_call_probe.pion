@@ -30,7 +30,7 @@ pub fn telegram_call_probe_for_test(w : World, which : String, data : String, co
         is_slack: false, is_comma: false, is_group: false, is_weixin: false, is_telegram: true, is_plugin: false,
         session_workspace: "/w", channel: "tg_5", reply_ts_opt: Some("tg_5"), explicit_reply_to: None, edit_ts_opt: None,
         can_fold_opening: false, existing_tid: 0L, to: "tg_5/tg_5", text: "hi", files: files.to_imm(),
-        card_raw: None, slack_card_raw: None, kind: "message", state: "", why: "", about: None, turn_id: "",
+        card_raw: None, slack_card_raw: None, kind: "message", state: "", why: "", about: None, turn_id: "", held_id: "",
         identity: "{}", is_progress: false, args_str: "{}", signin: None, rid: "1", done: host_http::Pending::waiting(dummy),
       }
       let res = telegram_post_job_message(w, job, [])
