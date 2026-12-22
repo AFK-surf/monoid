@@ -74,6 +74,22 @@ pub fn run_output(w : World, token : host_runtime::CancelToken, args : Array[Str
   command(w, token, args, timeout)
 }
 
+// How long a killed tree is waited on: one stuck in the kernel, or left unreaped, is let be after it.
+let END_TREE_MS : Int64 = 2000L
+
+// A command ended with all it started. Its own exit says nothing of its children, killed with it but maybe still going:
+// its group is waited for until none is left, so what runs next never meets them. (Windows has no groups: an error, at once)
+fn end_tree(w : World, child : proc::Child) -> Unit {
+  let group = proc::child_pid(child)
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  let until = clock_monotonic_us() + END_TREE_MS * 1000L
+  while clock_monotonic_us() < until && proc::pgid_signal(w, group, 0) is Ok(_) {
+    sleep_ms(w, 2) // timer: the system tells no one of a grandchild's end, so its group is asked until it is empty
+  }
+}
+
 // Shared by runtime updates and the MAR probe before a new runner starts.
 pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[String], opts : proc::SpawnOptions, limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   if host_runtime::cancelled(stop) { return (false, "", -1) }
@@ -92,9 +108,7 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
   while open[0] || open[1] {
     if host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline {
       let timed_out = !host_runtime::cancelled(stop)
-      let _ = proc::child_kill_tree(w, child)
-      let _ = proc::child_wait(w, child)
-      proc::child_close(w, child)
+      end_tree(w, child)
       return (false, said_all.to_string(), if timed_out { -2 } else { -1 })
     }
     for which in [0, 1] {
@@ -115,9 +129,7 @@ pub fn run_lines(w : World, stop : host_runtime::CancelToken, argv : Array[Strin
     }
     if host_runtime::cancelled(stop) || clock_now_ms(w) >= deadline {
       let timed_out = !host_runtime::cancelled(stop)
-      let _ = proc::child_kill_tree(w, child)
-      let _ = proc::child_wait(w, child)
-      proc::child_close(w, child)
+      end_tree(w, child)
       return (false, said_all.to_string(), if timed_out { -2 } else { -1 })
     }
     sleep_ms(w, 50) // timer: poll child exit after stdout/stderr EOF until stop or deadline
