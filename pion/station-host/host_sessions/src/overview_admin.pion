@@ -604,7 +604,7 @@ fn admin_post_machine_profile_validate(
 ) -> Result[(String, host_upkeep::MachineLogins), host_http::Reply] {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return Err(reply(400, "{\"error\":\"invalid JSON\"}")) }
   let runtime = field(parsed, "runtime").trim()
-  if runtime != "claude" && runtime != "codex" {
+  if !host_upkeep::machine_runtimes().contains(runtime) {
     return Err(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))]))))
   }
   let id = "machine-" + runtime
@@ -670,8 +670,8 @@ fn admin_post_machine_profile_finish(
   if !usable { return said_json(400, words.tr("station.machine.keychain", [])) }
   match pending { Some(p) => match p.admit_write(db, false) { Some(r) => return r; None => () }; None => () }
   let name = match base_codec::json_get(login, "email") {
-    Some(Str(e)) if e != "" => e
-    _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
+    Some(Str(e)) if e != "" && host_upkeep::machine_acp_command(runtime).is_none() => e
+    _ => machine_runtime_label(runtime)
   }
   // (made as a member's is: profiles_pace.pion `adopt_machine_profile`)
   match adopt_machine_profile(w, data, id, runtime, name, base_codec::json_obj([])) {

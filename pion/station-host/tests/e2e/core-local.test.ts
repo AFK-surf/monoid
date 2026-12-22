@@ -96,6 +96,90 @@ test("the machine's own login is taken up for the app with no account, and its c
   await up.stop();
 });
 
+const script = (dir: string, name: string, text: string) => fs.writeFileSync(path.join(dir, name), text, { mode: 0o755 });
+const put = (file: string, text: string) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text, { mode: 0o600 }); };
+
+/// Cursor's own command line, signed in in a terminal: what `status` says, and its agent over ACP.
+const CURSOR = `#!${process.execPath}
+if (process.argv[2] === "status") { console.log("\\n \u2713 Logged in as lin@example.com\\n"); process.exit(0); }
+if (!process.argv.includes("acp")) { console.log("2026.12.01"); process.exit(0); }
+const say = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+let tools, to;
+require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
+  const m = JSON.parse(line);
+  if (m.id === undefined || !m.method) return;
+  if (m.method === "initialize") return say({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [] } });
+  if (m.method === "session/new" && !process.argv.includes("--trust")) return say({ id: m.id, error: { code: -32600, message: "Invalid request: Workspace Trust Required" } });
+  if (m.method === "session/new") tools = m.params.mcpServers[0];
+  if (m.method === "session/new") return say({ id: m.id, result: { sessionId: "s1" } });
+  if (m.method !== "session/prompt") return say({ id: m.id, result: {} });
+  // (the last: the station's instructions before the message name the attribute too)
+  to = [...m.params.prompt.map((b) => b.text || "").join("").matchAll(/thread="([^"]+)"/g)].pop()?.[1] ?? to;
+  const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  for (const h of tools.headers) headers[h.name] = h.value;
+  await fetch(tools.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "chat_post", arguments: { to, title: "A chat", text: "r-reply from cursor", kind: "all_done", done: "replied" } } }) }).then((r) => r.text());
+  say({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "posted" } } } });
+  say({ id: m.id, result: { stopReason: "end_turn" } });
+});
+`;
+
+test("Cursor signed in in a terminal answers with no account and nothing pressed", { skip, timeout: 120_000 }, async () => {
+  const home = fresh("home"), cli = fresh("cli");
+  script(cli, "cursor-agent", CURSOR);
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${cli}:/usr/bin:/bin`, HOME: home, STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the login taken up", () => config()?.profiles?.length === 1, () => `${JSON.stringify(config())}\n${up.err()}`, 40_000);
+  const [p] = config().profiles;
+  assert.deepEqual([p.id, p.name, p.runtime, p.acp.command, p.localOnly], ["machine-cursor", "Cursor", "acp", "cursor-agent", true]);
+  const st = `${LOCAL}/${s.id}`;
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "acp");
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
+  const said = () => rows<{ author_kind: string; text: string }>(s.data, "SELECT author_kind, text FROM entries ORDER BY n");
+  await given("the agent's answer", () => said().some((e) => e.author_kind === "agent" && /r-reply/.test(e.text)), () => `${JSON.stringify(said())}\n${up.err()}`, 60_000);
+  await up.stop();
+});
+
+test("every other login a terminal made is taken up, each home on the machine's own", { skip, timeout: 120_000 }, async () => {
+  const home = fresh("home"), cli = fresh("cli");
+  for (const name of ["grok", "devin", "agy", "copilot"]) script(cli, name, "#!/bin/sh\necho 1.0.0\n");
+  script(cli, "kiro-cli", `#!/bin/sh\ncase "$1" in whoami) echo '{"email":"lin@example.com"}' ;; *) echo 1.0.0 ;; esac\n`);
+  const kiro = process.platform === "darwin" ? path.join(home, "Library", "Application Support", "kiro-cli") : path.join(home, ".local", "share", "kiro-cli");
+  const agy = JSON.stringify({ token: { access_token: "a", refresh_token: "r" }, auth_method: "consumer" });
+  put(path.join(home, ".grok", "auth.json"), JSON.stringify({ "https://auth.x.ai::c": { key: "k", email: "lin@example.com" } }));
+  put(path.join(home, ".local", "share", "devin", "credentials.toml"), 'windsurf_api_key = "fixture-key"\n');
+  put(path.join(kiro, "data.sqlite3"), "");
+  put(path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), agy);
+  put(path.join(home, ".copilot", "config.json"), '// made by copilot\n{"loggedInUsers":[{"host":"https://github.com","login":"lin"}]}');
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${cli}:/usr/bin:/bin`, HOME: home, STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the logins taken up", () => config()?.profiles?.length === 5, () => `${JSON.stringify(config())}\n${up.err()}`, 60_000);
+  assert.deepEqual([...config().localLogins].sort(), ["agy", "copilot", "devin", "grok", "kiro"]);
+  assert.ok(config().profiles.every((p: any) => p.localOnly === true), "this machine's own chats' alone");
+  const at = (id: string, ...rest: string[]) => path.join(s.data, "homes", id, ...rest);
+  await given("the homes made", () => fs.existsSync(at("machine-agy", "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token")), up.err);
+  assert.equal(fs.readlinkSync(at("machine-devin", "devin", "data", "devin")), path.join(home, ".local", "share", "devin"));
+  assert.equal(fs.readlinkSync(at("machine-kiro", "kiro", "data", "kiro-cli")), kiro);
+  const copy = at("machine-agy", "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  assert.equal(fs.readFileSync(copy, "utf8"), agy);
+  assert.equal(fs.statSync(copy).mode & 0o777, 0o600);
+  await up.stop();
+});
+
 test("what is said at this machine is no member's of the workspace its station is in, by list or by name", { skip: skip || coreSkip, timeout: 120_000 }, async () => {
   const w = await coreAndStation(bin);
   const door = () => readJson(path.join(w.data, "run", "app.json"));

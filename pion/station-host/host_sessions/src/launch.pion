@@ -436,7 +436,7 @@ fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, w
     None => true
     Some(a) => {
       if kept_local(raw, a) { return false }
-      if station_drivers::custom_acp_driver(prof) && home != Some(a) { return false }
+      if station_drivers::custom_acp_driver(prof) && !acp_at_home(a, home) { return false }
       let share = prop(raw, "share")
       if prop(share, "borrowed") is Bool(true) {
         match prop(share, "workspaces") {
@@ -593,6 +593,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let runner_bin_opt = if wants_tui { runner_binary(w, assets, data) } else { None }
   // (its app-server's home ready as codex.ts `Host.start` makes it, a machine profile's on the machine's login)
   if (kind is station_drivers::RuntimeKind::Codex) && !codex_home_ready(w, profile) { return Err("cannot make the profile's home") }
+  if profile.machine && !(kind is station_drivers::RuntimeKind::Codex) { let _ = machine_home_ready(w, runtime, profile.home) }
   let spec0 = build_planned_launch_spec(
     kind,
     station_drivers::OpenOptions::{

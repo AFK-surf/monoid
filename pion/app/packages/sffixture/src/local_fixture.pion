@@ -6,7 +6,8 @@ import "ui"
 
 // This device's own space with nobody signed in (sfbase's local_space.pion), over the made-up core's first workspace:
 // `newchat-local` its agents ready, `-none` none on the machine, `-login` Claude Code installed and signed in to
-// nowhere, `-offered` signed in to but on no profile, `-starting` its station not up yet. The made-up core says `ws1`; here every address of it is the space's own.
+// nowhere, `-offered` signed in to but on no profile, `-many` neither Claude Code nor Codex but others installed,
+// `-starting` its station not up yet. The made-up core says `ws1`; here every address of it is the space's own.
 
 fn local_said_of(v : codec::Json, from : String, to : String) -> codec::Json {
   match v {
@@ -77,7 +78,11 @@ pub fn local_fixture(mode : String) -> sfbase::Source {
           v
         })
         ("stationPart", _) if asked.get("part") == Some(settings::str("machineLogins")) =>
-        Some(codec::Json::Array([login("claude", mode != "newchat-local-none", ready || mode == "newchat-local-offered"), login("codex", ready, ready)]))
+        Some(codec::Json::Array(if mode == "newchat-local-many" {
+          [login("claude", false, false), login("codex", false, false), login("cursor", true, false), login("copilot", true, false), login("grok", true, false)]
+        } else {
+          [login("claude", mode != "newchat-local-none", ready || mode == "newchat-local-offered"), login("codex", ready, ready)]
+        }))
         (_, v) => v
       }
       sfbase::Topic::{ ..t, value: collections::opt_map(value, fn(v) { local_said_of(v, "ws1", own) }) }

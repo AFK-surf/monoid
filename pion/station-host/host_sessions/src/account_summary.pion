@@ -465,7 +465,7 @@ fn enabled_runtimes_in(cfg : base_codec::Json, home : Option[String], ws : Strin
     if !allowed { continue }
     for rt in resolved_profile_runtimes(entry) {
       if has_name(off,rt) { continue }
-      if rt == "acp" && at != "" && home != Some(at) && station_drivers::custom_acp(entry) { continue }
+      if rt == "acp" && at != "" && !acp_at_home(at,home) && station_drivers::custom_acp(entry) { continue }
       if !out.contains(rt) { out.push(rt) }
     }
   }

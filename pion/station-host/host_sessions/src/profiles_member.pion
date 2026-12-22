@@ -559,7 +559,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       Some(self.later(GiveToken(id,home_of_profile(self.data,p),field(body,"token")),ask))
     }
     "check" => {
-      if station_drivers::custom_acp(p) && !(ask.viewer.manages() && ask.viewer.home) {
+      if station_drivers::custom_acp(p) && !acp_managed_by(ask.viewer) {
         return Some(Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly")))
       }
       // (accounts/index.ts `check`: a profile turned off is checked neither by hand nor in the background)

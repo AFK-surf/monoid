@@ -32,6 +32,18 @@ pub fn runtime_label(rt : String) -> String {
 }
 
 ///|
+/// The provider whose plan runtime `rt` is signed in to with, as the add page names it.
+pub fn runtime_plan_provider(rt : String) -> String {
+  match rt {
+    "claude" => "anthropic"
+    "codex" => "openai"
+    "grok" => "xai"
+    "agy" => "google"
+    _ => rt
+  }
+}
+
+///|
 /// Every runtime, in the order they are offered (`format.ts` `RUNTIMES`).
 pub fn runtime_kinds() -> Array[String] {
   ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]

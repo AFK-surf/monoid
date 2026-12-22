@@ -201,7 +201,7 @@ fn ProfileDoor::edit_profile_with(
   let body_j = base_codec::json_obj(body)
   let words = failover_words_for(None,self.data)
   let acp = field(existing,"runtime") == "acp" || field(body_j,"runtime") == "acp"
-  let home_manager = ask.viewer.manages() && ask.viewer.home
+  let home_manager = acp_managed_by(ask.viewer)
   if edits_builtin_acp(existing, body_j) { return Some(acp_profile_refusal(words,400,"station.profile.acpInvalidCommand")) }
   if (base_codec::json_get(body_j,"acp").is_some() || field(body_j,"runtime") == "acp" || station_drivers::custom_acp(existing)) && !home_manager {
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
@@ -561,7 +561,7 @@ fn ProfileDoor::delete_profile_status(self : ProfileDoor, db : sql_db::Db, id : 
 fn ProfileDoor::delete_profile(self : ProfileDoor, w : World, db : sql_db::Db, owner : TurnOwner, id : String, ask : host_mesh::MemberAsk, overview : () -> OverviewBuild) -> Option[host_http::Reply] {
   // (accounts/index.ts `deleteProfile`: an unknown one throws in its config edit, which `save` refuses 400)
   let existing = match config_profile(w, self.data, id) { Some(p) => p; None => return Some(said_json(400, "unknown profile " + id)) }
-  let home_manager = ask.viewer.manages() && ask.viewer.home
+  let home_manager = acp_managed_by(ask.viewer)
   let words = words_in(w,self.data,machine_lang(ask))
   if station_drivers::custom_acp(existing) && !home_manager {
     return Some(acp_profile_refusal(words,403,"station.profile.acpManagersOnly"))
@@ -718,6 +718,10 @@ fn ProfileDoor::crud_route(
           }
         }
         _ => ()
+      }
+      // (Cursor's and GitHub Copilot's are the terminal's own command line, run in the home workspace alone)
+      if host_upkeep::machine_acp_command(field(ask.json(), "runtime")).is_some() && !ask.viewer.home && ask.viewer.workspace != host_mesh::LOCAL_WORKSPACE {
+        return Some(Some(acp_profile_refusal(words_in(w,self.data,machine_lang(ask)),400,"station.share.acpLocalOnly")))
       }
       // (one the machine's own chats alone run on: given to this workspace too, never a second on the same login)
       match give_local_login(w, self.data, field(ask.json(), "runtime"), ask.viewer.workspace) {

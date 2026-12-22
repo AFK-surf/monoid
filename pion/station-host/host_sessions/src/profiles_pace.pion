@@ -39,7 +39,7 @@ fn profile_allowed_in_pace(p : base_codec::Json, viewer : host_mesh::Viewer, hom
   if console_only && !is_pool_borrowed_profile(p) { return false }
   let ws = if viewer.workspace != "" { viewer.workspace } else { home }
   if kept_local(p, ws) { return false }
-  if station_drivers::custom_acp(p) && (!viewer.home || (ws != "" && ws != home)) { return false }
+  if station_drivers::custom_acp(p) && ws != host_mesh::LOCAL_WORKSPACE && (!viewer.home || (ws != "" && ws != home)) { return false }
   if ws == "" { return true }
   let share = prop(p, "share")
   if prop(share, "borrowed") is Bool(true) {
@@ -1048,8 +1048,9 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
   if !(base_codec::json_get(login, "loggedIn") is Some(Bool(true))) { return Err((400, not_in)) }
   if !(base_codec::json_get(login, "usable") is Some(Bool(true))) { return Err((400, words.tr("station.machine.keychain", []))) }
   let name = match base_codec::json_get(login, "email") {
-    Some(Str(e)) if e != "" => e
-    _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
+    // (one over ACP is named by its agent: its runtime says only ACP)
+    Some(Str(e)) if e != "" && host_upkeep::machine_acp_command(runtime).is_none() => e
+    _ => machine_runtime_label(runtime)
   }
   let body = match base_codec::json_parse(body_raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
   if record_local_login {
@@ -1085,8 +1086,8 @@ fn adopt_machine_profile(w : World, data : String, id : String, runtime : String
   let home = data + "/homes/" + id
   // (the profile is made whether or not its home is linked now: one not linked is said in the log here, and linked
   // again, where nothing is there, at every start of its app-server)
-  if runtime == "codex" {
-    if !codex_machine_login_kept(w, home) { io_eprintln(w, "machine profile " + id + " made; its home is not linked to the machine's Codex login yet (linked again as its app-server starts)") }
+  if host_upkeep::machine_acp_command(runtime).is_none() && runtime != "claude" {
+    if !machine_home_ready(w, runtime, home) { io_eprintln(w, "machine profile " + id + " made; its home is not on the machine's " + machine_runtime_label(runtime) + " login yet (tried again as it starts)") }
   } else {
     let _ = station_sys::mkdir_p(home)
   }
@@ -1133,15 +1134,19 @@ fn adopt_machine_profile_config(
           return Err(why)
         }
       }
+      let acp = host_upkeep::machine_acp_command(runtime)
       let made_fields : Array[(String, base_codec::Json)] = [
         ("id", base_codec::json_str(id)),
         ("name", base_codec::json_str(name)),
-        ("runtime", base_codec::json_str(runtime)),
-        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+        ("runtime", base_codec::json_str(if acp.is_some() { "acp" } else { runtime })),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str(if acp.is_some() { "env" } else { "subscription" }))])),
         ("home", base_codec::json_str("homes/" + id)),
         ("env", base_codec::json_obj([])),
-        ("machine", base_codec::json_bool(true)),
       ]
+      match acp {
+        Some((command, args)) => made_fields.push(("acp", station_drivers::acp_spec_json(station_drivers::AcpSpec::{ builtin: None, command: command, args: args })))
+        None => made_fields.push(("machine", base_codec::json_bool(true)))
+      }
       append_profile_manager_fields(made_fields, body)
       existing_list.push(base_codec::json_obj(made_fields))
       base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(existing_list))

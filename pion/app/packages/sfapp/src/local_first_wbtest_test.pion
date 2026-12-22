@@ -26,7 +26,7 @@ struct LfRun {
 fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
   let calls : Array[Made] = []
   new_run()
-  let modes = ["newchat-local", "newchat-local-none", "newchat-local-login", "newchat-local-offered"]
+  let modes = ["newchat-local", "newchat-local-none", "newchat-local-login", "newchat-local-offered", "newchat-local-many"]
   let made = collections::arr_map(modes, fn(m) { sffixture::fixture(m) })
   let open = signals::signal(false)
   let now = signals::signal(mode)
@@ -271,6 +271,23 @@ test "an agent signed in to in the terminal that its person took off here is off
   r.t.frame()
   let asks = r.asked("profile.useMachineLogin")
   lf_expect(asks.length() == 1 && settings::text(Some(asks[0].params), "runtime") == "claude", "not used")
+}
+
+test "the agents of the machine are the ways to one: those it has alone, signed in to with their own plan; Claude Code and Codex to install only where it has none" {
+  let r = lf_run(lf_door, mode="newchat-local-many")
+  r.opened()
+  for name in ["Cursor", "GitHub Copilot", "Grok Build", "使用 API key"] {
+    lf_expect(r.t.find(name) is Some(_), "not listed: " + name)
+  }
+  for name in ["Claude Code", "Codex", "Kiro", "Devin"] {
+    lf_expect(r.t.find(name) is None, "one the machine has not listed: " + name)
+  }
+  r.t.tap_text("登录 Cursor")
+  r.t.run_for(ui::move_most_ms)
+  lf_expect(r.t.find("登录 Copilot") is None, "still on the new chat")
+  let none = lf_run(lf_door, mode="newchat-local-none")
+  none.opened()
+  lf_expect(none.t.find("Claude Code") is Some(_) && none.t.find("Codex") is Some(_) && none.t.find("安装") is Some(_), "none to install where there is none")
 }
 
 test "signed in, this machine in a workspace and nothing open of its own: the app's station runs as the app opens, an installed one is let be" {

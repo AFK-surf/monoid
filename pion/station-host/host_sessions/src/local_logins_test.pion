@@ -151,3 +151,38 @@ test "adopt_machine_profile_config records localLogins atomically and only on su
   )
   debug_assert(r6 == Ok("machine-claude") && calls6[0] == 1 && base_codec::json_get(saved6[0], "localLogins").is_none(), "expected omitted default not to write localLogins")
 }
+
+test "Cursor's and GitHub Copilot's own command lines are taken up over ACP, once, for this machine's own space" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-acp-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let logins = match ll_json("[{\"runtime\":\"cursor\",\"loggedIn\":true,\"usable\":true,\"email\":\"lin@example.com\"},{\"runtime\":\"copilot\",\"loggedIn\":true,\"usable\":true}]") { Arr(xs) => xs; _ => [] }
+  if take_local_logins(w, dir, logins) != ["machine-cursor", "machine-copilot"] { panic("not taken up") }
+  let all = fn() -> Array[base_codec::Json] { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles")) }
+  let p = all()[0]
+  if field(p, "runtime") != "acp" || field(p, "name") != "Cursor" || field(prop(p, "acp"), "command") != "cursor-agent" || string_items(prop(prop(p, "acp"), "args")) != ["--trust", "acp"] { panic("made as " + base_codec::json_stringify(p)) }
+  if field(prop(p, "access"), "kind") != "env" || prop(p, "machine") is Bool(true) || !on_machine_login(p, "cursor") || on_machine_login(p, "copilot") { panic("whose login it is") }
+  // (forgotten as taken up, a profile still on it: not made twice)
+  let kept = base_codec::json_obj([("profiles", base_codec::json_arr(all()))])
+  if local_logins_due(kept, logins).length() != 0 { panic("due while a profile is on it") }
+  let home = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let other = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+  if !profile_serves_ws(p, Some(host_mesh::LOCAL_WORKSPACE), Some(home)) || profile_serves_ws(p, Some(home), Some(home)) { panic("whom it serves") }
+  if give_local_login(w, dir, "cursor", home) != Ok(Some("machine-cursor")) { panic("not given") }
+  if !profile_serves_ws(all()[0], Some(home), Some(home)) || profile_serves_ws(all()[0], Some(other), Some(home)) { panic("a command of its owner's serves the home workspace alone") }
+  if !acp_managed_by(host_mesh::local_viewer()) || acp_managed_by(ll_viewer(other, false)) { panic("who may edit it") }
+  aas_rm(dir)
+}
+
+test "a machine profile's home is linked to the machine's login directory, and one with a login of its own is left" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-link-" + clock_monotonic_us().to_string()
+  let src = dir + "/machine/devin"
+  let _ = station_sys::mkdir_p(src)
+  if !machine_dir_linked(src, dir + "/h1/devin/data", "devin") || !machine_dir_linked(src, dir + "/h1/devin/data", "devin") { panic("not linked") }
+  if station_sys::readlink(dir + "/h1/devin/data/devin") != Some(src) { panic("linked elsewhere") }
+  let _ = station_sys::mkdir_p(dir + "/h2/devin/data/devin")
+  if machine_dir_linked(src, dir + "/h2/devin/data", "devin") { panic("a login of its own replaced") }
+  let _ = station_sys::unlink(dir + "/h1/devin/data/devin")
+  aas_rm(dir)
+}

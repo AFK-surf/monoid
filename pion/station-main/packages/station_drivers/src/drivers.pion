@@ -1811,6 +1811,13 @@ pub fn grok_scrubbed() -> Array[String] {
   ]
 }
 
+/// Where Grok Build keeps the login a person made in a terminal (`GROK_AUTH_PATH`, else its home's `auth.json`).
+pub fn grok_machine_auth(get : (String) -> Option[String], home_dir : String, sep : String) -> String {
+  match get("GROK_AUTH_PATH") { Some(p) if p != "" => return p; _ => () }
+  let dir = match get("GROK_HOME") { Some(d) if d != "" => d; _ => nodepath::join(sep, [home_dir, ".grok"]) }
+  nodepath::join(sep, [dir, "auth.json"])
+}
+
 pub fn grok_effort(effort : Option[String]) -> Option[String] {
   match effort {
     Some(e) => if station_common::str_array_contains(["low", "medium", "high", "xhigh", "max"], e) { Some(e) } else { None }
@@ -1858,6 +1865,10 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     ),
   )
   env = env_set(env, "GROK_HOME", nodepath::join(opts.sep, [opts.profile.home, "grok"]))
+  // (one on the machine's login: its own sessions and settings, the login where a terminal's Grok Build keeps it)
+  if opts.profile.machine {
+    env = env_set(env, "GROK_AUTH_PATH", grok_machine_auth(fn(k : String) -> Option[String] { env_get(opts.station_env, k) }, opts.home_dir, opts.sep))
+  }
   env = env_set(env, "GROK_DISABLE_AUTOUPDATER", "1")
   env = env_set_default(env, "GROK_TELEMETRY_ENABLED", "0")
   env = env_set_default(env, "GROK_TELEMETRY_TRACE_UPLOAD", "0")

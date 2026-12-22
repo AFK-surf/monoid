@@ -40,14 +40,11 @@ fn ProfileDoor::machine_logins_read(self : ProfileDoor, w : World, db : sql_db::
   let overview_changed = first || said.get("_overview") != Some(overview_sig)
   said.set("_overview", overview_sig)
   let changed : Array[String] = []
-  for runtime in ["claude", "codex"] {
-    let mut now = "[]"
-    for l in logins {
-      if field(l, "runtime") == runtime {
-        now = base_codec::json_stringify(base_codec::json_arr([prop(l, "loggedIn"), prop(l, "email"), prop(l, "plan"), prop(l, "usable")]))
-      }
-    }
-    if said.get(runtime) != Some(now) { changed.push(runtime) }
+  for l in logins {
+    let runtime = field(l, "runtime")
+    let now = base_codec::json_stringify(base_codec::json_arr([prop(l, "loggedIn"), prop(l, "email"), prop(l, "plan"), prop(l, "usable")]))
+    // (one read for the first time, the later ones after Claude Code's and Codex's: as the first reading is)
+    if said.contains(runtime) && said.get(runtime) != Some(now) { changed.push(runtime) }
     said.set(runtime, now)
   }
   if !first && changed.length() == 0 { return overview_changed }
