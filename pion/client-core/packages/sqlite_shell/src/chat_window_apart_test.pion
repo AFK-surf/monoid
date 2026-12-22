@@ -122,10 +122,12 @@ test "a prefix keeping rows apart reads only a covering index, its limit before 
       if s.ran[i].contains("FROM (SELECT ") && s.ran[i].contains(", thread, session FROM chat INDEXED BY") { stmt = s.ran[i] }
     }
     must(stmt.length() > 0, "apart prefix ran")
-    let plan = window_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params=[
+    let params = [
       base_codec::json_str(store::in_order(q.stations)), base_codec::json_int(51),
       base_codec::json_str(store::keyed_apart(q.apart_threads)), base_codec::json_str(store::keyed_apart(q.apart_sessions)),
-    ]))
+    ]
+    if stmt.contains("LIMIT ?5") { params.push(base_codec::json_int(52)) }
+    let plan = window_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params=params))
     let index = if mine { "chat_mine" } else { "chat_recent" }
     let mut covered = false
     let details : Array[String] = []
