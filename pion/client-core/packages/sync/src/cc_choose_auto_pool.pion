@@ -581,3 +581,30 @@ fn ClientCore::choose_auto_rank(self : ClientCore, ws : String, a : AutoOptions,
   }
   None
 }
+
+// A station first says whether it takes automatic chats in its overview. Until then it can
+// join the allowlist or supply profiles under an enforced policy. Count it once even if
+// the policy already put it in the fallback pool. Reuse the rows held for this pick.
+fn ClientCore::choose_pending_stations(self : ClientCore, ws : String, a : AutoOptions) -> Int {
+  let pending : Map[String, Bool] = Map::new()
+  for row in self.choose_listed(ws) {
+    if !present::cj_true(row, "online") || !choose_chat_station(row) || present::cj_is_obj(present::cj_at(row, "overview")) { continue }
+    let st = row_text(row, "station")
+    if self.can_read_station_key(st, "chats:" + st) { pending.set(st, true) }
+  }
+  if a.sources.length() < a.pool.length() {
+    for row in a.pool { pending.set(row_text(row, "station"), true) }
+  }
+  if pending.length() == 0 { return 0 }
+  // Even an empty profiles array supplies a source. Only a missing model overview does not.
+  for src in a.sources { pending.remove(src.addr) }
+  for s in self.choose_ws_stations(ws) {
+    if cj_string(s, "mode") == Some("tasks") { pending.remove(choose_address(ws, row_text(s, "id"))) }
+  }
+  // A station that answered with an error or an unreadable overview is not still loading.
+  let mut count = 0
+  for st in pending.keys() {
+    if self.station_link_of(st).0 != "error" && self.overview_readable_cached(st) != Some(false) { count += 1 }
+  }
+  count
+}

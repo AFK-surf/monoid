@@ -2416,7 +2416,8 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     let has_borrow = fn() { settings::field(v(), "borrow") is Some(codec::Json::Object(_)) }
     let has_force = fn() { !has_borrow() && settings::text(v(), "force") != "" }
     let has_safe_block = fn() { of != "new" && settings::field(v(), "safeModeBlock") is Some(codec::Json::Object(_)) }
-    let has_under = fn() { has_borrow() || has_force() || has_safe_block() }
+    let pending = fn() { settings::number(v(), "pendingStations").to_int() }
+    let has_under = fn() { pending() > 0 || has_borrow() || has_force() || has_safe_block() }
     if !sheet {
       all_of.show(has_under, fn(d) {
         sf::style_node(d, fn() { triple_under_rule() }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -2424,6 +2425,15 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
     }
+    all_of.show(fn() { pending() > 0 }, fn(n) {
+      sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
+      sf::words_node(n, fn() {
+        match pending() {
+          1 => sf::t("web-main.model.pendingStation")
+          count => sf::t("web-main.model.pendingStations", args=[("count", count.to_string())])
+        }
+      }, fn() { triple_borrow_note }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    }, loc="src/sfpages/model_triple.pion@stillfail")
     // the model picked is another station's: said over the foot, which borrows it rather than confirming
     all_of.show(has_borrow, fn(n) {
       sf::style_node(n, fn() { triple_borrow() }, loc="src/sfpages/model_triple.pion@stillfail")
