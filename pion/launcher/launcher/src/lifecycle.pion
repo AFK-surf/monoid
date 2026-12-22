@@ -213,8 +213,19 @@ fn extend(a : Child, t : Int64, interval : Int64) -> Unit {
   }
 }
 
+fn sleep_wake(wall : Int64, mono : Int64) -> Bool {
+  wall - mono >= 15000L
+}
+
+fn extend_sleep(a : Child, t : Int64, interval : Int64) -> Unit {
+  if a.taken && !a.ending && a.heartbeat != never {
+    a.heartbeat = t + interval
+    a.extended = true
+  }
+}
+
 fn wake(wall : Int64, mono : Int64, planned : Int64) -> Bool {
-  wall - mono >= 15000L || mono - planned >= 15000L
+  sleep_wake(wall, mono) || mono - planned >= 15000L
 }
 
 // A failed handover can leave a serving child attached to a missing
