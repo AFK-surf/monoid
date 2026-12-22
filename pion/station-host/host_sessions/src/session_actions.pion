@@ -806,7 +806,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let old_rt = text_column(srow,"runtime")
   let moved = if pinned { None } else {
     let listed = parse_session_profiles(srow)
-    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true) {
+    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true, speed=text_column(srow, "speed")) {
       Ok((rt, p)) => Some((rt, p.id))
       Err(_) => None
     }

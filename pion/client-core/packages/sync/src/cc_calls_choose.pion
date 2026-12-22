@@ -661,7 +661,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     None => base_codec::Json::Null
   }
   let automatic = of_name == "new" && carry.is_none()
-  let agg = if automatic && preview { self.choose_auto_options(scope_ws, station, allow_any=true) } else { None }
+  let agg = if automatic && preview { self.choose_auto_options(scope_ws, station, allow_any=true, allow_bound=true) } else { None }
   let (options, r) = match agg {
     Some(a) => (a.options, a.resolve_choice(lang))
     None => match self.choose_on_station_for(station, of_name) {
@@ -690,16 +690,29 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let mut tui = r.tui
   let mut speed = r.speed
   let mut context = r.context
-  if (r.entry.is_none() || runtime.is_none()) && overview.is_none() {
-    let saved = match self.choose_bound(scope_ws) {
-      Some((_, Some(pm), _)) => pm
-      _ =>
-      match self.choose_choice_of(station, of_name) {
-        Ok(c) => c
-        Err(_) => base_codec::Json::Null
+  let missing = r.entry.is_none() || runtime.is_none()
+  let preview_bound = if preview && carry.is_none() {
+    match self.choose_bound(scope_ws) { Some((_, pm, _)) => pm; None => None }
+  } else { None }
+  let use_bound_raw = match preview_bound {
+    Some(pm) => agg.is_none() && (overview.is_none() || !self.choose_runs_bound(station, pm))
+    None => false
+  }
+  if (missing && overview.is_none()) || use_bound_raw {
+    let saved = match preview_bound {
+      Some(pm) if use_bound_raw => pm
+      _ => match self.choose_bound(scope_ws) {
+        Some((_, Some(pm), _)) => pm
+        _ => match self.choose_choice_of(station, of_name) {
+          Ok(c) => c
+          Err(_) => base_codec::Json::Null
+        }
       }
     }
-    runtime = Some(match present::cj_text(saved, "runtime") { Some(x) => x; None => "claude" })
+    runtime = match present::cj_text(saved, "runtime") {
+      Some(x) => Some(x)
+      None => if overview.is_none() { Some("claude") } else { None }
+    }
     chosen_model = present::cj_text(saved, "model")
     effort = present::cj_text(saved, "effort")
     profile = present::cj_text(saved, "profile")
@@ -708,7 +721,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     tui = present::cj_true(saved, "tui")
     speed = present::model_speed_of(present::cj_get(saved, "speed"))
     context = present::cj_num(saved, "context")
-  } else if (r.entry.is_none() || runtime.is_none()) && carry.is_none() {
+  } else if missing && carry.is_none() {
     let joined = match self.choose_kept_workspace(scope_ws) {
       Some(k) => k.station_joined(sid) == Some(true)
       None => false
@@ -733,8 +746,12 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
     None => ()
   }
-  if agg is Some(a) && effort.is_some() && context.is_some() && !a.offers(chosen_model, runtime.unwrap_or(""), "combo", lang, effort=effort, context=context) {
+  if preview_bound.is_none() && agg is Some(a) && effort.is_some() && context.is_some() && !a.offers(chosen_model, runtime.unwrap_or(""), "combo", lang, effort=effort, context=context) {
     context = None
+  }
+  if preview_bound is Some(pm) && !use_bound_raw {
+    if effort.is_none() { effort = present::cj_text(pm, "effort") }
+    if context.is_none() { context = present::cj_num(pm, "context") }
   }
   if speed == Some("ultrafast") {
     let allowed = match profiles {
@@ -751,7 +768,11 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       Some(a) => a.offers(chosen_model, "codex", "ultrafast", lang, effort=effort, context=context)
       None => present::offers_ultrafast(ov, chosen_model, accounts, allowed=allowed)
     }
-    if runtime != Some("codex") || !available {
+    if (runtime.is_some() && runtime != Some("codex")) || (!preview && (runtime != Some("codex") || !available)) {
+      // Check the bound model and runtime separately from the speed that failed above.
+      if !preview && carry.is_none() && overview.is_some() && self.choose_bound(scope_ws) is Some((name, Some(pm), _)) && !self.choose_runs_bound(station, present::cj_without(pm, "speed")) {
+        return Err(choose_bound_model_error(name, pm, lang))
+      }
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
     }
   }
@@ -793,15 +814,14 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     None => None
   }
   match bound {
-    Some((name, _, Some(ss))) => if !present::ch_has(ss, sid) {
+    Some((name, _, Some(ss))) => if !preview && !present::ch_has(ss, sid) {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
     }
     _ => ()
   }
   match (overview, bound) {
-    (Some(_), Some((name, Some(pm), _))) => if !self.choose_runs_bound(station, pm) {
-      let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))])))
+    (Some(_), Some((name, Some(pm), _))) => if !preview && !self.choose_runs_bound(station, pm) {
+      return Err(choose_bound_model_error(name, pm, lang))
     }
     _ => ()
   }
@@ -1153,4 +1173,9 @@ fn inline_overview_of(parsed : base_codec::Json) -> Option[base_codec::Json] {
       None
     }
   }
+}
+
+fn choose_bound_model_error(name : String, pm : base_codec::Json, lang : String) -> protocol::CoreError {
+  let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
+  invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))]))
 }

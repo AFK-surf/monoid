@@ -7,12 +7,12 @@ import "station_store"
 
 // What chat_configure changes of a chat's runs (chat-configure.ts `MODEL_CHANGE_KEYS`).
 let MODEL_CHANGE_KEYS : ImmArray[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick"]
-// Picks the login a chat runs on for (runtime, model, the login named or "").
+// Picks the login a chat runs on for (runtime, model, the login named or "", speed).
 // `run` chooses the login of a runtime for a model (its id named, else any this workspace may run on: peer_profile);
 // `runtimes` says the runtimes the workspace's logins run a model on (chat-configure.ts `applyHere`'s `matching`).
 struct Picker {
-  run : (String,Option[String],String) -> Result[station_drivers::Profile,sql_db::SqlError]
-  repick_in : (String,Option[String],Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError]
+  run : (String,Option[String],String,String) -> Result[station_drivers::Profile,sql_db::SqlError]
+  repick_in : (String,Option[String],Array[String],String) -> Result[station_drivers::Profile,sql_db::SqlError]
   runtimes : (String) -> Array[String]
   check_runtime_models : (String,Option[String]) -> Result[Unit,sql_db::SqlError]
 }
@@ -24,15 +24,21 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
   let data = owner.data
   fn(ws : String) -> Picker {
     Picker::{
-      run:fn(runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
-        if named != "" || runtime == "acp" { return peer_profile_at(w_opt,db,data,ws,home,runtime,model,named) }
-        match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true) {
+      run:fn(runtime : String, model : Option[String], named : String, speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+        if named != "" || runtime == "acp" {
+          let p = peer_profile_at(w_opt,db,data,ws,home,runtime,model,named)?
+          if speed == "ultrafast" && (runtime != "codex" || !supports_reported_ultrafast(ProfileStatusSnapshot::load(db).status(p.id).ultrafast,p,model)) {
+            return Err(reject("selected account does not support Ultrafast for this model"))
+          }
+          return Ok(p)
+        }
+        match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true,speed~) {
           Ok(p) => Ok(p)
           Err(e) => Err(reject(e))
         }
       },
-      repick_in:fn(runtime : String, model : Option[String], pool : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
-        match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),pool,[],false,now_ms,allow_unhealthy_fallback=true) {
+      repick_in:fn(runtime : String, model : Option[String], pool : Array[String], speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+        match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),pool,[],false,now_ms,allow_unhealthy_fallback=true,speed~) {
           Ok(p) => Ok(p)
           Err(e) => match workspace_profile_refusal_text(w_opt,data,"",runtime,pool,Some(ws),optional(home)) {
             Some(why) => Err(reject(why))
@@ -107,9 +113,9 @@ fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws :
 // The login of `pool` (a chat's logins to run on, more than one) a runtime takes for a model: the one it ran on where
 // that is of them and `keep`, else the first that serves it (lifecycle.ts `configure`: a chat that left its pool is
 // picked again in it, `repick`).
-fn pick_in(pick : Picker, runtime : String, model : Option[String], pool : Array[String], current : String, keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
+fn pick_in(pick : Picker, runtime : String, model : Option[String], pool : Array[String], current : String, keep : Bool, speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
   if !keep {
-    match (pick.repick_in)(runtime,model,pool) {
+    match (pick.repick_in)(runtime,model,pool,speed) {
       Ok(found) => return Ok(found)
       Err(_) => ()
     }
@@ -119,7 +125,7 @@ fn pick_in(pick : Picker, runtime : String, model : Option[String], pool : Array
   for p in pool { if !order.contains(p) { order.push(p) } }
   let mut last : Option[sql_db::SqlError] = None
   for p in order {
-    match (pick.run)(runtime,model,p) { Ok(found) => return Ok(found); Err(e) => last = Some(e) }
+    match (pick.run)(runtime,model,p,speed) { Ok(found) => return Ok(found); Err(e) => last = Some(e) }
   }
   Err(last.unwrap_or(reject("no " + runtime + " profile available in this workspace")))
 }
@@ -288,6 +294,16 @@ fn settings_flag(v : base_codec::Json) -> base_codec::Json {
   match v { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
 }
 
+// A model switch drops inherited Ultrafast locally and on a handoff. Explicit speed wins.
+fn drop_model_ultrafast(change : base_codec::Json, moved : Bool, old_model : String, old_speed : String) -> Bool {
+  if moved || old_speed != "ultrafast" || base_codec::json_get(change,"speed").is_some() { return false }
+  match base_codec::json_get(change,"model") {
+    Some(Str(m)) => m != "" && !station_sessions::same_model(m,old_model)
+    Some(Null) => old_model != ""
+    _ => false
+  }
+}
+
 // A change put to session `key` in one write (lifecycle.ts `configure`, store.ts `setSessionRuntime` and the setters
 // beside it): another runtime is one setting with its login, model and effort, the runtime session it ran in kept in
 // `runtime_sessions` (store.ts `ranIn`); a login asked for, or one to be picked again, chosen of those this workspace
@@ -297,7 +313,7 @@ fn settings_flag(v : base_codec::Json) -> base_codec::Json {
 // runs it on (chat-configure.ts `applyHere`, the agents' chat_configure; not the app's settings).
 fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json, now : Int64, pick : Picker, infer~ : Bool = false, preferred_account~ : String = "", data~ : String = "", cfg~ : base_codec::Json = base_codec::json_null(), refusals~ : Array[OpenLocalErr] = []) -> Result[Option[String],sql_db::SqlError] {
   let k = base_codec::json_str(key)
-  let row = match t.first("SELECT runtime,profile,profile_pinned,profiles,model,effort,runtime_session_id,context FROM sessions WHERE key=?1",[k])? { Some(r) => r; None => return Err(reject("unknown session " + key)) }
+  let row = match t.first("SELECT runtime,profile,profile_pinned,profiles,model,effort,runtime_session_id,context,speed FROM sessions WHERE key=?1",[k])? { Some(r) => r; None => return Err(reject("unknown session " + key)) }
   let was = text_column(row,"runtime")
   let mut runtime = match base_codec::json_get(change,"runtime") { Some(Str(r)) => r; _ => was }
   match (base_codec::json_get(change,"runtime"),base_codec::json_get(change,"model")) {
@@ -310,6 +326,18 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
       }
     }
     _ => ()
+  }
+  let moved = runtime != was
+  let drop_uf = drop_model_ultrafast(change,moved,text_column(row,"model"),text_column(row,"speed"))
+  let eff_speed = match base_codec::json_get(change,"speed") {
+    Some(Str(s)) => {
+      let sp = s.trim()
+      if sp == "ultrafast" && runtime != "codex" { return Err(reject("ultrafast speed is only supported on codex")) }
+      if sp != "" && runtime != "claude" && runtime != "codex" { return Err(reject("speed is only supported on claude and codex")) }
+      sp
+    }
+    Some(_) => ""
+    None => if moved || base_codec::json_get(change,"fast").is_some() || drop_uf { "" } else { text_column(row,"speed") }
   }
   let repick = prop(change,"repick") is Bool(true)
   let asked_profile = match base_codec::json_get(change,"profile") { Some(Str(p)) => p; _ => "" }
@@ -335,7 +363,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   } else if was == "acp" && repick { return Err(reject("This ACP chat is bound to its original profile")) }
   let current = text_column(row,"profile")
   let acp_switch = if was == "acp" && runtime == "acp" && single_asked != "" {
-    (pick.run)(runtime,None,single_asked)?.id != current
+    (pick.run)(runtime,None,single_asked,eff_speed)?.id != current
   } else { false }
   let model = match base_codec::json_get(change,"model") {
     Some(v) => v
@@ -352,7 +380,6 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
     None => sql_db::row_val(row,"effort")
   }
-  let moved = runtime != was
   // Runtime changes reset a cap unless one is supplied. A model-only change keeps it.
   // Only revalidate an explicit value, but warn about a retained one on the new model.
   let check_cap = fn(profile : String, fallback : Option[String]) -> Result[Option[String],sql_db::SqlError] {
@@ -379,22 +406,22 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   // (`keep`: the login it runs on stays where it serves the model; a pinned one stays whatever)
   let pinned_now = match sql_db::row_val(row,"profile_pinned") { Num(n,_) => n != 0.0; _ => false }
   let choose = fn(keep : Bool) -> Result[station_drivers::Profile,sql_db::SqlError] {
-    if named != "" { return (pick.run)(runtime,model_text,named) }
-    if pool.length() > 1 { return pick_in(pick,runtime,model_text,pool,current,keep) }
+    if named != "" { return (pick.run)(runtime,model_text,named,eff_speed) }
+    if pool.length() > 1 { return pick_in(pick,runtime,model_text,pool,current,keep,eff_speed) }
     if preferred_account != "" && named == "" && pool.length() == 0 && (!pinned_now || clear_profile || profiles.is_some()) {
-      match (pick.run)(runtime,model_text,preferred_account) {
+      match (pick.run)(runtime,model_text,preferred_account,eff_speed) {
         Ok(p) => return Ok(p)
         Err(_) => () // Account disappeared since the pool snapshot. Use the normal picker.
       }
     }
     if keep && current != "" {
-      match (pick.run)(runtime,model_text,current) {
+      match (pick.run)(runtime,model_text,current,eff_speed) {
         Ok(p) => return Ok(p)
         Err(e) if pinned_now => return Err(e)
         Err(_) => ()
       }
     }
-    (pick.run)(runtime,model_text,"")
+    (pick.run)(runtime,model_text,"",eff_speed)
   }
   let pinned = runtime == "acp" || single_asked != ""
   let profiles_json = match profiles {
@@ -437,7 +464,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
     }
     return Ok(warning)
   }
-  let warning = if preferred_account != "" || repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
+  let warning = if eff_speed == "ultrafast" || preferred_account != "" || repick || named != "" || profiles.is_some() || (model_text.is_some() && base_codec::json_get(change,"model").is_some()) {
     let profile = choose(!repick)?
     let next_warning = check_cap(profile.id,profile.model)?
     if !repick && named == "" && profiles.is_none() {
@@ -450,6 +477,9 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   } else { check_cap(current,None)? }
   if base_codec::json_get(change,"model").is_some() || base_codec::json_get(change,"effort").is_some() {
     let _ = t.run_opened_view_session("UPDATE sessions SET model=?1,effort=?2 WHERE key=?3",[model,effort,k], key, false)?
+  }
+  if drop_uf && base_codec::json_get(change,"fast").is_none() {
+    let _ = t.run("UPDATE sessions SET speed=NULL,fast=NULL WHERE key=?1",[k])?
   }
   match base_codec::json_get(change,"fast") { Some(v) => { let _ = t.run("UPDATE sessions SET fast=?1,speed=NULL WHERE key=?2",[settings_flag(v),k])? }; None => () }
   match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }

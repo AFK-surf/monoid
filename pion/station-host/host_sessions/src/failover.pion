@@ -271,6 +271,10 @@ fn select_profile_with_config(
   // (the profiles' last checks a caller read for this one judgment, reused across its picks; none: read here)
   snap~ : Option[ProfileStatusSnapshot] = None,
 ) -> Result[station_drivers::Profile, String] {
+  let eff_speed = if speed.trim() != "" { speed.trim() } else if require_ultrafast { "ultrafast" } else { "" }
+  let need_uf = require_ultrafast || eff_speed == "ultrafast"
+  if need_uf && runtime != "codex" { return Err("no profile to run on") }
+  let route_speed = if runtime == "claude" || runtime == "codex" { eff_speed } else { "" }
   if runtime == "acp" && listed.length() != 1 { return Err("Choose one ACP profile by ID or unique name") }
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -315,7 +319,7 @@ fn select_profile_with_config(
     let prof_raw = match parse_profile_config(cfg, owner.data, id, runtime, positions~) { Ok(p) => p; Err(_) => return None }
     if !profile_allowed_in(entry, prof_raw, ws, home, console_only~) || !copy_serves(entry, ws, home) { return None }
     if only_paid && station_drivers::billed_per_use(prof_raw) { return None }
-    if require_ultrafast && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { return None }
+    if need_uf && !supports_reported_ultrafast(snap.status(prof_raw.id).ultrafast, prof_raw, model) { return None }
     Some(prof_raw)
   }
   let mut serving_strict = false
@@ -453,7 +457,6 @@ fn select_profile_with_config(
   let of = match ws { Some(id) => id; None => home.unwrap_or("") }
   // (none running it, and asked strictly: the pick says so of those left)
   let chosen = if cap_from == "" { candidates } else { fit }
-  let eff_speed = if speed != "" { speed } else if require_ultrafast { "ultrafast" } else { "" }
   let ultrafast_map : Map[String, Array[String]] = Map::new()
   if runtime == "codex" {
     for p in chosen {
@@ -468,7 +471,7 @@ fn select_profile_with_config(
       if supported.length() > 0 { ultrafast_map.set(p.id, supported) }
     }
   }
-  pick_among(db, owner.data, cfg, of, raw, chosen, runtime, model, strict || serving_first, signals, down, accounts, loads, positions~, new_chat=new_chat && !allow_unhealthy_fallback, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), ultrafast=ultrafast_map, speed=eff_speed, circuits~)
+  pick_among(db, owner.data, cfg, of, raw, chosen, runtime, model, strict || serving_first, signals, down, accounts, loads, positions~, new_chat=new_chat && !allow_unhealthy_fallback, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), ultrafast=ultrafast_map, speed=route_speed, circuits~)
 }
 
 // The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
@@ -518,14 +521,18 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   sched_pick_account(routed.policy, request, cfg, here, raw, first, known, runtime, model, strict, judged, down, signals.now_ms, soft~, ultrafast~, circuits~)
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false) -> Result[station_drivers::Profile, String] {
-  let cfg = failover_disk_json(w, owner.data + "/config.json")?
-  let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, exclude_key~, moving~, only_paid~)
+fn speed_allows_runtime(runtime : String, speed : String, require_ultrafast : Bool) -> Bool {
+  !(require_ultrafast || speed == "ultrafast") || runtime == "codex"
 }
 
-fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None) -> Result[station_drivers::Profile, String] {
-  select_profile_at(Some(w), db, owner, runtime, model, ws, listed, tried, strict, owner.wall_ms(w), new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, admit=admit)
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, skip_known_missing~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, exclude_key~ : String = "", moving~ : Bool = false, only_paid~ : Bool = false, speed~ : String = "", require_ultrafast~ : Bool = false) -> Result[station_drivers::Profile, String] {
+  let cfg = failover_disk_json(w, owner.data + "/config.json")?
+  let home = failover_home_ws(w, owner.data)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, skip_known_missing=skip_known_missing, uncapped=uncapped, admit=admit, exclude_key~, moving~, only_paid~, speed~, require_ultrafast~)
+}
+
+fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, new_chat~ : Bool = false, allow_unhealthy_fallback~ : Bool = false, admit~ : Option[SessionAdmit] = None, speed~ : String = "", require_ultrafast~ : Bool = false) -> Result[station_drivers::Profile, String] {
+  select_profile_at(Some(w), db, owner, runtime, model, ws, listed, tried, strict, owner.wall_ms(w), new_chat~, allow_unhealthy_fallback=allow_unhealthy_fallback, admit=admit, speed~, require_ultrafast~)
 }
 
 fn select_profile_across_with_config(
@@ -544,10 +551,11 @@ fn select_profile_across_with_config(
   only_paid~ : Bool = false,
   exclude_key~ : String = "", moving~ : Bool = false,
   snap~ : Option[ProfileStatusSnapshot] = None,
+  speed~ : String = "", require_ultrafast~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
   // (one read of the profiles' checks for the pick on its own runtime and on every other it tries)
   let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
-  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if runtime == "acp" || listed.length() > 0 || model.is_none() { return Err(same_err) }
@@ -560,9 +568,9 @@ fn select_profile_across_with_config(
           if r != "" { rts = [r] } else { rts = resolved_profile_runtimes(entry) }
         }
         for other_rt in rts {
-          if other_rt == "" || other_rt == "acp" || has_name(seen_rt, other_rt) { continue }
+          if other_rt == "" || other_rt == "acp" || !speed_allows_runtime(other_rt, speed.trim(), require_ultrafast) || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, exclude_key~, moving~, snap~) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }
@@ -586,11 +594,12 @@ fn select_profile_across(
   only_paid~ : Bool = false,
   exclude_key~ : String = "", moving~ : Bool = false,
   snap~ : Option[ProfileStatusSnapshot] = None,
+  speed~ : String = "", require_ultrafast~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
   let cfg = disk_json(w, owner.data + "/config.json")?
   let home = home_workspace(w, owner.data)
   let now_ms = owner.wall_ms(w)
-  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~)
+  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid, exclude_key~, moving~, snap~, speed~, require_ultrafast~)
 }
 
 // `among`: the session's runtime's profiles of its workspace (`workspace_runtime_candidates`): its own no longer
@@ -661,7 +670,7 @@ fn maybe_failover_before_turn_with_config(
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   let only_paid = only_paid || (owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt))
   // (at the caller's clock and config: the pick it judged by, never a second read of them)
-  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=true, snap~)
+  let next_res = select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid, exclude_key=key, moving=true, snap~, speed=text_column(row, "speed"))
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
       let allow_pinned = pinned && !in_among
@@ -700,6 +709,7 @@ fn select_cross_runtime_profile(
   now_ms : Int64,
   exclude_key~ : String = "", moving~ : Bool = false,
   only_paid~ : Bool = false,
+  speed~ : String = "",
 ) -> Option[(String, station_drivers::Profile)] {
   if model == "" || own_runtime == "acp" { return None }
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
@@ -718,7 +728,8 @@ fn select_cross_runtime_profile(
     }
   }
   for rt in seen_rts {
-    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, exclude_key~, moving~, only_paid~) {
+    if !speed_allows_runtime(rt, speed.trim(), false) { continue }
+    match select_profile_at(w, db, owner, rt, Some(model), ws, [], tried, true, now_ms, exclude_key~, moving~, only_paid~, speed~) {
       Ok(p) => {
         if forbid_billed_api && station_drivers::billed_per_use(p) { continue }
         return Some((rt, p))
@@ -757,7 +768,7 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let listed = parse_session_profiles(row)
   let ws = optional(text_column(row, "ws"))
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
-  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy")) {
+  let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, eff_listed, all_tried, strict, now_ms, skip_known_missing=(runtime == "agy"), speed=text_column(row, "speed")) {
     Ok(p) => p.id
     Err(_) => return None
   }
@@ -891,7 +902,7 @@ fn spend_profile_commit(
   let listed = parse_session_profiles(row)
   let (eff_listed, strict) = resolve_pool_scope(w, db, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data), console_only=is_console_only_mode(owner.borrow.share))
   let from_label = profile_label_in_cfg(cfg, failed_profile)
-  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving=true, only_paid~) {
+  match select_profile_at(w, db, owner, runtime, model, ws, eff_listed, [failed_profile], strict, now_ms, exclude_key=key, moving=true, only_paid~, speed=text_column(row, "speed")) {
     Ok(next) => {
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {
@@ -912,7 +923,7 @@ fn spend_profile_commit(
   if listed.length() == 0 {
     match model {
       Some(m) if m != "" => {
-        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], only_paid || (!is_api && !paid_fallback), now_ms, exclude_key=key, moving=true, only_paid~) {
+        match select_cross_runtime_profile(w, db, owner, runtime, m, ws, [failed_profile], only_paid || (!is_api && !paid_fallback), now_ms, exclude_key=key, moving=true, only_paid~, speed=text_column(row, "speed")) {
           Some((next_rt, next)) => {
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {
