@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "crypto"
 import "hostapi"
 import "settings"
 import "sf"
@@ -8,7 +9,6 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // 本机 Station (apps/desktop/src/main.ts localStation), one page in every frame: this
 // machine's station whoever runs it (the service the installer made, a process started by hand), as the system says
@@ -344,7 +344,7 @@ fn station_short_code(id : String) -> String {
       return ""
     }
   } }
-  let hash = utf16::scalars(zip::sha256(utf16::encode_utf8("stillfail-lock-code/1\u{0}" + id)))
+  let hash = utf16::scalars(crypto::sha256_hex(utf16::encode_utf8("stillfail-lock-code/1\u{0}" + id)))
   let alphabet = utf16::scalars("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
   let out = StringBuilder()
   for i in 0..<6 {

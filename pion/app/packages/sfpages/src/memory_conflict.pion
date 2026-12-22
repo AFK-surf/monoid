@@ -1,11 +1,11 @@
 import "codec"
 import "collections"
+import "crypto"
 import "settings"
 import "sf"
 import "signals"
 import "utf16"
 import "view"
-import "zip"
 
 // A team skill's copies kept beside its SKILL.md (SKILL.conflict-<station>.md: what another station wrote at the same
 // time and the stations could not merge), on its page (memory_doc's) between its head and its text: whose version
@@ -57,7 +57,7 @@ fn memory_conflict_settle(core : settings::Core, address : String, skill : Strin
   let name = settings::text(Some(c), "name")
   let text = settings::text(Some(c), "text")
   let copy = "skills/" + skill + "/" + name
-  let sha = fn(s : String) { zip::sha256(utf16::encode_utf8(s)) }
+  let sha = fn(s : String) { crypto::sha256_hex(utf16::encode_utf8(s)) }
   let (call, params) = if how == "take" {
     ("memory.put", collections::ordered_map_from_array([("station", settings::str(address)), ("path", settings::str("skills/" + skill + "/SKILL.md")), ("text", settings::str(text)), ("baseHash", settings::str(sha(skill_text))), ("resolveConflict", settings::str(copy))]))
   } else {

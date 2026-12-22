@@ -1,8 +1,9 @@
-// Comprehensive unit tests for `updater_core` Ed25519 Signed Release Manifest verification.
+// Comprehensive unit tests for the release policy over Ed25519 signed manifests.
 
 import "base64"
 import "base_codec"
 import "crypto"
+import "updater"
 
 fn test_seed(tag : Int) -> Bytes {
   let b = Bytes::new(32)
@@ -33,9 +34,9 @@ fn make_signed_feed(
     Err(_) => panic("bad seed")
   }
   let pk_b64 = base64::encode(kp.public_key())
-  let kid = match key_id(pk_b64) {
-    Some(id) => id
-    None => panic("bad key id")
+  let kid = match updater::key_id_from_base64(pk_b64) {
+    Ok(id) => id
+    Err(_) => panic("bad key id")
   }
   let words_fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(kind)),
@@ -88,8 +89,8 @@ fn make_signed_feed(
 }
 
 test "built-in release key IDs match shared/release-keys.ts" {
-  let id0 = key_id(RELEASE_KEYS[0]).unwrap_or("")
-  let id1 = key_id(RELEASE_KEYS[1]).unwrap_or("")
+  let id0 = updater::key_id_from_base64(RELEASE_KEYS[0]).unwrap_or("")
+  let id1 = updater::key_id_from_base64(RELEASE_KEYS[1]).unwrap_or("")
   debug_assert(id0 == "3c2d0f7ad7f9eca2", "release-1 key id must match shared/release-keys.ts")
   debug_assert(id1 == "d3353d225efaaecd", "recovery key id must match shared/release-keys.ts")
 }
@@ -224,21 +225,13 @@ test "manifest rejects untrusted key, tampered outer feed, wrong kind, downgrade
   debug_assert(verify_desktop_feed(traversal_feed, KIND_DESKTOP_WIN, pkeys, 12600L).is_err(), "path traversal in outer file rejected")
 }
 
-test "OS version comparison handles arbitrary tuple lengths and rejects malformed input" {
-  debug_assert(compare_os_version("13.0", "13.0.0").unwrap_or(-9) == 0, "13.0 == 13.0.0")
-  debug_assert(compare_os_version("14.2", "13.6.9").unwrap_or(-9) == 1, "14.2 > 13.6.9")
-  debug_assert(compare_os_version("10.0.19041", "10.0.22621").unwrap_or(-9) == -1, "Win10 < Win11")
-  debug_assert(compare_os_version("13.x", "13.0").is_err(), "non-numeric rejected")
-  debug_assert(compare_os_version("", "13.0").is_err(), "empty rejected")
-}
-
 test "station manifest verifies top-level envelope and per-platform builds" {
   let kp = match crypto::Ed25519KeyPair::from_seed(test_seed(9)) {
     Ok(k) => k
     Err(_) => panic("bad seed")
   }
   let pk_b64 = base64::encode(kp.public_key())
-  let kid = key_id(pk_b64).unwrap_or("")
+  let kid = updater::key_id_from_base64(pk_b64).unwrap_or("")
   let sha = crypto::sha256_hex("station-tar".to_bytes())
   let raw_sha = crypto::sha256_hex("station-raw".to_bytes())
   let node_sha = crypto::sha256_hex("node-bin".to_bytes())
@@ -290,7 +283,7 @@ test "station manifest verifies top-level envelope and per-platform builds" {
     Ok(m) => {
       debug_assert(m.build == 70100L, "station build verified")
       debug_assert(m.sha256 == sha, "station sha256 verified")
-      debug_assert(m.node_sha256 == node_sha, "station nodeSha256 verified")
+      debug_assert(m.runtime_sha256 == node_sha, "station nodeSha256 verified")
       match m.raw {
         Some(r) => debug_assert(r.sha256 == raw_sha && r.size == 8192L, "station raw verified")
         None => debug_assert(false, "expected station raw")
@@ -310,7 +303,7 @@ test "manifest rejects non-positive build (build == 0) even with allow_downgrade
     Err(_) => panic("bad seed")
   }
   let pk_b64 = base64::encode(kp.public_key())
-  let kid = key_id(pk_b64).unwrap_or("")
+  let kid = updater::key_id_from_base64(pk_b64).unwrap_or("")
   let keys = trusted_keys(extra_keys_csv=pk_b64)
 
   // Desktop manifest with build == 0
@@ -369,7 +362,7 @@ test "manifest enforces 0.<minor>.<build> version-to-build binding for desktop a
     Err(_) => panic("bad seed")
   }
   let pk_b64 = base64::encode(kp.public_key())
-  let kid = key_id(pk_b64).unwrap_or("")
+  let kid = updater::key_id_from_base64(pk_b64).unwrap_or("")
   let keys = trusted_keys(extra_keys_csv=pk_b64)
 
   // Desktop manifest where version 0.1.99999 != build 70200

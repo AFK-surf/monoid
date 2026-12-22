@@ -308,7 +308,6 @@ jobs:
             scripts
             pion/app
             pion/ui
-            pion/updater/packages/updater_sys/native
             pion/client-core
             pion/base
             pion/rules
@@ -1280,7 +1279,6 @@ jobs:
             pion/app/out/reports-arm64/reports_test_win-x64.exe
             pion/app/e2e/win
             pion/app/scripts/waitfor.mjs
-            pion/updater/packages/updater_sys/native
           retention-days: 7
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: A cut build, stopped

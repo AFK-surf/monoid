@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "crypto"
 import "dmath"
 import "settings"
 import "sfbase"
@@ -7,7 +8,6 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // One of a station's memory pages (memory_doc.mbt) alone, at each width, with a finger and with a mouse: a skill, what
 // it is and when it is read, sharing it, its pages picked by their pills; the global memory a part at a time.
@@ -84,7 +84,7 @@ test "the global memory edited, at each width and with either hand: its whole Ma
     if !(settings::text(Some(puts[0]), "station") == "ws1/st1") { panic("assert_eq failed at memory_doc_wbtest.mbt:80: " + at) }
     let sent = settings::text(Some(puts[0]), "text")
     if !(sent.contains("- 新的一条\n") && sent.contains("## 习惯") && utf16::len(sent) == utf16::len(text) + 7) { panic("assertion failed at memory_doc_wbtest.mbt:82: \{at}: \{sent}") }
-    if !(settings::text(Some(puts[0]), "baseHash") == zip::sha256(utf16::encode_utf8(text))) { panic("assert_eq failed at memory_doc_wbtest.mbt:83: \{at}: the hash of what was read") }
+    if !(settings::text(Some(puts[0]), "baseHash") == crypto::sha256_hex(utf16::encode_utf8(text))) { panic("assert_eq failed at memory_doc_wbtest.mbt:83: \{at}: the hash of what was read") }
     // saved: reading again, 编辑 back at its head
     if !(t.find("MEMORY.md ·") is Option::None) { panic("assertion failed at memory_doc_wbtest.mbt:85: " + at) }
     if !(t.find("习惯") is Some(_)) { panic("assertion failed at memory_doc_wbtest.mbt:86: " + at) }

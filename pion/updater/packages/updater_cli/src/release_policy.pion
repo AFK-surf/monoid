@@ -1,65 +1,21 @@
-// Thin adapter over `AFK-surf/pion-packages` `updater` (`updater-v0.1.1`) for
-// Ed25519 Signed Release Manifest verification (desktop clients and stations).
+// still.fail's release policy over `AFK-surf/pion-packages` `updater`: which keys sign, which kinds there are, the
+// `0.<minor>.<build>` binding, ML-DSA-87 failing closed, and the station feed's addresses.
 
 import "base_codec"
 import "updater"
 
 /// Production Ed25519 release signing keys (base64 raw 32-byte public keys).
 /// Mirrors `shared/release-keys.ts` (`RELEASE_KEYS`).
-pub let RELEASE_KEYS : Array[String] = [
+let RELEASE_KEYS : Array[String] = [
   "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
   "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
 ]
 
-pub let KIND_DESKTOP_MAC : String = "stillfail-desktop-mac"
-pub let KIND_DESKTOP_WIN : String = "stillfail-desktop-win"
-pub let KIND_DESKTOP_LINUX : String = "stillfail-desktop-linux"
-pub let KIND_STATION : String = "stillfail-station-release"
-pub let KIND_RESCUE : String = "stillfail-rescue-release"
-
-pub struct RawArtifact {
-  pub sha256 : String
-  pub size : Int64
-}
-
-pub struct DesktopManifest {
-  pub kind : String
-  pub version : String
-  pub build : Int64
-  pub file : String
-  pub sha256 : String
-  pub size : Int64
-  pub raw : Option[RawArtifact]
-  pub min_os : String
-  pub expires : Int64
-  pub revoked_builds : Array[Int64]
-  pub key_id : String
-}
-
-pub struct StationManifest {
-  pub kind : String
-  pub version : String
-  pub build : Int64
-  pub commit : String
-  pub platform : String
-  pub sha256 : String
-  pub size : Int64
-  pub node_sha256 : String
-  pub raw : Option[RawArtifact]
-  pub key_id : String
-}
-
-pub fn trim_ascii(s : String) -> String {
-  updater::trim_ascii(s)
-}
-
-pub fn ascii_lower(s : String) -> String {
-  updater::ascii_lower(s)
-}
-
-pub fn is_sha256_hex(s : String) -> Bool {
-  updater::is_sha256_hex(s)
-}
+let KIND_DESKTOP_MAC : String = "stillfail-desktop-mac"
+let KIND_DESKTOP_WIN : String = "stillfail-desktop-win"
+let KIND_DESKTOP_LINUX : String = "stillfail-desktop-linux"
+let KIND_STATION : String = "stillfail-station-release"
+let KIND_RESCUE : String = "stillfail-rescue-release"
 
 fn is_all_digits(s : String) -> Bool {
   if s.length() == 0 {
@@ -74,7 +30,7 @@ fn is_all_digits(s : String) -> Bool {
   true
 }
 
-pub fn parse_nonneg_i64(s : String) -> Option[Int64] {
+fn parse_nonneg_i64(s : String) -> Option[Int64] {
   if !is_all_digits(s) || s.length() > 18 {
     return None
   }
@@ -86,7 +42,7 @@ pub fn parse_nonneg_i64(s : String) -> Option[Int64] {
 }
 
 /// Extract positive 64-bit build number from `0.<minor>.<build>`, rejecting leading zeros.
-pub fn parse_version_build(version : String) -> Option[Int64] {
+fn parse_version_build(version : String) -> Option[Int64] {
   if !version.starts_with("0.") {
     return None
   }
@@ -128,23 +84,8 @@ fn check_build_and_version(version : String, build : Int64) -> Result[Unit, Stri
   }
 }
 
-pub fn is_safe_filename(name : String) -> Bool {
-  updater::is_safe_filename(name)
-}
-
-pub fn safe_feed_basename(path : String) -> Option[String] {
-  updater::safe_feed_basename(path)
-}
-
-pub fn compare_os_version(a : String, b : String) -> Result[Int, String] {
-  match updater::compare_os_version(a, b) {
-    Ok(c) => Ok(c)
-    Err(e) => Err(e.to_string())
-  }
-}
-
 fn strip_ed25519_prefix(raw : String) -> Option[String] {
-  let trimmed = trim_ascii(raw)
+  let trimmed = updater::trim_ascii(raw)
   if trimmed.length() == 0 || trimmed.starts_with("__") {
     return None
   }
@@ -158,20 +99,10 @@ fn strip_ed25519_prefix(raw : String) -> Option[String] {
   }
 }
 
-pub fn key_id(raw_b64 : String) -> Option[String] {
-  match strip_ed25519_prefix(raw_b64) {
-    Some(b64) => match updater::key_id_from_base64(b64) {
-      Ok(id) => Some(id)
-      Err(_) => None
-    }
-    None => None
-  }
-}
-
-pub fn trusted_keys(extra_keys_csv : String = "") -> Map[String, String] {
+fn trusted_keys(extra_keys_csv : String = "") -> Map[String, String] {
   let m : Map[String, String] = Map::new()
   for i in 0..<RELEASE_KEYS.length() {
-    let k = trim_ascii(RELEASE_KEYS[i])
+    let k = updater::trim_ascii(RELEASE_KEYS[i])
     if k.starts_with("ml-dsa-87:") {
       // Preserve ML-DSA-87 entries so verification fails closed rather than silently downgrading.
       m.set("ml-dsa-87:" + i.to_string(), k)
@@ -192,7 +123,7 @@ pub fn trusted_keys(extra_keys_csv : String = "") -> Map[String, String] {
       let at_end = i == extra_keys_csv.length()
       let c = if at_end { 44 } else { extra_keys_csv.code_unit_at(i) & 0xFF }
       if c == 44 || c == 59 || c == 10 || c == 13 {
-        let part = trim_ascii(extra_keys_csv.slice(start, i))
+        let part = updater::trim_ascii(extra_keys_csv.slice(start, i))
         if part.length() > 0 {
           if part.starts_with("ml-dsa-87:") {
             m.set("ml-dsa-87:extra:" + pq_idx.to_string(), part)
@@ -220,7 +151,7 @@ fn keyring_from_map(trusted : Map[String, String]) -> Result[updater::KeyRing, S
   for i in 0..<ids.length() {
     match trusted.get(ids[i]) {
       Some(entry) => {
-        if trim_ascii(entry).starts_with("ml-dsa-87:") {
+        if updater::trim_ascii(entry).starts_with("ml-dsa-87:") {
           return Err("ML-DSA-87 release verification is not yet supported in standalone stillfail-updater")
         }
         match strip_ed25519_prefix(entry) {
@@ -237,14 +168,7 @@ fn keyring_from_map(trusted : Map[String, String]) -> Result[updater::KeyRing, S
   }
 }
 
-fn map_raw(r : Option[updater::RawArtifact]) -> Option[RawArtifact] {
-  match r {
-    Some(a) => Some(RawArtifact::{ sha256: a.sha256, size: a.size })
-    None => None
-  }
-}
-
-pub fn verify_desktop_feed(
+fn verify_desktop_feed(
   feed : base_codec::Json,
   expected_kind : String,
   trusted : Map[String, String],
@@ -253,7 +177,7 @@ pub fn verify_desktop_feed(
   now_unix : Int64 = 0L,
   bad_builds : Array[Int64] = [],
   allow_downgrade : Bool = false,
-) -> Result[DesktopManifest, String] {
+) -> Result[updater::DesktopManifest, String] {
   let ring = keyring_from_map(trusted)?
   let feed_str = base_codec::json_stringify(feed)
   let policy = updater::VerifyPolicy::new(
@@ -272,21 +196,7 @@ pub fn verify_desktop_feed(
     match updater::verify_desktop_manifest(feed_str, ring) {
       Ok((m, _)) => {
         check_build_and_version(m.version, m.build)?
-        Ok(
-          DesktopManifest::{
-            kind: m.kind,
-            version: m.version,
-            build: m.build,
-            file: m.file,
-            sha256: m.sha256,
-            size: m.size,
-            raw: map_raw(m.raw),
-            min_os: m.min_os,
-            expires: m.expires,
-            revoked_builds: m.revoked_builds,
-            key_id: m.key_id,
-          },
-        )
+        Ok(m)
       }
       Err(e) => Err(e.to_string())
     }
@@ -294,26 +204,26 @@ pub fn verify_desktop_feed(
   }
 }
 
-pub fn verify_station_feed(
+fn verify_station_feed(
   feed : base_codec::Json,
   platform : String,
   trusted : Map[String, String],
   current_build : Int64,
   bad_builds : Array[Int64] = [],
   allow_downgrade : Bool = false,
-) -> Result[StationManifest, String] {
+) -> Result[updater::PlatformManifest, String] {
   match verify_station_feed_status(feed, platform, trusted, current_build, bad_builds=bad_builds, allow_downgrade=allow_downgrade)? {
     StationFeedOutcome::Update(m) => Ok(m)
     StationFeedOutcome::UpToDate => Err("build is not newer than current")
   }
 }
 
-pub enum StationFeedOutcome {
-  Update(StationManifest)
+enum StationFeedOutcome {
+  Update(updater::PlatformManifest)
   UpToDate
 }
 
-pub fn verify_station_feed_status(
+fn verify_station_feed_status(
   feed : base_codec::Json,
   platform : String,
   trusted : Map[String, String],
@@ -336,27 +246,14 @@ pub fn verify_station_feed_status(
     Ok(None) => Ok(StationFeedOutcome::UpToDate)
     Ok(Some(m)) => {
       check_build_and_version(m.version, m.build)?
-      Ok(
-        StationFeedOutcome::Update(StationManifest::{
-          kind: m.kind,
-          version: m.version,
-          build: m.build,
-          commit: m.commit,
-          platform: m.platform,
-          sha256: m.sha256,
-          size: m.size,
-          node_sha256: m.runtime_sha256,
-          raw: map_raw(m.raw),
-          key_id: m.key_id,
-        }),
-      )
+      Ok(StationFeedOutcome::Update(m))
     }
     Err(e) => Err(e.to_string())
   }
 }
 
-pub fn station_origin(origin : String) -> String {
-  let base = trim_ascii(origin)
+fn station_origin(origin : String) -> String {
+  let base = updater::trim_ascii(origin)
   let mut end = base.length()
   while end > 0 && base.code_unit_at(end - 1) == 47 {
     end -= 1
@@ -364,7 +261,7 @@ pub fn station_origin(origin : String) -> String {
   base.slice(0, end)
 }
 
-pub fn station_feed_url(origin : String, channel : String) -> Result[String, String] {
+fn station_feed_url(origin : String, channel : String) -> Result[String, String] {
   let base = station_origin(origin)
   if base == "" { return Err("missing --origin") }
   match channel {
@@ -374,7 +271,7 @@ pub fn station_feed_url(origin : String, channel : String) -> Result[String, Str
   }
 }
 
-pub fn parse_station_build(s : String) -> Result[Int64, String] {
+fn parse_station_build(s : String) -> Result[Int64, String] {
   if s == "" { return Err("empty build") }
   let mut n = 0L
   for i in 0..<s.length() {
@@ -387,7 +284,7 @@ pub fn parse_station_build(s : String) -> Result[Int64, String] {
   Ok(n)
 }
 
-pub fn parse_bad_builds_csv(csv : String) -> Result[Array[Int64], String] {
+fn parse_bad_builds_csv(csv : String) -> Result[Array[Int64], String] {
   let builds : Array[Int64] = []
   if csv == "" { return Ok(builds) }
   let mut start = 0
