@@ -431,7 +431,10 @@ fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : ba
     }
     return connect_account(w,db,owner,ws,chosen,now_ms,bound=[chosen.profile])
   }
-  connect_account(w, db, owner, ws, group_run(bind, runtime, profile, model), now_ms, bound=bound_of(bind))
+  let home = failover_home_ws(w, owner.data)
+  let console_only = effective_console_only(owner.borrow.share, owner.data)
+  let eff_bound = filter_connect_bound_profiles_in(cfg, bound_of(bind), ws=ws, home=home, console_only=console_only)
+  connect_account(w, db, owner, ws, group_run(bind, runtime, profile, model), now_ms, bound=eff_bound)
 }
 
 fn connect_account_of(w : World, db : sql_db::Db, owner : TurnOwner) -> (String, Option[String], String, String, Option[String]) -> Result[InboundRun, String] {

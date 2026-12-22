@@ -634,3 +634,43 @@ test "slice1r2: login-expired replacement prefers listed profiles before clearin
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir1)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
 }
+
+test "slice1r3: group_account filters disabled bound profiles under scheduling policy" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("s1r3-group-sched")
+  s1_write_cloud(dir, "ws1")
+  s1_write_cfg(dir, "{\"profiles\":[" +
+    "{\"id\":\"disabled-A\",\"runtime\":\"claude\",\"home\":\"homes/a\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+    "{\"id\":\"local-B\",\"runtime\":\"claude\",\"home\":\"homes/b\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+    "],\"connects\":[" +
+    "{\"id\":\"grp-mix\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"disabled-A\",\"local-B\"]}}," +
+    "{\"id\":\"grp-dis\",\"kind\":\"group\",\"workspace\":\"ws1\",\"enabled\":true,\"mode\":\"thread\",\"group\":{\"server\":\"https://g.example.com\",\"key\":\"0123\"},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"disabled-A\"]}}" +
+    "]}")
+  let db = s1_open_db(dir)
+  let owner = wt_test_owner(dir)
+  s1_enforce_policy(db, "ws1", 1L)
+  let eff_co = Some(effective_console_only(owner.borrow.share, dir))
+
+  match handle_group_inbound_message(w, db, dir, "grp-mix", "ws1", "https://g.example.com", "0123", "sp1", "tp1", "t1", "lin@example.com", "hi", true, "", "", "", "", "claude", "disabled-A", account=Some(connect_account_of(w, db, owner)), console_only=eff_co) {
+    Ok(true) => ()
+    Ok(false) => panic("grp-mix must deliver")
+    Err(e) => panic("grp-mix unexpected err: " + e)
+  }
+  let r_mix = s1_session_row_for_connect(db, "grp-mix", "tp1")
+  debug_assert(text_column(r_mix, "profile") == "local-B", "grp-mix must run on local-B, got " + text_column(r_mix, "profile"))
+  debug_assert(text_column(r_mix, "profiles") == "[\"local-B\"]", "grp-mix must store [local-B], got " + text_column(r_mix, "profiles"))
+  debug_assert(int_column(r_mix, "profile_pinned") == 1L, "grp-mix must store profile_pinned=1")
+
+  match handle_group_inbound_message(w, db, dir, "grp-dis", "ws1", "https://g.example.com", "0123", "sp2", "tp2", "t2", "lin@example.com", "hi", true, "", "", "", "", "claude", "disabled-A", account=Some(connect_account_of(w, db, owner)), console_only=eff_co) {
+    Ok(true) => ()
+    Ok(false) => panic("grp-dis must deliver")
+    Err(e) => panic("grp-dis unexpected err: " + e)
+  }
+  let r_dis = s1_session_row_for_connect(db, "grp-dis", "tp2")
+  debug_assert(text_column(r_dis, "profile") == "local-B", "grp-dis must run on local-B, got " + text_column(r_dis, "profile"))
+  debug_assert(sql_db::row_val(r_dis, "profiles") is Null, "grp-dis must store profiles IS NULL, got " + base_codec::json_stringify(sql_db::row_val(r_dis, "profiles")))
+  debug_assert(int_column(r_dis, "profile_pinned") == 0L, "grp-dis must store profile_pinned=0")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
