@@ -71,6 +71,32 @@ test "parity(chat-handover-opener): tell_opener_flow, deliver_local_opener, step
     _ => panic("opened_chats row missing")
   }
 
+  // 1b. A compaction that failed in it: its leader told why, its state as it was.
+  tell_opener_flow(
+    b,
+    "w1",
+    "st-b",
+    "",
+    "chat:child",
+    OPENER_COMPACT_FAILED,
+    "too short",
+    fn(n : OpenerNotice, h : String) -> Unit {
+      deliver_local_opener(b, n, h, fn(p : String, t : String) -> Unit { notified.push((p, t)) }, fn(e : String) -> Unit { not_told.push(e) })
+    },
+    fn(_n : OpenerNotice, st : String, hops : Int) -> Unit { remote_calls.push((st, hops)) },
+    fn(e : String) -> Unit { not_told.push(e) },
+  )
+  debug_assert(notified.length() == 2 && notified[1].1.contains("its context could not be compacted: too short"), "leader told why it was not compacted")
+  match b.first("SELECT state FROM opened_chats WHERE child_station='' AND child='chat:child'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "state") == "all_done", "a compaction leaves the chat's state")
+    _ => panic("opened_chats row missing")
+  }
+  // (one no agent is known to lead, its row from before `led`: its person is pushed, so its opener is told nothing)
+  debug_assert(b.run("UPDATE opened_chats SET led=NULL WHERE child='chat:child'", []).is_ok(), "set led unknown")
+  let none = fn(_n : OpenerNotice, _h : String) -> Unit { panic("an opener that leads nothing told of a compaction") }
+  tell_opener_flow(b, "w1", "st-b", "", "chat:child", OPENER_COMPACT_FAILED, "too short", none, fn(n : OpenerNotice, st : String, _hops : Int) -> Unit { none(n, st) }, fn(e : String) -> Unit { not_told.push(e) })
+  debug_assert(b.run("UPDATE opened_chats SET led=1 WHERE child='chat:child'", []).is_ok(), "led again")
+
   // 2. Pre-FB-109 stale parent_station='st-a' -> st-a answers movedTo='st-b' (self): CAS updates st-a -> '' and delivers locally.
   debug_assert(b.run("UPDATE opened_chats SET parent_station='st-a', state=NULL WHERE child_station='' AND child='chat:child'", []).is_ok(), "set stale parent_station")
   notified.clear()

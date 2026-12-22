@@ -754,7 +754,7 @@ fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, own
   archive_chat_at(db,jobs,owner,caller,key,clock_now_ms(w))
 }
 
-fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String, now : Int64, home_ws : String = "") -> Result[String,sql_db::SqlError] {
+fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String, now : Int64, home_ws : String = "", by_agent~ : Bool = false) -> Result[String,sql_db::SqlError] {
   if caller == Some(key) { return Err(reject("archive another chat, not your own")) }
   if owner.rooms.held_excluding_restore(key) { return Err(reject("workspace maintenance in progress")) }
   let target = base_codec::json_str(key)
@@ -775,6 +775,7 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     abort_auth_recheck_for_session(db, owner, archived, "other: archived", now)
+    stop_turn_as_archived(db, owner, archived, by_person=caller.is_none() && !by_agent)
     end_left_of(owner,archived)
     stop_archived_session_jobs(db, jobs, archived, now)?
   }

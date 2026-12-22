@@ -74,6 +74,10 @@ test("the reader makes chats' notices as the worker does", { skip: readerSkip(bi
   const wrong = say(talk, "station", "station", "⚠️ The model failed  \n\nwhat it said", 3002);
   const plain = say(talk, "station", "station", "just a note", 3003);
   const entry = (n: number, kind: string, authorKind: string, author: string, text: string | null, at: number, noticeCode?: unknown) => ({ n, kind, authorKind, author, text, at, ...(noticeCode === undefined ? {} : { noticeCode }) });
+  // One an agent leads: a person's word in it is told, its ⚠️ is not.
+  session("led", { createdBy: "p@x" });
+  const led = chat("led", "Led chat", "led");
+  store.insertOpened({ childStation: "", child: "led", parentStation: "", parent: "done", key: "k", title: "Led chat", link: null, led: true });
   // The station's ⚠️ with its code, as the store keeps one (`failed`, a value over a push's 280 units, a list over its 20, a nested code),
   // and with ones a push does not take (a `restAt` voids the code whole) or that are over its bytes: each says what a push keeps of it, or none.
   const wrongText = "⚠️ The model failed  \n\nwhat it said";
@@ -112,7 +116,7 @@ test("the reader makes chats' notices as the worker does", { skip: readerSkip(bi
       const entries = [entry(person, "message", "person", "r@x", "a word", 3000), entry(file, "message", "person", "s@x", "  ", 3001),
         entry(wrong, "message", "station", "station", "⚠️ The model failed  \n\nwhat it said", 3002), entry(plain, "message", "station", "station", "just a note", 3003)];
       for (const noticeCode of codes) out.push(await read(r, "saidNotices", { thread: talk, entries: [...entries.slice(0, 2), entry(wrong, "message", "station", "station", wrongText, 3002, noticeCode)], since: 0, lang }, lang));
-      for (const [thread, list, since] of [[talk, entries, 0], [talk, entries.slice(0, 1), 0], [talk, entries.slice(2), 0], [card, entries.slice(0, 1), 0], [talk, entries, 5000], [hidden, entries, 0], [quiet, [], 0], [9999, entries, 0]] as const)
+      for (const [thread, list, since] of [[talk, entries, 0], [talk, entries.slice(0, 1), 0], [talk, entries.slice(2), 0], [card, entries.slice(0, 1), 0], [led, entries, 0], [talk, entries, 5000], [hidden, entries, 0], [quiet, [], 0], [9999, entries, 0]] as const)
         out.push(await read(r, "saidNotices", { thread, entries: list, since, lang }, lang));
     }
     return strip(out);
@@ -121,6 +125,8 @@ test("the reader makes chats' notices as the worker does", { skip: readerSkip(bi
     const first = await all(program);
     assert.deepEqual(first, await all(worker));
     const said = JSON.stringify(first);
+    const inLed = (first as { session?: string; kind?: string }[][]).flat().filter((n) => n?.session === "led");
+    assert.ok(inLed.length > 0 && inLed.every((n) => n.kind === "message"), "a led chat's failure is pushed to nobody");
     for (const sign of ["\"kind\":\"done\"", "\"kind\":\"block\"", "\"text\":\"a key\"", "\"kind\":\"message\"", "\"kind\":\"failed\"", "\"text\":\"The model failed\"", "\"title\":\"Done chat\"", "\"text\":\"The model failed\",\"noticeCode\":{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"" + "x".repeat(279) + "…\"}},\"at\"",
       "una@x", "\"to\":[\"m@x\"]", "\"to\":[\"q@x\"]", "x".repeat(400) + "\""])
       assert.ok(said.includes(sign), sign);

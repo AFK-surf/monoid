@@ -550,8 +550,12 @@ async function createForPeerNow(hub: Hub, peer: string, request: Json, ws: strin
   return answer(child);
 }
 
+/// What a Pion station tells the leader of a chat whose context could not be compacted (Pion: opener_notice.pion
+/// `OPENER_COMPACT_FAILED`): no end of a turn, so the chat's state stays.
+const COMPACT_FAILED = "compact_failed";
+
 /// What an opener is told of a turn of a chat it opened.
-function notice(title: string, link: string | null, state: Settled, words: string | null, led: boolean | null): string {
+function notice(title: string, link: string | null, state: Settled | typeof COMPACT_FAILED, words: string | null, led: boolean | null): string {
   const chat = link !== null ? `"${title}" (${link})` : `"${title}"`;
   const said = words !== null && words !== "" ? `: ${words}` : "";
   if (led === true) {
@@ -559,6 +563,7 @@ function notice(title: string, link: string | null, state: Settled, words: strin
       state === "need_human" ? `asks you${said}. It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked`
       : state === "failed" ? `stopped with an error${said}`
       : state === "stopped" ? "was stopped by a person"
+      : state === COMPACT_FAILED ? `goes on as it was, but its context could not be compacted${said}`
       : `ended its turn all_done${said}`;
     return `The chat you lead, ${chat}, ${ended}. Its words are its claims: check against your goal ledger before you tell anyone, yourself in the code or data any it gives up, finds no gain in or says needs your person, and anything against your person's rules (skill stillfail-leading). Read it with chat_read; write to its agent with session_send to its link.`;
   }
@@ -667,12 +672,12 @@ export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string 
   }
   if (ws !== null && !hub.inWorkspace(parent, ws)) throw new Error(`${parent} opened no chat ${child} on that station`);
   const state = request?.state;
-  if (!["all_done", "need_human", "failed", "stopped"].includes(state)) throw new Error("state must be all_done, need_human, failed or stopped");
+  if (!["all_done", "need_human", "failed", "stopped", COMPACT_FAILED].includes(state)) throw new Error("state must be all_done, need_human, failed, stopped or compact_failed");
   const record = openedFor(hub, peer, parent, child, request, ws);
   if (!record) throw new Error(`${parent} opened no chat ${child} on that station`);
   // (handed to a person since: its opener hears no more of it, as the Pion station does (peer_chat_writes.pion))
-  if (record.led === false) return { told: false };
-  hub.store.setOpenedState(record.childStation, child, state);
+  if (record.led === false || (state === COMPACT_FAILED && record.led !== true)) return { told: false };
+  if (state !== COMPACT_FAILED) hub.store.setOpenedState(record.childStation, child, state);
   const title = given(request, "title") ?? record.title ?? child;
   hub.notify(parent, notice(title, record.link, state, given(request, "words"), record.led));
   return { told: true };

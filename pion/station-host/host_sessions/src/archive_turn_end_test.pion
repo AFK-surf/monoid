@@ -1,0 +1,64 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// A turn under way as its chat is archived, or stopped by a person, ends as said or stopped, never failed, and its
+// opener is told as actor_run_turn.pion `ended` says it.
+test "a turn its chat's archive stops is no failure, and its opener hears who stopped it" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-archive-turn-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(fb66_cfg(["ag"], false)).to_bytes(), mode=384), "cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let engine = r2_test_engine(dir, admin)
+  let owner = mbw_make_owner(dir)
+  let jobs = parity_jobs(dir)
+  let told : Array[String] = []
+  owner.opener = Some(fn(turn : String, _ : String, state : String, words : String) -> Unit { told.push(turn + " " + state + " " + words) })
+
+  // (declared, who: "agent" another station's agent archives it, "person" they do, "stop" they stop it, "stop+agent" they
+  // stop it and an agent archives it before it ended) -> (outcome, what the opener was told)
+  let cases = [
+    ("a1", "", "agent", "aborted", []),
+    ("a2", "all_done", "agent", "completed", ["a2 all_done why"]),
+    ("a3", "waiting", "agent", "aborted", []),
+    ("a4", "need_help", "agent", "aborted", ["a4 need_human why"]),
+    ("p1", "", "person", "aborted", ["p1 stopped "]),
+    ("p2", "all_done", "person", "completed", ["p2 all_done why"]),
+    ("p3", "need_help", "person", "aborted", ["p3 need_human why"]),
+    ("s1", "", "stop", "aborted", ["s1 stopped "]),
+    ("s2", "", "stop+agent", "aborted", ["s2 stopped "]),
+  ]
+  let mut at = 1000L
+  for c in cases {
+    let (turn, declared, who, outcome, want) = c
+    let key = "s-" + turn
+    fb66_seed_session(db, key, "t", "agy", "ag", false)
+    r2_seed_turn(db, key, turn, "ag", "message", at)
+    let run = r2_make_run("ag", turn, ["ag"])
+    owner.active.set(key, run)
+    if declared != "" { debug_assert(db.run("UPDATE turns SET declared=?1,need='why',wait_seconds=60 WHERE id=?2", [base_codec::json_str(declared), base_codec::json_str(turn)]).is_ok(), "declared") }
+    told.clear()
+    if who.starts_with("stop") { debug_assert(stop_session_at(db, owner, key, jobs, at + 1L, fn() -> Result[Unit, (Int, String)] { Ok(()) }) is Ok(_), "stopped " + turn) }
+    if who != "stop" { debug_assert(archive_chat_at(db, jobs, owner, None, key, at + 2L, by_agent=who != "person").is_ok(), "archived " + turn) }
+    debug_assert(host_runtime::cancelled(run.stop), "its agent is told to stop " + turn)
+    let _ = actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some("agent stopped"), dir, at + 3L, at + 3L, on_stopping=fn(_ : Running) -> Unit {
+      debug_assert(finish_stopped_with(None, engine, db, dir, key, turn, at + 3L).is_ok(), "finish stopped")
+    })
+    let row = match db.first("SELECT outcome,(SELECT COUNT(*) FROM entries e JOIN thread_sessions t ON t.thread=e.thread WHERE t.session=?2 AND e.text LIKE '⚠️%') bad FROM turns WHERE id=?1", [base_codec::json_str(turn), base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("turn " + turn) }
+    debug_assert(text_column(row, "outcome") == outcome, turn + " ends " + outcome + ", got " + text_column(row, "outcome"))
+    debug_assert(int_column(row, "bad") == 0L, turn + " says no failure in its chat")
+    debug_assert(told == want, turn + " opener told: " + told.join("|"))
+    debug_assert(!owner.waiting.contains(key) && !owner.stopping.contains(key), turn + " leaves no wait nor stop behind")
+    at += 1000L
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
