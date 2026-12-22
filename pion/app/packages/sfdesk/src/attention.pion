@@ -791,7 +791,7 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
   // (what waits on them, gone to as the chat opens, wherever it opens: the card's post or what its agent needs, not
   // where the chat was left; go_tos is the process's, read by whichever window's chat page shows it)
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
-    sfbase::go_to(chat, seq)
+    sfbase::go_to(chat, seq, ask=true)
   }
   if ws == w.id && sfbase::notice_on_board(chat) {
     return

@@ -334,7 +334,9 @@ test "desktop notice window on macOS, Windows and Linux: a second notice keeps t
         for label in [sf::t("android-misc.screen.full"), sf::t("android-misc.screen.unfull")] {
           if t.query(.Button, label=label) is Some(_) { panic("unexpected full screen button") }
         }
-        for label in [sf::t("common.more"), dock] {
+        // (too slim for it beside the title, 移回主窗口 is in "…": the test of a slim window's below; where the window's
+        // buttons are the app's it is among them all along)
+        for label in (if w < 460.0 && platform == 0 { [sf::t("common.more")] } else { [sf::t("common.more"), dock] }) {
           guard t.query(.Button, label=label) is Some(b) else { panic("\{platform}, \{w}: missing \{label}") }
           if b.rect.0 < 0.0 || b.rect.0 + b.rect.2 > w { panic("\{platform}, \{w}: clipped \{label}") }
         }
@@ -1346,7 +1348,7 @@ test "desktop notice window level belongs to its own instance even when the firs
     let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
     let levels = ["window_level:\{wid}:1"]
     check_chat_levels(t, levels)
-    t.set_window_beside_size(wid, 420.0, 640.0)
+    t.set_window_beside_size(wid, 480.0, 640.0)
     t.set_window_inset_of(wid, true)
     t.run_for(ui::move_most_ms)
     t.in_window(0, fn() { ready.set(true) })
@@ -1377,7 +1379,7 @@ test "desktop notice window level belongs to its own instance even when the firs
     check_chat_levels(t, levels)
     t.in_window(wid, fn() {
       if t.window_keys_faults() != [] { panic(cw_listed(t.window_keys_faults())) }
-      if t.size() != (420.0, 640.0) { panic("level changed the window size") }
+      if t.size() != (480.0, 640.0) { panic("level changed the window size") }
     })
     t.close_window_beside(wid)
     t.run_for(ui::move_most_ms)
@@ -1626,4 +1628,122 @@ test "desktop notice window opens on the display under the pointer; a chat sent 
   t.run_for(ui::move_most_ms)
   guard t.windows_beside().length() == 1 else { panic("expected one chat window") }
   if at_cursor(t, t.windows_beside()[0].0) { panic("an in-app window asked to open under the pointer") }
+}
+
+test "desktop notice window made slim: its pin and 移回主窗口 go in the menu, the title taking their room" {
+  new_run()
+  let src = notice_window_on(sffixture::fixture("home"))
+  let t = wsw_tester(src, 60.0, platform=0)
+  t.set_window_level_supported(true)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_inset_of(wid, true)
+  t.run_for(ui::move_most_ms)
+  check_chat_pin(t, wid, Some(true))
+  t.set_window_beside_size(wid, 420.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  let dock = sf::t("web-pages.window.backToMain")
+  let unpin = sf::t("web-pages.chatWindow.unpin")
+  t.in_window(wid, fn() {
+    for label in [dock, unpin] {
+      if t.query(.Button, label=label) is Some(_) { panic("still a key of its own: " + label) }
+    }
+  })
+  if !cw_press(t, wid, sf::t("common.more")) { panic("missing more") }
+  t.run_for(ui::move_most_ms)
+  if !cw_finds(t, wid, dock) { panic("移回主窗口 is nowhere") }
+  t.in_window(wid, fn() { t.tap_text(unpin) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { if sfbase::chat_window_floating() { panic("not let down") } })
+  if !cw_press(t, wid, sf::t("common.more")) { panic("missing more") }
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.tap_text(dock) })
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside() != [] || sfbase::app.nav.top() != .Chat(sfbase::chat_ref("ws1/st1", "s-c1")) { panic("dock did not move the chat") }
+}
+
+test "desktop notice window made short: both choices of the decision it opens at stand clear of its composer, which opens as something is typed" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, windows_beside=true, before=enable_notice_window)
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 420.0, 360.0)
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let field = collections::opt_unwrap(composer_field_rect(t))
+    let last = collections::opt_unwrap(t.rect_of("把首页和聊天页的截图都更新"))
+    if field.1 < 360.0 - 60.0 { panic("the empty composer is not one line: \{field.1}") }
+    if last.1 + last.3 > field.1 - 8.0 { panic("the last choice is under the composer: \{last.1 + last.3} of \{field.1}") }
+    t.tap(field.0 + 20.0, field.1 + field.3 / 2.0)
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let field = collections::opt_unwrap(composer_field_rect(t))
+    if field.1 < 360.0 - 60.0 { panic("the cursor alone opened it: \{field.1}") }
+    t.type_text("先等等")
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let field = collections::opt_unwrap(composer_field_rect(t))
+    if field.1 > 360.0 - 60.0 { panic("typed in, it stays one line: \{field.1}") }
+  })
+  // (as tall as it is by itself again: the box with the cursor in it, as ever)
+  t.set_window_beside_size(wid, 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  if cw_composers(t, wid) != 1 { panic("the composer is gone") }
+}
+
+test "desktop notice window made short: a decision that just fits opens with its question over its choices" {
+  new_run()
+  let t = wsw_tester(notice_window_on(sffixture::fixture("triage-phase2")), 60.0)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 420.0, 360.0)
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n12")
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    guard t.rect_of("发布说明也写好了。选一个发布的时间？") is Some(asks) else { panic("the question is out of sight: " + cw_listed(cw_words(t, wid))) }
+    let last = collections::opt_unwrap(t.rect_of("先不发"))
+    let field = collections::opt_unwrap(composer_field_rect(t))
+    if asks.1 < 44.0 { panic("the question is under the bar: \{asks.1}") }
+    if last.1 + last.3 > field.1 - 8.0 { panic("the last choice is under the composer: \{last.1 + last.3} of \{field.1}") }
+  })
+}
+
+///|
+test "desktop notice window: a notice of a long report that asks opens at what it asks, not at the report's top" {
+  new_run()
+  let base = notice_window_on(sffixture::fixture("home"))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    guard name == "chat" && settings::text(Some(codec::Json::Object(params)), "session") == "s-c1" && got.value is Some(.Object(m)) &&
+    m.get("messages") is Some(codec::Json::Array(said)) else { return got }
+    let long = "报告的一段：这里说了很多做过的事、量过的数和改过的地方，一直说到要人拍板的那一句为止，所以它很长。"
+    let o = m.copy()
+    o.set("messages", codec::Json::Array(collections::arr_map(said, fn(x) {
+      match x {
+        codec::Json::Object(p) if settings::number(Some(x), "seq") == 8.0 => {
+          let q = p.copy()
+          q.set("text", codec::Json::String(Array::make(40, long).join("\n\n") + "\n\n要不要一起换掉？"))
+          codec::Json::Object(q)
+        }
+        _ => x
+      }
+    })))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+  } }
+  let t = wsw_tester(src, 60.0)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n8")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.in_window(wid, fn() {
+    guard t.rect_of("把首页和聊天页的截图都更新") is Some(last) else { panic("what it asks is out of sight: " + cw_listed(cw_words(t, wid))) }
+    if last.1 < 60.0 || last.1 + last.3 > 540.0 { panic("what it asks is not before the eyes: \{last.1}") }
+  })
 }

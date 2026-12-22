@@ -211,7 +211,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     title: notice.title,
     station_name: notice.station_name,
   }
-  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq) }
+  if notice.seq > 0.0 { sfbase::go_to(chat, notice.seq, ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {
@@ -778,7 +778,7 @@ fn attention_open_beside(i : codec::Json, src? : sfbase::Source) -> Unit {
   }
   wide.attention_pick.set(attention_key(i))
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
-    sfbase::go_to(chat, seq)
+    sfbase::go_to(chat, seq, ask=true)
   }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()

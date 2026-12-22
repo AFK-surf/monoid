@@ -1368,6 +1368,10 @@ pub let go_to_around : collections::OrderedMap[String, Double] = collections::or
 // origin: jump.mbt:76:5:48:67
 pub let go_to_passages : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
+/// The message each chat is gone to for what it asks (go_to's `ask`), by chat: taken as it is gone to.
+// monoid-process-global: a chat's, read by whichever window shows it, as go_tos is
+pub let go_to_asks : Map[String, Double] = Map::new()
+
 // origin: jump.mbt:81:5:52:71
 pub let go_to_words : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 

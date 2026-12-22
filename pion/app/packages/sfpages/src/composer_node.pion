@@ -456,15 +456,17 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   // (what its box shares with its foot, made here so the page is told where the top of what it shows is as it is made
   // (composer_floats_drop_lent), and the foot's scrim follows its top, before its foot is first laid out)
   let extras_alive = signals::signal(signals::untracked(fn() { w.files.get().length() > 0 || w.quotes.get().length() > 0 }), same=fn(a, b) { a == b })
+  // (a chat's window of its own too short for more: composer_box_node's)
+  let short = fn() { made is Option::None && sfbase::chat_window_short(v) }
   let multiline = fn() {
     let st = if r.station != "" { r.station } else { station_at() }
-    let foc = focused()
-    composer_wants_open(w, roomy=roomy(), focused=foc, lingers=if foc { false } else { shape_state.held.get() }) ||
+    let foc = focused() && !short()
+    composer_wants_open(w, roomy=roomy(), focused=foc, lingers=if foc || short() { false } else { shape_state.held.get() }) ||
     extras_alive.get() ||
     sfbase::classic_on_station(st, "composerOpen")
   }
   let morph = shape_state.morph
-  morph.put(if signals::untracked(multiline) || cn.focus_waits == node_key { 1.0 } else { 0.0 }, loc="src/sfpages/composer_node.pion@stillfail")
+  morph.put(if signals::untracked(multiline) || (cn.focus_waits == node_key && !signals::untracked(short)) { 1.0 } else { 0.0 }, loc="src/sfpages/composer_node.pion@stillfail")
   let sent_over = motion::NodeWay::new(0.0)
   let shared : ChatBoxShared = ChatBoxShared::{ extras_alive: extras_alive, shape_state: shape_state, sent_over: sent_over }
   // (what stands over its box as tall as its least keeps for it (`over_tall`, its row of capsules); an error
@@ -975,6 +977,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let composer_departed = composer_departed.untracked()
   let cn = composing_node.untracked()
   let will_focus = cn.focus_waits == node_key
+  // (a chat's window of its own too short for more: a capsule till something is in it, the cursor there or not)
+  let short = fn() { spec.chat && own is Option::None && sfbase::chat_window_short(foot) }
   // (roomy, a new chat's in the page's middle: a box all along, its words over its row)
   let roomy = fn() {
     match own {
@@ -1021,8 +1025,8 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       multiline_was.v
     } else {
       let st = if r.station != "" { r.station } else { station_at() }
-      let foc = focused()
-      let on = composer_wants_open(w, roomy=spec.roomy || roomy(), focused=foc, lingers=if foc { false } else { held() }) ||
+      let foc = focused() && !short()
+      let on = composer_wants_open(w, roomy=spec.roomy || roomy(), focused=foc, lingers=if foc || short() { false } else { held() }) ||
       extras_alive.get() ||
       (spec.chat && sfbase::classic_on_station(st, "composerOpen"))
       multiline_was.v = on
@@ -1117,7 +1121,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   // (composer_shape_ms), never a resize; at its end, as laid out)
   let morph = shape_state.morph
   if shared is Option::None {
-    morph.put(if signals::untracked(multiline) || will_focus { 1.0 } else { 0.0 }, loc="src/sfpages/composer_node.pion@stillfail")
+    morph.put(if signals::untracked(multiline) || (will_focus && !signals::untracked(short)) { 1.0 } else { 0.0 }, loc="src/sfpages/composer_node.pion@stillfail")
   }
   // (where its parts stand `k` of the way from its capsule (0) to its box of one line (1), from the left and the foot
   // of the box it is laid in opened: its capsule as far in as its place's capsule_in, its parts as far in as its
@@ -2197,7 +2201,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       let is_first = first.v
       first.v = false
       shape_ways.stop()
-      if !(is_first && will_focus && !on) {
+      if !(is_first && will_focus && !on && !signals::untracked(short)) {
         morph.put(to, loc="src/sfpages/composer_node.pion@stillfail")
       }
     } else if to != morph.target() {

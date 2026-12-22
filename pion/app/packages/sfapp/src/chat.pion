@@ -67,7 +67,7 @@ pub fn open_chat_at(r : sfbase::ChatRef, seq : Double, held? : Bool) -> Unit {
     return
   }
   sfbase::history_push()
-  sfbase::go_to(r, seq, keep_place=false)
+  sfbase::go_to(r, seq, keep_place=false, ask=true)
   sfbase::app.nav.push(sfbase::Page::Chat(r))
 }
 

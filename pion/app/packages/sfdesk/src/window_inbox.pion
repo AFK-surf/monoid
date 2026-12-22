@@ -122,7 +122,7 @@ fn window_inbox_next(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   }
   let chat = attention_chat(next)
   if settings::text(Some(next), "kind") == "wait" && settings::field(Some(next), "seq") is Some(codec::Json::Number(seq, _)) {
-    sfbase::go_to(chat, seq)
+    sfbase::go_to(chat, seq, ask=true)
   }
   let keep = attention_keep_on_open(src, next)
   sfbase::chat_window_here_replace(src, chat) |> ignore

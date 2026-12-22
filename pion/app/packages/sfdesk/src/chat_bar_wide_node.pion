@@ -1041,11 +1041,14 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     // (idle remote screens live in the Station peek card; active jobs, driven screen, and led subchats live in wide_composer_bar_node)
     sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(k) {
       // The chat may arrive while another window is current. Its frame owns these buttons.
+      // (a slim window's title keeps the room of it and of 移回主窗口: both in "…" there)
       if standalone is Some(wid) && wid > 0 && ui::window_level_supported() {
-        sf::icon_button_node(k, "pin", fn() { sf::t(if sfbase::chat_window_floating() { "web-pages.chatWindow.unpin" } else { "web-pages.chatWindow.pin" }) }, fn() {
-          sfbase::chat_window_set_floating(wid, !signals::untracked(sfbase::chat_window_floating))
-        }, tips=tips, on=sfbase::chat_window_floating, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-        |> ignore
+        k.show(fn() { !sfbase::chat_window_slim(k) }, at_once=true, fn(k) {
+          sf::icon_button_node(k, "pin", fn() { sf::t(if sfbase::chat_window_floating() { "web-pages.chatWindow.unpin" } else { "web-pages.chatWindow.pin" }) }, fn() {
+            sfbase::chat_window_set_floating(wid, !signals::untracked(sfbase::chat_window_floating))
+          }, tips=tips, on=sfbase::chat_window_floating, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       }
       // what it is (its info's popover beside it: chat_pops_node's) in the main window; in standalone windows info is in "…"
       if standalone is None {
@@ -1076,10 +1079,24 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
                 sfbase::chat_window_open(src, r) |> ignore
               })))
             }
-            Some(_) =>
-            lead.push(Some(sf::menu_item_of(sf::t("web-pages.chat.info"), icon="info", fn() {
-              own_.info_open.set(true)
-            })))
+            Some(wid) => {
+              lead.push(Some(sf::menu_item_of(sf::t("web-pages.chat.info"), icon="info", fn() {
+                own_.info_open.set(true)
+              })))
+              if signals::untracked(fn() { sfbase::chat_window_slim(b) }) {
+                if wid > 0 && ui::window_level_supported() {
+                  let floating = signals::untracked(sfbase::chat_window_floating)
+                  lead.push(Some(sf::menu_item_of(sf::t(if floating { "web-pages.chatWindow.unpin" } else { "web-pages.chatWindow.pin" }), icon="pin", fn() {
+                    sfbase::chat_window_set_floating(wid, !floating)
+                  })))
+                }
+                if !ui::window_keys_own_now() {
+                  lead.push(Some(sf::menu_item_of(sf::t("web-pages.window.backToMain"), icon="window-dock", fn() {
+                    sfbase::chat_window_take_back(src, r) |> ignore
+                  })))
+                }
+              }
+            }
           }
           match me.v {
             Some(at) => sfpages::open_chat_menu(src, signals::untracked(scope_).id, r, extra, from=.Node(at), along=.End, lead=lead)
@@ -1096,7 +1113,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       // the system's (a Mac's); where they are the app's (Windows, Linux) it is among them (sf's window_keys_node's
       // `dock`, sfapp's lone_dock), never twice
       if standalone is Some(_) {
-        k.show(fn() { !ui::window_keys_own_now() }, along_row=true, fn(b) {
+        k.show(fn() { !ui::window_keys_own_now() && !sfbase::chat_window_slim(k) }, at_once=true, fn(b) {
           sf::icon_button_node(b, "window-dock", fn() { sf::t("web-pages.window.backToMain") }, fn() {
             sfbase::chat_window_take_back(src, r) |> ignore
           }, tips=tips)

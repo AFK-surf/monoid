@@ -65,6 +65,19 @@ pub fn chat_window_opens(r : ChatRef) -> Bool {
   chat_window_named(r) && window_opens_for(.Chat(r))
 }
 
+/// Whether what `v` is in is a chat's window of its own too short for its composer opened with nothing in it and the row
+/// over it beside what is read (a decision and its choices want about 300 over them): followed.
+pub fn chat_window_short(v : view::View) -> Bool {
+  v.lent(standalone_chat_lent) is Some(_) && v.window_h() > 0.0 && v.window_h() < 480.0
+}
+
+///|
+/// Whether what `v` is in is a chat's window of its own too narrow for all its keys beside a title read: followed.
+pub fn chat_window_slim(v : view::View) -> Bool {
+  v.lent(standalone_chat_lent) is Some(_) && v.window_w() > 0.0 && v.window_w() < 460.0
+}
+
+///|
 /// The level belongs to a live window instance. The preference only seeds a new notification window.
 let chat_floating : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
 
@@ -454,7 +467,7 @@ fn chat_window_on_top(src : Source, r : ChatRef) -> Unit {
 pub fn chat_window_front_at(r : ChatRef, at : Option[Double]) -> Bool {
   guard window_jump(.Chat(r)) else { return false }
   match at {
-    Some(seq) => go_to(r, seq, keep_place=false)
+    Some(seq) => go_to(r, seq, keep_place=false, ask=true)
     None => ()
   }
   true
