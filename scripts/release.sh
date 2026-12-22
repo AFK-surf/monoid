@@ -240,21 +240,37 @@ released() {
 
 # Fetch the native archives while we build the station once for all platforms.
 # station-bundle.sh gets or builds any part that the fetch missed.
+# When STILLFAIL_NATIVE_READY_DIR is set, skip STILLFAIL_MISSING_NATIVES entries in the initial prefetch so already
+# published archives download alongside build:node while unpublished entries wait for their platform's .ready marker.
 fetch_specs=
+build_station_node=
 for platform in $build_platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
+  build_station_node=yes
   parts="launcher mesh runner rescue cli updater station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
   case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
-  for part in $parts; do fetch_specs="$fetch_specs $part:$platform"; done
+  for part in $parts; do
+    spec="$part:$platform"
+    if [ -n "${STILLFAIL_NATIVE_READY_DIR:-}" ] && [ -n "${STILLFAIL_MISSING_NATIVES:-}" ]; then
+      case " $STILLFAIL_MISSING_NATIVES " in
+        *" $spec "*) continue ;;
+      esac
+    fi
+    fetch_specs="$fetch_specs $spec"
+  done
 done
-if [ -n "$fetch_specs" ]; then
-  node "$root/scripts/native.ts" fetch-many $fetch_specs > /dev/null || : &
-  fetch_pid=$!
+if [ -n "$build_station_node" ]; then
+  fetch_pid=
+  if [ -n "$fetch_specs" ]; then
+    # shellcheck disable=SC2086 # <part>:<target> tokens, one word each
+    node "$root/scripts/native.ts" fetch-many $fetch_specs > /dev/null || : &
+    fetch_pid=$!
+  fi
   (cd "$root/station" && rm -rf dist && pnpm run build:node >&2)
   export STILLFAIL_STATION_BUILT=1
-  wait "$fetch_pid" || :
+  [ -z "$fetch_pid" ] || wait "$fetch_pid" || :
 fi
 
 for platform in $platforms; do
@@ -551,8 +567,38 @@ for platform in $platforms; do
         xz_file="stillfail-station-$platform.tar.xz"
         station_files="${station_files:-} ${beta:+beta/}$file=$out/$file ${beta:+beta/}$xz_file=$out/$xz_file"
       fi
+      platform_missing=
+      if [ -n "${STILLFAIL_NATIVE_READY_DIR:-}" ] && [ -n "${STILLFAIL_MISSING_NATIVES:-}" ]; then
+        parts="launcher mesh runner rescue cli updater station-pion mar"
+        [ "$platform" = darwin-arm64 ] && parts="$parts helper"
+        case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
+        case $platform in linux-*) parts="$parts screen-linux" ;; esac
+        for spec in $STILLFAIL_MISSING_NATIVES; do
+          case "$spec" in *:"$platform") ;; *) continue ;; esac
+          part=${spec%:"$platform"}
+          case " $parts " in
+            *" $part "*) platform_missing="${platform_missing:+$platform_missing }$spec" ;;
+          esac
+        done
+      fi
       (
         if [ "$split" != --station-merge ]; then
+          if [ -n "${STILLFAIL_NATIVE_READY_DIR:-}" ]; then
+            while [ ! -f "$STILLFAIL_NATIVE_READY_DIR/$platform.ready" ] && [ ! -f "$STILLFAIL_NATIVE_READY_DIR/.failed" ]; do
+              sleep 0.2
+            done
+            if [ -f "$STILLFAIL_NATIVE_READY_DIR/.failed" ]; then
+              echo "release.sh: native wait failed before bundling $platform" >&2
+              exit 1
+            fi
+          fi
+          if [ -n "$platform_missing" ]; then
+            # shellcheck disable=SC2086 # <part>:<target> tokens, one word each
+            node "$root/scripts/native.ts" fetch-many $platform_missing > /dev/null || {
+              echo "release.sh: failed to fetch missing native archives for $platform: $platform_missing" >&2
+              exit 1
+            }
+          fi
           sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
           if [ "${platform#win32-}" != "$platform" ]; then
             rm -f "$out/$file" && (cd "$out/$platform" && zip -6qr "$out/$file" stillfail)
