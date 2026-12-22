@@ -185,15 +185,20 @@ export function* rememberCodexRolloutLooking(home: string, id: string, path: unk
   return path;
 }
 
-/// dsh's: the session's directory holds one file per format it was written in (session.v<N>.jsonl); the current is the
-/// highest N. Its directory is under one named for its working directory (any).
+/// dsh's: the session's directory holds one file per format it was written in (session.v<N>.jsonl, or its packed
+/// `.zst` once archived); the current is the highest N, preferring an uncompressed file on ties, and always returned
+/// by its logical `.jsonl` path so restoration and readers find it. Its directory is under one named for its working
+/// directory (any).
 function* dshTranscript(root: string, id: string): Looking<string | null> {
   for (const dir of (yield* entriesOf(root)) ?? []) {
     const files = ((yield* entriesOf(join(root, dir, id))) ?? [])
-      .map((name) => [name, /^session\.v(\d+)\.jsonl$/.exec(name)?.[1]] as const)
-      .filter((f): f is readonly [string, string] => f[1] !== undefined)
-      .sort((a, b) => Number(b[1]) - Number(a[1]));
-    if (files.length > 0) return join(root, dir, id, files[0]![0]);
+      .map((name) => {
+        const m = /^session\.v(\d+)\.jsonl(\.zst)?$/.exec(name);
+        return m ? { logical: m[2] ? name.slice(0, -4) : name, version: Number(m[1]), zst: m[2] !== undefined } : null;
+      })
+      .filter((f): f is { logical: string; version: number; zst: boolean } => f !== null)
+      .sort((a, b) => b.version - a.version || Number(a.zst) - Number(b.zst));
+    if (files.length > 0) return join(root, dir, id, files[0]!.logical);
   }
   return null;
 }
