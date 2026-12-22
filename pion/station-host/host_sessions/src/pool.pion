@@ -523,7 +523,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             let _ = held.fetch_add(-1)
             continue
           }
-          Some(PeerRead(job)) => job.run(w, put_fwd)
+          Some(PeerRead(job)) => job.run(w, put_fwd, read_conn=Some(search_conn))
           Some(PeerConnectCall(job)) => job.run(w)
           Some(PeerConnectForward(job)) => job.run(w)
           Some(PeerConnectRoute(job)) => job.run(w, sched_cache)
