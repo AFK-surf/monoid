@@ -65,14 +65,15 @@ export class DirectoryStations {
   }
 
   /**
-   * Whether `workspace` is `sub`'s alone, nobody else added or invited, with no whole station but `station`: they may have
-   * left it to another since they asked. Never one a person took out of it, however late the asking or its token comes:
-   * what they said stands till they add it themselves.
+   * Whether `workspace` is `sub`'s alone, nobody else added or invited (they may have left it to another since they
+   * asked), with no whole station but `station` where that came in by itself: its token may be asked twice, and one
+   * added by hand stays so. Never one a person took out of it, however late the asking or its token comes: what they
+   * said stands till they add it themselves.
    */
   #alone(workspace: string, sub: string, station: string | null = null): boolean {
     return this.#db.onePersons(workspace)
       && Boolean(this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, sub))
-      && this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station)!.n === 0
+      && this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND (station IS NOT ? OR alone IS NOT 1)", workspace, station)!.n === 0
       && !this.#db.one("SELECT 1 AS x FROM stations_taken_out WHERE workspace = ? AND station IS ?", workspace, station);
   }
 
