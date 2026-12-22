@@ -108,6 +108,18 @@ fn WindowWalk::step_row(self : WindowWalk, r : sql::SqlRow) -> Bool {
   self.step(n, r.col_text(1))
 }
 
+/// A row of the descending read before an explicit boundary, where `expected` starts at `before - 1`: a missing
+/// boundary stops immediately without reading the row's text.
+fn WindowWalk::step_before_row(self : WindowWalk, r : sql::SqlRow) -> Bool {
+  let n = r.col_int(0)
+  self.fetched += 1
+  if n != self.expected {
+    self.done = true
+    return false
+  }
+  self.step(n, r.col_text(1))
+}
+
 fn WindowWalk::page(self : WindowWalk, page : Array[(Int, String)]) -> Unit {
   self.fetched = page.length()
   for r in page {
@@ -147,6 +159,15 @@ fn chat_window(
       let single_stream = store.db.use_native
       let first_limit = if single_stream && weighted && chunk > 0 { limit } else { chunk }
       match before {
+        Some(n) if single_stream => {
+          let lo_chunk = n - chunk
+          let lo_wide = if n - first_limit < 1 { 1 } else { n - first_limit }
+          let lo = if lo_chunk < lo_wide { lo_chunk } else { lo_wide }
+          match store.db.query_each(SQL_WINDOW_AT_DESC, [station, id, sql::SqlParam::Int(lo), sql::SqlParam::Int(n - 1)], fn(r : sql::SqlRow) -> Bool { w.step_before_row(r) }) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
         Some(n) => match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => w.page(reversed_page(rs))
@@ -157,7 +178,7 @@ fn chat_window(
           sql::SqlResult::Ok(_) => ()
         }
       }
-      while (!single_stream || before.is_some()) && !(w.fetched == 0 || w.done || w.expected < 1 || w.fetched < chunk || w.entries.length() >= limit || !weighted) {
+      while !single_stream && !(w.fetched == 0 || w.done || w.expected < 1 || w.fetched < chunk || w.entries.length() >= limit || !weighted) {
         let next = if chunk < limit - w.entries.length() { chunk } else { limit - w.entries.length() }
         let first = if w.expected < next { 1 } else { w.expected - next + 1 }
         match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(w.expected)]) {

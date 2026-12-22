@@ -621,8 +621,8 @@ fn cap_chat_window(p : ChatPage, raw : Array[(Int, base_codec::Json)], older : B
   let mut stop = raw.length()
   for i in 0..<raw.length() {
     let pos = if older { i } else { raw.length() - i - 1 }
-    let (n, item) = raw[pos]
-    if store::Entry::of_json(n, item).shown() {
+    let (_, item) = raw[pos]
+    if store::entry_json_shown(item) {
       shown += 1
       if shown > 150 {
         if older { stop = pos; p.last = Some(raw[pos - 1].0) }
@@ -646,7 +646,7 @@ fn page_more(id : Int64, more : Bool) -> protocol::CoreEvent {
 
 fn raw_has_shown(raw : Array[(Int, base_codec::Json)]) -> Bool {
   for pair in raw {
-    if store::Entry::of_json(pair.0, pair.1).shown() { return true }
+    if store::entry_json_shown(pair.1) { return true }
   }
   false
 }

@@ -340,16 +340,21 @@ test "reader upgrade shows the old AST first and tells the chat after all replac
   }
   h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", entries)
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-    if stmt.starts_with(store::sql_md_many_head()) {
+    if stmt == store::sql_md_many() {
       let rows : Array[base_codec::Json] = []
-      for param in p {
-        match param {
-          base_codec::Json::Str(key) => match old.get(key) {
-            Some(tree) => rows.push(base_codec::json_arr([param, base_codec::json_int(0), base_codec::json_str(tree)]))
-            None => ()
+      match base_codec::json_parse(sql::col_text(p, 0)) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+          for param in keys {
+            match param {
+              base_codec::Json::Str(key) => match old.get(key) {
+                Some(tree) => rows.push(base_codec::json_arr([param, base_codec::json_int(0), base_codec::json_str(tree)]))
+                None => ()
+              }
+              _ => ()
+            }
           }
-          _ => ()
         }
+        _ => ()
       }
       return Some(rows)
     }

@@ -745,14 +745,21 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
       Some((u, j)) => rows.push(base_codec::json_arr([base_codec::json_int64(u), base_codec::json_str(j)]))
       None => ()
     }
-  } else if stmt.starts_with(store::sql_md_many_head()) {
-    let st = vt_param_str(p, 0)
-    for i in 1..<p.length() {
-      let key = vt_param_str(p, i)
-      match self.md.get(st + ":" + key) {
-        Some((u, j)) => rows.push(base_codec::json_arr([base_codec::json_str(key), base_codec::json_int64(u), base_codec::json_str(j)]))
-        None => ()
+  } else if stmt == store::sql_md_many() {
+    let st = vt_param_str(p, 1)
+    match base_codec::json_parse(vt_param_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Str(key) => match self.md.get(st + ":" + key) {
+              Some((u, j)) => rows.push(base_codec::json_arr([base_codec::json_str(key), base_codec::json_int64(u), base_codec::json_str(j)]))
+              None => ()
+            }
+            _ => ()
+          }
+        }
       }
+      _ => ()
     }
   } else if stmt == store::sql_opened() {
     let k = vt_param_str(p, 0) + ":" + vt_param_str(p, 1) + ":" + vt_param_str(p, 2)

@@ -356,7 +356,7 @@ test "w183 5: chatLetters preloads md_kept in batch with 0 point reads and ident
     _ => panic("w183: chatLetters missing value")
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
-  let md_batch = co_ran(s, start, "FROM md_kept")
+  let md_batch = co_ran(s, start, store::sql_md_many())
   w183_must(md_point == 0, "expected 0 md_kept point reads in chatLetters, got " + md_point.to_string())
   w183_must(md_batch >= 1, "expected md_kept batch preload in chatLetters")
   cold.stop()
@@ -487,10 +487,10 @@ test "w183 7: chatLetters with only older MD_READING rows batch-preloads with 0 
     _ => panic("w183: chatLetters older missing value")
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
-  let md_batch = co_ran(s, start, "FROM md_kept")
-  let md_in = co_ran(s, start, "key IN (")
+  let md_batch = co_ran(s, start, "FROM md_kept") + co_ran(s, start, "CROSS JOIN md_kept")
+  let md_many = co_ran(s, start, store::sql_md_many())
   w183_must(md_point == 0, "expected 0 md_kept point reads for older MD_READING rows, got " + md_point.to_string())
-  w183_must(md_batch <= 3 && md_in == 2, "expected <= 3 md_kept queries and 2 key IN ( batches, got batch=" + md_batch.to_string() + " in=" + md_in.to_string())
+  w183_must(md_batch <= 3 && md_many == 2, "expected <= 3 md_kept queries and 2 sql_md_many batches, got batch=" + md_batch.to_string() + " many=" + md_many.to_string())
   w183_must(base_codec::json_stringify(actual).contains("OLD_MD_0"), "expected preloaded older md AST in chatLetters")
   cold.stop()
   s.dispose()

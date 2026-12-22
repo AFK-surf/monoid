@@ -227,8 +227,8 @@ test "history_hot_path RC2: MdStore batch preload, 0 fresh parse on cold reopen,
   let at_cold = sh.ran.length()
   let cold_out = hhp_eval_history(cold, CO_ST, key)
   hhp_must(cold.md_store_for(CO_ST).fresh_chars() == 0L, "cold reopen must have 0 fresh markdown parses")
-  let md_selects = hhp_count_matching(sh.ran, at_cold, "FROM md_kept")
-  hhp_must(md_selects == 1, "cold reopen must preload md_kept in 1 batched SELECT, got " + md_selects.to_string())
+  let md_selects = hhp_count_matching(sh.ran, at_cold, "FROM md_kept") + hhp_count_matching(sh.ran, at_cold, "JOIN md_kept")
+  hhp_must(md_selects == 1 && hhp_count_matching(sh.ran, at_cold, store::sql_md_many()) == 1, "cold reopen must preload md_kept in 1 batched SELECT, got " + md_selects.to_string())
 
   // Compare byte-for-byte with a completely fresh uncached DB (no md_kept rows).
   let sh_fresh = sqlite_shell::SqliteShell::new(rt)
@@ -373,7 +373,11 @@ test "history raw Markdown batches posts and isolates the shaped memo across bus
   cold.router.set_typed_whole(fn(_, _) { typed[0] }, fn(_) {})
   let at = sh.ran.length()
   let raw = hhp_eval_history(cold, CO_ST, key)
-  hhp_must(hhp_count_matching(sh.ran, at, "FROM md_kept") == 1, "posts preloaded together")
+  hhp_must(
+    hhp_count_matching(sh.ran, at, "FROM md_kept") + hhp_count_matching(sh.ran, at, "JOIN md_kept") == 1 &&
+    hhp_count_matching(sh.ran, at, store::sql_md_many()) == 1,
+    "posts preloaded together",
+  )
   hhp_must(base_codec::json_stringify(raw).contains("\"md\":\"[["), "typed markers")
   typed[0] = false
   hhp_must(base_codec::json_stringify(hhp_eval_history(cold, CO_ST, key)) == first, "no raw in JSON")
