@@ -1,6 +1,7 @@
 // Chat stage and viewer attention rules of a chat row, split from `chats_view.pion`
 // (`client/core-ts/src/chat-stage.ts`, `decisions.ts`, `present.ts`).
 import "base_codec"
+import "ecma_string"
 import "i18n"
 import "session_state"
 import "store"
@@ -103,7 +104,7 @@ fn decision_first_line(text : String, lang : String) -> String {
   let mut start = 0
   while start < n {
     let (cp, next) = jc_decode_utf8_at(raw, start, n)
-    if !jc_is_space(cp) { break }
+    if !ecma_string::is_white_space(cp) { break }
     start = next
   }
   if start == n { return "" }

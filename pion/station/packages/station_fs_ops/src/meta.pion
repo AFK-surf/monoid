@@ -2,6 +2,7 @@
 // and `fs.scan`, each answering as `client/shell` answered (git show <pre-W32>:client/shell/src/fs_ops.rs).
 
 import "base_codec"
+import "crypto"
 import "fs"
 import "ioerr"
 import "os"
@@ -426,7 +427,7 @@ pub fn op_readlink(w : World, a : base_codec::Json) -> Result[base_codec::Json, 
 /// `blob <size>\0` and the file's bytes through SHA-1, read a MiB at a time; refused where it reads otherwise than
 /// `size` (changed while read).
 pub fn git_blob_of(w : World, f : fs::File, size : Int64, path : String) -> Result[String, String] {
-  let h = Sha1Fast::new()
+  let h = crypto::Sha1::new()
   h.update(("blob " + size.to_string()).to_bytes())
   h.update(Bytes::new(1))
   // (a MiB at most, no more than the file and one byte past it: a small file's read never pays for a MiB)
