@@ -116,10 +116,11 @@ enum Work {
   Planned(Int64)
   // The station's installer started, or why not (its words), for the update begun at `Int64`.
   Started(Int64, Result[StartedUpdate, host_upkeep::Said])
-  // A runtime's install or removal says where it is.
-  Progress(String, host_upkeep::Said, Option[Int])
-  // A runtime's install or removal ended: why it failed, what is read of it after, whether it was a removal.
-  RuntimeEnded(String, Option[host_upkeep::Said], Option[Seen], Bool)
+  // A runtime's install or removal says where it is (kind, task generation, words, percent).
+  Progress(String, Int, host_upkeep::Said, Option[Int])
+  // A runtime's install or removal ended: kind, task generation, why it failed, what is read of it after,
+  // whether it was a removal, and whether it was cancelled by POST /updates/cancel.
+  RuntimeEnded(String, Int, Option[host_upkeep::Said], Option[Seen], Bool, Bool)
 }
 
 struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
@@ -195,9 +196,15 @@ struct Updates {
   mut running : Int
   // Serializes station-owned Node downloads/unpacks when two runtimes install concurrently.
   node_install_lock : Mutex[Int]
-  // Monotonic per-runtime generation bumped on install/uninstall/repair start and end so a
-  // `RuntimeRead` started before an operation finishes cannot overwrite its fresher result.
+  // Monotonic per-runtime generation bumped on install/uninstall/repair start, end, and cancel so a
+  // `RuntimeRead`, `Progress`, or `RuntimeEnded` from an older task cannot overwrite fresher state.
   runtime_gen : Map[String, Int]
+  // Per-runtime child cancel token (under `self.stop`) for the active install/update/repair/uninstall task.
+  runtime_cancels : Map[String, host_runtime::CancelToken]
+  // Expected post-cancel generation per runtime while a cancelled worker finishes its read_runtime refresh.
+  runtime_cancel_gen : Map[String, Int]
+  // Per-runtime exit barrier signalled only after the worker's child tree has exited and cleanup finished.
+  runtime_done : Map[String, host_runtime::CancelToken]
 }
 
 fn kind_name(kind : String) -> String {

@@ -89,5 +89,8 @@
 // hover grounds over its buttons and capsules, counted now that the page made as nodes is the test channel's).
 // Written again 2026-11-22: a station's 资源 says what the machine is over its dials (station_node.mbt): on a phone
 // its screens are out of view and their change runs no bindings (rows taken out).
+// Raised once, 2026-12-22: a station's software row places a `common.cancel` `software_action_node` beside its
+// progress bar while `updating` on non-station items (sfpages station_node.pion software_end_node), adding 9 reactive
+// bindings on `station/updating` for the 12 `settings-station-*` screens that hold it (wide 14 to 23, phone 13 to 22).
 ///|
 // moved to 00_init_order_test.pion: real_size_bindings_known

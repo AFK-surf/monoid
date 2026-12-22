@@ -16,7 +16,7 @@ fn updates_view(w : World, data : String) -> Option[base_codec::Json] {
 
 /// POST /updates… for a member: None where the path is not one of them.
 fn updates_route(w : World, owner : TurnOwner, pool : WaitPool, ops : MemberOps, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
-  if ask.method == "POST" && (path == "/updates" || path == "/updates/check" || path == "/updates/channel" || path == "/updates/auto" || path == "/updates/wait" || path == "/updates/uninstall") {
+  if ask.method == "POST" && (path == "/updates" || path == "/updates/check" || path == "/updates/channel" || path == "/updates/auto" || path == "/updates/wait" || path == "/updates/uninstall" || path == "/updates/cancel") {
     return Some(updates_answer(w, owner, pool, ops, ask, path))
   }
   None
@@ -86,6 +86,10 @@ fn updates_parse_ask(
     "uninstall" => {
       let id = match base_codec::json_get(body, "id") { Some(Str(i)) => i; _ => "" }
       Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::UninstallOne(id, lang, r) }, audit([("id", base_codec::json_str(id))])))
+    }
+    "cancel" => {
+      let id = match base_codec::json_get(body, "id") { Some(Str(i)) => i; _ => "" }
+      Ok((fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> host_upkeep::UpdatesAsk { host_upkeep::UpdatesAsk::CancelRuntime(id, lang, r) }, audit([("id", base_codec::json_str(id))])))
     }
     _ => {
       let id = match base_codec::json_get(body, "id") { Some(Str(i)) => i; _ => "" }

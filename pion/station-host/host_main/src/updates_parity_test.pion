@@ -53,6 +53,9 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     logins: host_upkeep::MachineLogins::new(),
     node_install_lock: Mutex::new(0),
     runtime_gen: Map::new(),
+    runtime_cancels: Map::new(),
+    runtime_cancel_gen: Map::new(),
+    runtime_done: Map::new(),
   }
 }
 

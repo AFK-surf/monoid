@@ -222,6 +222,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
     "software.updateAll" => return self.call_software_update_all(id, params)
+    "software.cancel" => return self.call_software_cancel(id, params)
     "widget.state" | "widget.setState" => return self.call_widget_state(id, call_name, params)
     "workspace.renameStation" => return self.rename_station_mark(id, params)
     "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)

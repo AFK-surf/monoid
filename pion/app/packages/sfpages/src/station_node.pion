@@ -2433,6 +2433,8 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
         sf::style_node(e, fn() { sw_end_line() }, loc="src/sfpages/station_node.pion@stillfail")
         software_end_node(e, end, v, manager && is_online, busy, call, take_token=take_token, call_for_token=call_for_token, doing=fn() {
           settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
+        }, cancelling=fn() {
+          settings::is_doing(core, ["software.cancel"], [("station", station), ("id", id)])
         })
       }, loc="src/sfpages/station_node.pion@stillfail")
       // what it says of an update under way or done: a sentence, on a line of its own under its version, never beside
@@ -2592,10 +2594,11 @@ fn software_said(v : Option[codec::Json]) -> String {
 ///|
 /// What software_end says belongs under the row's first line, made in `e`: its words, and the button that does it
 /// (where its managers may: updating, repairing, or retrying; 安装 is rendered inline on the first line instead).
-fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit, doing? : () -> Bool) -> Unit {
+fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json], manager : Bool, busy : () -> Bool, call : (String, Array[(String, codec::Json)]) -> Unit, take_token? : () -> Int, call_for_token? : (Int) -> (String, Array[(String, codec::Json)]) -> Unit, doing? : () -> Bool, cancelling? : () -> Bool) -> Unit {
   let take_token = match take_token { Some(x) => x, None => fn() { 0 } }
   let call_for_token = match call_for_token { Some(x) => x, None => fn(_) { call } }
   let doing = match doing { Some(x) => x, None => fn() { false } }
+  let cancelling = match cancelling { Some(x) => x, None => fn() { false } }
 
   let id = settings::text(signals::untracked(v), "id")
   let button = fn(label : () -> String) {
@@ -2631,6 +2634,11 @@ fn software_end_node(e : view::View, end : String, v : () -> Option[codec::Json]
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
       |> ignore
+      if manager && id != "station" {
+        software_action_node(e, fn() { sf::t("common.cancel") }, fn() {
+          call("software.cancel", [("id", settings::str(id))])
+        }, cancelling, cancelling)
+      }
     }
     "failed" => {
       words(fn() { settings::text(v(), "failedText") }, sw_failed)
