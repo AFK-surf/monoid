@@ -24,13 +24,7 @@ fn handoff_target_base_surface(
   if local_connect_entry(data, local_connect).is_some() {
     return local_connect_surface(db, local_connect, kind, team)
   }
-  if kind == "slack" {
-    "slack:" + team
-  } else if team != "" {
-    kind + ":" + team
-  } else {
-    kind
-  }
+  connect_base_surface(kind, team)
 }
 
 /// Cleans up an unactivated `prepared` session atomically in one transaction + removes orphan threads & empty workspace dir.

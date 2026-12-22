@@ -138,7 +138,7 @@ struct RemotePostOut {
   begun : Option[BegunThread]
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "") -> Result[RemotePostOut, String] {
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "", idempotency_key~ : String = "") -> Result[RemotePostOut, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
   for item in files {
@@ -161,7 +161,7 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   if thread_ts != "" {
     let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
-    let idem = hub_idempotency_key("post", session)
+    let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("post", session) }
     let ts = decode_remote_post_ts(hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?)?
     return Ok(RemotePostOut::{ ts, begun: None })
   }
@@ -176,7 +176,32 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
     title=title,
     session~,
     stop=Some(stop),
+    idempotency_key~,
   )
+}
+
+fn hub_connect_begin_checked(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, text : String, title : String = "", session~ : String = "", idempotency_key~ : String = "", wire_id~ : String = "") -> Result[RemotePostOut, RemotePostFail] {
+  let connect = if wire_id != "" { wire_id } else { remote_hub_wire_id(data, local) }
+  let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) }
+  hub_connect_begin_and_route_checked(
+    ask,
+    here_of(plane).0,
+    connect,
+    channel,
+    text,
+    [],
+    base_codec::json_null(),
+    title=title,
+    session~,
+    stop=Some(stop),
+    idempotency_key~,
+  )
+}
+
+enum RemotePostFail {
+  RemoteFailRefused(String)
+  RemoteFailUnknown(String)
+  RemoteFailRoute(String, String, String, String)
 }
 
 fn hub_connect_begin_and_route(
@@ -194,16 +219,51 @@ fn hub_connect_begin_and_route(
   now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
   sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
 ) -> Result[RemotePostOut, String] {
+  match hub_connect_begin_and_route_checked(ask, owner, connect, channel, text, refs, card, title=title, session~, stop~, idempotency_key~, now_ms~, sleep_ms~) {
+    Ok(v) => Ok(v)
+    Err(RemoteFailRefused(e)) => Err(e)
+    Err(RemoteFailUnknown(e)) => Err(e)
+    Err(RemoteFailRoute(_, _, _, e)) => Err(e)
+  }
+}
+
+fn hub_connect_begin_and_route_checked(
+  ask : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  owner : String,
+  connect : String,
+  channel : String,
+  text : String,
+  refs : Array[base_codec::Json],
+  card : base_codec::Json,
+  title : String = "",
+  session~ : String = "",
+  stop~ : Option[host_runtime::CancelToken] = None,
+  idempotency_key~ : String = "",
+  now_ms~ : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L },
+  sleep_ms~ : (host_runtime::CancelToken, Int64) -> Bool = hub_retry_sleep,
+) -> Result[RemotePostOut, RemotePostFail] {
   let args = base_codec::json_arr([base_codec::json_str(channel), base_codec::json_str(text), base_codec::json_str(title), base_codec::json_arr(refs), card])
   let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("begin", session) }
   let tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
-  let begun = prop(hub_connect_call_idempotent_with(ask, tok, connect, "begin", args, idem, session_key=session, now_ms~, sleep_ms~)?, "result")
+  let call_ans = match hub_connect_call_idempotent_with(ask, tok, connect, "begin", args, idem, session_key=session, now_ms~, sleep_ms~) {
+    Ok(a) => a
+    Err(e) => {
+      if is_relay_definite_refusal_err(e) { return Err(RemoteFailRefused(e)) }
+      return Err(RemoteFailUnknown(e))
+    }
+  }
+  let begun = prop(call_ans, "result")
   let thread = prop(begun, "thread")
   let begun_ch = field(thread, "channel")
   let begun_tts = field(thread, "threadTs")
   let ts = field(begun, "ts")
   if ts == "" || begun_ch == "" || begun_tts == "" || owner == "" {
-    return Err("The Hub connector returned no thread after posting")
+    return Err(RemoteFailUnknown("The Hub connector returned no thread after posting"))
+  }
+  // For non-DM targets (Slack channels / Feishu group chats), reject mismatched channel returned by Hub.
+  let is_dm_target = channel.starts_with("ou_") || channel.contains("@") || channel.starts_with("U") || channel.starts_with("D")
+  if !is_dm_target && channel != "" && begun_ch != channel {
+    return Err(RemoteFailUnknown("hub connector returned a different channel than requested"))
   }
   let joined = if channel.starts_with("oc_") {
     true
@@ -211,7 +271,10 @@ fn hub_connect_begin_and_route(
     match prop(begun, "joined") { Bool(false) => false; _ => true }
   }
   if joined {
-    hub_thread_set_with(ask, connect, begun_ch, begun_tts, owner, base_codec::json_int(0))?
+    match hub_thread_set_with(ask, connect, begun_ch, begun_tts, owner, base_codec::json_int(0)) {
+      Ok(()) => ()
+      Err(e) => return Err(RemoteFailRoute(begun_ch, begun_tts, ts, e))
+    }
   }
   Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: begun_ch, thread_ts: begun_tts, joined }) })
 }

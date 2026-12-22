@@ -280,3 +280,117 @@ test "feishu_begin_message: joined semantics, topic readback, and multi-part/att
     if wake >= 0 { tcp_close(w, wake) }
   })
 }
+
+test "relay round4: slack_post_message rejects empty ts, feishu 500 is Unknown, require_chat_info rejects before POST" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-connects-r4-" + host_shim::pid().to_string() + "-" + clock_now_ms(w).to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let cfg = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-1")),
+    ("connects", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("sl-1")),
+        ("kind", base_codec::json_str("slack")),
+        ("workspace", base_codec::json_str("ws-1")),
+        ("slack", base_codec::json_obj([("botToken", base_codec::json_str("xoxb-test"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("fs-1")),
+        ("kind", base_codec::json_str("feishu")),
+        ("workspace", base_codec::json_str("ws-1")),
+        ("feishu", base_codec::json_obj([("appId", base_codec::json_str("cli_1")), ("appSecret", base_codec::json_str("sec_1"))])),
+      ]),
+    ])),
+  ])
+  fbm_check(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  fbm_check(lfd >= 0 && port > 0, "listen ephemeral")
+  let base = "http://127.0.0.1:" + port.to_string()
+  let prev_slack = env_get(w, "STILLFAIL_SLACK_API")
+  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), base.as_cstr(), 1)
+  let stop = AtomicInt::new(0)
+  let post_count = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while stop.load() == 0 {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        if stop.load() != 0 { tcp_close(w, cfd); break }
+        let (method, target, _body) = fbm_read_req(w, cfd)
+        let resp = if target == "/chat.postMessage" {
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+        } else if target.contains("/tenant_access_token/") {
+          let b = "{\"code\":0,\"tenant_access_token\":\"t-r4\",\"expire\":7200}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_fail_info") {
+          let b = "{\"code\":99991,\"msg\":\"denied\"}"
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_empty_mode") {
+          let b = "{\"code\":0,\"data\":{}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_500_post") {
+          let b = "{\"code\":0,\"data\":{\"chat_mode\":\"group\"}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_flaky_topic") {
+          let b = "{\"code\":99991,\"msg\":\"temporary lookup failure\"}"
+          "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_reg_extra_tid") {
+          let b = "{\"code\":0,\"data\":{\"chat_mode\":\"group\"}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "POST" && target.starts_with("/open-apis/im/v1/messages") {
+          let _ = post_count.fetch_add(1)
+          let j = fbm_parse_obj(_body)
+          let rid = j_str(j, "receive_id")
+          if rid == "oc_flaky_topic" {
+            let b = "{\"code\":0,\"data\":{\"message_id\":\"om_flaky_1\",\"chat_id\":\"oc_flaky_topic\",\"thread_id\":\"omt_flaky_1\"}}"
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+          } else if rid == "oc_reg_extra_tid" {
+            let b = "{\"code\":0,\"data\":{\"message_id\":\"om_reg_1\",\"chat_id\":\"oc_reg_extra_tid\",\"thread_id\":\"omt_spurious_1\"}}"
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+          } else {
+            let b = "{\"code\":99991,\"msg\":\"upstream 500\"}"
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+          }
+        } else {
+          "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        let _ = tcp_write(w, cfd, resp)
+        tcp_close(w, cfd)
+      }
+      tcp_close(w, lfd)
+    })
+
+    // 1. slack_post_message on HTTP 200 {"ok":true} without ts must return Err("Slack post returned no ts").
+    let sl_res = slack_post_message(w, dir, "sl-1", "ws-1", "ws-1", "C1", "", "hello")
+    fbm_check(sl_res == Err("Slack post returned no ts"), "slack_post_message must reject empty ts")
+
+    // 2. feishu_begin_message_checked with require_chat_info=true rejects before POST when chat info lookup fails.
+    let before_posts = post_count.load()
+    let ci_res = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_fail_info", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match ci_res { Err(FeishuBeginBeforePost(e)) => e.contains("chat info lookup failed"); _ => false }, "require_chat_info=true returns FeishuBeginBeforePost")
+    fbm_check(post_count.load() == before_posts, "no POST sent when chat info lookup fails")
+
+    // 2b. HTTP 200 {"code":0,"data":{}} (missing chat_mode) with require_chat_info=true also rejects before POST.
+    let em_res = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_empty_mode", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match em_res { Err(FeishuBeginBeforePost(e)) => e.contains("empty chat_mode"); _ => false }, "require_chat_info=true rejects HTTP 200 empty data:{}")
+    fbm_check(post_count.load() == before_posts, "no POST sent when chat info returns empty data:{}")
+
+    // 3. feishu_begin_message_checked on HTTP 500 even with JSON code != 0 returns FeishuBeginUnknown.
+    let r500 = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_500_post", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match r500 { Err(FeishuBeginUnknown(e)) => e.contains("HTTP 500"); _ => false }, "HTTP 500 with code!=0 must be FeishuBeginUnknown")
+
+    // 4. Non-routed (require_chat_info=false) with failed chat info lookup preserves real POST thread_id (FeishuChatKind::Unknown).
+    let r_flaky = feishu_begin_message(w, dir, "fs-1", "ws-1", "ws-1", "oc_flaky_topic", "hi", [], None, base_override=base)
+    fbm_check(r_flaky == Ok(("oc_flaky_topic", "omt_flaky_1", "om_flaky_1", true)), "non-routed unknown chat info preserves POST thread_id")
+
+    // 5. Confirmed regular group (chat_mode=group) ignores spurious POST thread_id and returns message_id.
+    let r_reg = feishu_begin_message(w, dir, "fs-1", "ws-1", "ws-1", "oc_reg_extra_tid", "hi", [], None, base_override=base)
+    fbm_check(r_reg == Ok(("oc_reg_extra_tid", "om_reg_1", "om_reg_1", true)), "confirmed regular group ignores spurious POST thread_id")
+
+    stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+  })
+  match prev_slack { Some(v) => { let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), v.as_cstr(), 1) }; None => { let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr()) } }
+}

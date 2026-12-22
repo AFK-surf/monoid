@@ -270,7 +270,8 @@ fn build_connect_described(
   if parts.bot_id != "" { described_fields.push(("botId", base_codec::json_str(parts.bot_id))) }
   described_fields.push(("botName", base_codec::json_str(parts.bot_name)))
   described_fields.push(("identity", parts.identity))
-  described_fields.push(("platform", base_codec::json_str(entry.kind)))
+  let platform = if entry.kind == "feishu" && entry.feishu_domain == "lark" { "lark" } else { entry.kind }
+  described_fields.push(("platform", base_codec::json_str(platform)))
   described_fields.push(("team", base_codec::json_str(parts.team)))
   described_fields.push(("cards", base_codec::json_bool(true)))
   described_fields.push(("loginCards", base_codec::json_bool(entry.kind == "slack")))
@@ -970,6 +971,7 @@ fn slack_call_post(
   text : String,
   files : Array[(String, String, Int64)],
   card_opt : Option[base_codec::Json],
+  partial_route_err~ : Bool = false,
 ) -> Result[(String, String, String, String), String] {
   // Phase 1 (Node slack/surface.ts:465-470): upload all attachments BEFORE posting text so
   // any upload refusal fails cleanly without sending duplicate chat.postMessage text.
@@ -978,7 +980,17 @@ fn slack_call_post(
   } else {
     []
   }
-  let mut first = ""; let mut card_ts = ""
+  let mut first = ""; let mut card_ts = ""; let mut sent_any = false
+  let wrap_err = fn(e : String) -> String {
+    if partial_route_err && first != "" {
+      let tts = if thread_ts != "" { thread_ts } else { first }
+      encode_relay_route_failed_err(channel, tts, first, e)
+    } else if first == "" && is_slack_definite_refusal_err(e) {
+      "connect_refused: " + e
+    } else {
+      e
+    }
+  }
   // (the thread's newest message of the bot's and the Markdown it shows: "" where it is a card or files, which says
   // where the thread stands itself)
   let mut last = ("", "")
@@ -991,14 +1003,19 @@ fn slack_call_post(
         asking = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
         for i in 0..<(parts.length() - 1) {
           let reply_at = if thread_ts != "" { thread_ts } else { first }
-          let ts = host_connects::slack_post_message(w, data, local, workspace, home_str, channel, reply_at, parts[i])?
+          sent_any = true
+          let ts = match host_connects::slack_post_message(w, data, local, workspace, home_str, channel, reply_at, parts[i]) {
+            Ok(t) => t
+            Err(e) => return Err(wrap_err(e))
+          }
           if first == "" { first = ts }
         }
       }
       let shown = slack_login_card_shown(w, data, local, workspace, home_str, channel, card)
       let blocks = slack_question_blocks(asking, card, host_upkeep::config_lang(w, data), shown=shown)
       let reply_at = if thread_ts != "" { thread_ts } else { first }
-      let ts = host_connects::slack_post_message(
+      sent_any = true
+      let ts = match host_connects::slack_post_message(
         w,
         data,
         local,
@@ -1008,7 +1025,10 @@ fn slack_call_post(
         reply_at,
         if asking == "" { "…" } else { asking },
         blocks=Some(base_codec::json_arr(blocks)),
-      )?
+      ) {
+        Ok(t) => t
+        Err(e) => return Err(wrap_err(e))
+      }
       if first == "" { first = ts }; card_ts = ts
       last = (ts, "")
     }
@@ -1021,7 +1041,8 @@ fn slack_call_post(
       for p in parts {
         let reply_at = if thread_ts != "" { thread_ts } else { first }
         let blocks = station_connects::slack_markdown_blocks(p)
-        let ts = host_connects::slack_post_message(
+        sent_any = true
+        let ts = match host_connects::slack_post_message(
           w,
           data,
           local,
@@ -1031,18 +1052,25 @@ fn slack_call_post(
           reply_at,
           p,
           blocks=Some(base_codec::json_arr(blocks)),
-        )?
+        ) {
+          Ok(t) => t
+          Err(e) => return Err(wrap_err(e))
+        }
         if first == "" { first = ts }
         last = (ts, p)
       }
     }
   }
   if uploaded.length() > 0 {
-    let shared_ts = host_connects::slack_complete_external(w, data, local, workspace, home_str, channel, thread_ts, uploaded)?
+    sent_any = true
+    let shared_ts = match host_connects::slack_complete_external(w, data, local, workspace, home_str, channel, thread_ts, uploaded) {
+      Ok(t) => t
+      Err(e) => return Err(wrap_err(e))
+    }
     if first == "" { first = if shared_ts != "" { shared_ts } else { (host_shim::wall_ms() / 1000L).to_string() + ".000000" } }
     last = (shared_ts, "")
   }
-  if first == "" { return Err("nothing to post") }
+  if first == "" { return Err(if sent_any { "Slack post returned no ts" } else { "connect_refused: nothing to post" }) }
   Ok((first, last.0, last.1, card_ts))
 }
 
@@ -1056,7 +1084,7 @@ fn connect_relay_via(data : String, local : String, kind : String, feishu_domain
       for c in cs {
         if field(c, "id") == local {
           let vkind = if kind == "feishu" && feishu_domain == "lark" { "lark" } else { kind }
-          return Some(RelayVia::{ id: local, kind: vkind, entry: c })
+          return Some(RelayVia::{ id: local, kind: vkind, entry: c, route: RelayRoute::Local, remote_error: "" })
         }
       }
       None
@@ -1240,12 +1268,12 @@ fn group_call_begin(
   kept : Array[(String, String, Int64)],
   card_opt : Option[base_codec::Json],
 ) -> Result[(String, String, String, Bool), String] {
-  let bridge = match groups { Some(b) => b; None => return Err("group connect " + local + " is not connected") }
+  let bridge = match groups { Some(b) => b; None => return Err("connect_refused: group connect " + local + " is not connected") }
   let topic = "t_" + station_sys::random_hex(8).unwrap_or("topic")
   let ttitle = if title.trim() != "" { title.trim() } else { "still.fail" }
   let treply : Channel[Result[Bool, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::OpenTopic(space, topic, ttitle, treply)) {
-    return Err("group connect " + local + " is not connected")
+    return Err("connect_refused: group connect " + local + " is not connected")
   }
   let opened = match treply.recv_timeout(host_connects::group_post_timeout_ms(w)) {
     Ok(Some(Ok(ok))) => ok
@@ -1253,7 +1281,15 @@ fn group_call_begin(
     _ => return Err("group worker timed out")
   }
   let tts = if opened { topic } else { space }
-  let ts = group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt)?
+  let ts = match group_call_post(w, Some(bridge), local, workspace, space, tts, text, kept, card_opt) {
+    Ok(t) => t
+    Err(e) => {
+      if !opened && e == "group connect " + local + " is not connected" {
+        return Err("connect_refused: " + e)
+      }
+      return Err(e)
+    }
+  }
   Ok((space, tts, ts, true))
 }
 
