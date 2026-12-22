@@ -356,7 +356,8 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "cc-exp",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
   }
-  match handle_connect_inbound_in_db(db_ws, dir_ws, Some("ws-a"), 2000L, ev_ws_b) {
+  let cfg_ws_json = match base_codec::json_parse(cfg_ws) { Ok(j) => j; Err(e) => panic(e) }
+  match handle_connect_inbound_in_db(db_ws, dir_ws, Some("ws-a"), 2000L, ev_ws_b, cfg_json=cfg_ws_json) {
     Err(e) => debug_assert(e.contains("no profile to run on"), "ws-b must refuse rather than steal ws-a profile: " + e)
     Ok(_) => panic("ws-b connect must not substitute a profile withheld from ws-b")
   }
@@ -380,7 +381,9 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
     attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "cc-pin",
     explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false,
   }
-  match handle_connect_inbound_in_db(db_pin, dir_pin, Some("ws-demo"), 2000L, ev_pin) {
+  let cfg_pin_json = match base_codec::json_parse(cfg_pin) { Ok(j) => j; Err(e) => panic(e) }
+  let desc_pin = base_codec::json_obj([("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("cc-pin"))]))])
+  match handle_connect_inbound_in_db(db_pin, dir_pin, Some("ws-demo"), 2000L, ev_pin, hub_description=desc_pin, cfg_json=cfg_pin_json) {
     Err(e) => debug_assert(e.contains("no profile to run on"), "pinned expired profile must refuse: " + e)
     Ok(_) => panic("pinned expired profile must not silently switch to cc-other")
   }
@@ -426,4 +429,136 @@ test "P1 fixes: expired-login replacement enforces workspace isolation and pinne
     None => panic("remote-connects.json must contain converged hub entry")
   }
   debug_assert(host_upkeep::connect_local_activation_blocked(dir_lh, "station-old", "ws-demo", "feishu-bot").is_some(), "live_connects activation must now be blocked")
+}
+
+test "Hub and peer connect events fail over expired local profile to healthy pool profile and enforce workspace and console_only isolation" (w : World) {
+  station_sys::set_world(w)
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  let login_c = "{\"state\":\"login\",\"detail\":\"sign in again\",\"models\":null,\"checkedAt\":100}"
+  let ok_c = "{\"state\":\"ok\",\"detail\":\"\",\"models\":null,\"checkedAt\":100}"
+  let hub_req = fn(thread : String, bind_profile : String) -> base_codec::Json {
+    let bind_fields = if bind_profile != "" {
+      [("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str(bind_profile))]
+    } else {
+      [("runtime", base_codec::json_str("claude"))]
+    }
+    base_codec::json_obj([
+      ("connect", base_codec::json_str("feishu-pool@hub")),
+      ("described", base_codec::json_obj([
+        ("kind", base_codec::json_str("feishu")),
+        ("workspace", base_codec::json_str("ws-demo")),
+        ("bind", base_codec::json_obj(bind_fields)),
+      ])),
+      ("event", rc_msg_event("oc_pool", thread, "hello", true)),
+    ])
+  }
+
+  // 1. Hub connect event (unpinned) with expired local profile + healthy origin:"pool" profile serving ws-demo.
+  //    Verified both without cfg_json (snapshot fallback) and with explicit cfg_json.
+  let dir_pool = fb217_dir("hub-pool-failover")
+  let home_exp = dir_pool + "/homes/cc-exp"
+  let home_pool = dir_pool + "/homes/pool-cc-ok"
+  debug_assert(station_sys::mkdir_p(home_exp) && station_sys::mkdir_p(home_pool), "mkdir pool homes")
+  let cfg_pool = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp + "\",\"enabled\":true}," +
+  "{\"id\":\"pool-cc-ok\",\"name\":\"Pool\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_pool + "\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-demo\"]}}" +
+  "]}"
+  let (eng_pool, db_pool) = fb217_open_engine(dir_pool, cfg_pool, "station-pool", "ws-demo")
+  fo_set_status(db_pool, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_pool, "pool-cc-ok", ok_c, unsup_q)
+  debug_assert(handle_connect_event_db(db_pool, dir_pool, "station-pool", Some("ws-demo"), 2000L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_snap", "")) == Ok(true), "Hub snapshot fallback must fail over to pool-cc-ok")
+  match db_pool.first("SELECT profile FROM sessions WHERE key LIKE '%:om_snap'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "pool-cc-ok", "om_snap must run on pool-cc-ok, got " + text_column(r, "profile"))
+    _ => panic("missing om_snap session")
+  }
+  let cfg_pool_json = match base_codec::json_parse(cfg_pool) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(handle_connect_event_db(db_pool, dir_pool, "station-pool", Some("ws-demo"), 2100L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_expl", ""), cfg_json=cfg_pool_json) == Ok(true), "Hub explicit cfg_json must fail over to pool-cc-ok")
+  match db_pool.first("SELECT profile FROM sessions WHERE key LIKE '%:om_expl'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "pool-cc-ok", "om_expl must run on pool-cc-ok, got " + text_column(r, "profile"))
+    _ => panic("missing om_expl session")
+  }
+  // 1b. Explicitly pinned expired profile in Hub connect bind still refuses (per P1-1b / bound_of contract).
+  match handle_connect_event_db(db_pool, dir_pool, "station-pool", Some("ws-demo"), 2200L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_pinned", "cc-exp"), cfg_json=cfg_pool_json) {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "explicitly pinned expired Hub profile must refuse, got " + e)
+    Ok(_) => panic("explicitly pinned expired Hub profile must not silently switch")
+  }
+  eng_pool.close()
+
+  // 2. Hub connect event must NOT fail over to a pool profile that does not serve ws-demo.
+  let dir_other = fb217_dir("hub-pool-other-ws")
+  let home_exp2 = dir_other + "/homes/cc-exp"
+  let home_other = dir_other + "/homes/pool-other"
+  debug_assert(station_sys::mkdir_p(home_exp2) && station_sys::mkdir_p(home_other), "mkdir other homes")
+  let cfg_other = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_exp2 + "\",\"enabled\":true}," +
+  "{\"id\":\"pool-other\",\"name\":\"Other\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_other + "\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-other\"]}}" +
+  "]}"
+  let (eng_other, db_other) = fb217_open_engine(dir_other, cfg_other, "station-other", "ws-demo")
+  fo_set_status(db_other, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_other, "pool-other", ok_c, unsup_q)
+  match handle_connect_event_db(db_other, dir_other, "station-other", Some("ws-demo"), 2000L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_ws_no", "")) {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "pool profile for another workspace must be refused, got " + e)
+    Ok(_) => panic("Hub connect must not use a pool profile serving only ws-other")
+  }
+  eng_other.close()
+
+  // 3. Peer-forwarded connect event (unpinned) also fails over from expired local profile to healthy profile.
+  let dir_peer = fb217_dir("peer-failover")
+  let home_pe = dir_peer + "/homes/cc-exp"
+  let home_po = dir_peer + "/homes/cc-ok"
+  debug_assert(station_sys::mkdir_p(home_pe) && station_sys::mkdir_p(home_po), "mkdir peer homes")
+  let cfg_peer = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-exp\",\"name\":\"Exp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_pe + "\",\"enabled\":true}," +
+  "{\"id\":\"cc-ok\",\"name\":\"Ok\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_po + "\",\"enabled\":true}" +
+  "]}"
+  let (eng_peer, db_peer) = fb217_open_engine(dir_peer, cfg_peer, "station-peer", "ws-demo")
+  fo_set_status(db_peer, "cc-exp", login_c, unsup_q)
+  fo_set_status(db_peer, "cc-ok", ok_c, unsup_q)
+  let peer_req = base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("feishu-peer")), ("origin", base_codec::json_str("station-origin"))])),
+    ("described", base_codec::json_obj([
+      ("kind", base_codec::json_str("feishu")),
+      ("workspace", base_codec::json_str("ws-demo")),
+      ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+    ])),
+    ("event", rc_msg_event("oc_peer", "om_peer", "hello", true)),
+  ])
+  debug_assert(handle_connect_event_db(db_peer, dir_peer, "station-peer", Some("ws-demo"), 2000L, "station-origin", "ws-demo", peer_req) == Ok(true), "peer_forwarded must fail over to cc-ok")
+  match db_peer.first("SELECT profile FROM sessions WHERE key LIKE '%:om_peer'", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "profile") == "cc-ok", "om_peer must run on cc-ok, got " + text_column(r, "profile"))
+    _ => panic("missing om_peer session")
+  }
+  eng_peer.close()
+
+  // 4. console_only mode refuses substituting a local non-pool profile for an expired pool profile.
+  let dir_co = fb217_dir("console-only-expired-pool")
+  let home_cp = dir_co + "/homes/pool-exp"
+  let home_cl = dir_co + "/homes/local-ok"
+  debug_assert(station_sys::mkdir_p(home_cp) && station_sys::mkdir_p(home_cl) && station_sys::mkdir_p(dir_co + "/share"), "mkdir console_only homes")
+  debug_assert(station_sys::write_file_atomic(dir_co + "/share/pool.json", "{\"profile_mode\":\"console_only\",\"role\":\"consumer\"}".to_bytes(), 384), "write pool.json")
+  let cfg_co = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"pool-exp\",\"name\":\"PoolExp\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cp + "\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-demo\"]}}," +
+  "{\"id\":\"local-ok\",\"name\":\"LocalOk\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + home_cl + "\",\"enabled\":true}" +
+  "]}"
+  let (eng_co, db_co) = fb217_open_engine(dir_co, cfg_co, "station-co", "ws-demo")
+  fo_set_status(db_co, "pool-exp", login_c, unsup_q)
+  fo_set_status(db_co, "local-ok", ok_c, unsup_q)
+  match handle_connect_event_db(db_co, dir_co, "station-co", Some("ws-demo"), 2000L, station_mesh::HUB_PEER, "ws-demo", hub_req("om_co", "")) {
+    Err(e) => debug_assert(e == CONNECT_REFUSED + "no profile to run on", "console_only must refuse local substitute, got " + e)
+    Ok(_) => panic("console_only must not substitute local-ok for expired pool profile")
+  }
+  eng_co.close()
+
+  // 5. Unbound resolve_connect_profile respects workspace isolation and console_only filtering.
+  let dir_res = fb217_dir("resolve-ws-filter")
+  let cfg_res = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"cc-a-only\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + dir_res + "/a\",\"enabled\":true,\"withheld\":[\"ws-b\"]}," +
+  "{\"id\":\"cc-b-pool\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + dir_res + "/b\",\"enabled\":true,\"share\":{\"borrowed\":true,\"origin\":\"pool\",\"workspaces\":[\"ws-b\"]}}" +
+  "]}"
+  let (eng_res, _) = fb217_open_engine(dir_res, cfg_res, "station-res", "ws-a")
+  let (_, picked_ws, _) = resolve_connect_profile(dir_res, "claude", "", ws=Some("ws-b"), home=Some("ws-a"))
+  debug_assert(picked_ws == "cc-b-pool", "unbound resolve_connect_profile must skip withheld cc-a-only, got " + picked_ws)
+  let (_, picked_co, _) = resolve_connect_profile(dir_res, "claude", "", ws=Some("ws-a"), home=Some("ws-a"), console_only=true)
+  debug_assert(picked_co == "", "console_only resolve_connect_profile must skip non-pool cc-a-only, got " + picked_co)
+  eng_res.close()
 }
