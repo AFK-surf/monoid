@@ -265,46 +265,43 @@ fn add_people_carried_link(t : ui::Tester, w : Double) -> Unit {
 }
 
 ///|
-/// The choice whose line says `hint` pressed, the form scrolled back to it.
-fn add_people_carried_choose(t : ui::Tester, w : Double, hint : String) -> Unit {
-  t.wheel(w / 2.0, 500.0, -5000.0)
-  t.run_for(ui::move_most_ms)
-  t.tap_text(hint)
-  t.run_for(ui::move_most_ms)
-}
-
-///|
-test "someone let in beside a station the app carries: asked first whether it goes, on every width, by a link too" {
+test "someone let in beside a station the app carries: one question of its own once they are to be, on every width" {
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let calls : Array[(String, codec::Json)] = []
     let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) })
-    if !(t.find("「Willow」由客户端自带的 station 接入，要移除吗？") is Some(_)) { panic("not asked: " + at) }
+    // (the form as it is for anyone: nothing of it asked there)
+    if t.find("要先移除这台电脑吗？") is Some(_) { panic("asked before anyone is let in: " + at) }
     add_people_carried_link(t, w)
     if calls.length() != 0 { panic("let in unasked: " + at) }
-    if sfbase::toast_words() != "请先选择是否移除「Willow」。" { panic("not said why: " + at) }
-    add_people_carried_choose(t, w, "退出这个 workspace，你自己的对话只留在那台电脑上")
+    if !(t.find("要先移除这台电脑吗？") is Some(_)) || !(t.find("Willow") is Some(_)) { panic("not asked: " + at) }
+    t.click(.Button, label="移除并复制链接")
     t.run_for(ui::move_most_ms)
-    add_people_carried_link(t, w)
     if calls.length() != 2 || calls[0].0 != "workspace.removeStation" || calls[1].0 != "workspace.invite" { panic("the station out first, then the link: " + at) }
     if settings::text(Some(calls[0].1), "station") != "st1" { panic("another station: " + at) }
+    // back on the form, the link shown
+    if !(t.find("https://still.fail/invite#t1") is Some(_)) || t.find("移除并复制链接") is Some(_) { panic("not back on the form: " + at) }
   }
 }
 
 ///|
-test "a station kept is asked about no more; one that could not be taken out lets nobody in; nobody is asked once others are in" {
+test "a station that could not be taken out lets nobody in; one kept is asked about once; nobody is asked once others are in" {
+  let (w, platform) = page_cases[0]
   let calls : Array[(String, codec::Json)] = []
-  let t = add_people_carried_tester(page_cases[0].0, page_cases[0].1, calls, fn() { Err(settings::obj([("message", settings::str("offline"))])) })
-  add_people_carried_choose(t, page_cases[0].0, "退出这个 workspace，你自己的对话只留在那台电脑上")
-  t.frame()
-  add_people_carried_link(t, page_cases[0].0)
+  let t = add_people_carried_tester(w, platform, calls, fn() { Err(settings::obj([("message", settings::str("offline"))])) })
+  add_people_carried_link(t, w)
+  t.click(.Button, label="移除并复制链接")
+  t.run_for(ui::move_most_ms)
   if calls.length() != 1 || calls[0].0 != "workspace.removeStation" { panic("let in all the same") }
   if !(t.find("offline") is Some(_)) { panic("why not said") }
-  add_people_carried_choose(t, page_cases[0].0, "新成员能看到上面的对话，也能让 agent 在那台电脑上运行")
-  t.frame()
-  add_people_carried_link(t, page_cases[0].0)
+  t.click(.Button, label="保留并复制链接")
+  t.run_for(ui::move_most_ms)
   if calls.length() != 2 || calls[1].0 != "workspace.invite" { panic("not let in, it kept") }
-  let others = add_people_carried_tester(page_cases[0].0, page_cases[0].1, [], fn() { Ok(settings::obj([])) }, members=2)
-  if others.find("自带的 station") is Some(_) { panic("asked with others in") }
+  add_people_carried_link(t, w)
+  if t.find("要先移除这台电脑吗？") is Some(_) { panic("asked twice") }
+  let theirs : Array[(String, codec::Json)] = []
+  let others = add_people_carried_tester(w, platform, theirs, fn() { Ok(settings::obj([])) }, members=2)
+  add_people_carried_link(others, w)
+  if theirs.length() != 1 || theirs[0].0 != "workspace.invite" { panic("asked with others in") }
 }
