@@ -47,8 +47,9 @@ pub fn marks_sum_ready(db : sql::Sql) -> Option[Bool] {
   match db.all("SELECT 1 FROM sqlite_master WHERE name IN ('chat_marks_sum','chat_marks_row_drop_ins','chat_marks_row_drop_upd','chat_marks_row_drop_del') AND sql IN (?,?,?,?) ORDER BY rowid DESC LIMIT 1 OFFSET 3", params~) {
     sql::SqlResult::Ok(rows) => {
       let ready = rows.length() == 1
-      // A read in the same batch can see an installation that can still roll back.
-      if !ready || !db.has_soon_open() { db.verified_tables.set("chat_marks_sum", ready) }
+      // Only a schema installed inside a still-open batch can disappear on rollback.
+      if !ready || !db.has_soon_open() { db.verified_tables.remove("chat_marks_sum_provisional") }
+      if !db.verified_tables.contains("chat_marks_sum_provisional") { db.verified_tables.set("chat_marks_sum", ready) }
       Some(ready)
     }
     _ => None
@@ -231,7 +232,13 @@ pub fn MarksRowPending::flush(self : MarksRowPending, db : sql::Sql, in_soon : O
   }
   if install && result is sql::SqlResult::Ok(_) {
     // RELEASE alone cannot confirm the schema until the outer transaction commits.
-    if db.has_soon_open() { db.verified_tables.remove("chat_marks_sum") } else { db.verified_tables.set("chat_marks_sum", true) }
+    if db.has_soon_open() {
+      db.verified_tables.remove("chat_marks_sum")
+      db.verified_tables.set("chat_marks_sum_provisional", true)
+    } else {
+      db.verified_tables.remove("chat_marks_sum_provisional")
+      db.verified_tables.set("chat_marks_sum", true)
+    }
   }
   result
 }
