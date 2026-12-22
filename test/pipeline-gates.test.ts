@@ -1526,7 +1526,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
     ["runtime", /pionc run pion\/station-host\/tests\/runtime /],
     ["streams", /pionc run pion\/station-host\/tests\/streams /],
     ["plugins", /pionc run pion\/station-host\/host_plugins\/tests /],
-    ["host_upkeep unit", /pionc test --json --timings --package host_upkeep pion\/station-host/],
+    ["host_upkeep unit", /pionc test --json --timings --package host_upkeep pion\/station-host(?!.*--filter)/],
     ["connects", /pionc build pion\/station-host\/host_connects\/tests /],
     ["devices", /pionc run pion\/station-host\/host_devices\/tests\/integration /],
     ["mesh presence tools", /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/],
@@ -1535,6 +1535,11 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const [name, re] of suites) {
     assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
   }
+  const upkeepGuard = /pionc test --json --timings --package host_upkeep pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
+  assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
+  assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
+  const guardAt = upkeep.search(upkeepGuard);
+  assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
   for (const flag of ["--core-part-a", "--core-part-b", "--linux-desktop-media", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-only"]) {
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }
