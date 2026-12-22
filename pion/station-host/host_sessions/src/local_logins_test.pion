@@ -31,9 +31,11 @@ test "a login taken up for this machine's own chats serves no workspace joined l
   if profile_serves_ws(p, Some(home), Some(home)) || profile_serves_ws(p, None, Some(home)) { panic("the home workspace runs on it") }
   if profile_allowed_in_workspace(p, home, home) { panic("told to the home workspace") }
   if profile_allowed_in_pace(p, ll_viewer(home, true), home) { panic("its pace shown in the home workspace") }
-  if give_local_login(w, dir, "claude", host_mesh::LOCAL_WORKSPACE).is_some() { panic("given by its own space") }
-  if give_local_login(w, dir, "claude", home) != Some("machine-claude") { panic("not given") }
+  if give_local_login(w, dir, "claude", host_mesh::LOCAL_WORKSPACE) != Ok(None) { panic("given by its own space") }
+  if give_local_login(w, dir, "claude", home) != Ok(Some("machine-claude")) { panic("not given") }
   if !profile_serves_ws(one(), Some(home), Some(home)) { panic("still kept from it") }
+  if take_back_logins(w, dir) != Ok(()) { panic("not taken back") }
+  if profile_serves_ws(one(), Some(home), Some(home)) || !profile_serves_ws(one(), Some(host_mesh::LOCAL_WORKSPACE), None) { panic("not its own chats' alone again") }
   aas_rm(dir)
 }
 

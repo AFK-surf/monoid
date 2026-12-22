@@ -124,6 +124,8 @@ static const char *const station_own_unpack_sh =
     "  mv \"$part\" \"$to\"\n"
     "fi\n"
     "for d in \"$dir\"/* \"$dir\"/.part.*; do\n"
+    // (another app's, unpacking just now: let be)
+    "  case $d in */.part.*) if kill -0 \"${d##*.}\" 2>/dev/null; then continue; fi ;; esac\n"
     "  if [ -e \"$d\" ] && [ \"$d\" != \"$to\" ] && [ \"$d\" != \"${part:-}\" ]; then rm -rf \"$d\"; fi\n"
     "done\n";
 
@@ -329,6 +331,20 @@ static inline int station_own_door_wait(const char *data, int64_t most_ms, int o
   }
 }
 
+// Waits for the door of a station already up, `pid` its launcher's: 1 once it is there, 0 when `most_ms` passed with it
+// up and none (one from before stations had a door), -1 when it ended (one still closing after the app was quit), so
+// the station is to be started.
+static inline int station_own_door_or_end(const char *data, int64_t most_ms, pid_t pid) {
+  int64_t until = station_own_now_ms() + most_ms;
+  for (;;) {
+    if (station_own_door_wait(data, 0, 0)) return 1;
+    if (kill(pid, 0) != 0 && errno == ESRCH) return -1;
+    if (station_own_now_ms() >= until) return 0;
+    struct timespec ts = {0, 50000000L};
+    nanosleep(&ts, NULL);
+  }
+}
+
 // What the person's login shell sets that an app opened from the Finder, the Dock or a desktop's launcher does not
 // have: its PATH (nvm's Node, Homebrew's) and its proxies, as NULL-ended `KEY=value`s; read once, by the shell run as a
 // terminal's; nothing where it fails or takes over 5 s. Never on the window's thread.
@@ -460,25 +476,30 @@ static inline pid_t station_own_said_pid(const char *data) {
   free(s);
   return pid > 1 ? (pid_t)pid : 0;
 }
+static inline int station_own_same(const struct stat *a, const struct stat *b) {
+#ifdef __APPLE__
+  return a->st_ino == b->st_ino && a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec;
+#else
+  return a->st_ino == b->st_ino && a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec;
+#endif
+}
 static void *station_own_watch_loop(void *arg) {
   station_own_watched *w = (station_own_watched *)arg;
-  char *path = station_own_join(w->data, "run/app.json");
-  struct stat was;
-  memset(&was, 0, sizeof was);
+  // its door, and what it is in (a workspace joined, or left)
+  char *door = station_own_join(w->data, "run/app.json"), *cloud = station_own_join(w->data, "mesh/cloud.json");
+  struct stat was[2];
+  memset(was, 0, sizeof was);
   pid_t pid = 0;
   int up = 0, first = 1;
-  while (path) {
-    struct stat st;
-    if (lstat(path, &st) != 0) memset(&st, 0, sizeof st);
-#ifdef __APPLE__
-    int same = st.st_ino == was.st_ino && st.st_mtimespec.tv_sec == was.st_mtimespec.tv_sec && st.st_mtimespec.tv_nsec == was.st_mtimespec.tv_nsec;
-#else
-    int same = st.st_ino == was.st_ino && st.st_mtim.tv_sec == was.st_mtim.tv_sec && st.st_mtim.tv_nsec == was.st_mtim.tv_nsec;
-#endif
+  while (door && cloud) {
+    struct stat st[2];
+    if (lstat(door, &st[0]) != 0) memset(&st[0], 0, sizeof st[0]);
+    if (lstat(cloud, &st[1]) != 0) memset(&st[1], 0, sizeof st[1]);
+    int same = station_own_same(&st[0], &was[0]);
     if (!same) pid = station_own_said_pid(w->data);
     int now = pid > 1 && (kill(pid, 0) == 0 || errno == EPERM);
-    if (!first && (!same || now != up)) w->changed();
-    was = st, up = now, first = 0;
+    if (!first && (!same || now != up || !station_own_same(&st[1], &was[1]))) w->changed();
+    memcpy(was, st, sizeof was), up = now, first = 0;
     // timer: a sample of this machine (another program's file and its end)
     struct timespec ts = {1, 0};
     nanosleep(&ts, NULL);

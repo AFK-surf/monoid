@@ -720,9 +720,13 @@ fn ProfileDoor::crud_route(
         _ => ()
       }
       // (one the machine's own chats alone run on: given to this workspace too, never a second on the same login)
-      if give_local_login(w, self.data, field(ask.json(), "runtime"), ask.viewer.workspace) is Some(id) {
-        if owner.box.send(Request::ProfileCreated(id, ask, false, "")) { wake(); return Some(None) }
-        return Some(Some(said_json(503, "station is stopping")))
+      match give_local_login(w, self.data, field(ask.json(), "runtime"), ask.viewer.workspace) {
+        Ok(Some(id)) => {
+          if owner.box.send(Request::ProfileCreated(id, ask, false, "")) { wake(); return Some(None) }
+          return Some(Some(said_json(503, "station is stopping")))
+        }
+        Ok(None) => ()
+        Err(e) => return Some(Some(said_json(500, e)))
       }
       let (rt, m) = match admin_post_machine_profile_validate(w, self.data, ask.body, machine_logins) {
         Ok(x) => x

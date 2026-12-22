@@ -1711,6 +1711,13 @@ let words_keys : String =
 "android-misc.versions.update\u{1e}" +
 "android-settings.add.added\u{1e}" +
 "android-settings.add.already\u{1e}" +
+"android-settings.add.carried.ask\u{1e}" +
+"android-settings.add.carried.first\u{1e}" +
+"android-settings.add.carried.keep\u{1e}" +
+"android-settings.add.carried.keepHint\u{1e}" +
+"android-settings.add.carried.remove\u{1e}" +
+"android-settings.add.carried.removeHint\u{1e}" +
+"android-settings.add.carried.title\u{1e}" +
 "android-settings.add.done\u{1e}" +
 "android-settings.add.emails\u{1e}" +
 "android-settings.add.emailsPlaceholder\u{1e}" +
@@ -3800,6 +3807,13 @@ let en_packed : String =
 "Update\u{1e}" +
 "{n} people join on first sign-in to {app}.\u{1f}1 person joins on first sign-in to {app}.\u{1e}" +
 "{n} are already members.\u{1f}1 is already a member.\u{1e}" +
+"{list} joined through the station built into the app. Remove it?\u{1e}" +
+"Choose whether to remove {list} first.\u{1e}" +
+"Keep\u{1e}" +
+"New members can read the chats on it and have agents work on that computer\u{1e}" +
+"Remove\u{1e}" +
+"Leaves this workspace; your own chats stay on that computer only\u{1e}" +
+"Built-in station\u{1e}" +
 "{list}\u{1e}" +
 "Emails\u{1e}" +
 "name@example.com (you can paste several)\u{1e}" +
@@ -5877,6 +5891,13 @@ let ja_packed : String =
 "更新\u{1e}" +
 "{n} 人は {app} への初回サインイン時に自動参加します\u{1e}" +
 "{n} 人はすでにメンバーです\u{1e}" +
+"{list} はアプリ内蔵の station で参加しています。削除しますか？\u{1e}" +
+"先に {list} を削除するかどうかを選んでください。\u{1e}" +
+"残す\u{1e}" +
+"新しいメンバーはそのチャットを読み、そのコンピューターで agent を動かせます\u{1e}" +
+"削除\u{1e}" +
+"このワークスペースから外れ、自分のチャットはそのコンピューターだけに残ります\u{1e}" +
+"内蔵 station\u{1e}" +
 "{list}。\u{1e}" +
 "メールアドレス\u{1e}" +
 "name@example.com（複数貼り付け可）\u{1e}" +
@@ -7954,6 +7975,13 @@ let ko_packed : String =
 "업데이트\u{1e}" +
 "{n}명은 {app} 첫 로그인 시 자동으로 참여합니다\u{1e}" +
 "{n}명은 이미 멤버입니다\u{1e}" +
+"{list}은(는) 앱에 내장된 station으로 연결되어 있습니다. 제거할까요?\u{1e}" +
+"먼저 {list}을(를) 제거할지 선택하세요.\u{1e}" +
+"유지\u{1e}" +
+"새 멤버가 그 채팅을 읽고 그 컴퓨터에서 agent를 실행할 수 있습니다\u{1e}" +
+"제거\u{1e}" +
+"이 워크스페이스에서 나가고 내 채팅은 그 컴퓨터에만 남습니다\u{1e}" +
+"내장 station\u{1e}" +
 "{list}.\u{1e}" +
 "이메일\u{1e}" +
 "name@example.com, 여러 개 붙여넣기 가능\u{1e}" +
@@ -10031,6 +10059,13 @@ let zh_packed : String =
 "更新\u{1e}" +
 "{n} 人首次登录 {app} 时自动加入\u{1e}" +
 "{n} 人已是成员\u{1e}" +
+"{list}由客户端自带的 station 接入，要移除吗？\u{1e}" +
+"请先选择是否移除{list}。\u{1e}" +
+"保留\u{1e}" +
+"新成员能看到上面的对话，也能让 agent 在那台电脑上运行\u{1e}" +
+"移除\u{1e}" +
+"退出这个 workspace，你自己的对话只留在那台电脑上\u{1e}" +
+"自带的 station\u{1e}" +
 "{list}。\u{1e}" +
 "邮箱\u{1e}" +
 "name@example.com，可粘贴多个\u{1e}" +
@@ -12108,6 +12143,13 @@ let zh_tw_packed : String =
 "更新\u{1e}" +
 "{n} 人首次登入 {app} 時自動加入\u{1e}" +
 "{n} 人已是成員\u{1e}" +
+"{list}由用戶端內建的 station 接入，要移除嗎？\u{1e}" +
+"請先選擇是否移除{list}。\u{1e}" +
+"保留\u{1e}" +
+"新成員能看到上面的對話，也能讓 agent 在那台電腦上執行\u{1e}" +
+"移除\u{1e}" +
+"退出這個 workspace，你自己的對話只留在那台電腦上\u{1e}" +
+"內建的 station\u{1e}" +
 "{list}。\u{1e}" +
 "信箱\u{1e}" +
 "name@example.com，可貼上多個\u{1e}" +

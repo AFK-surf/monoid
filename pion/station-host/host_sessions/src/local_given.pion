@@ -85,6 +85,66 @@ fn local_given_done(w : World, db : sql_db::Db, data : String, to : LocalTo) -> 
     Err(e) => { host_upkeep::station_log_warn(w, "sessions", "this machine's own chats not given yet", [("error", base_codec::json_str(e))]); return false }
     Ok(n) => host_upkeep::station_log_info(w, "sessions", "this machine's own chats given to a workspace", [("sessions", base_codec::json_int(n))])
   }
-  let _ = give_local_login(w, data, "", to.workspace)
+  // (not kept: asked again with the workspace's next ask, the chats already there)
+  match give_local_login(w, data, "", to.workspace) {
+    Ok(_) => ()
+    Err(e) => { host_upkeep::station_log_warn(w, "profiles", "this machine's logins not given yet", [("error", base_codec::json_str(e))]); return false }
+  }
   local_to_keep(w, data, None) is Ok(_)
+}
+
+// The other way: this station, carried by the app here, taken out of the workspace its person was alone in (they were
+// asked as they let someone in). Its chats are this machine's own again and its accounts serve them alone, done as the
+// app here next asks. Only where one person alone wrote here: with a colleague's words among them they are the
+// workspace's, left as any station's are that leaves one. A connect's chat others wrote in stays that connect's.
+
+/// The workspace this station was taken out of, none where it is in one.
+fn left_workspace(w : World, data : String) -> Option[String] {
+  match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(cloud) if !matches_null(prop(cloud, "removed_at")) && station_workspaces_of(data).length() == 0 => optional(field(cloud, "workspace"))
+    _ => None
+  }
+}
+
+fn local_chats_back(db : sql_db::Db, ws : String) -> Result[Int, String] {
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let of = base_codec::json_str(ws)
+    // (one of the home workspace's says none; a connect's people are no address)
+    let theirs = "SELECT key FROM sessions WHERE ws = ?1 OR ws IS NULL"
+    let people = t.all(
+      "SELECT DISTINCT lower(e.author) AS who FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE e.author_kind = 'person' AND instr(e.author, '@') > 0 AND ts.session IN (" + theirs + ") LIMIT 2",
+      [of],
+    )?
+    if people.length() != 1 { return Ok(0) }
+    let who = sql_db::row_val(people[0], "who")
+    let keys : Array[base_codec::Json] = []
+    for r in t.all(theirs + " EXCEPT SELECT ts.session FROM thread_sessions ts JOIN entries e ON e.thread = ts.thread WHERE e.author_kind = 'person' AND lower(e.author) <> ?2", [of, who])? {
+      keys.push(sql_db::row_val(r, "key"))
+    }
+    let mine = "SELECT value FROM json_each(?1)"
+    let threads = "SELECT thread FROM thread_sessions WHERE session IN (" + mine + ")"
+    let args = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys))), base_codec::json_str(host_mesh::LOCAL_PERSON), who]
+    let _ = t.run("UPDATE entries SET author = ?2 WHERE lower(author) = ?3 AND author_kind = 'person' AND thread IN (" + threads + ")", args)?
+    let _ = t.run("UPDATE threads SET created_by = ?2 WHERE lower(created_by) = ?3 AND id IN (" + threads + ")", args)?
+    for table in ["pins", "dismissed", "kept_chats"] {
+      let at = if table == "pins" { "session IN (" + mine + ")" } else { "thread IN (" + threads + ")" }
+      let _ = t.run("UPDATE OR IGNORE " + table + " SET viewer = ?2 WHERE lower(viewer) = ?3 AND " + at, args)?
+    }
+    let _ = t.run("UPDATE session_creators SET email_lower = ?2, sub = ?2 WHERE email_lower = ?3 AND session_key IN (" + mine + ")", args)?
+    let _ = t.run("UPDATE sessions SET ws = ?2 WHERE key IN (" + mine + ")", [args[0], base_codec::json_str(host_mesh::LOCAL_WORKSPACE)])?
+    Ok(keys.length())
+  })
+  match done { Ok(n) => Ok(n); Err(e) => Err(e.message) }
+}
+
+/// Done now; whether it need not be looked at again.
+fn local_taken_back(w : World, db : sql_db::Db, data : String, ws : String) -> Bool {
+  match local_chats_back(db, ws) {
+    Err(e) => { host_upkeep::station_log_warn(w, "sessions", "the chats not taken back yet", [("error", base_codec::json_str(e))]); return false }
+    Ok(n) => host_upkeep::station_log_info(w, "sessions", "the chats of a workspace left are this machine's own again", [("sessions", base_codec::json_int(n))])
+  }
+  match take_back_logins(w, data) {
+    Ok(_) => true
+    Err(e) => { host_upkeep::station_log_warn(w, "profiles", "the accounts not taken back yet", [("error", base_codec::json_str(e))]); false }
+  }
 }

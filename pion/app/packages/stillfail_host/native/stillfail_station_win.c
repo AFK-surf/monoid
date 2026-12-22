@@ -677,7 +677,8 @@ static WCHAR *local_run(WCHAR *command, const WCHAR *channel, const WCHAR *data)
   GetExitCodeProcess(pi.hProcess, &code);
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
-  fprintf(stdout, "win: %ls exited %lu\n", command, (unsigned long)code);
+  // (what was run is never said: a join's command holds its token)
+  fprintf(stdout, "win: station command exited %lu\n", (unsigned long)code);
   fflush(stdout);
   if (code == 0) return NULL;
   if (last[0]) return _wcsdup(last);
@@ -753,7 +754,7 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
              L"if ($LASTEXITCODE -ne 0) { exit 1 }; "
              L"if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Recurse -Force }; Move-Item -LiteralPath $part $to } "
              L"finally { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Recurse -Force } }; "
-             L"Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $to } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\"",
+             L"Get-ChildItem -LiteralPath $dir -Force | Where-Object { $_.FullName -ne $to -and -not ($_.Name -match '^\\.part\\.(\\d+)$' -and (Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue)) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue\"",
              has);
   command[1535] = 0;
   WCHAR *failed = local_run(command, NULL, data);
@@ -781,16 +782,19 @@ static DWORD WINAPI own_wait(void *arg) {
 // Once the app uses the station here, its door is watched for as long as the app runs (station_own.h's
 // station_own_watch): one stat a second and a look at the pid it was last said by.
 static DWORD WINAPI own_watch_loop(void *arg) {
-  WCHAR *data = (WCHAR *)arg, door[MAX_PATH * 2], run[MAX_PATH * 2];
+  WCHAR *data = (WCHAR *)arg, door[MAX_PATH * 2], run[MAX_PATH * 2], cloud[MAX_PATH * 2];
   _snwprintf(door, MAX_PATH * 2, L"%ls\\run\\app.json", data);
   _snwprintf(run, MAX_PATH * 2, L"%ls\\run\\station.json", data);
-  door[MAX_PATH * 2 - 1] = run[MAX_PATH * 2 - 1] = 0;
-  FILETIME was = {0, 0};
+  // (what it is in: a workspace joined, or left)
+  _snwprintf(cloud, MAX_PATH * 2, L"%ls\\mesh\\cloud.json", data);
+  door[MAX_PATH * 2 - 1] = run[MAX_PATH * 2 - 1] = cloud[MAX_PATH * 2 - 1] = 0;
+  FILETIME was = {0, 0}, in = {0, 0};
   double pid = -1;
   int up = 0, first = 1;
   for (;;) {
-    WIN32_FILE_ATTRIBUTE_DATA st;
+    WIN32_FILE_ATTRIBUTE_DATA st, at;
     if (!GetFileAttributesExW(door, GetFileExInfoStandard, &st)) memset(&st, 0, sizeof st);
+    if (!GetFileAttributesExW(cloud, GetFileExInfoStandard, &at)) memset(&at, 0, sizeof at);
     int same = CompareFileTime(&st.ftLastWriteTime, &was) == 0;
     if (!same) {
       jv v = local_json(run);
@@ -798,11 +802,11 @@ static DWORD WINAPI own_watch_loop(void *arg) {
       jv_free(&v);
     }
     int now = local_alive(pid);
-    if (!first && (!same || now != up)) {
+    if (!first && (!same || now != up || CompareFileTime(&at.ftLastWriteTime, &in) != 0)) {
       station_snap_refresh();
       station_changed();
     }
-    was = st.ftLastWriteTime, up = now, first = 0;
+    was = st.ftLastWriteTime, in = at.ftLastWriteTime, up = now, first = 0;
     // timer: a sample of this machine (another program's file and its end)
     Sleep(1000);
   }
@@ -917,11 +921,13 @@ static WCHAR *local_decide(local_job *j) {
     // whichever there is made to run: up, let be; stopped, its task run; none, the app's own (own_open)
     _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
     jv up = local_json(path);
-    int alive = local_alive(jnumber(&up, "pid"));
+    double pid = jnumber(&up, "pid");
     jv_free(&up);
-    if (alive) {
-      own_door_wait(data, 5000, 0);
-      return NULL;
+    // (one still closing after the app was quit has no door and ends: another is started then)
+    ULONGLONG until = GetTickCount64() + 5000;
+    while (local_alive(pid)) {
+      if (own_door_wait(data, 0, 0) || GetTickCount64() >= until) return NULL;
+      Sleep(50);
     }
     if (!task) return own_open(data);
   }
