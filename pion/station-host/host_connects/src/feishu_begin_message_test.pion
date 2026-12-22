@@ -326,6 +326,9 @@ test "relay round4: slack_post_message rejects empty ts, feishu 500 is Unknown, 
         } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_fail_info") {
           let b = "{\"code\":99991,\"msg\":\"denied\"}"
           "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
+        } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_empty_mode") {
+          let b = "{\"code\":0,\"data\":{}}"
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
         } else if method == "GET" && target.starts_with("/open-apis/im/v1/chats/oc_500_post") {
           let b = "{\"code\":0,\"data\":{\"chat_mode\":\"group\"}}"
           "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b
@@ -351,6 +354,11 @@ test "relay round4: slack_post_message rejects empty ts, feishu 500 is Unknown, 
     let ci_res = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_fail_info", "hi", [], None, base_override=base, require_chat_info=true)
     fbm_check(match ci_res { Err(FeishuBeginBeforePost(e)) => e.contains("chat info lookup failed"); _ => false }, "require_chat_info=true returns FeishuBeginBeforePost")
     fbm_check(post_count.load() == before_posts, "no POST sent when chat info lookup fails")
+
+    // 2b. HTTP 200 {"code":0,"data":{}} (missing chat_mode) with require_chat_info=true also rejects before POST.
+    let em_res = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_empty_mode", "hi", [], None, base_override=base, require_chat_info=true)
+    fbm_check(match em_res { Err(FeishuBeginBeforePost(e)) => e.contains("empty chat_mode"); _ => false }, "require_chat_info=true rejects HTTP 200 empty data:{}")
+    fbm_check(post_count.load() == before_posts, "no POST sent when chat info returns empty data:{}")
 
     // 3. feishu_begin_message_checked on HTTP 500 even with JSON code != 0 returns FeishuBeginUnknown.
     let r500 = feishu_begin_message_checked(w, dir, "fs-1", "ws-1", "ws-1", "oc_500_post", "hi", [], None, base_override=base, require_chat_info=true)

@@ -255,13 +255,46 @@ test "member_once: caches relay 504 outcome_unknown and 500 route_failed/local_c
   once.keep(s503, host_http::Reply::{ status: 503, body: "{\"error\":\"stopping\"}" }, 1000L)
   debug_assert(once.live(s503, 1500L) is None, "503 must NOT be cached")
 
-  // Full under/waiter/settle/kept replay path on /threads/10/relay: concurrent retry waits on `under`,
-  // then settle delivers 504 outcome_unknown to all waiters and keeps it so later replay never re-executes.
-  let s_full = once.slot_of("lin@example.com", "w1", "POST", "{\"idempotency-key\":\"relay-under-1\"}", "/threads/10/relay")
-  once.under.set(s_full, [-11L])
-  debug_assert(once.kept(s_full, 2000L).is_none() && once.under.contains(s_full), "in-flight relay holds concurrent retry")
-  let waiters = once.settle(s_full, 504, "application/json", b504_unc, 2100L)
-  debug_assert(waiters.length() == 1 && waiters[0] == -11L, "waiter receives settled 504 reply")
-  debug_assert(!once.under.contains(s_full), "slot cleared from under after settle")
-  debug_assert(match once.kept(s_full, 2200L) { Some(r) => r.status == 504 && r.body == b504_unc; None => false }, "subsequent replay hits kept without second external call")
+  // Full production OnceBook::take -> concurrent waiter -> answer(504) -> 3rd replay path on /threads/10/relay:
+  // verifies concurrent retry waits without re-executing, both receive 504, and 3rd replay returns cached 504 with exec_count == 1.
+  let book = OnceBook::new()
+  let inbox = PlaneInbox::new()
+  let viewer = Viewer::{
+    managed_by_org: false, org_mode: "", sub: "u-r5", email: "lin@example.com", name: "Lin",
+    role: "member", workspace: "w1", home: true, device: "dev-r5", lock_base: None, lock_proof: None,
+  }
+  let mk = fn(token : Int64) -> MemberAsk {
+    MemberAsk::new(viewer, "POST", "/threads/10/relay", "{\"idempotency-key\":\"relay-oncebook-504\"}", "{}", token, inbox)
+  }
+  let drain_told = fn() -> Array[(Int64, Int, String, String)] {
+    let out : Array[(Int64, Int, String, String)] = []
+    while true {
+      match inbox.input.try_recv() {
+        Ok(Some(PlaneMessage::Told(tok, st, kind, body))) => out.push((tok, st, kind, body))
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    out
+  }
+  let mut exec_count = 0
+  let claim1 = match book.take(mk(31L), "/threads/10/relay") {
+    Some(c) => { exec_count = exec_count + 1; c }
+    None => panic("first /threads/10/relay claim must be admitted")
+  }
+  debug_assert(book.take(mk(32L), "/threads/10/relay") is None, "concurrent duplicate must wait")
+  debug_assert(drain_told().length() == 0, "waiter must not receive premature reply")
+  claim1.answer(504, "application/json", b504_unc)
+  let settled = drain_told()
+  let mut got31 = false
+  let mut got32 = false
+  for m in settled {
+    if m.0 == 31L && m.1 == 504 && m.3 == b504_unc { got31 = true }
+    if m.0 == 32L && m.1 == 504 && m.3 == b504_unc { got32 = true }
+  }
+  debug_assert(settled.length() == 2 && got31 && got32, "both original and concurrent waiter settled with 504")
+  debug_assert(book.take(mk(33L), "/threads/10/relay") is None, "3rd replay must be served from OnceBook cache")
+  let replayed = drain_told()
+  debug_assert(replayed.length() == 1 && replayed[0].0 == 33L && replayed[0].1 == 504 && replayed[0].3 == b504_unc, "3rd replay receives identical 504")
+  debug_assert(exec_count == 1, "relay executed exactly once across concurrent retry and replay")
 }

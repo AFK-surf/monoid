@@ -1042,7 +1042,7 @@ fn slack_call_post(
     if first == "" { first = if shared_ts != "" { shared_ts } else { (host_shim::wall_ms() / 1000L).to_string() + ".000000" } }
     last = (shared_ts, "")
   }
-  if first == "" { return Err(if sent_any { "Slack post returned no ts" } else { "nothing to post" }) }
+  if first == "" { return Err(if sent_any { "Slack post returned no ts" } else { "connect_refused: nothing to post" }) }
   Ok((first, last.0, last.1, card_ts))
 }
 

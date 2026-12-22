@@ -38,12 +38,6 @@ pub struct RelayWrite {
   by : String
   opening : String
   opening_code : String
-  from_thread : Int64
-  from_posted : Bool
-  from_ts : String
-  from_text : String
-  from_code : String
-  origin_error : String
   notify : String
   to : String
   place : String
@@ -176,8 +170,8 @@ fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> 
   let vias = relay_connects(w,cfg,job.data,asker.home,c.ws,job.groups,job.stop,job.plane)
   let preferred = relay_preferred(c,vias)
   let here = field(remote_connects_here(job.data),"station")
-  let places_deadline = clock_monotonic_us() + RELAY_READ_TIMEOUT_MS * 1000L
-  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,timeout_ms=RELAY_READ_TIMEOUT_MS,cancel=job.cancel)
+  let open_fetched : Array[Option[Result[Array[base_codec::Json],String]]] = []
+  let fetched = relay_places_collect_async(w,job.groups,vias,c.ws,here,job.stop,job.plane,timeout_ms=RELAY_READ_TIMEOUT_MS,cancel=job.cancel,open_out=Some(open_fetched))
   let out : Array[base_codec::Json] = []
   for i in 0..<vias.length() {
     let v = vias[i]
@@ -188,16 +182,14 @@ fn relay_places(w : World, job : MemberConnects, asker : Asker, id : String) -> 
         let marked : Array[base_codec::Json] = []
         for p in places { marked.push(match used.get(field(p,"id")) { Some(at) => with_key(p,"used",base_codec::json_num(at)); None => p }) }
         shown.push(("places",base_codec::json_arr(sort_places(marked))))
-        if !v.route.is_remote() && v.kind == "slack" && slack_token_has_scope(field(v.own(),"botToken"),"channels:join") && !job.is_cancelled() {
-          let rem_ms = (places_deadline - clock_monotonic_us() + 999L) / 1000L
-          if rem_ms > 0L {
-            match relay_open_places(w,v,stop=Some(job.stop),budget_ms=rem_ms) {
-              Ok(open_places) => {
-                shown.push(("joins",base_codec::json_bool(true)))
-                shown.push(("open",base_codec::json_arr(open_places)))
-              }
-              Err(e) => io_eprintln(w,"relay: open channels for " + v.id + " were not read: " + e)
+        if i < open_fetched.length() {
+          match open_fetched[i] {
+            Some(Ok(open_places)) => {
+              shown.push(("joins",base_codec::json_bool(true)))
+              shown.push(("open",base_codec::json_arr(open_places)))
             }
+            Some(Err(e)) => io_eprintln(w,"relay: open channels for " + v.id + " were not read: " + e)
+            None => ()
           }
         }
       }
@@ -303,7 +295,7 @@ fn relay_target_with(
   }
   if place is Null && link == "" && prop(input,"join") is Bool(true) && v.kind == "slack" && !v.route.is_remote() {
     if target_cancelled() { return Err("request cancelled") }
-    for p in relay_open_places(w,v,stop=Some(stop))? { if field(p,"id") == channel { place = p } }
+    for p in relay_open_places(w,v,stop=Some(stop),cancel=cancel)? { if field(p,"id") == channel { place = p } }
     if !(place is Null) {
       if target_cancelled() { return Err("request cancelled") }
       relay_join(w,v,channel,stop=Some(stop))?
@@ -618,7 +610,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   "Post there now with chat_post to=" + to + ": what this conversation is about, what is decided and what is open, so the people there can take part without reading it. " +
   (if said == "" { "" } else { "Their note: " + base_codec::json_stringify(base_codec::json_str(said)) + ". " }) + "Keep answering the chat it came from too."
   let shown_place = match name { Str(s) => s; code => station_ops::notice_words(lang,code) }
-  let rwrite = RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),from_thread:from_thread_id,from_posted:false,from_ts:"",from_text:from_text,from_code:base_codec::json_stringify(from_code),origin_error:"",notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key,claim_token:claim_token}
+  let rwrite = RelayWrite::{session:chat.session,connect:v.id,surface:surface,channel:th_channel,thread_ts:th_ts,begun_ts:begun_ts,by:by,opening:opening,opening_code:base_codec::json_stringify(kept_code),notify:notify,to:to,place:shown_place,link:link.unwrap_or(""),claim_key:claim_key,claim_token:claim_token}
   // 1. Commit the target thread + session binding synchronously on the sessions actor BEFORE posting to origin.
   let commit_gate : Mutex[Array[Int]] = Mutex::new([0])
   let commit_ch : Channel[Result[Int64,String]] = Channel::new(1)
@@ -664,7 +656,7 @@ fn relay_post(w : World, job : MemberConnects, asker : Asker, id : String, input
   // 3. Persist the origin entry (with real platform `ts`) without ever rolling back the committed target thread.
   if from_posted && from_thread_id > 0L {
     let orig_ch : Channel[Result[Unit,String]] = Channel::new(1)
-    let orig_req = RelayOriginPostedReq::{from_thread:from_thread_id,from_ts:from_ts,from_text:from_text,from_code:rwrite.from_code,reply:orig_ch}
+    let orig_req = RelayOriginPostedReq::{from_thread:from_thread_id,from_ts:from_ts,from_text:from_text,from_code:base_codec::json_stringify(from_code),reply:orig_ch}
     if job.box.send(Request::RelayOriginPosted(orig_req)) {
       wake()
       match orig_ch.recv_timeout(10000L) {
@@ -701,12 +693,6 @@ fn relay_post_response_json(tid : Int64, r : RelayWrite, origin_post_error : Str
     out_fields.push(("originRecordError",base_codec::json_str(origin_record_error)))
   }
   base_codec::json_obj(out_fields)
-}
-
-// The connect the chat came from (the agent's there, `here`), where it is a platform's (none for still.fail's own chat).
-fn relay_origin(vias : Array[RelayVia], here : String) -> Option[RelayVia] {
-  for v in vias { if v.id == here { return Some(v) } }
-  None
 }
 
 fn utf16_len(s : String) -> Int {

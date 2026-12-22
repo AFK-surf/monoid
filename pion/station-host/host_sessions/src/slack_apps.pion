@@ -101,15 +101,28 @@ fn slack_token_has_scope(token : String, want_scope : String) -> Bool {
   has
 }
 
-fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int) -> Bool {
-  match stop {
-    Some(tok) => {
-      if host_runtime::cancelled(tok) { return false }
-      if ms <= 0 { return true }
-      host_sleep_cancellable(w, tok, ms)
+fn slack_sleep_cancellable(w : World, stop : Option[host_runtime::CancelToken], ms : Int, cancel~ : Option[host_runtime::CancelToken] = None) -> Bool {
+  let is_cancelled = fn() -> Bool {
+    (match stop { Some(tok) => host_runtime::cancelled(tok); None => false }) ||
+    (match cancel { Some(tok) => host_runtime::cancelled(tok); None => false })
+  }
+  if is_cancelled() { return false }
+  if ms <= 0 { return true }
+  match (stop, cancel) {
+    (Some(_), Some(_)) => {
+      let mut rem = ms
+      while rem > 0 {
+        if is_cancelled() { return false }
+        let step = if rem > 50 { 50 } else { rem }
+        sleep_ms(w, step)
+        rem = rem - step
+      }
+      !is_cancelled()
     }
-    None => {
-      if ms > 0 { sleep_ms(w, ms) }
+    (Some(tok), None) => host_sleep_cancellable(w, tok, ms)
+    (None, Some(tok)) => host_sleep_cancellable(w, tok, ms)
+    (None, None) => {
+      sleep_ms(w, ms)
       true
     }
   }
@@ -125,28 +138,50 @@ fn slack_429_wait_step(tries : Int, head : String, wait_fn : (Int) -> Bool) -> R
 }
 
 // A call as Slack answers it (its status and JSON), 429s waited out using `Retry-After` (web.ts `send`).
-fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, timeout_ms~ : Int = 30000) -> Result[(Int,base_codec::Json),String] {
+fn slack_send(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[(Int,base_codec::Json),String] {
   let parts : Array[String] = []
   for p in params { parts.push(host_connects::url_encode_form_part(p.0) + "=" + host_connects::url_encode_form_part(p.1)) }
   let headers : Array[(String,String)] = [("Content-Type","application/x-www-form-urlencoded")]
   if token != "" { headers.push(("Authorization","Bearer " + token)) }
   let url = host_connects::slack_base_url(w) + "/" + method
   let body = parts.join("&")
-  let eff_ms = if timeout_ms <= 0 { 1 } else if timeout_ms > 30000 { 30000 } else { timeout_ms }
-  let deadline = clock_monotonic_us() + eff_ms.to_int64() * 1000L
+  let is_cancelled = fn() -> Bool {
+    (match stop { Some(tok) => host_runtime::cancelled(tok); None => false }) ||
+    (match cancel { Some(tok) => host_runtime::cancelled(tok); None => false })
+  }
+  let http_cancel = match cancel { Some(c) => Some(c); None => stop }
   let mut tries = 0
   while true {
-    match stop { Some(tok) if host_runtime::cancelled(tok) => return Err("HTTP request cancelled"); _ => () }
-    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
-    if rem <= 0 { return Err("slack " + method + ": timed out") }
-    let (status,text,head) = match stop {
-      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,rem)?
-      None => host_connects::http_request_head("POST",url,headers,body,rem)?
+    if is_cancelled() { return Err("HTTP request cancelled") }
+    let req_timeout = if deadline_us > 0L {
+      let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+      if rem <= 0L { return Err("slack " + method + ": timed out") }
+      if rem > 30000L { 30000 } else { rem.to_int() }
+    } else {
+      30000
     }
+    let (status,text,head) = match http_cancel {
+      Some(tok) => host_connects::http_request_head_cancel(w,tok,"POST",url,headers,body,req_timeout)?
+      None => host_connects::http_request_head("POST",url,headers,body,req_timeout)?
+    }
+    if is_cancelled() { return Err("HTTP request cancelled") }
     slack_record_scopes(token,head)
     if status == 429 {
-      let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, stop, ms) })?
-      if should_retry { tries = tries + 1; continue }
+      if deadline_us > 0L {
+        if tries < SLACK_TRIES {
+          let wait_ms = slack_retry_after_ms(head)
+          let rem = (deadline_us - clock_monotonic_us() + 999L) / 1000L
+          if wait_ms.to_int64() >= rem {
+            return Err("slack " + method + ": rate limited past deadline")
+          }
+          if !slack_sleep_cancellable(w, stop, wait_ms, cancel~) { return Err("HTTP request cancelled") }
+          tries = tries + 1
+          continue
+        }
+      } else {
+        let should_retry = slack_429_wait_step(tries, head, fn(ms : Int) -> Bool { slack_sleep_cancellable(w, stop, ms, cancel~) })?
+        if should_retry { tries = tries + 1; continue }
+      }
     }
     return match base_codec::json_parse(text) { Ok(j) => Ok((status,j)); Err(_) => Err("HTTP " + status.to_string()) }
   }
@@ -162,8 +197,8 @@ fn slack_app(w : World, method : String, token : String, params : Array[(String,
 }
 
 // A Web API call as a bot or app-level token (`api`): its answer, or `slack <method>: <code>`.
-fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, timeout_ms~ : Int = 30000) -> Result[base_codec::Json,String] {
-  let (_,data) = slack_send(w,method,token,params,stop=stop,timeout_ms~)?
+fn slack_web(w : World, method : String, token : String, params : Array[(String,String)], stop : Option[host_runtime::CancelToken] = None, deadline_us~ : Int64 = 0L, cancel~ : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
+  let (_,data) = slack_send(w,method,token,params,stop=stop,deadline_us~,cancel~)?
   if prop(data,"ok") is Bool(true) { return Ok(data) }
   Err("slack " + method + ": " + match prop(data,"error") { Str(e) => e; Null => "undefined"; other => base_codec::json_stringify(other) })
 }

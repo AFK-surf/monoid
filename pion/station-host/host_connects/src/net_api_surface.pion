@@ -576,7 +576,14 @@ pub fn feishu_begin_message_checked(
   let (chat_is_topic, chat_is_p2p) = if !direct {
     match http_request("GET", base + "/open-apis/im/v1/chats/" + url_encode_form_part(target), [("Authorization", "Bearer " + tok)], "", 15000) {
       Ok((cst, cbody, _)) if cst >= 200 && cst < 300 => match feishu_parse_chat_info_ok(cbody) {
-        Some(info) => (feishu_chat_is_topic(info), j_str(info, "chat_mode") == "p2p")
+        Some(info) => {
+          let mode = j_str(info, "chat_mode")
+          let is_topic = feishu_chat_is_topic(info)
+          if require_chat_info && mode == "" && !is_topic {
+            return Err(FeishuBeginBeforePost("Feishu chat info lookup returned empty chat_mode"))
+          }
+          (is_topic, mode == "p2p")
+        }
         None => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (false, false) }
       }
       _ => if require_chat_info { return Err(FeishuBeginBeforePost("Feishu chat info lookup failed")) } else { (false, false) }
@@ -645,7 +652,7 @@ pub fn feishu_begin_message_checked(
       (root, false)
     }
   } else {
-    let mut topic = j_str(d, "thread_id")
+    let mut topic = if chat_is_topic { j_str(d, "thread_id") } else { "" }
     if chat_is_topic && topic == "" {
       let (gst, gresp, _) = match http_request("GET", base + "/open-apis/im/v1/messages/" + url_encode_form_part(msg_id), [("Authorization", "Bearer " + tok)], "", 15000) {
         Ok(r) => r
