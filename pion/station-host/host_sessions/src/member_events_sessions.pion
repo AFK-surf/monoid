@@ -279,7 +279,7 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     st.inflight_cancel = Some(cancel)
   } else {
     // (pool full or stopping: as a shared read refused, every stream told to read afresh, nothing let drift)
-    self.fail_shared()
+    self.fail_shared(reason="sessions_submit")
   }
 }
 
@@ -293,7 +293,7 @@ fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) 
   st.inflight_done = None
   st.inflight_cancel = None
   if !done.ok {
-    self.fail_shared()
+    self.fail_shared(reason="sessions_read_failed")
     return
   }
   let rows = match base_codec::json_parse(done.told) {
