@@ -2215,6 +2215,7 @@ exec "${process.execPath}" "$@"
       encoding: "utf8",
       env: {
         ...process.env,
+        MAC_DESKTOP_BUILD: "false",
         ...envVars,
         BRANCH_NATIVES: branchNatives,
         PATH: `${sharedBin}:${process.env.PATH}`,
@@ -2830,6 +2831,7 @@ exit 1
       encoding: "utf8",
       env: {
         ...process.env,
+        MAC_DESKTOP_BUILD: "false",
         ...branchEnv,
         PATH: `${bin}:${process.env.PATH}`,
         RUNNER_TEMP: runnerTemp,
@@ -3458,7 +3460,7 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) if (!only || only.inc
       writeFileSync(out, "");
       const res = spawnSync("bash", ["-euo", "pipefail", "-c", body.replace(/\$\{\{ vars\.MINI1 \}\}/g, mini1)], {
         cwd: root, encoding: "utf8",
-        env: { ...process.env, ...envVars, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
+        env: { ...process.env, MAC_DESKTOP_BUILD: "false", ...envVars, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: tmp, GITHUB_OUTPUT: out, GITHUB_REF: ref, GITHUB_EVENT_NAME: event },
       });
       assert.equal(res.status, 0, res.stderr + res.stdout);
       const kv: Record<string, string> = {};

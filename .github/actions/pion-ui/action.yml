@@ -126,17 +126,23 @@ runs:
       if: inputs.mode == 'restore' && runner.os == 'Windows' && steps.pin.outputs.invar != ''
       uses: actions/cache/restore@v6
       with:
-        path: ~/.cache/pion/win-invar
-        key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+        path: ~/.cache/pion/win-invar.tar
+        key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
     - id: git-win
       if: inputs.mode == 'restore' && runner.os == 'Windows' && steps.pin.outputs.deps != ''
       uses: actions/cache/restore@v6
       with:
-        path: ~/.cache/pion/git
-        key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
-    - if: steps.invar.outputs.cache-hit == 'true'
+        path: ~/.cache/pion/win-deps.tar
+        key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
+    - if: inputs.mode == 'restore' && runner.os == 'Windows' && (steps.invar.outputs.cache-hit == 'true' || steps.git-win.outputs.cache-hit == 'true')
       shell: bash
-      run: python pion/app/scripts/win_git_cache.py publish
+      run: |
+        set -eu
+        targets=()
+        [ "${{ steps.invar.outputs.cache-hit }}" != true ] || targets+=(invar)
+        [ "${{ steps.git-win.outputs.cache-hit }}" != true ] || targets+=(deps)
+        python pion/app/scripts/win_git_cache.py unpack "${targets[@]}"
+        [ "${{ steps.invar.outputs.cache-hit }}" != true ] || python pion/app/scripts/win_git_cache.py publish
     # Older releases and a completely cold pair can still use the previous full cache.
     - if: inputs.mode == 'restore' && runner.os == 'Windows' && steps.invar.outputs.cache-hit != 'true' && steps.git-win.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v6
