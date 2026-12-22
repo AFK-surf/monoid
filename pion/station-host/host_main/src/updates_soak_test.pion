@@ -117,4 +117,11 @@ test "until: the memory breaker trips on a handover or the station past min(soft
   }
   debug_assert(soak_breaker_tripped(sk_verdict(None, None, Some("asked"), None), 0L, total), "a handover asked")
   debug_assert(!soak_breaker_tripped(sk_verdict(None, None, None, Some("asked")), 0L, total), "the front's own restart is not the station's memory")
+  // macOS compressed memory / Windows private bytes: footprint > 1.5 GiB trips even when RSS is 1.0 GiB.
+  let rss_1g = 1L * host_upkeep::SELF_MEM_GIB
+  let fp_1_5g = 1536L * host_upkeep::SELF_MEM_MIB
+  let fp_1_6g = (16L * host_upkeep::SELF_MEM_GIB) / 10L
+  debug_assert(!soak_breaker_tripped(quiet, host_upkeep::effective_host_bytes(rss_1g, 0L), total), "Linux footprint=0L uses 1.0 GiB RSS")
+  debug_assert(!soak_breaker_tripped(quiet, host_upkeep::effective_host_bytes(rss_1g, fp_1_5g), total), "footprint at 1.5 GiB: not over")
+  debug_assert(soak_breaker_tripped(quiet, host_upkeep::effective_host_bytes(rss_1g, fp_1_6g), total), "footprint at 1.6 GiB trips breaker while RSS is 1.0 GiB")
 }

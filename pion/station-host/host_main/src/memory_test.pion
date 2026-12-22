@@ -25,7 +25,7 @@ test "self-memory 30s cadence trims idle process pages without stopping exporter
         let verdict = governor.sample(
           now,
           total,
-          host_upkeep::SelfMemUsage::{ rss: 256L * host_upkeep::SELF_MEM_MIB, heap_used: 0L, external: 0L, array_buffers: 0L },
+          host_upkeep::SelfMemUsage::{ rss: 256L * host_upkeep::SELF_MEM_MIB, footprint: 0L, heap_used: 0L, external: 0L, array_buffers: 0L },
           host_upkeep::ProgramsMemory::{ bytes: 0L, count: 0 },
           None,
           "normal",
