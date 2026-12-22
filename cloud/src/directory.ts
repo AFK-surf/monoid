@@ -34,7 +34,7 @@ import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
-import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem } from "./directory/l4es";
+import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem, type Unstarted } from "./directory/l4es";
 import { DirectoryGarden } from "./directory/garden";
 import { seal, unseal } from "./sealed";
 
@@ -979,8 +979,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.starting(limit);
   }
 
-  managedUnstarted(workspace: string, id: string, why: string) {
-    return this.#compute.managedUnstarted(workspace, id, why);
+  managedUnstarted(workspace: string, id: string, code: Unstarted, why: string | null) {
+    return this.#compute.managedUnstarted(workspace, id, code, why);
   }
 
   managedDeleting(sub: string, workspace: string, id: string) {

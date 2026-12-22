@@ -156,10 +156,20 @@ fn serverless_state(m : codec::Json) -> String {
 }
 
 ///|
-/// Why a serverless station did not start, as the cloud says it of L4ES (`failed_why`): under its row; none for one
-/// that did not fail, or from a cloud that does not say.
+/// Why a serverless station did not start, under its row: the cloud's code for it in the app's words (`failed_code`),
+/// then its sandbox as L4ES says it (`failed_why`); none for one that did not fail, or from a cloud that does not say.
 fn serverless_why(m : codec::Json) -> String {
-  if settings::flag(Some(m), "failed") { settings::text(Some(m), "failed_why") } else { "" }
+  if !settings::flag(Some(m), "failed") {
+    return ""
+  }
+  let words = match settings::text(Some(m), "failed_code") {
+    "ended" => sf::t("web-pages.settings.serverless.failedEnded")
+    "gone" => sf::t("web-pages.settings.serverless.failedGone")
+    "late" => sf::t("web-pages.settings.serverless.failedLate")
+    _ => ""
+  }
+  let why = settings::text(Some(m), "failed_why")
+  if words != "" && why != "" { words + " · " + why } else { words + why }
 }
 
 ///|

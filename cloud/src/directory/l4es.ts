@@ -32,6 +32,9 @@ export type ManagedSystem = (typeof MANAGED_SYSTEMS)[number];
 /** What a caller of the provider needs of a binding: where it is, its workspace, the token. */
 export type L4esAccess = { url: string; org_id: number; token: string };
 
+/** Why a managed station never joined (types.ts `ManagedStationView.failed_code`). */
+export type Unstarted = NonNullable<ManagedStationView["failed_code"]>;
+
 /** A managed station still starting, as the worker settles it: its workspace's binding, null when that no longer unseals. */
 export type StartingStation = { workspace: string; managed: string; made: boolean; late: boolean; l4es: L4esAccess | null };
 
@@ -66,8 +69,8 @@ export function managedGuard(db: DirectoryDb, workspace: string, force: boolean)
 
 /** The workspace's managed stations, as every member's view lists them (the provider's ids and tokens never). */
 export function managedViews(db: DirectoryDb, workspace: string): ManagedStationView[] {
-  return db.rows("SELECT id, provider, name, size, system, station, failed, failed_why, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
-    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.system === "macos" ? { system: "macos" as const } : {}), ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const, ...(r.failed_why ? { failed_why: r.failed_why as string } : {}) } : {}), created_at: r.created_at as number }));
+  return db.rows("SELECT id, provider, name, size, system, station, failed, failed_code, failed_why, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
+    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.system === "macos" ? { system: "macos" as const } : {}), ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const, ...(r.failed_code ? { failed_code: r.failed_code as Unstarted } : {}), ...(r.failed_why ? { failed_why: r.failed_why as string } : {}) } : {}), created_at: r.created_at as number }));
 }
 
 /** The provider and its stations, each change told to the workspace's members as a change of its view. */
@@ -222,12 +225,12 @@ export class DirectoryCompute {
     return out;
   }
 
-  /** Its sandbox ended, or its enrollment ran out, before it joined: `failed`, and `why`. Joined meanwhile, it is not. */
-  managedUnstarted(workspace: string, id: string, why: string): void {
+  /** Its sandbox ended, or its enrollment ran out, before it joined: `failed`, with which and L4ES's line of it. Joined meanwhile, it is not. */
+  managedUnstarted(workspace: string, id: string, code: Unstarted, why: string | null): void {
     const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
     if (!row) return;
     if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-    this.#db.run("UPDATE managed_stations SET failed = 1, failed_why = ?, enrollment = NULL WHERE workspace = ? AND id = ?", why, workspace, id);
+    this.#db.run("UPDATE managed_stations SET failed = 1, failed_code = ?, failed_why = ?, enrollment = NULL WHERE workspace = ? AND id = ?", code, why, workspace, id);
     this.#host.changed(workspace, false, [], null, "none");
   }
 

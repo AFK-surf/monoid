@@ -551,7 +551,7 @@ async function startingStation(h: Harness, l4es: ReturnType<typeof fakeL4es>) {
   const listed = async () => {
     const r = await owner("GET", root);
     assert.equal(r.status, 200);
-    return (await r.json() as { managed?: { id: string; station?: string; failed?: true; failed_why?: string }[] }).managed ?? [];
+    return (await r.json() as { managed?: { id: string; station?: string; failed?: true; failed_code?: string; failed_why?: string }[] }).managed ?? [];
   };
   const sandbox = (value: object) => {
     l4es.state.sandbox = { status: 200, body: JSON.stringify(value) };
@@ -584,7 +584,7 @@ test("A serverless station whose sandbox L4ES gave up on before it joined is fai
 
   sandbox({ state: "stopped", lifecycle_revision: 1, failure: "no capacity", last_stop_diagnostics: [] });
   await cronMinute(h);
-  assert.deepEqual((await listed()).map((m) => [m.failed, m.failed_why]), [[true, "L4ES sandbox state stopped (rev 1); failure: no capacity"]]);
+  assert.deepEqual((await listed()).map((m) => [m.failed, m.failed_code, m.failed_why]), [[true, "ended", "L4ES sandbox state stopped (rev 1); failure: no capacity"]]);
   // Settled: L4ES is asked no more, its enrollment is no one's, and its manager deletes it there and here.
   const before = reads();
   await cronMinute(h);
@@ -621,7 +621,7 @@ test("A serverless station whose sandbox is gone from L4ES, or that did not join
   assert.equal((await listed())[0]!.failed, undefined);
   l4es.state.member = true;
   await cronMinute(h);
-  assert.deepEqual((await listed()).map((m) => m.failed_why), ["L4ES no longer has its sandbox"]);
+  assert.deepEqual((await listed()).map((m) => [m.failed_code, m.failed_why]), [["gone", undefined]]);
 
   const { id } = await make();
   const second = async () => (await listed()).find((m) => m.id === id)!;
@@ -632,7 +632,8 @@ test("A serverless station whose sandbox is gone from L4ES, or that did not join
   await later(60);
   await cronMinute(h);
   assert.equal((await second()).failed, true);
-  assert.equal((await second()).failed_why, "The station did not join within 60 minutes; L4ES sandbox state running");
+  assert.equal((await second()).failed_code, "late");
+  assert.equal((await second()).failed_why, "L4ES sandbox state running");
 });
 
 test("The cron's minute reads at most 16 starting serverless stations at L4ES, the rest the next minute", async (t) => {

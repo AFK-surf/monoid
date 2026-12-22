@@ -13,9 +13,8 @@ import { readText, reply } from "./auth";
 import { L4ES_IMAGE_MANIFEST } from "./install.ts";
 import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
-import type { L4esAccess, ManagedSize, ManagedSystem } from "./directory/l4es";
+import type { L4esAccess, ManagedSize, ManagedSystem, Unstarted } from "./directory/l4es";
 import { MANAGED_SIZES, MANAGED_SYSTEMS } from "./directory/l4es";
-import { ENROLLMENT_TTL_SEC } from "./directory/types";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
@@ -517,15 +516,13 @@ export async function settleStarting(env: Env): Promise<void> {
   const dir = env.DIRECTORY.getByName("primary");
   for (const { workspace, managed, made, late, l4es } of await dir.managedStarting(STARTING_READS)) {
     const got = l4es && (await readSandbox(l4es, managed));
-    let why = l4es && sandboxWhy(got, l4es.token);
-    let ended = got?.status === 200 && ENDED.has(String(got.data.state));
+    let code: Unstarted | null = got?.status === 200 && ENDED.has(String(got.data.state)) ? "ended" : null;
     // (a 404 is also what a workspace the token's member is no longer in answers: `removeAtL4es`)
     if (l4es && made && got?.status === 404 && (await l4esCall(l4es, "GET", `/api/workspaces/${l4es.org_id}/volumes`).catch(() => null))?.status === 200) {
-      ended = true;
-      why = "L4ES no longer has its sandbox";
+      code = "gone";
     }
-    if (ended) await dir.managedUnstarted(workspace, managed, why ?? "L4ES ended its sandbox");
-    else if (late) await dir.managedUnstarted(workspace, managed, `The station did not join within ${ENROLLMENT_TTL_SEC / 60} minutes${why ? `; ${why}` : ""}`);
+    if (!code && late) code = "late";
+    if (code) await dir.managedUnstarted(workspace, managed, code, l4es && sandboxWhy(got, l4es.token));
   }
 }
 
