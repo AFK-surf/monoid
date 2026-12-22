@@ -992,7 +992,8 @@ test "wide: the settings list stays in place as a download starts" {
   let t = screen_in("settings-about", ("wide", 1280.0, 800.0, 0, ""), "zh", loc="src/sfapp/wide_rail_wbtest.mbt:857:11-857:76@stillfail")
   sfbase::update_reset()
   t.run_for(ui::move_most_ms)
-  let side_names = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "林" && w.1 < 300.0 }) }
+  // (the name, never the letter of its own face before it: narrower)
+  let side_names = fn() { collections::arr_filter(t.words(), fn(w) { w.0 == "林" && w.1 < 300.0 && w.3 > 11.0 }) }
   let before = side_names()
   if !(before.length() == 1) { panic("assert_eq failed at wide_rail_wbtest.mbt:862") }
   sffixture::fixture_update("0.1.9999")

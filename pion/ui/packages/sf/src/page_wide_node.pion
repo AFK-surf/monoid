@@ -417,7 +417,7 @@ pub fn section_node(parent : view::View, title : () -> String, body : (view::Vie
           // (`after_narrow`: what follows its title narrow too, on its title's line)
           let after = if after_narrow.unwrap_or(false) { title_after } else { None }
           heading_node(h, title, ends?=ends, after?=after, loc="src/controls/page_wide_node.pion@ui")
-          h.show(fn() { note() != "" }, fn(n) { page_note_node(n, note, loc="src/controls/page_wide_node.pion@ui") }, loc="src/controls/page_wide_node.pion@ui")
+          h.show(fn() { note() != "" }, fn(n) { heading_note_node(n, note) }, loc="src/controls/page_wide_node.pion@ui")
         }, loc="src/controls/page_wide_node.pion@ui")
       }
       body(parent)
@@ -538,6 +538,17 @@ pub fn section_heading_node(parent : view::View, title : () -> String, title_aft
 }
 
 ///|
+/// What a narrow section says right under its title: nearer its title (whose own foot is all that is between them)
+/// than the card it introduces, so the two read as one heading. A note under a card is page_note_node's.
+fn heading_note_node(parent : view::View, words : () -> String) -> Unit {
+  parent.box(fn(n) {
+    n.padding(.Is((pg_note_x, 0.0, pg_note_x, pg_note_top)), loc="src/controls/page_wide_node.pion@ui") |> ignore
+    n.box(fn(w) { styled_words(w, words, fn() { pg_note }) |> ignore }, loc="src/controls/page_wide_node.pion@ui") |> ignore
+  }, loc="src/controls/page_wide_node.pion@ui")
+  |> ignore
+}
+
+///|
 /// As `section_heading_node`, with trailing `ends` controls aligned at the end of the heading line.
 
 pub fn section_heading_with_ends_node(parent : view::View, title : () -> String, title_after? : (view::View) -> Unit, note? : () -> String, trailing? : () -> String, lead? : (view::View) -> Unit, ends : (view::View) -> Unit, loc~ : String = "") -> Unit {
@@ -562,7 +573,7 @@ fn section_heading_node_impl(parent : view::View, title : () -> String, title_af
       Some(note) =>
       parent.box(made_for=loc, fn(h) {
         heading_node(h, title, ends?=ends, lead?=lead, loc="src/controls/page_wide_node.pion@ui")
-        h.show(fn() { note() != "" }, fn(n) { page_note_node(n, note, loc="src/controls/page_wide_node.pion@ui") }, loc="src/controls/page_wide_node.pion@ui")
+        h.show(fn() { note() != "" }, fn(n) { heading_note_node(n, note) }, loc="src/controls/page_wide_node.pion@ui")
       }, loc="src/controls/page_wide_node.pion@ui")
       |> ignore
     }
@@ -825,7 +836,8 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
         words.grow(.Is(1.0), loc="src/controls/page_wide_node.pion@ui").shrink(.Is(1.0), loc="src/controls/page_wide_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui") |> ignore
         // (`lines_from_lead`: its lead and the lines under it out to the ladder's inset from the row's side, one edge with
         // what is below them, small blocks concentric in its corner: #6417's mark_out, the user, 2026-11-14)
-        if lines_from_lead && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
+        // (not on a Comma card's flush rows, whose lines stand at its words' in as every row's on it: list_row_flush)
+        if lines_from_lead && !(comma_look_set.untracked() && list_row_flush(parent)) && (match lead { .LeadIcon(_) | .LeadLine(_) => true, _ => false }) {
           words.margin(.Is((corner_inset - side, 0.0, 0.0, 0.0)), loc="src/controls/page_wide_node.pion@ui") |> ignore
         }
         words.box(fn(first) {

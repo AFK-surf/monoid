@@ -339,20 +339,24 @@ fn signing_node(parent : view::View) -> Unit {
 /// On (On): its state with how many sign and what it protects (a line of its own under it), what that means, and
 /// where this device does not sign, why.
 fn lock_on_node(parent : view::View, lock : () -> Option[codec::Json]) -> Unit {
-  sf::page_card_node(parent, fn(k) {
-    sf::status_banner_line_node(k, fn() { true }, fn() { sf::t("web-pages.security.on") }, loc="src/sfpages/security.pion@stillfail")
-    sf::words_node(k, fn() {
-      sf::t("web-pages.security.onMeta", args=[("signers", sfbase::count(lock(), "signers").to_string()), ("stations", sfbase::count(lock(), "protected").to_string())])
-    }, fn() { sec_state_meta }, loc="src/sfpages/security.pion@stillfail")
-    |> ignore
-    sf::words_node(k, fn() { sf::t("web-pages.security.onLead") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+  // (what it means beside its mark on a wide page; a narrow one has not the room there: under it)
+  let narrow = sf::look_node(parent) is .Narrow
+  sf::group_node(parent, fn(g) {
+    sf::identity_head_node(g, fn(m) { sf::state_mark_node(m, "shield-check", sf::identity_head_mark) }, fn() { sf::t("web-pages.security.on") }, fn() {
+      sf::t("web-pages.security.onMeta", args=[("signers", sfbase::count(lock(), "signers").to_string()), ("stations", sfbase::count(lock(), "protected").to_string())]) + (if narrow { "" } else { "\n" + sf::t("web-pages.security.onLead") })
+    })
+    if narrow {
+      sf::block_node(g, fn(k) { sf::words_node(k, fn() { sf::t("web-pages.security.onLead") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore }, loc="src/sfpages/security.pion@stillfail")
+    }
     let me = fn() { settings::field(lock(), "me") }
     // (nor where it is to be verified once: its own card says why, confirm_signer_node)
-    k.show(fn() { !settings::flag(lock(), "signs") && !settings::flag(me(), "waiting") && !settings::flag(me(), "unsigned") && settings::text(me(), "confirmText") == "" }, fn(n) {
-      sf::words_node(n, fn() {
-        sf::t(if settings::flag(lock(), "canSign") { "web-pages.security.notSignerApp" } else { "web-pages.security.notSignerWeb" })
-      }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail")
-      |> ignore
+    g.show(fn() { !settings::flag(lock(), "signs") && !settings::flag(me(), "waiting") && !settings::flag(me(), "unsigned") && settings::text(me(), "confirmText") == "" }, fn(n) {
+      sf::block_node(n, fn(k) {
+        sf::words_node(k, fn() {
+          sf::t(if settings::flag(lock(), "canSign") { "web-pages.security.notSignerApp" } else { "web-pages.security.notSignerWeb" })
+        }, fn() { sec_note }, loc="src/sfpages/security.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/security.pion@stillfail")
     }, loc="src/sfpages/security.pion@stillfail")
   }, loc="src/sfpages/security.pion@stillfail")
 }

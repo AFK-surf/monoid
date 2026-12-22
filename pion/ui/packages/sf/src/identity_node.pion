@@ -1,0 +1,67 @@
+import "comma_ui"
+import "ui"
+import "view"
+
+// Who a settings page is about, at its head: a person's face or a workspace's mark, large, the name beside it, what is
+// said of it under that, and what is done about it at the end. A row of the page's first card.
+
+///|
+/// How large the face or the mark is.
+pub let identity_head_mark : Double = 56.0
+
+///|
+/// The corner of a square mark at a head (an app's icon, a workspace's mark): it stands as far in from its card's top
+/// as from its side (text_in), and is less round than the card's corner it stands in.
+pub let identity_head_corner : Double = 10.0
+
+///|
+/// The least room its words have beside what is done at its end.
+let identity_head_words : Double = 148.0
+
+let identity_head_title : ui::TextStyle = ui::text_style(size=.Xl2, leading=.L7, weight=ui::Weight::Semibold, color=.Fg, w=ui::Len::Full, wrap=false)
+let identity_head_line : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Muted, w=ui::Len::Full)
+
+///|
+/// A state that is well, as a head's mark: `icon` in the green of what is well on a wash of it, `side` across.
+pub fn state_mark_node(parent : view::View, icon : String, side : Double) -> Unit {
+  parent.box(fn(m) {
+    m
+    .row(.Is(true))
+    .width(.Is(Some(side)))
+    .height(.Is(Some(side)))
+    .radius(.Is(side / 2.0))
+    .lines_up(.Is(Some(.Middle)))
+    .lies_along(.Is(.Middle))
+    .ground(.By(fn() { alpha(ui::tree_theme().color(.Positive), 0.12) }))
+    |> ignore
+    icon_node(m, icon, side * 0.45, .By(fn() { ui::tree_theme().color(.Positive) })) |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// `mark` makes the face or the mark (identity_head_mark across); `line` what is said under the name; `ends` what is
+/// done at the end, on the row's middle.
+pub fn identity_head_node(parent : view::View, mark : (view::View) -> Unit, title : () -> String, line : () -> String, ends? : (view::View) -> Unit) -> Unit {
+  parent.box(fn(r) {
+    // (what is done at the end goes on to a line of its own where the words have not their least beside it: a small
+    // phone, words set large)
+    r.row(.Is(true)).wraps(.Is(Some(12.0))).lies_along(.Is(view::Lies::End)).gap(.Is(16.0)).lines_up(.Is(Some(.Middle))).padding(.Is((text_in, text_in, text_in, text_in))) |> ignore
+    r.box(fn(m) {
+      m.shrink(.Is(0.0)) |> ignore
+      mark(m)
+    }) |> ignore
+    r.box(fn(words) {
+      words.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(identity_head_words))).min_width(.Is(Some(0.0))).gap(.Is(2.0)) |> ignore
+      words_node(words, title, fn() { identity_head_title }) |> ignore
+      words_node(words, line, fn() { identity_head_line }) |> ignore
+    }) |> ignore
+    match ends {
+      Some(make) => r.box(fn(e) {
+        e.row(.Is(true)).gap(.Is(8.0)).lines_up(.Is(Some(.Middle))).shrink(.Is(0.0)) |> ignore
+        make(e)
+      }) |> ignore
+      None => ()
+    }
+  }) |> ignore
+}

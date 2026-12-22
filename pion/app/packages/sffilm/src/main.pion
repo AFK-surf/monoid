@@ -167,10 +167,12 @@ fn main() -> Unit {
     h.env = fn(name : String) -> String {
       match name {
         // (STILLFAIL_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
-        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" => native_env(name)
+        "STILLFAIL_DARK" | "STILLFAIL_GLASS_MATERIAL" | "STILLFAIL_MOTION_AT" | "STILLFAIL_LOCALE" | "STILLFAIL_LOOK" | "STILLFAIL_CLASSIC" | "STILLFAIL_FILM_COMMA_PREFS" | "STILLFAIL_FILM_SPEECH_PLUGINS" | "STILLFAIL_FILM_SPEECH_PREFS" | "STILLFAIL_FILM_SPEECH_KEYS" | "STILLFAIL_RECAP" | "STILLFAIL_SNOW" | "STILLFAIL_SNOW_POINTER" | "INVAR_REDUCE_MOTION" | "INVAR_TEXT_RECORD" => native_env(name)
         _ => ""
       }
     }
+    // (INVAR_TEXT_RECORD=1: the Mac's text a film is drawn with said on its log as TEXTREC lines, as a host's are)
+    if native_env("INVAR_TEXT_RECORD") == "1" { hostapi::set_render_log_hook(fn(line) { film::say(line) }) }
     // (STILLFAIL_FILM_SPEECH=ok|denied|none: a made-up microphone and dictation, hearing STILLFAIL_FILM_SPEECH_WORDS)
     let speech = native_env("STILLFAIL_FILM_SPEECH")
     if speech != "" {

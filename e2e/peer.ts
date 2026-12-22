@@ -148,6 +148,15 @@ async function signIn(): Promise<{ workspace: string; station: string }> {
   return { workspace, station };
 }
 
+/// Words sent in a chat there, once the station has them: `chat.send` answers as they are kept in this core's outbox,
+/// and a process that ends then leaves them there, never said. (`outgoing`: the outbox's message an entry took the place of)
+async function say(message: { station: string; thread: number; text: string; attachments?: J[] }): Promise<J> {
+  const sent = await call("chat.send", message);
+  await until({ topic: "chat", station: message.station, thread: message.thread }, (v) =>
+    (v?.messages ?? []).some((m: J) => m.outgoing === sent.id), 120_000);
+  return sent;
+}
+
 /// A chat made on `station` with `text` its first words, named by them (what comes before what its agent is told to
 /// do, ` post:…`), as the flows know it by: a chat no one has named is 新对话, whatever is said in it. Its row once the
 /// station has it.
@@ -195,7 +204,7 @@ try {
     console.log(`CHAT ${station} ${made.session} ${made.thread} ${made.title}`);
   } else if (cmd === "send") {
     const chat = JSON.parse(readFileSync(chatFile, "utf8"));
-    console.log(JSON.stringify(await call("chat.send", { station: chat.station, thread: chat.thread, text: rest.join(" ") })));
+    console.log(JSON.stringify(await say({ station: chat.station, thread: chat.thread, text: rest.join(" ") })));
   } else if (cmd === "createfiles") {
     const cut = rest.indexOf("--");
     const attachments = [];
@@ -218,7 +227,7 @@ try {
       console.error(`peer: put up ${f}: ${JSON.stringify(file)}`);
       attachments.push(file);
     }
-    console.log(JSON.stringify(await call("chat.send", { station: chat.station, thread: chat.thread, text, attachments })));
+    console.log(JSON.stringify(await say({ station: chat.station, thread: chat.thread, text, attachments })));
   } else if (cmd === "read") {
     const chat = JSON.parse(readFileSync(chatFile, "utf8"));
     const v = await until({ topic: "chat", station: chat.station, thread: chat.thread }, (v) => v);
