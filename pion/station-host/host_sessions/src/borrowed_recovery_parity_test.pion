@@ -297,7 +297,7 @@ test "a copy waits for the config rename and ignores a failed write" (w : World)
   let (door, pool) = br_make_door(dir)
   wire_failover_profile_hooks(db, owner, door)
   let id = "sh-pending"
-  let item = host_upkeep::PlacedStatus::{ id, status: br_ok_status_json(id, 100L), fresh: true, written: AtomicInt::new(0) }
+  let item = host_upkeep::PlacedStatus::{ id, status: br_ok_status_json(id, 100L), fresh: true, quota_reset: false, written: AtomicInt::new(0) }
   debug_assert(owner.borrow.statuses.try_send(item), "queued")
   owner.borrow.drain_placed_statuses(w, db)
   debug_assert(!owner.borrow.publish_placed && status_of(db, id).0.is_none(), "no row before rename")

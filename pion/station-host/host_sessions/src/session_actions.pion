@@ -759,6 +759,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   cancel_waiting(owner,key)
   net_forget(owner,key)
   let _ = owner.failover.refill_failures.remove(key)
+  let _ = owner.failover.allowance_reset_turns.remove(key)
   let _ = owner.failover.overloaded_retries.remove(key)
   if stop_wait_in_db(db,key,refill=rate_limit) { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

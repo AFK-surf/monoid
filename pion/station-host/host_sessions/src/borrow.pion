@@ -687,8 +687,8 @@ fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Bool {
 }
 
 // A refresh without a snapshot must not erase one that arrived in the same batch.
-fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(String, String, Bool)] {
+  let out : Array[(String, String, Bool)] = []
   while true {
     let next = match self.pending_status {
       Some(held) => { self.pending_status = None; Ok(Some(held)) }
@@ -703,11 +703,12 @@ fn Borrowing::placed(self : Borrowing, w : World, data : String) -> Array[(Strin
           self.pending_status = Some(entry)
           break
         }
-        let item = (entry.id, entry.status)
+        let item = (entry.id, entry.status, entry.quota_reset)
         let mut found = false
         for i in 0..<out.length() {
           if out[i].0 == item.0 {
-            if item.1 != "" { out[i] = item }
+            let next_status = if item.1 != "" { item.1 } else { out[i].1 }
+            out[i] = (out[i].0, next_status, out[i].2 || item.2)
             found = true
             break
           }
