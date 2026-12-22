@@ -85,6 +85,7 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
             link.wake_probed = true
             link.reschedule_heartbeat(if rem > 1L { rem.to_int() } else { 1 })
           }
+          link.check_token_refresh_on_wake()
         }
         _ => ()
       }
