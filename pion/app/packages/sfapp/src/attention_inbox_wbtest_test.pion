@@ -736,6 +736,55 @@ test "attention_inbox: a chat's window of its own says 下一条 N while 待处�
 }
 
 ///|
+/// The label of the 下一条 N key in window `wid`, none where it is not shown.
+fn window_next_label(t : ui::Tester, wid : Int) -> Option[String] {
+  collections::arr_iter(cw_words(t, wid)).find_first(fn(w) { w.starts_with("下一条 ") })
+}
+
+///|
+test "attention_inbox: 下一条 N in a chat's window goes through every waiting chat, one still waiting never keeping the rest from their turn, the system's rows last" {
+  new_run()
+  let src = sffixture::fixture("triage-phase2")
+  let t = wsw_tester(src, 60.0)
+  let r = sfbase::chat_ref("ws1/st1", "s-c1")
+  let opened = signals::ref_new(false)
+  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
+  t.run_for(ui::move_most_ms)
+  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
+  let went : Array[String] = []
+  for _ in [0, 1, 2] {
+    guard window_next_label(t, wid) is Some(label) else { panic("no 下一条 N after " + went.join(", ")) }
+    if !cw_press(t, wid, label) { panic("cannot press " + label) }
+    t.run_for(ui::move_most_ms)
+    guard sfbase::window_here_page(wid) is Some(.Chat(now)) else { panic("the window shows no chat") }
+    went.push(now.session)
+  }
+  if went != ["s-c5", "s-w1", "s-c4"] { panic("went to " + went.join(", ")) }
+  if sfdesk::side_place() == "attention" { panic("a row of the system's came before a chat") }
+}
+
+///|
+test "attention_inbox: 下一条 N opens a waiting chat at the card it waits with" {
+  new_run()
+  let src = sffixture::fixture("triage-place")
+  let t = wsw_tester(src, 60.0)
+  let r = sfbase::chat_ref("ws1/st1", "s-c4")
+  let opened = signals::ref_new(false)
+  ui::as_window(0, fn() { opened.v = sfbase::chat_window_open(src, r, notice=true) })
+  t.run_for(ui::move_most_ms)
+  guard opened.v && sfbase::window_showing(.Chat(r)) is Some(wid) else { panic("no window of its own") }
+  let card = sfbase::chat_ref("ws1/st1", "s-c1")
+  for _ in [0, 1] {
+    if sfbase::window_shows(.Chat(card)) { break }
+    guard window_next_label(t, wid) is Some(label) else { panic("no 下一条 N") }
+    if !cw_press(t, wid, label) { panic("cannot press " + label) }
+    t.run_for(ui::move_most_ms)
+  }
+  if !sfbase::window_shows(.Chat(card)) { panic("never came to the chat with the card") }
+  if !cw_finds(t, wid, "要不要把旧的截图也一起换掉") { panic("not at the card: " + cw_listed(cw_words(t, wid))) }
+}
+
+///|
 test "attention_inbox: a chat's window counts 待处理 whole while the first window shows 记录, and 在收件箱查看 puts 全部 back to show its row" {
   new_run()
   let src = sffixture::fixture("triage-place")

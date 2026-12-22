@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "view"
 
 // A notice's chat in a window of its own, 待处理 on (sfbase's inbox_on), with more waiting there: its bar says how
@@ -41,16 +42,44 @@ fn window_inbox_all(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
 }
 
 ///|
-/// 待处理's rows now but chat `r`'s (window_inbox_all: never as the first window's tab or space filters them).
+/// 待处理's rows now but chat `r`'s (window_inbox_all: never as the first window's tab or space filters them), the
+/// chats' first: a row of the system's is answered in the first window, never between two chats read here.
 fn window_inbox_others(src : sfbase::Source, r : sfbase::ChatRef) -> Array[codec::Json] {
   guard sfbase::workspace_in_view(src).0 is Some(w) else { return [] }
   let out : Array[codec::Json] = []
+  let system : Array[codec::Json] = []
   for it in window_inbox_all(src, w) {
-    if !attention_is(it.1, r) {
+    if attention_is_system(it.1) {
+      system.push(it.1)
+    } else if !attention_is(it.1, r) {
       out.push(it.1)
     }
   }
-  out
+  collections::arr_concat(out, system)
+}
+
+///|
+/// The rows this window went on past or to in this round, by attention_key: a chat still waiting on its person stays in
+/// 待处理 as it is left, so the first of what is left would be one of the same two chats for ever. A row's key moves
+/// with what is said anew in its chat, which is gone to again.
+let window_inbox_passed : ui::WindowSlot[Array[String]] = ui::WindowSlot::new(fn() { [] })
+
+///|
+/// The row to go on to from chat `r` among `others`: the first not gone past, else (all were) the first again, a new
+/// round. It and `r`'s own rows are noted as gone past.
+fn window_inbox_pick(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, others : Array[codec::Json]) -> codec::Json {
+  let passed = window_inbox_passed.untracked()
+  let left = collections::arr_filter(others, fn(i) { !passed.contains(attention_key(i)) })
+  let next = if left.length() > 0 { left[0] } else { others[0] }
+  let now = if left.length() > 0 { passed.copy() } else { [] }
+  for it in window_inbox_all(src, w) {
+    let same = if attention_is_system(next) { attention_key(it.1) == attention_key(next) } else { attention_is(it.1, attention_chat(next)) }
+    if attention_is(it.1, r) || same {
+      now.push(attention_key(it.1))
+    }
+  }
+  window_inbox_passed.set(now)
+  next
 }
 
 ///|
@@ -65,12 +94,15 @@ fn window_inbox_row(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::Cha
 }
 
 ///|
-/// On from chat `r` in window `wid` to 待处理's next row (window_inbox_others' first): `r` read first where it waited
-/// only for that; a chat shown in this window in its place, a row of the system's opened in the first window.
+/// On from chat `r` in this window to 待处理's next row (window_inbox_pick): `r` read first where it waited only for
+/// that; a chat shown in this window in its place, at the card it waits with and kept in 待处理 as one opened there is
+/// (attention_open_beside); a row of the system's opened in the first window.
 fn window_inbox_next(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
   guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
   let others = signals::untracked(fn() { window_inbox_others(src, r) })
   guard others.length() > 0 else { return }
+  // (picked before `r` is read: its row leaves the list as it is)
+  let next = signals::untracked(fn() { window_inbox_pick(src, w, r, others) })
   match window_inbox_row(src, w, r) {
     Some((_, it)) if settings::text(Some(it), "kind") == "done" =>
     match attention_read_one(src, it) {
@@ -79,7 +111,6 @@ fn window_inbox_next(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     }
     _ => ()
   }
-  let next = others[0]
   if attention_is_system(next) {
     let ws = settings::text(Some(next), "workspace")
     sfbase::in_shell(0, fn() {
@@ -89,7 +120,13 @@ fn window_inbox_next(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     })
     return
   }
-  sfbase::window_here_replace(.Chat(attention_chat(next))) |> ignore
+  let chat = attention_chat(next)
+  if settings::text(Some(next), "kind") == "wait" && settings::field(Some(next), "seq") is Some(codec::Json::Number(seq, _)) {
+    sfbase::go_to(chat, seq)
+  }
+  let keep = attention_keep_on_open(src, next)
+  sfbase::window_here_replace(.Chat(chat)) |> ignore
+  if keep { sfbase::after_page_opens(fn() { attention_keep(src, next, false) }) }
 }
 
 ///|
