@@ -105,6 +105,17 @@ test "archive_delete_confirm: loading disables delete; preview choices forward k
   let kept_label = sf::t("web-pages.archive.cascade.kept", args=[("n", "2")])
   if t.rect_of(with_label) is Option::None { panic("withSubchats choice shown") }
   if t.rect_of(kept_label) is Option::None { panic("kept warning shown") }
+  // (verify vertical spacing: facts card -> choices group and choices group -> kept warning do not collapse)
+  let facts_r = match t.rect_of("整理上个月的发票") { Some(r) => r; Option::None => panic("facts title rect") }
+  let with_r = match t.rect_of(with_label) { Some(r) => r; Option::None => panic("withSubchats rect") }
+  let only_r = match t.rect_of(sf::t("web-pages.archive.cascade.onlyMainNote")) { Some(r) => r; Option::None => panic("onlyMainNote rect") }
+  let kept_r = match t.rect_of(kept_label) { Some(r) => r; Option::None => panic("kept warning rect") }
+  if !(with_r.1 - (facts_r.1 + facts_r.3) >= 34.0) {
+    panic("expected S3 breathing room between facts card and choices group: facts_bot=\{facts_r.1 + facts_r.3} with_top=\{with_r.1}")
+  }
+  if !(kept_r.1 - (only_r.1 + only_r.3) >= 20.0) {
+    panic("expected S2 breathing room between choices group and kept warning: only_bot=\{only_r.1 + only_r.3} kept_top=\{kept_r.1}")
+  }
   // (default selection sends cascade: true + targets + keptByPreview: true)
   t.click(.Button, label=sf::t("common.delete"))
   t.draw()

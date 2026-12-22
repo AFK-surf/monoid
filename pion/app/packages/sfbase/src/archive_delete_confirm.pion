@@ -77,6 +77,7 @@ pub fn archive_delete_confirm_item(item : core_bus::TypedArchiveItem, title : St
         "failed" => adc_said(p, fn() { sf::t("web-pages.archive.cascade.previewFailed", args=[("error", failed.get())]) }, true)
         "root_outdated" => adc_said(p, fn() { sf::t("web-pages.archive.cascade.rootOutdated") }, true)
         "choices" => {
+          sf::style_node(p, fn() { adc_sec() }, loc="src/sfbase/archive_delete_confirm.pion@stillfail")
           sf::dialog_group_node(p, inset_out=false, fn(g) {
             sf::choice_row_node(g, fn() { sf::t("web-pages.archive.cascade.withSubchats", args=[("n", count("deletableCount").to_string())]) }, fn() { with_them.get() }, press=fn() { with_them.set(true) }, note=fn() {
               let parts : Array[String] = []
@@ -133,8 +134,14 @@ fn adc_said(p : view::View, words : () -> String, warn : Bool) -> Unit {
 }
 
 ///|
-/// The confirm's body: its facts, then what it says of the sub-chats, S2 apart (vault's `vt_tofu_body`).
+/// The confirm's body: its facts, then what it says of the sub-chats, S3 apart.
 fn adc_body() -> ui::Style {
+  css_kept("w=Full gap=S3")
+}
+
+///|
+/// The confirm's choice section: its radio group card, then any kept-sub-chat warning, S2 apart (vault's `vt_tofu_sec`).
+fn adc_sec() -> ui::Style {
   css_kept("w=Full gap=S2")
 }
 
