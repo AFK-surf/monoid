@@ -19,12 +19,24 @@ export class DirectoryMembers {
    * Adds people by email, no invitation to accept: those with an account are members at once, the others as soon as they
    * first sign in with that email. What each became: joined, added (waiting for a first sign-in), or already a member.
    */
-  addMembers(sub: string, workspace: string, role: Role, emails: unknown, reportsSent = false): { joined: string[]; added: string[]; already: string[]; view: WorkspaceView; mail: AddedMail } {
+  addMembers(sub: string, workspace: string, role: Role, emails: unknown, reportsSent = false, seen?: unknown): { joined: string[]; added: string[]; already: string[]; view: WorkspaceView; mail: AddedMail } {
     const mine = this.#db.role(sub, workspace, MANAGERS);
     if (!ROLES.includes(role)) fail(400, "invalid_role");
     if (role === "owner" && mine !== "owner") fail(403, "forbidden");
+    this.#stationsSeen(workspace, seen);
     const { joined, added, already, view } = this.addEmails(sub, workspace, role, emailsOf(emails));
     return { joined, added, already, view: this.#host.view(sub, workspace, view), mail: this.toMail(sub, workspace, joined, added, already, reportsSent) };
+  }
+
+  /**
+   * `seen`: the stations its person was shown as they let the first other one in, and asked about where a desktop app
+   * added one by itself. One that came in so since (stations.ts `#alone`) is not among them: they are asked first. Not
+   * given, nothing is asked of them (an app from before, or others are in already).
+   */
+  #stationsSeen(workspace: string, seen: unknown): void {
+    if (!Array.isArray(seen)) return;
+    const came = this.#db.rows("SELECT station FROM station_members WHERE workspace = ? AND alone = 1", workspace);
+    if (came.some((r) => !seen.includes(r.station))) fail(409, "stations_changed");
   }
 
   /**
@@ -155,7 +167,7 @@ export class DirectoryMembers {
    * link for a group chat. One to anyone is never an owner's (a link passed on would hand the workspace over), an
    * admin's only from an owner, and holds a seat as any other until it is accepted once, which uses it up.
    */
-  async invite(sub: string, workspace: string, role: Role, email: string | null): Promise<{ token: string; id: string; expires_at: number }> {
+  async invite(sub: string, workspace: string, role: Role, email: string | null, seen?: unknown): Promise<{ token: string; id: string; expires_at: number }> {
     this.#db.role(sub, workspace, MANAGERS);
     if (!ROLES.includes(role)) fail(400, "invalid_role");
     if (email === null && role === "owner") fail(400, "owner_invitation_needs_email");
@@ -164,6 +176,7 @@ export class DirectoryMembers {
     // Asked again after the token's hash is made: they may have stopped managing it, or its seats filled, meanwhile.
     const allowed = () => {
       const mine = this.#db.role(sub, workspace, MANAGERS);
+      this.#stationsSeen(workspace, seen);
       this.#db.enterprise.checkAdmits(workspace, address === null ? [] : [address], [], role);
       // An admin's link to anyone makes members alone: an admin's to anyone is an owner's to give.
       if ((role === "owner" || (role === "admin" && address === null)) && mine !== "owner") fail(403, "forbidden");

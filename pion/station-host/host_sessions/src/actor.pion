@@ -1048,10 +1048,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 local_here[0] = true
                 take_logins()
               }
-              if local_to[0].is_none() && local_back.owner.is_none() && app_carried(app, data) { local_back.learn(w, data, ask.viewer) }
               if app_carried(app, data) && local_back.look(w, db, data, ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE) { publish() }
               match local_to[0] {
-                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if local_given_done(w, db, data, to) {
+                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if !local_came_alone(data, to.workspace) {
+                  if local_to_keep(w, data, None) is Ok(_) { local_to[0] = None }
+                } else if local_given_done(w, db, data, to) {
                   local_to[0] = None
                   local_back.given(to)
                   publish()

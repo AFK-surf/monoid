@@ -217,6 +217,12 @@ pub fn enroll_station(
     home_gen: 0L,
   }
 
+  // (before the state, which the running station acts on as it is written)
+  let alone = station_cloud::came_alone_path(data, sep=ports.sep)
+  match base_codec::json_get(body, "alone") {
+    Some(base_codec::Json::Bool(true)) => { let _ = (ports.cloud_fs.write_private_text)(alone, ws_id)? }
+    _ => if (ports.cloud_fs.exists)(alone) { let _ = (ports.cloud_fs.remove_file)(alone)? }
+  }
   let _ = station_cloud::write_state(data, state, ports.cloud_fs, sep=ports.sep)?
 
   let now_secs = (ports.now_ms)() / 1000L

@@ -246,7 +246,7 @@ export class DirectoryStations {
    * serve the workspace as a station under a rig's name) and no other does; a rig is in one workspace, so it never
    * joins. Its answer names its person (`rig`).
    */
-  async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
+  async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; alone?: true; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
     const hash = await digest(token);
     if (join) this.#db.enterprise.checkStationJoin(station);
     let row = this.#db.one("SELECT workspace, name, created_by, rig, alone FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
@@ -298,9 +298,9 @@ export class DirectoryStations {
       if (join && member) this.#db.run("UPDATE station_members SET name = ? WHERE workspace = ? AND station = ?", row!.name, workspace, station);
       else {
         // Enrolled again where it is (moving), it keeps its emoji and icon there.
-        this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig${this.#db.enterprise.hasOrgSchema ? ", access = NULL" : ""}`,
-          workspace, station, row!.name, nowSeconds(), row!.created_by, rig ? 1 : null);
+        this.#db.run(`INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig, alone) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (workspace, station) DO UPDATE SET name = excluded.name, enrolled_at = excluded.enrolled_at, enrolled_by = excluded.enrolled_by, rig = excluded.rig, alone = excluded.alone${this.#db.enterprise.hasOrgSchema ? ", access = NULL" : ""}`,
+          workspace, station, row!.name, nowSeconds(), row!.created_by, rig ? 1 : null, row!.alone === 1 ? 1 : null);
       }
       if (redeemed) this.#db.enterprise.onStationEnrolledTx(hash, redeemed, station, workspace);
       if (!rig && !provisioned && was.length === 0 && !known) raised = this.#host.activateReferral(row!.created_by as string, station);
@@ -338,6 +338,8 @@ export class DirectoryStations {
     }
     return {
       workspace, workspace_name: w.name as string, name: row!.name as string, home,
+      // (the station gives its person's own chats to the workspace on this word alone)
+      ...(row!.alone === 1 ? { alone: true as const } : {}),
       ...(byOrg && hasCap(caps, CAP_ORG_ONEWAY) ? { org: { id: byOrg } } : {}),
       ...(rig ? { rig: { owner: row!.created_by as string, owner_email: (owner?.email as string | undefined) ?? "", owner_name: (owner?.name as string | undefined) ?? "" } } : {}),
     };

@@ -227,8 +227,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   for (const table of ["station_members", "enrollments"]) {
     if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "rig")) db.run(`ALTER TABLE ${table} ADD COLUMN rig INTEGER`);
   }
-  // An enrollment nobody pressed for (stations.ts `#alone`): `alone` is 1 on it.
-  if (!db.rows("PRAGMA table_info(enrollments)").some((r) => r.name === "alone")) db.run("ALTER TABLE enrollments ADD COLUMN alone INTEGER");
+  // An enrollment nobody pressed for (stations.ts `#alone`), and the station that came in by it: `alone` is 1 on both.
+  for (const table of ["station_members", "enrollments"]) {
+    if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "alone")) db.run(`ALTER TABLE ${table} ADD COLUMN alone INTEGER`);
+  }
   // The first whole membership is the station's home. The index breaks enrollment ties by rowid.
   db.run("CREATE INDEX IF NOT EXISTS station_members_whole_by_station ON station_members (station, enrolled_at) WHERE rig IS NULL");
   migrateReferralHistory(db);

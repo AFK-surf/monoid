@@ -311,7 +311,7 @@ test "a station that could not be taken out lets nobody in; one kept is asked ab
   let theirs : Array[(String, codec::Json)] = []
   let others = add_people_carried_tester(w, platform, theirs, fn() { Ok(settings::obj([])) }, members=2)
   add_people_carried_link(others, w)
-  if theirs.length() != 1 || theirs[0].0 != "workspace.invite" { panic("asked with others in") }
+  if theirs.length() != 1 || theirs[0].0 != "workspace.invite" || !(settings::field(Some(theirs[0].1), "stations") is Some(codec::Json::Null)) { panic("asked with others in") }
 }
 
 ///|
@@ -357,6 +357,8 @@ test "a station nothing was read of yet is asked about too, kept unless said oth
   t.click(.Button, label="全部保留并复制链接")
   t.run_for(ui::move_most_ms)
   if calls.length() != 1 || calls[0].0 != "workspace.invite" { panic("taken out unasked") }
+  // (what was shown said with it: the cloud refuses where another came in by itself meanwhile)
+  if !(settings::field(Some(calls[0].1), "stations") is Some(codec::Json::Array(xs)) && xs == [settings::str("st1")]) { panic("not said beside which") }
 }
 
 ///|

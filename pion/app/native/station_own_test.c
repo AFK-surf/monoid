@@ -122,6 +122,16 @@ int main(void) {
   free(held_at);
   sh("[ -d \"$1/bundled/131\" ] && rm -r \"$1/bundled/131\"", data, NULL);
 
+  // no locks on the disk, so another app may be at it: what is there already is never taken away for this
+  sh("mkdir -p \"$1/bundled/140/mine\"", data, NULL);
+  char *archive = at(carried, "station.tar.gz");
+  char *shared[] = {"/bin/sh", "-c", (char *)station_own_unpack_sh, "sh", data, archive, "140", "shared", NULL};
+  assert(station_own_run(shared, NULL) != 0);
+  sh("[ -d \"$1/bundled/140/mine\" ] && [ -z \"$(ls -A \"$1/bundled\" | grep part)\" ] && rm -r \"$1/bundled/140\"", data, NULL);
+  assert(station_own_run(shared, NULL) == 0);
+  sh("[ -x \"$1/bundled/140/stillfail/mesh/target/release/stillfail-station\" ] && [ -d \"$1/bundled/120\" ] && rm -r \"$1/bundled/140\"", data, NULL);
+  free(archive);
+
   // an archive cut short: nothing half unpacked is left to run
   sh("echo 121 > \"$2/station.build\"; head -c 40 \"$2/station.tar.gz\" > \"$2/cut\"; mv \"$2/cut\" \"$2/station.tar.gz\"", root, carried);
   sh("rm -r \"$1/bundled/120\"; echo 119 > \"$1/app/BUILD\"", data, NULL);

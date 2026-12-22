@@ -5,6 +5,7 @@ import "host_native"
 import "host_upkeep"
 import "station_sys"
 import "sql_db"
+import "station_cloud"
 import "station_common"
 import "station_store"
 
@@ -15,7 +16,9 @@ import "station_store"
 // Said before the station is in the workspace (`localTo` in config.json, so a restart between keeps it), done as the
 // workspace's first ask comes: whoever asks was let in by then, and what they read holds the chats already. Only the app
 // here can ask it (its viewer is LOCAL_WORKSPACE's), so nobody in a workspace ever takes a machine's chats; and only
-// for a workspace its person made for themselves: beside colleagues they stay here (sfpages' local_first.pion).
+// for a workspace its person made for themselves: beside colleagues they stay here (sfpages' local_first.pion). Nor by a
+// station put there by hand: only the join this was said for, as the cloud let it in with nobody else there
+// (station_cloud `came_alone_path`), else what was said is let go of.
 
 struct LocalTo {
   workspace : String
@@ -126,6 +129,11 @@ fn local_chats_given(db : sql_db::Db, to : LocalTo) -> Result[Int, String] {
   match done { Ok(n) => Ok(n); Err(e) => Err(e.message) }
 }
 
+/// Whether this station came into `ws` by itself, with nobody but its person there.
+fn local_came_alone(data : String, ws : String) -> Bool {
+  match station_sys::read_file_strict(station_cloud::came_alone_path(data)) { Ok(b) => b.to_string().trim().to_string() == ws; Err(_) => false }
+}
+
 /// Done now: the chats, then the profiles that were these chats' alone; whether anything of it is left to do.
 fn local_given_done(w : World, db : sql_db::Db, data : String, to : LocalTo) -> Bool {
   match local_chats_given(db, to) {
@@ -143,8 +151,8 @@ fn local_given_done(w : World, db : sql_db::Db, data : String, to : LocalTo) -> 
 // The other way: this station, carried by the app here, taken out of the workspace its person was alone in (they were
 // asked as they let someone in). Their chats there are this machine's own again, chat by chat: each no other person
 // wrote in (one a colleague wrote in, or a connect's people, stays the workspace's, left as any station's are). Whose
-// they are is who gave them (`localOwner`); of a station joined before that was kept, the owner of its workspace who
-// asked it first since (`LocalBack::learn`). Never guessed of who wrote there: not known, they stay where they are.
+// they are is who gave them (`localOwner`), never guessed of who wrote or asked there: of a station joined before that was
+// kept, they stay where they are.
 // In no workspace any more, its accounts serve them alone too.
 
 /// The workspace this station was taken out of and whether it was its home one (its chats say none), of what `cloud`
@@ -205,15 +213,6 @@ fn LocalBack::given(self : LocalBack, to : LocalTo) -> Unit {
   for l in self.left { if l != to.workspace { left.push(l) } }
   self.left = left
   self.seen = ""
-}
-
-/// Of a station that joined before whose its chats are was kept: its person made that workspace for themselves, so they
-/// are the owner who asks it.
-fn LocalBack::learn(self : LocalBack, w : World, data : String, viewer : host_mesh::Viewer) -> Unit {
-  if self.owner.is_some() || self.left.length() > 0 || viewer.role != "owner" { return }
-  let to = LocalTo::{ workspace: viewer.workspace, email: viewer.email, sub: viewer.sub }
-  if to.workspace == "" || to.workspace == host_mesh::LOCAL_WORKSPACE || to.email == "" || to.sub == "" { return }
-  if local_owner_keep(w, data, to) is Ok(_) { self.owner = Some(to) }
 }
 
 /// Looked at as something is asked, once for each cloud.json: with an owner kept whoever asks, else as the app here does.

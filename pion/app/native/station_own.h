@@ -122,8 +122,10 @@ static const char *const station_own_unpack_sh =
     "  mkdir \"$part\"\n"
     "  trap 'rm -rf \"$part\"' EXIT\n"
     "  tar -xf \"$2\" -C \"$part\"\n"
-    "  rm -rf \"$to\"\n"
-    "  mv \"$part\" \"$to\"\n"
+    // (with others maybe at it, one put there meanwhile is used, never taken away)
+    "  if [ \"$4\" = alone ]; then rm -rf \"$to\"; fi\n"
+    "  if [ ! -e \"$to\" ]; then mv \"$part\" \"$to\"; fi\n"
+    "  [ -x \"$to/stillfail/mesh/target/release/stillfail-station\" ]\n"
     "fi\n"
     // (a station running here may be of one of them: let be till none runs)
     "[ \"$4\" = alone ] || exit 0\n"

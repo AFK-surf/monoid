@@ -16,7 +16,8 @@ test("a computer added by itself: refused once anyone was let in, or a station i
       const id = Buffer.from((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer).toString("hex");
       const enroll = async (token: string) => {
         const signature = Buffer.from(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(`stillfail-station-enroll-v1:${h.origin}:${token}:${id}`))).toString("hex");
-        return said(await h.fetch("/v1/stations/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, station: id, signature }) }));
+        const answer = await h.fetch("/v1/stations/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, station: id, signature }) });
+        return answer.status === 200 ? [200, ((await answer.json()) as any).alone ?? false] : said(answer);
       };
       return { id, enroll };
     };
@@ -36,13 +37,24 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     // The invitation taken back: the same token is good again, and good once more where the computer is in already.
     assert.equal((await bob("DELETE", `/v1/workspaces/${w}/invitations/${link.id}`)).status, 200);
     const again = await token({ alone: true });
-    assert.equal(await mac.enroll(before), 200);
-    assert.equal(await mac.enroll(again), 200);
+    assert.deepEqual(await mac.enroll(before), [200, true]);
+    assert.deepEqual(await mac.enroll(again), [200, true]);
 
     // Not beside a station there; one a person adds by hand is never held to it.
     assert.deepEqual(await said(await ask({ alone: true })), [409, "not_alone"]);
-    assert.equal((await bob("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["carol@example.test"] })).status, 200);
-    assert.equal(await (await station()).enroll(await token({})), 200);
+    // Nobody is let in by one who was not shown the computer that came in by itself, by link or by email.
+    const invite = async (body: Record<string, unknown>) => said(await bob("POST", `/v1/workspaces/${w}/invitations`, { role: "member", ...body }));
+    const add = async (body: Record<string, unknown>) => said(await bob("POST", `/v1/workspaces/${w}/members`, { role: "member", emails: ["carol@example.test"], ...body }));
+    assert.deepEqual(await invite({ stations: [] }), [409, "stations_changed"]);
+    assert.deepEqual(await add({ stations: ["another"] }), [409, "stations_changed"]);
+    const view = ((await (await bob("GET", `/v1/workspaces/${w}`)).json()) as any);
+    assert.deepEqual([view.members.length, view.added, view.invitations], [1, [], []]);
+    assert.equal(await invite({ stations: [mac.id] }), 200);
+    assert.equal(await add({ stations: ["another", mac.id] }), 200);
+
+    // One a person adds by hand is held to neither: nobody else need be out, nor its adding said.
+    assert.deepEqual(await (await station()).enroll(await token({})), [200, false]);
+    assert.equal(await invite({ stations: [mac.id] }), 200);
   } finally {
     await h.close();
   }

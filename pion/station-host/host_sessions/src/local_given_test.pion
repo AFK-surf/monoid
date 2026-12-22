@@ -163,26 +163,21 @@ test "a workspace left is settled once, across restarts: a colleague's chats alo
   aas_rm(dir)
 }
 
-test "whose the chats are is never guessed: joined before it was kept, the workspace's owner who asks is, a colleague never" (w : World) {
+test "whose the chats are is never guessed: with nobody kept who gave them, none is moved" (w : World) {
   let _ = station_sys::set_world(w)
-  let dir = station_sys::tmpdir() + "/sf-local-learn-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-local-guess-" + clock_monotonic_us().to_string()
   if !station_sys::mkdir_p(dir + "/mesh") { panic("no directory") }
   let put = fn(name : String, text : String) { if !station_sys::write_file_atomic(dir + name, text.to_bytes(), mode=384) { panic(name) } }
   put("/config.json", "{\"profiles\":[]}")
   put("/mesh/cloud.json", "{\"station\":\"s\",\"workspace\":\"w1\",\"removed_at\":1}")
   let db = lg_db()
   lg_must(db.exec("INSERT INTO sessions VALUES ('b',NULL); INSERT INTO thread_sessions VALUES (2,'b'); INSERT INTO entries VALUES (2,1,'person','alice@example.com'); INSERT INTO session_creators VALUES ('b','alice@example.com','u2')"))
-  let viewer = fn(role : String, email : String) -> host_mesh::Viewer { host_mesh::Viewer::{ ..host_mesh::local_viewer(), workspace: "w1", email: email, sub: "u", role: role } }
-  let back = LocalBack::new(w, dir)
-  back.learn(w, dir, viewer("member", "alice@example.com"))
-  back.learn(w, dir, host_mesh::local_viewer())
-  if back.owner.is_some() { panic("a colleague taken for its person") }
-  back.learn(w, dir, viewer("owner", "lin@example.com"))
-  if !(LocalBack::new(w, dir).owner is Some(o) && o.email == "lin@example.com" && o.workspace == "w1") { panic("its person not kept") }
-  // removed with nobody known: Alice's chat stays where it is
-  put("/config.json", "{\"profiles\":[]}")
   let _ = LocalBack::new(w, dir).look(w, db, dir, true)
   let ws = lg_must(db.all("SELECT coalesce(ws,'') AS v FROM sessions", []))
   if text_column(ws[0], "v") != "" { panic("taken with nobody known") }
+  // and they are given only where the station came by itself: not said, or of another workspace, it was put there by hand
+  if local_came_alone(dir, "w1") { panic("put there by hand") }
+  put("/mesh/came-alone", "w2")
+  if local_came_alone(dir, "w1") || !local_came_alone(dir, "w2") { panic("which it came into") }
   aas_rm(dir)
 }

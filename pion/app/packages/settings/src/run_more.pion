@@ -674,6 +674,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     linking: signals::signal(false, same=fn(a, b) { a == b }),
     link: signals::signal(("", "", "", Option::None), same=fn(a, b) { a == b }),
     there: signals::signal(Option::None),
+    seen: signals::signal(codec::Json::Null),
     settled: signals::signal([], same=fn(a, b) { a == b }),
     removing: signals::signal(false, same=fn(a, b) { a == b }),
     refused: signals::signal("", same=fn(a, b) { a == b }),
@@ -722,6 +723,8 @@ struct AddPeople {
   /// The stations the desktop app carries that are to be asked about (add_people_carried), none known until the
   /// workspace's are read; and the ids of those their person said what is to be done with.
   there : signals::Signal[Option[Array[codec::Json]]]
+  /// The ids of every station shown there, said with who is let in (`add_people_seen`).
+  seen : signals::Signal[codec::Json]
   settled : signals::Signal[Array[String]]
   /// Of several, the ids of those to be taken out (all at first), and of those already out: one after them may fail.
   going : signals::Signal[Array[String]]
@@ -737,10 +740,27 @@ struct AddPeople {
 /// is in, added or invited: they were asked then. One nothing was read of yet (away, on a device new to it) may be one, so
 /// it is asked about too (add_people_unread). Not known (`None`) until the stations are read.
 fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[codec::Json]] {
-  if items(st.view, "members").length() != 1 || items(st.view, "added").length() > 0 || items(st.view, "invitations").length() > 0 { return Some([]) }
+  if !add_people_first(st) { return Some([]) }
   match stations_of(core, here).value {
     Some(codec::Json::Array(a)) => Some(collections::arr_filter(a, fn(s) { station_capability(Some(s), "appCarried") || add_people_unread(s) }))
     _ => None
+  }
+}
+
+///|
+/// Whether nobody but its person is in the workspace, nor was let into it.
+fn add_people_first(st : AddPeople) -> Bool {
+  items(st.view, "members").length() == 1 && items(st.view, "added").length() == 0 && items(st.view, "invitations").length() == 0
+}
+
+///|
+/// The stations the first other one is let in beside: the cloud lets nobody in where one joined by itself that is not
+/// among them (`stations_changed`), so pressed again it is asked about. Null where nothing is asked.
+fn add_people_seen(core : Core, here : Here, st : AddPeople) -> codec::Json {
+  if !add_people_first(st) { return codec::Json::Null }
+  match stations_of(core, here).value {
+    Some(codec::Json::Array(a)) => codec::Json::Array(collections::arr_map(a, fn(s) { str(text(Some(s), "id")) }))
+    _ => codec::Json::Null
   }
 }
 
@@ -1041,6 +1061,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     // (followed by the form, asked about in a step of its own once someone is to be let in)
     b.reacts(fn() { add_people_carried(core, here, st) }, fn(now) { st.there.set(now) }) |> ignore
+    b.reacts(fn() { add_people_seen(core, here, st) }, fn(now) { st.seen.set(now) }) |> ignore
     // the role to give, where there is more than one to choose (an org's workspace takes members alone)
     if st.roles.length() > 1 {
       b.box(fn(n) {
@@ -1227,7 +1248,7 @@ fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
   st.error.set("")
   (core.call)(
     "workspace.addMembers",
-    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("account", str(here.sub))]),
+    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("stations", st.seen.untracked()), ("account", str(here.sub))]),
     fn(r) {
       match r {
         // (a change of the lock no station took yet: its sentence in the done words' place)
@@ -1305,7 +1326,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
 ///|
 /// add_people_link's link of `role` made, kept with its role, id and expiry, and copied.
 fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String) -> Unit {
-  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("account", str(here.sub))]), fn(r) {
+  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("stations", st.seen.untracked()), ("account", str(here.sub))]), fn(r) {
     st.linking.set(false)
     match r {
       Ok(v) => {
