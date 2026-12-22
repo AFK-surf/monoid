@@ -411,8 +411,8 @@ fn peer_configure_at(
     _ => ()
   }
   let chat_ref = field(ask,"chat").trim()
-  let thread = match peer_thread(db_conn,cloud,ws,chat_ref) {
-    Ok(t) => t
+  let key = match resolve_configure_target(db_conn,cloud,ws,chat_ref) {
+    Ok(k) => k
     Err(e) if e.message == "unknown chat in this workspace" => {
       match resolve_handed_chat(db_conn, cloud, ws, chat_ref)? {
         Some(info) => {
@@ -445,8 +445,6 @@ fn peer_configure_at(
     }
     Err(e) => return Err(e)
   }
-  let key = text_column(thread,"home")
-  if key == "" { return Err(reject("that conversation has no chat to configure")) }
   let key_j = base_codec::json_str(key)
   // (chat-configure.ts `configureForPeer`'s `title`: a leader on another station renames the chat it leads)
   match base_codec::json_get(ask,"title") {
@@ -486,7 +484,7 @@ fn peer_configure_at(
       changed = db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led IS NOT 0",[key_j],key,true)? > 0
     } else if mode == "me" {
       let parent = field(lead,"parent")
-      if parent == "" || text_column(thread,"surface") != "chat" { return Err(reject("lead.parent and a still.fail chat are required")) }
+      if parent == "" || db.first("SELECT 1 FROM threads WHERE home=?1 AND surface='chat' LIMIT 1",[key_j])?.is_none() { return Err(reject("lead.parent and a still.fail chat are required")) }
       for a in values(prop(lead,"parentAncestors")) {
         if field(a,"station") == field(cloud,"station") && field(a,"session") == key { return Err(reject("cannot lead a chat that already leads this one")) }
       }
@@ -516,7 +514,8 @@ fn peer_configure_at(
     }
   }
   let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1",[key_j])? { Some(sr) => text_column(sr,"title"); None => "" }
-  let effective_title = optional(text_column(thread,"title")).unwrap_or(sess_title)
+  let thread_title = match db_conn.first("SELECT title FROM threads WHERE home=?1 LIMIT 1",[key_j])? { Some(tr) => text_column(tr,"title"); None => "" }
+  let effective_title = optional(thread_title).unwrap_or(sess_title)
   Ok(base_codec::json_obj([
     ("text",base_codec::json_str(base_codec::json_stringify(out_json))),("target",key_j),
     ("title",nullable_text(effective_title)),("link",nullable_text(peer_chat_link(cloud,ws,key))),("leadChanged",base_codec::json_bool(lead_changed)),
