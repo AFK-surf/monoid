@@ -126,6 +126,9 @@ fn ClientCore::wire_station_hooks(
   events.woke.on_live_entries = Some(fn(th : Int, seqs : Array[Int]) -> Unit {
     self.note_live_thread_entries(station, th, seqs)
   })
+  events.on_sse_md = fn(texts : Array[(Int, String)], scans : Array[Int]) -> Unit {
+    self.md_ahead_on_sse_entries(station, texts, scans)
+  }
   events.woke.cloud_down_getter = Some(fn() -> Bool {
     self.cloud_down()
   })

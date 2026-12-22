@@ -669,6 +669,8 @@ pub struct StationEvents {
   mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   mut on_entry_written : (Int, Int) -> Unit
+  mut on_sse_md : (Array[(Int, String)], Array[Int]) -> Unit
+  mut burst_eligible_md : Option[Map[Int, Bool]]
   mut log_indices : Option[LogIndices]
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
@@ -812,6 +814,8 @@ pub fn StationEvents::new(
     on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
+    on_sse_md: fn(_texts, _scans) -> Unit {},
+    burst_eligible_md: None,
     log_indices: None,
     workspace: workspace,
     station: station,
@@ -1276,6 +1280,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_revision_due = fn(_) {}
   self.on_entries_committed = fn(_, _, _) -> Unit {}
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
+  self.on_sse_md = fn(_texts, _scans) -> Unit {}
+  self.burst_eligible_md = None
   self.clear_row_callbacks()
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None
