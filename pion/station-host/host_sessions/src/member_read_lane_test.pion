@@ -15,7 +15,7 @@ import "host_native"
 fn capture_lane(data : String) -> MemberReadLane {
   let lane = MemberReadLane::{
     path: canonical_db_path(data + "/stillfail.db"),
-    fast: LaneQueue::new(0, LANE_FAST_MOST),
+    fast: LaneQueue::new(0, LANE_FAST_MOST, reserved=LANE_EVENTS_RESERVED),
     slow: LaneQueue::new(0, LANE_SLOW_MOST),
     stopped: AtomicInt::new(0),
     stop_word: stop_word_addr(sql_db::stop_word()),
@@ -36,7 +36,11 @@ fn MemberReadLane::take(self : MemberReadLane) -> Option[LaneJob] {
   for q in [self.fast, self.slow] {
     match q.queue.try_recv() {
       Ok(Some(j)) => {
-        let _ = q.held.fetch_add(-1)
+        if j.is_events_internal() && q.reserved > 0 {
+          let _ = q.events_held.fetch_add(-1)
+        } else {
+          let _ = q.held.fetch_add(-1)
+        }
         return Some(j)
       }
       _ => ()
@@ -401,5 +405,146 @@ test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step 
     panic("SessionsOfJob with lane_events_bring_budget must deliver summary for s0; got=" + last_told)
   }
   host_native::release_shell()
+  db.close()
+}
+
+test "read lane: SharedOf and SessionsOf use reserved slots when fast queue is full of user reads" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("mrl-events-reserved")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let (pool, box) = test_events_pool_box()
+  attach_test_lane(ev, pool, box)
+  let lane = match member_read_lane_for(dir) {
+    Some(l) => l
+    None => panic("capture_lane not registered")
+  }
+  let fast_held_of = fn(l : MemberReadLane) -> Int64 {
+    match station_store::json_i64(prop(prop(l.status_json(), "fast"), "held")) {
+      Some(n) => n
+      None => panic("status_json fast.held missing")
+    }
+  }
+  let v = s1a_viewer("u1", "lin@example.com")
+  let sse_inbox = host_mesh::PlaneInbox::new()
+  let sse_ask = host_mesh::MemberAsk::new(v, "GET", "/events?noping=1", "{\"stillfail-lang\":\"en\"}", "", 100L, sse_inbox)
+  ev.shared.told = Some(Map::new())
+  debug_assert(ev.open_ready(sse_ask, true, fn(_) { None }), "open SSE stream")
+  match sse_inbox.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Streamed(_, 200, _, _, _))) => ()
+    _ => panic("expected initial SSE Streamed 200")
+  }
+
+  let user_inbox = host_mesh::PlaneInbox::new()
+  let make_read = fn(tok : Int64) -> LaneJob {
+    let ask = host_mesh::MemberAsk::new(v, "GET", "/chats", "{}", "", tok, user_inbox)
+    LaneJob::Read(LaneRead::{
+      what: LaneAsked::Route("/chats", "", None),
+      to: LaneTo::Member(ask, LaneAfter::Answer),
+      data: dir,
+      names: names_copy(Map::new()),
+      wait: ReadWait::WaitShown,
+      cancel: host_runtime::CancelToken::new(),
+    })
+  }
+  for i in 0..<LANE_FAST_MOST {
+    debug_assert(lane.submit(make_read((i + 1).to_int64())), "user read fits up to LANE_FAST_MOST")
+  }
+  debug_assert(lane.fast.held.load() == LANE_FAST_MOST, "held equals LANE_FAST_MOST")
+  debug_assert(lane.fast.events_held.load() == 0, "events_held still zero")
+  debug_assert(fast_held_of(lane) == LANE_FAST_MOST.to_int64(), "status_json fast.held matches")
+
+  // 33rd user read is refused with 503 station.refused.busy.
+  debug_assert(!lane.submit(make_read(99L)), "33rd user read refused")
+  let mut saw_busy = false
+  while true {
+    match user_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Told(t, st, _, body))) if t == 99L && st == 503 => {
+        saw_busy = body.contains("\"key\":\"station.refused.busy\"")
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(saw_busy, "33rd user read received 503 station.refused.busy")
+  debug_assert(lane.fast.refused.load() == 1, "refused incremented for user read")
+
+  // Internal event reads still succeed through reserved slots and do not trigger fail_shared().
+  ev.queue_shared_dirty(["home"], [], false)
+  ev.flush_shared()
+  ev.tell_sessions(["home"])
+  debug_assert(ev.shared.reading, "SharedOf submitted while fast queue is full")
+  debug_assert(ev.shared.sessions.reading, "SessionsOf submitted while fast queue is full")
+  debug_assert(ev.shared.told.is_some(), "shared.told preserved")
+  debug_assert(ev.clients.length() == 1, "SSE client stayed connected")
+  debug_assert(ev.listened > 0L, "listened stayed active")
+  debug_assert(lane.fast.held.load() == LANE_FAST_MOST, "user held unchanged")
+  debug_assert(lane.fast.events_held.load() == 2, "events_held tracks SharedOf + SessionsOf")
+  debug_assert(fast_held_of(lane) == (LANE_FAST_MOST + 2).to_int64(), "status_json fast.held sums held + events_held")
+  let mut saw_close = false
+  while true {
+    match sse_inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::More(_, _, true))) => saw_close = true
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  debug_assert(!saw_close, "SSE stream was not closed")
+
+  // Reserved cap itself is enforced cleanly.
+  let make_shared = fn(seq : Int64) -> LaneJob {
+    LaneJob::SharedOf(SharedOfJob::{
+      dirty_gen: 0L,
+      data: dir,
+      db_path: dir + "/s.db",
+      names: [].to_imm(),
+      sessions: ["home"].to_imm(),
+      threads: [].to_imm(),
+      whole: false,
+      seq: seq,
+      is_baseline: false,
+      box: box,
+      reply: Channel::new(1),
+      cancel: host_runtime::CancelToken::new(),
+    })
+  }
+  let make_sessions = fn(seq : Int64) -> LaneJob {
+    LaneJob::SessionsOf(SessionsOfJob::{
+      data: dir,
+      db_path: dir + "/s.db",
+      names: [].to_imm(),
+      keys: ["home"].to_imm(),
+      seq: seq,
+      box: box,
+      reply: Channel::new(1),
+      cancel: host_runtime::CancelToken::new(),
+    })
+  }
+  debug_assert(lane.submit(make_shared(10L), quiet=true), "reserved slot 3 fits")
+  debug_assert(lane.submit(make_sessions(11L), quiet=true), "reserved slot 4 fits")
+  debug_assert(!lane.submit(make_shared(12L), quiet=true), "reserved slot 5 refused")
+  debug_assert(lane.fast.events_held.load() == LANE_EVENTS_RESERVED, "events_held capped at LANE_EVENTS_RESERVED")
+  debug_assert(lane.fast.refused.load() == 2, "refused incremented for over-cap event read")
+
+  // Draining restores all counters to zero.
+  let mut user_taken = 0
+  let mut event_taken = 0
+  while true {
+    match lane.take() {
+      Some(LaneJob::Read(_)) => user_taken += 1
+      Some(j) if j.is_events_internal() => event_taken += 1
+      Some(_) => panic("unexpected job kind")
+      None => break
+    }
+  }
+  debug_assert(user_taken == LANE_FAST_MOST && event_taken == LANE_EVENTS_RESERVED, "all queued jobs drained")
+  debug_assert(lane.fast.held.load() == 0 && lane.fast.events_held.load() == 0, "counters zero after drain")
+  debug_assert(fast_held_of(lane) == 0L, "status_json fast.held zero after drain")
+
+  // Closed lane refuses internal event reads too.
+  lane.close()
+  debug_assert(!lane.submit(make_shared(20L), quiet=true), "SharedOf refused after close")
+  debug_assert(!lane.submit(make_sessions(21L), quiet=true), "SessionsOf refused after close")
+  debug_assert(lane.fast.events_held.load() == 0 && fast_held_of(lane) == 0L, "counters stay zero after close")
   db.close()
 }
