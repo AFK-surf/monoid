@@ -3742,3 +3742,57 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
     checkMainRestoreTwin(".github/workflows/pipeline.yml", jobName, steps, saves[0]!);
   }
 });
+
+test("darwin-arm64 station-pion builds capture nm symbol maps before strip and upload them as artifacts", () => {
+  const buildSh = readFileSync(new URL("../pion/station-host/scripts/build.sh", import.meta.url), "utf8");
+  const symmapIdx = buildSh.indexOf('if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then');
+  const stripIdx = buildSh.indexOf('strip "$out"');
+  assert.ok(symmapIdx >= 0, "build.sh checks STATION_HOST_SYMMAP / STATION_HOST_SYMMAP_DIR for darwin-arm64");
+  assert.ok(stripIdx > symmapIdx, "build.sh writes the symbol map before stripping the darwin-arm64 binary");
+  assert.match(buildSh.slice(symmapIdx, stripIdx), /nm -n "\$out" \| gzip -c > "\$symmap\.tmp"/);
+  assert.match(buildSh.slice(symmapIdx, stripIdx), /mv -f "\$symmap\.tmp" "\$symmap"/);
+
+  const checkUploadStep = (
+    label: string,
+    step: { uses?: string; "continue-on-error"?: unknown; with?: Record<string, unknown> } | undefined,
+  ) => {
+    assert.ok(step, `${label}: upload step present`);
+    assert.equal(step.uses, "actions/upload-artifact@v7", `${label}: uses actions/upload-artifact@v7`);
+    assert.equal(step["continue-on-error"], true, `${label}: continue-on-error is true`);
+    assert.equal(step.with?.["if-no-files-found"], "ignore", `${label}: if-no-files-found is ignore`);
+    assert.match(String(step.with?.name ?? ""), /^station-pion-symmap-darwin-arm64-/, `${label}: artifact name prefix`);
+  };
+
+  const pipelineJobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const hostBuildSteps = pipelineJobs["station-host-macos-build"]!.steps!;
+  const hostBuildStep = hostBuildSteps.find((s) => s.id === "mq-pack")!;
+  assert.match(
+    String(hostBuildStep.run ?? ""),
+    /STATION_HOST_SYMMAP_DIR="\$RUNNER_TEMP\/symmaps" bash pion\/station-host\/scripts\/build\.sh darwin-arm64 "\$binary" & p_bin=\$!/,
+  );
+  assert.match(String(hostBuildStep.run ?? ""), /pion_rt_allocator_slab_sample/);
+  assert.doesNotMatch(String(hostBuildStep.run ?? ""), /gzip -dc.*\|.*grep -q/);
+  checkUploadStep(
+    "pipeline.yml station-host-macos-build",
+    hostBuildSteps.find((s) => s.name === "Upload merge_group station-pion symbol map (darwin-arm64)"),
+  );
+
+  const nativeMacSteps = pipelineJobs["natives-mac-station-pion"]!.steps!;
+  const nativeBuildStep = nativeMacSteps.find((s) => s.name === "Get or build the Mac's Pion station (station-pion)")!;
+  assert.equal(nativeBuildStep.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
+  checkUploadStep(
+    "pipeline.yml natives-mac-station-pion",
+    nativeMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
+  );
+
+  const stableMacSteps = docs[".github/workflows/stable.yml"]!.jobs!["station-natives-mac"]!.steps!;
+  const stableBuildStep = stableMacSteps.find((s) => s.name === "Build and publish what neither has")!;
+  assert.equal(stableBuildStep.env?.STATION_HOST_SYMMAP_DIR, "${{ runner.temp }}/symmaps");
+  assert.equal(stableBuildStep.env?.PIPELINE_RUN, "${{ needs.plan.outputs.pipeline_run }}");
+  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-symmap-darwin-arm64-"));
+  assert.ok(String(stableBuildStep.run ?? "").includes("station-pion-darwin-arm64-*.tar.gz"));
+  checkUploadStep(
+    "stable.yml station-natives-mac",
+    stableMacSteps.find((s) => s.name === "Upload darwin-arm64 station-pion symbol map"),
+  );
+});

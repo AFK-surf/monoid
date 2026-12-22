@@ -150,6 +150,12 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$work/pion_rt.o" "$shell_lib" "${libs[@]}"
+if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then
+  symmap="${STATION_HOST_SYMMAP:-$STATION_HOST_SYMMAP_DIR/station-pion-$target.nm.gz}"
+  mkdir -p "$(dirname "$symmap")"
+  nm -n "$out" | gzip -c > "$symmap.tmp"
+  mv -f "$symmap.tmp" "$symmap"
+fi
 if [ "$target" = "darwin-arm64" ]; then
   strip "$out"
   # Replacing the signature in place can leave bytes from the name strip used.
