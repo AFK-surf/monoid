@@ -175,12 +175,64 @@ fn write_volatile_run_file(path : String, data : Bytes) -> Result[Unit, String] 
   if station_sys::write_file_atomic(path, data, mode=384, sync=false) { Ok(()) } else { Err("cannot write " + path) }
 }
 
+let SQL_METER_FLUSH_INTERVAL_US : Int64 = 300000000L
+let SQL_METER_TOP_MOST : Int = 8
+
+struct SqlMeterWindow {
+  mut last_take_us : Int64
+}
+
+fn sql_meter_window_sec(now_us : Int64, last_take_us : Int64) -> Int64 {
+  if now_us > last_take_us {
+    (now_us - last_take_us) / 1000000L
+  } else {
+    0L
+  }
+}
+
+fn flush_sql_meter_with(
+  state : SqlMeterWindow,
+  now_us : Int64,
+  slow_events_len : Int,
+  take_snapshot : (Int) -> sql_db::MeterTopSnapshot,
+  emit_log : (host_upkeep::LogLevel, String, String, Array[(String, base_codec::Json)]) -> Unit,
+) -> Bool {
+  let is_slow = slow_events_len > 0
+  let is_periodic = !is_slow && now_us - state.last_take_us >= SQL_METER_FLUSH_INTERVAL_US
+  if !is_slow && !is_periodic {
+    return false
+  }
+  let window_sec = sql_meter_window_sec(now_us, state.last_take_us)
+  state.last_take_us = now_us
+  let snap = take_snapshot(SQL_METER_TOP_MOST)
+  if snap.top_by_steps.length() == 0 {
+    return false
+  }
+  let top : Array[base_codec::Json] = []
+  for line in snap.top_by_steps { top.push(base_codec::json_str(line)) }
+  let top_misses : Array[base_codec::Json] = []
+  for m in snap.top_by_steps_misses { top_misses.push(base_codec::json_int64(m)) }
+  let top_by_ms : Array[base_codec::Json] = []
+  for line in snap.top_by_ms { top_by_ms.push(base_codec::json_str(line)) }
+  let trigger = if is_slow { "slow" } else { "periodic" }
+  let level = if is_slow { host_upkeep::LogLevel::Warn } else { host_upkeep::LogLevel::Info }
+  emit_log(level, "store", "sql steps", [
+    ("top", base_codec::json_arr(top)),
+    ("topMisses", base_codec::json_arr(top_misses)),
+    ("topByMs", base_codec::json_arr(top_by_ms)),
+    ("windowSec", base_codec::json_int64(window_sec)),
+    ("trigger", base_codec::json_str(trigger)),
+  ])
+  true
+}
+
 fn supervise_loop_with(
   watch : AtomicInt,
   cpu_profile : CpuProfileCoordinator,
   ops : SuperviseLoopOps,
   monitor : Option[HealthMonitor] = None,
   on_power : () -> Unit = fn() -> Unit { () },
+  on_sql_meter_tick : (Int64) -> Unit = fn(_now_us : Int64) -> Unit { () },
 ) -> Result[Unit, String] {
   let initial_fd = watch.load()
   if initial_fd < 0 {
@@ -212,6 +264,13 @@ fn supervise_loop_with(
     }
     Ok(true)
   }
+  let tick_sql = fn() -> Unit {
+    let sql_win = sql_db::take_query_window()
+    if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
+      (ops.log_slow_sql)(sql_win)
+    }
+    on_sql_meter_tick((ops.now_us)())
+  }
   while true {
     let now_us = (ops.now_us)()
     let carried_left = (ops.poll_carried)(now_us)
@@ -231,10 +290,7 @@ fn supervise_loop_with(
             health_seq += 1
             drain_or_disable_watch(watch, ops)
             (ops.answer_requests)()
-            let sql_win = sql_db::take_query_window()
-            if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
-              (ops.log_slow_sql)(sql_win)
-            }
+            tick_sql()
             Ok(true)
           },
           ops.wait_events,
@@ -254,10 +310,7 @@ fn supervise_loop_with(
           health_seq += 1
           drain_or_disable_watch(watch, ops)
           (ops.answer_requests)()
-          let sql_win = sql_db::take_query_window()
-          if sql_win.slow_count > 0 || sql_win.by.length() > 0 {
-            (ops.log_slow_sql)(sql_win)
-          }
+          tick_sql()
           next_heartbeat = (ops.now_us)() + 1000000L
           continue
         }
@@ -302,6 +355,11 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   // timer: bound waiting for a late `"carried"` frame after `wait_for_owner` observed the previous station exit
   // (if the previous station crashed or was killed without handing over, release `previous_gone` at the deadline).
   let carried_deadline = if control.expecting_carried() { clock_monotonic_us() + carried_wait_ms * 1000L } else { -1L }
+  let meter_state = SqlMeterWindow::{ last_take_us: clock_monotonic_us() }
+  let take_sql_meter = fn(most : Int) -> sql_db::MeterTopSnapshot { sql_db::take_meter_snapshot(most=most) }
+  let emit_sql_log = fn(level : host_upkeep::LogLevel, at : String, msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    host_upkeep::station_log_emit(w, level, at, msg, fields)
+  }
   let ops = SuperviseLoopOps::{
     add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
     remove_watch: fn(fd : Int) -> Unit { r.remove(w, fd) },
@@ -369,14 +427,14 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         match ev.failed { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
         host_upkeep::station_log_warn(w, "store", "slow query", fields)
       }
-      // (the statements of the most steps since the last slow ones, by fingerprint: sqlite_ffi's meter)
-      if win.slow_events.length() > 0 {
-        let top : Array[base_codec::Json] = []
-        for line in sql_db::take_meter_top() { top.push(base_codec::json_str(line)) }
-        if top.length() > 0 {
-          host_upkeep::station_log_warn(w, "store", "sql steps", [("top", base_codec::json_arr(top))])
-        }
-      }
+      // (the statements of the most steps and latency since the last flush, by fingerprint: sqlite_ffi's meter)
+      let _ = flush_sql_meter_with(
+        meter_state,
+        clock_monotonic_us(),
+        win.slow_events.length(),
+        take_sql_meter,
+        emit_sql_log,
+      )
       if win.by.length() > 0 {
         let summary = sql_db::format_longest_waits(win.by)
         if summary.length() > 0 {
@@ -406,7 +464,10 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
       match plane { Some(p) => p.set_dark_wake(false); None => () }
     }
   }
-  let result = supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon), on_power=on_power)
+  let on_sql_meter_tick = fn(tick_now_us : Int64) -> Unit {
+    let _ = flush_sql_meter_with(meter_state, tick_now_us, 0, take_sql_meter, emit_sql_log)
+  }
+  let result = supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon), on_power=on_power, on_sql_meter_tick=on_sql_meter_tick)
   if power.load() >= 0 { r.remove(w, power.load()) }
   close_power(power)
   result
