@@ -274,8 +274,8 @@ fn local_connect_bind(cfg : base_codec::Json, connect_id : String) -> Option[bas
 
 /// Pick the runtime, account, allowed subset (`savedProfiles`), and pin flag for an ordinary local connect bind
 /// (`station/src/sessions/hub.ts:3043-3056,3076`): honors the already-normalized `fallback_runtime` when `bind.runtime`
-/// is omitted, filters `boundIds` against enabled/allowed accounts for that runtime (`boundFits`), pins only when
-/// `boundFits.length() == 1`, and clears `profiles` when no bound account is currently enabled/usable.
+/// is omitted, keeps authorized bound accounts (`filter_connect_bound_profiles_in`) in `profiles`, pins only when
+/// `bound_kept.length() == 1`, and clears `profiles` when no bound account fits right now.
 fn local_bind_pick(
   w : Option[World],
   db : sql_db::Db,
@@ -335,12 +335,17 @@ fn local_bind_pick(
       None => pool[0]
     }
   }
-  let saved_profiles : Option[Array[String]] = if bound_fits.length() > 0 { Some(bound_fits) } else { None }
+  let bound_kept = if bound_fits.length() > 0 {
+    filter_connect_bound_profiles_in(cfg, bound_ids, ws=ws, home=home, console_only=console_only)
+  } else {
+    []
+  }
+  let saved_profiles : Option[Array[String]] = if bound_kept.length() > 0 { Some(bound_kept) } else { None }
   Some(InboundRun::{
     runtime,
     profile,
     profiles: cmft_profiles_json(saved_profiles),
-    pinned: bound_fits.length() == 1,
+    pinned: bound_kept.length() == 1,
     model,
     effort: prop(bind, "effort"),
   })

@@ -466,10 +466,13 @@ fn handle_open_failure_failover(
     if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
     let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
     if skip_mark != "skip" && handoff_auto_eligible(db, owner, row, key, false, now_ms) {
-      if try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None).is_ok() {
-        owner.release_slot(key)
-        settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
-        return true
+      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, turn, err, fail_kind, None) {
+        Ok(_) => {
+          owner.release_slot(key)
+          settle_waiting_turn(db, owner, key, turn, "aborted", "handoff: profile unavailable locally", now_ms)
+          return true
+        }
+        Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_profile_unavailable", e)
       }
     }
     return false

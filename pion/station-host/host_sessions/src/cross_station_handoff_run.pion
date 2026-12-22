@@ -105,6 +105,12 @@ fn resolve_handoff_connect_host(
           return Ok((station_mesh::HUB_PEER, hub_id, kid, korg, base_desc))
         }
       } else if holder != "" {
+        if holder == here && hub_rows.length() > 0 {
+          let live_hub = match_hub_connector_id(hub_rows, cid, kid, fp)
+          if live_hub != "" {
+            return Ok((station_mesh::HUB_PEER, live_hub, kid, korg, base_desc))
+          }
+        }
         return Ok((holder, "", kid, korg, base_desc))
       }
     }
@@ -131,25 +137,36 @@ fn resolve_handoff_connect_host(
   }
 }
 
+/// Whether Phase 1 handoff should query live Hub connectors before routing the thread.
+/// Avoids extra Hub RPCs when the directory claim clearly points to another live station.
+fn handoff_should_probe_hub(
+  data : String,
+  ws : String,
+  here : String,
+  connect_host : String,
+  known_id : String,
+  known_origin : String,
+  has_hub_connectors : Bool,
+) -> Bool {
+  if connect_host == station_mesh::HUB_PEER || !has_hub_connectors { return false }
+  if connect_host == here { return true }
+  match host_upkeep::directory_claim_of(data, ws, known_id, known_origin) {
+    None => true
+    Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
+  }
+}
+
 /// Off-actor pool execution for Cross-Station Handoff (runs on `connect_pool`, never blocks sessions actor or writes SQLite directly).
 fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_cache : host_plugins::CompiledSchedCache) -> Unit {
   let plane = match job.plane { Some(p) => p; None => return }
-  let job = if job.connect_host != station_mesh::HUB_PEER && job.connect_host != job.here && plane.has_hub_connectors() {
-    let dir_removed = match host_upkeep::directory_claim_of(job.data, job.ws, job.known_id, job.known_origin) {
-      Some(c) => prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER
-      None => false
-    }
-    if dir_removed {
-      let hub_rows = hub_active_connectors_in(plane, job.ws)
-      match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, "", hub_rows~) {
-        Ok((st, hub_id, _, _, desc)) if st == station_mesh::HUB_PEER && hub_id != "" => {
-          let _ = remote_connect_learn(job.data, job.connect, station_mesh::HUB_PEER, desc, wire_id=hub_id)
-          CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id }
-        }
-        _ => job
+  let job = if handoff_should_probe_hub(job.data, job.ws, job.here, job.connect_host, job.known_id, job.known_origin, plane.has_hub_connectors()) {
+    let hub_rows = hub_active_connectors_in(plane, job.ws)
+    match resolve_handoff_connect_host(job.data, job.ws, job.here, job.connect, "", hub_rows~) {
+      Ok((st, hub_id, _, _, desc)) if st == station_mesh::HUB_PEER && hub_id != "" => {
+        let _ = remote_connect_learn(job.data, job.connect, station_mesh::HUB_PEER, desc, wire_id=hub_id)
+        CrossStationHandoffJob::{ ..job, connect_host: station_mesh::HUB_PEER, hub_connect_id: hub_id }
       }
-    } else {
-      job
+      _ => job
     }
   } else {
     job
@@ -726,7 +743,8 @@ fn try_submit_cross_station_handoff(
       unlock_auto~, resume_unanswered~, allow_pinned_manual~,
     )
   }
-  let elig = handoff_check_eligibility(db, owner.data, key, home_ws)?
+  let eff_allow_pinned = reason == "manual" && allow_pinned_manual
+  let elig = handoff_check_eligibility(db, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, here=here)?
   let cid = elig.threads[0].connect
   let (connect_host, hub_cid, known_id, known_origin, desc_j) = resolve_handoff_connect_host(owner.data, elig.ws, here, cid, elig.threads[0].surface)?
   // P1-6 + Lead-2: read enforced `SchedPolicy` for workspace; fail closed if policy cannot be read.

@@ -67,6 +67,19 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
   Ok(moved)
 }
 
+/// Formats a skipped handoff refusal log line without message bodies, secrets, or personal addresses.
+fn handoff_refusal_log_line(key : String, reason : String, err : String) -> String {
+  "handoff: skipped session=" + key + " reason=" + reason + " err=" + err
+}
+
+/// Logs a skipped cross-station handoff refusal without altering caller control flow.
+fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err : String) -> Unit {
+  match w_opt {
+    Some(w) => io_eprintln(w, handoff_refusal_log_line(key, reason, err))
+    None => ()
+  }
+}
+
 /// On the sessions actor: retires connect session `key` (`handoff_connect_finalize_source_db`), ends its wait and warm
 /// runner so neither wakes it again, and tells members' streams its session, threads and moved siblings changed, so
 /// every client drops it from its lists at once.
