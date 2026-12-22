@@ -2510,7 +2510,7 @@ test("station-host reuses a private C driver name only for the same compiler com
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // Run the target and wrapper sections without downloading Zig or compiling the host.
   const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('if [ -n "${SHELL_LIB:-}"'));
-  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('PATH="$driver_path" CC='));
+  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc'));
   function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-", sha = "a".repeat(40)) {
     const bin = mkdtempSync(join(dir, "bin-"));
     const work = mkdtempSync(join(dir, prefix));
@@ -2518,14 +2518,14 @@ test("station-host reuses a private C driver name only for the same compiler com
       ensure_zig() { echo zig; }
       ${targets}
       cc_extra+=("$flag")
-      for tool in cat chmod mv $hash; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+      for tool in cat chmod mv mktemp rm sh $hash; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
       PATH="$bin"
       ${wrapper}
-      PATH="$driver_path"
-      test -x "$(command -v "$driver")"
-      echo "$driver"
-    `], { encoding: "utf8", env: { ...process.env, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
-    if (name.includes("/")) assert.equal(name, join(work, "cc.sh"));
+      sh "$root/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" sh -ec '
+        test -x "$(command -v "$CC")"
+        echo "$CC"
+      '
+    `], { encoding: "utf8", env: { ...process.env, root, bin, work, target, flag, hash, PION_SHA: sha } }).trim();
     return name;
   }
   const mac = driver("darwin-arm64");
@@ -2538,9 +2538,11 @@ test("station-host reuses a private C driver name only for the same compiler com
   assert.match(linux, /^station-cc-[a-f0-9]{64}$/);
   assert.notEqual(linux, mac);
   assert.notEqual(linux, driver("linux-arm64"));
-  assert.match(driver("darwin-arm64", ""), /\/cc\.sh$/);
-  assert.match(driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), /\/cc\.sh$/);
-  assert.match(driver("win32-arm64"), /\/cc\.sh$/);
+  assert.equal(driver("darwin-arm64", "sha256sum", "-O2", "a:b-"), mac);
+  const windows = driver("win32-arm64");
+  assert.match(windows, /^station-cc-[a-f0-9]{64}$/);
+  assert.equal(windows, driver("win32-arm64"));
+  assert.notEqual(windows, driver("win32-x64"));
 });
 
 test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {

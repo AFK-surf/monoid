@@ -106,10 +106,11 @@ mkdir -p "$(dirname "$out")"
 case "$target" in
   darwin-arm64)
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+    identifier="fail.still.updater"
     qbe_target="arm64_apple"
     cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
-    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -lm -Wl,-dead_strip)
+    libs=(-framework AppKit -framework Foundation -framework Security -lobjc -lm -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64)
     qbe_target="amd64_sysv"
@@ -154,9 +155,9 @@ cat > "$work/target-cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/target-cc.sh"
 
-env CC="$work/target-cc.sh" "$PIONC" build --release --target "$qbe_target" \
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/target-cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" \
   --emit-staticlib "$work/libupdater_cli.a" \
   "$UPDATER_DIR/packages/updater_cli"
 # pionc writes arm64_win's static library with no archive symbol map (its COFF ARM64 members go unindexed), and lld then
@@ -196,6 +197,12 @@ MANIFEST
 fi
 
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "${objs[@]}" "${libs[@]}"
+if [ "$target" = "darwin-arm64" ]; then
+  strip -S -x "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 if [ "$is_win" = 1 ]; then
   grep -qa 'requestedExecutionLevel level="asInvoker"' "$out" || {
     echo "build.sh: missing asInvoker UAC manifest in $out" >&2

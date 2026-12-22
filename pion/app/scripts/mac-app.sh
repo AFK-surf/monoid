@@ -311,7 +311,7 @@ else
   else
     UPDATER_HASH=$({
       printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
-      cat "$SF_SRC/pion/station/TOOLCHAIN" \
+      cat "$SF_SRC/pion/station/TOOLCHAIN" "$SF_SRC/pion/station/scripts/ensure-pionc.sh" \
         "$SF_SRC/pion/updater/pion.toml" "$SF_SRC/pion/updater/pion.lock" \
         "$SF_SRC/pion/updater/scripts/build.sh" \
         "$SF_SRC/pion/updater/packages/updater_cli/pion.toml" \
@@ -323,7 +323,6 @@ else
     if [ ! -x "$UPDATER_BIN" ]; then
       bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
         || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
-      strip -S -x "$UPDATER_BIN.tmp"
       mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
     fi
   fi

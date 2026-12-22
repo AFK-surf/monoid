@@ -25,6 +25,7 @@ on:
       - "pion/rules/**"
       - "pion/sched/**"
       - "pion/station/TOOLCHAIN"
+      - "pion/station/scripts/ensure-pionc.sh"
       - "client/**"
       - "web/public/avatars/index.json"
       - "shared/**"
@@ -123,6 +124,7 @@ jobs:
             pion/updater
             pion/base/packages/base_codec
             pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -165,7 +167,7 @@ jobs:
           path: |
             out/preview-updater
             ~/.cache/pion-station-toolchain
-          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
       - id: updater-ready
         if: steps.updater-cache.outputs.cache-hit == 'true'
         run: |
@@ -217,7 +219,7 @@ jobs:
           path: |
             out/preview-updater
             ~/.cache/pion-station-toolchain
-          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-preview-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
           restore-keys: app-preview-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6

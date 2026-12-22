@@ -87,12 +87,14 @@ ensure_zig() {
 
 case "$target" in
   darwin-arm64)
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
+    identifier="fail.still.station-pion"
     qbe_target="arm64_apple"
-    cc=(cc -arch arm64 -mmacosx-version-min=11.0)
+    cc=(cc -arch arm64 "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET")
     cc_extra=(-ffunction-sections -fdata-sections)
     part="shell-apple-station"
     libs=(-framework CoreServices -framework SystemConfiguration -framework Security -framework CoreFoundation
-      -framework Foundation -framework CoreGraphics -framework ImageIO -liconv -lobjc -lpthread -lm -Wl,-dead_strip)
+      -framework Foundation -framework CoreGraphics -framework ImageIO -liconv -lobjc -lpthread -lm -Wl,-dead_strip "-Wl,-final_output,$identifier")
     ;;
   linux-x64|linux-arm64)
     zig="$(ensure_zig)" || exit 1
@@ -138,25 +140,8 @@ cat > "$work/cc.sh" <<EOF
 #!/bin/sh
 exec $(printf '%q ' "${cc[@]}" "${cc_extra[@]}") "\$@"
 EOF
-chmod +x "$work/cc.sh"
-# pionc keys C objects by the driver name. Keep the wrapper private to this
-# build, but give identical Linux and macOS compiler commands the same name across runs.
-driver="$work/cc.sh"
-driver_path=$PATH
-digest=
-if [[ ( "$target" == linux-* || "$target" == darwin-arm64 ) && "$work" != *:* ]]; then
-  if command -v sha256sum >/dev/null; then
-    digest=$(sha256sum < "$driver")
-  elif command -v shasum >/dev/null; then
-    digest=$(shasum -a 256 < "$driver")
-  fi
-fi
-if [ -n "$digest" ]; then
-  driver="station-cc-${digest%% *}"
-  mv "$work/cc.sh" "$work/$driver"
-  driver_path="$work:$PATH"
-fi
-PATH="$driver_path" CC="$driver" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
+sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc "$work/cc.sh" \
+  "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$work/libhost.a" "$HOST_DIR/host_main"
 # pionc writes arm64_win's static library with no archive symbol map (pion/station-main/scripts/build.sh): indexed here,
 # or lld takes MinGW's own main for the program's.
 if [ "$target" = "win32-arm64" ]; then "${cc[0]}" ranlib "$work/libhost.a"; fi
@@ -165,7 +150,12 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('
 "${cc[@]}" -std=c11 -O2 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 mkdir -p "$(dirname "$out")"
 "${cc[@]}" -O2 "${cc_extra[@]}" -o "$out" "$work/libhost.a" "$work/pion_rt.o" "$shell_lib" "${libs[@]}"
-if [ "$target" = "darwin-arm64" ]; then strip "$out"; fi
+if [ "$target" = "darwin-arm64" ]; then
+  strip "$out"
+  # Replacing the signature in place can leave bytes from the name strip used.
+  codesign --remove-signature "$out"
+  codesign --force --sign - --identifier "$identifier" "$out"
+fi
 
 # What the binary links: the system's alone.
 fail() { echo "build.sh: $out $1" >&2; rm -f "$out"; exit 1; }
