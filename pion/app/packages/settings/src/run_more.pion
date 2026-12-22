@@ -745,8 +745,20 @@ fn add_people_carried(core : Core, here : Here, st : AddPeople) -> Option[Array[
 }
 
 ///|
-/// Whether nothing was read of station `s` yet: whose it is is not known.
-fn add_people_unread(s : codec::Json) -> Bool { !(field(Some(s), "overview") is Some(codec::Json::Object(_))) }
+/// Whether it is not known who runs station `s`: nothing was read of it yet, or it is of a build the app carried before
+/// a station said so (`appCarried`).
+fn add_people_unread(s : codec::Json) -> Bool {
+  if !(field(Some(s), "overview") is Some(codec::Json::Object(_))) { return true }
+  let said = text(Some(s), "version")
+  !station_capability(Some(s), "appCarried") && said.starts_with("0.1.") && (match parse_port_int(said.slice(4, said.length()).to_string()) { Some(n) => n >= carried_unsaid_first && n < carried_said_first; None => false })
+}
+
+///|
+/// The builds between the first the app carried and the first to say so.
+let carried_unsaid_first : Int = 17155
+
+///|
+let carried_said_first : Int = 17184
 
 ///|
 /// `go` (someone let in, by email or by `link`) at once where there is nothing to ask; else after a step of the panel's

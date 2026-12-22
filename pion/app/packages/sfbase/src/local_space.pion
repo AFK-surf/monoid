@@ -334,9 +334,14 @@ let local_join_tries : signals::Signal[Int] = signals::signal(0, same=fn(a, b) {
 // monoid-process-global: the one station this machine has, whichever window asks
 let local_join_failed : signals::Ref[Bool] = signals::ref_new(false)
 
-/// The app come to the front again (`front`): a try that failed (no network) is made again.
-pub fn local_join_again(front : Bool) -> Unit {
-  if !front || !local_join_failed.v { return }
+/// Whether the cloud can be asked now: no connection of this device's is said down.
+pub fn local_join_reach(src : Source) -> Bool {
+  settings::text(src.topic("status", ordered_none()).get().value, "state") != "trouble"
+}
+
+/// The app come to the front again or its network back (`now`): a try that failed is made again.
+pub fn local_join_again(now : Bool) -> Unit {
+  if !now || !local_join_failed.v || settings::text(signals::untracked(settings::local_station_now), "doing") != "" { return }
   local_join_failed.v = false
   local_join_tries.set(local_join_tries.untracked() + 1)
 }
@@ -352,8 +357,12 @@ pub fn local_join(src : Source, due : LocalJoin) -> Unit {
     (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub))]), fn(r) {
       match r {
         Ok(v) => match settings::text(Some(v), "token") {
-          "" => ()
-          token => hostapi::app_tell("local_station_act", "join " + local_install_ask(token, lock=settings::text(Some(v), "lock")))
+          "" => local_join_failed.v = true
+          token => {
+            // (till this machine is in it, nothing is due once it is: the joining itself may fail too)
+            local_join_failed.v = true
+            hostapi::app_tell("local_station_act", "join " + local_install_ask(token, lock=settings::text(Some(v), "lock")))
+          }
         }
         Err(e) => { local_join_failed.v = true; toast_later(settings::error_text(e)) }
       }

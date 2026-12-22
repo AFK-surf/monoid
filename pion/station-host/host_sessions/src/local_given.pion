@@ -39,13 +39,39 @@ fn local_owner_kept(w : World, data : String) -> Option[LocalTo] {
   local_to_of(base_codec::json_obj(read_config_obj(w, data)), key="localOwner")
 }
 
-/// `localTo` done with, `owner` kept in its place (none: that too let go of).
-fn local_owner_keep(w : World, data : String, owner : Option[LocalTo]) -> Result[Unit, String] {
+/// The workspaces left whose chats were settled (`localLeft`), kept for good: what a colleague's chats left there look
+/// like once its person's went is never judged anew. One the chats are given to again is none of them.
+fn local_left_kept(w : World, data : String) -> Array[String] {
+  strs_of(prop(base_codec::json_obj(read_config_obj(w, data)), "localLeft"))
+}
+
+/// `localTo` done with, `owner` kept in its place.
+fn local_owner_keep(w : World, data : String, owner : LocalTo) -> Result[Unit, String] {
   host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     base_codec::json_obj_set(fs, "localTo", base_codec::json_null())
-    base_codec::json_obj_set(fs, "localOwner", local_to_json(owner))
+    base_codec::json_obj_set(fs, "localOwner", local_to_json(Some(owner)))
+    let left = strs_of(prop(base_codec::json_obj(fs), "localLeft"))
+    if left.contains(owner.workspace) { base_codec::json_obj_set(fs, "localLeft", local_left_json(left, owner.workspace)) }
     Ok(true)
   })
+}
+
+/// The chats of `ws` settled: said so and whose they were let go of, in one write.
+fn local_left_keep(w : World, data : String, ws : String) -> Result[Unit, String] {
+  host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let left = local_left_json(strs_of(prop(base_codec::json_obj(fs), "localLeft")), ws, add=true)
+    base_codec::json_obj_set(fs, "localOwner", base_codec::json_null())
+    base_codec::json_obj_set(fs, "localLeft", left)
+    Ok(true)
+  })
+}
+
+/// `left` with `ws` once at its end (`add`), or without it.
+fn local_left_json(left : Array[String], ws : String, add~ : Bool = false) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for l in left { if l != ws { out.push(base_codec::json_str(l)) } }
+  if add { out.push(base_codec::json_str(ws)) }
+  base_codec::json_arr(out)
 }
 
 fn local_to_json(to : Option[LocalTo]) -> base_codec::Json {
@@ -111,7 +137,7 @@ fn local_given_done(w : World, db : sql_db::Db, data : String, to : LocalTo) -> 
     Ok(_) => ()
     Err(e) => { host_upkeep::station_log_warn(w, "profiles", "this machine's logins not given yet", [("error", base_codec::json_str(e))]); return false }
   }
-  local_owner_keep(w, data, Some(to)) is Ok(_)
+  local_owner_keep(w, data, to) is Ok(_)
 }
 
 // The other way: this station, carried by the app here, taken out of the workspace its person was alone in (they were
@@ -169,45 +195,64 @@ fn local_chats_back(db : sql_db::Db, ws : String, home~ : Bool = true, owner~ : 
   match done { Ok(n) => Ok(n); Err(e) => Err(e.message) }
 }
 
-/// What the sessions actor keeps of it: whose the chats given are, the cloud.json last looked at, the workspace done with.
+/// What the sessions actor keeps of it: whose the chats given are, the workspaces settled, the cloud.json last looked at.
 struct LocalBack {
   mut owner : Option[LocalTo]
+  mut left : Array[String]
   mut seen : String
-  mut done : String
 }
 
-fn LocalBack::new(w : World, data : String) -> LocalBack { LocalBack::{ owner: local_owner_kept(w, data), seen: "", done: "" } }
+fn LocalBack::new(w : World, data : String) -> LocalBack {
+  LocalBack::{ owner: local_owner_kept(w, data), left: local_left_kept(w, data), seen: "" }
+}
+
+/// The chats were given to a workspace now (`local_given_done`).
+fn LocalBack::given(self : LocalBack, to : LocalTo) -> Unit {
+  self.owner = Some(to)
+  let left : Array[String] = []
+  for l in self.left { if l != to.workspace { left.push(l) } }
+  self.left = left
+  self.seen = ""
+}
 
 /// Looked at as something is asked, once for each cloud.json: with an owner kept whoever asks, else as the app here does.
-/// Whether chats or accounts changed.
+/// Whether chats or accounts changed. Whose the chats are is guessed only on a station that never kept it: with one
+/// workspace settled, or an owner kept, no other's are taken for anyone's.
 fn LocalBack::look(self : LocalBack, w : World, db : sql_db::Db, data : String, by_app : Bool) -> Bool {
-  if self.owner.is_none() && !by_app { return false }
+  if self.owner.is_none() && self.left.length() == 0 && !by_app { return false }
   let snap = match host_native::cloud_snapshot(data) { Ok(s) => s; Err(_) => return false }
-  if snap.stamp == self.seen { return false }
+  // (no stamp: the file was only just written, so nothing says it is the one looked at)
+  if snap.stamp != "" && snap.stamp == self.seen { return false }
   let cloud = match base_codec::json_parse(snap.raw) { Ok(c) => c; Err(_) => return false }
-  let (ws, home) = match left_workspace(cloud, self.owner) { Some(l) => l; None => { self.seen = snap.stamp; self.done = ""; return false } }
-  if self.done == ws { self.seen = snap.stamp; return false }
-  let n = match local_chats_back(db, ws, home=home, owner=match self.owner { Some(o) => o.email; None => "" }) {
-    Err(e) => { host_upkeep::station_log_warn(w, "sessions", "the chats not taken back yet", [("error", base_codec::json_str(e))]); return false }
-    Ok(n) => n
+  let (ws, home) = match left_workspace(cloud, self.owner) { Some(l) => l; None => { self.say_left(data, cloud, snap.raw); self.seen = snap.stamp; return false } }
+  let settled = self.left.contains(ws)
+  if !settled && (self.owner.is_some() || self.left.length() == 0) {
+    match local_chats_back(db, ws, home=home, owner=match self.owner { Some(o) => o.email; None => "" }) {
+      Err(e) => { host_upkeep::station_log_warn(w, "sessions", "the chats not taken back yet", [("error", base_codec::json_str(e))]); return false }
+      Ok(n) => host_upkeep::station_log_info(w, "sessions", "the chats of a workspace left are this machine's own again", [("sessions", base_codec::json_int(n))])
+    }
   }
-  host_upkeep::station_log_info(w, "sessions", "the chats of a workspace left are this machine's own again", [("sessions", base_codec::json_int(n))])
   // (in another still, its accounts are that one's as they were; the app is told by its door, as nothing it follows says it)
   let elsewhere = matches_null(prop(cloud, "removed_at")) || joined_workspaces_in_json(snap.raw).length() > 0
-  let kept = if elsewhere { local_door_back(data, ws) } else { take_back_logins(w, data) }
+  let kept = if !elsewhere { take_back_logins(w, data) } else { local_door_back(data, ws) }
+  let kept = match kept { Ok(_) if !settled => local_left_keep(w, data, ws); k => k }
   match kept {
     Ok(_) => ()
     Err(e) => { host_upkeep::station_log_warn(w, "profiles", "a workspace left not settled yet", [("error", base_codec::json_str(e))]); return true }
   }
-  if self.owner.is_some() {
-    match local_owner_keep(w, data, None) {
-      Ok(_) => self.owner = None
-      Err(e) => { host_upkeep::station_log_warn(w, "profiles", "a workspace left not settled yet", [("error", base_codec::json_str(e))]); return true }
-    }
-  }
+  if !settled { self.left.push(ws) }
+  self.owner = None
   self.seen = snap.stamp
-  self.done = ws
-  true
+  !(settled && elsewhere)
+}
+
+/// The last workspace left while in another, said in this process's door too: the app may not have heard the one before's.
+fn LocalBack::say_left(self : LocalBack, data : String, cloud : base_codec::Json, raw : String) -> Unit {
+  let here = joined_workspaces_in_json(raw)
+  if matches_null(prop(cloud, "removed_at")) { here.push(field(cloud, "workspace")) }
+  let mut last = ""
+  for l in self.left { if !here.contains(l) { last = l } }
+  if last != "" && here.length() > 0 { let _ = local_door_back(data, last) }
 }
 
 /// `back` said in the app's door (host_main local_door.pion): the workspace left whose chats are here again. No door, no

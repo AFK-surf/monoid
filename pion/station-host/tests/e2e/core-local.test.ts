@@ -164,7 +164,8 @@ test("the app's own station taken out of a workspace brings its chats back to th
   assert.deepEqual(rows<{ ws: string }>(s.data, "SELECT DISTINCT ws FROM sessions").map((r) => r.ws), [LOCAL]);
   assert.deepEqual(rows<{ author: string }>(s.data, "SELECT DISTINCT author FROM entries WHERE author_kind = 'person'").map((r) => r.author), ["local"]);
   assert.deepEqual(config().profiles.map((p: any) => p.localOnly), [true]);
-  assert.equal(config().localOwner ?? null, null, "settled once");
+  assert.equal(config().localOwner ?? null, null);
+  assert.deepEqual(config().localLeft, [W], "settled once, for the processes after too");
   next.send({ id: 14, subscribe: { topic: "stations", scope: LOCAL } });
   await next.shown(14, (v) => v?.[0]?.overview?.features?.includes("appCarried"));
   await again.stop();

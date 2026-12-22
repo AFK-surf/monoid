@@ -1052,8 +1052,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               match local_to[0] {
                 Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if local_given_done(w, db, data, to) {
                   local_to[0] = None
-                  local_back.owner = Some(to)
-                  local_back.seen = ""
+                  local_back.given(to)
                   publish()
                 }
                 _ => ()

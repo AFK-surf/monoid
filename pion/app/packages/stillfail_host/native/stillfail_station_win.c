@@ -759,7 +759,17 @@ static WCHAR *own_release(const WCHAR *data, WCHAR *out, size_t cap) {
   command[1535] = 0;
   // (one app at a time: another's, unpacking now, is waited for, then found there)
   HANDLE one = CreateMutexW(NULL, FALSE, L"Local\\stillfail-station-unpack");
-  if (one) WaitForSingleObject(one, 120000);
+  if (one && WaitForSingleObject(one, 120000) == WAIT_TIMEOUT) {
+    CloseHandle(one);
+    return _wcsdup(L"unpack");
+  }
+  // (and may have put a newer one there: that one is run, and never taken away for this)
+  long now = own_newest(data);
+  if (now > has) {
+    _snwprintf(out, cap, L"%ls\\bundled\\%ld\\stillfail", data, now);
+    out[cap - 1] = 0;
+    _snwprintf(bin, MAX_PATH * 2, L"%ls\\mesh\\target\\release\\stillfail-station.exe", out);
+  }
   WCHAR *failed = local_file_exists(bin) ? NULL : local_run(command, NULL, data);
   if (one) ReleaseMutex(one), CloseHandle(one);
   if (!failed && local_file_exists(bin)) return NULL;

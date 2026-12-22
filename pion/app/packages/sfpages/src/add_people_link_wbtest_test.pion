@@ -216,7 +216,7 @@ test "people added to an org's workspace: the sheet says it invites guests alone
 ///|
 /// Adding people as the only one in a workspace whose first station the desktop app carries; every call that lets someone
 /// in or takes a station out kept in `calls`, a taking out answered by `out`.
-fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int, two? : Bool, unread? : Bool) -> ui::Tester {
+fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, codec::Json)], out : () -> Result[codec::Json, codec::Json], members? : Int, two? : Bool, unread? : Bool, build? : String) -> ui::Tester {
   let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
   let t = setting_tester(.Workspace, w, platform=platform, over=fn(base) {
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -225,7 +225,8 @@ fn add_people_carried_tester(w : Double, platform : Int, calls : Array[(String, 
         ("stations", Some(codec::Json::Array(xs))) if xs.length() > 0 => {
           let first = match xs[0] { codec::Json::Object(o) => o.copy(); _ => return t }
           let over = match settings::field(Some(xs[0]), "overview") { Some(codec::Json::Object(o)) => o.copy(); _ => collections::ordered_map_new() }
-          over.set("features", codec::Json::Array([settings::str("appCarried")]))
+          over.set("features", codec::Json::Array(if build is Some(_) { [] } else { [settings::str("appCarried")] }))
+          if build is Some(b) { first.set("version", settings::str(b)) }
           if unread == Some(true) { first.remove("overview") } else { first.set("overview", codec::Json::Object(over)) }
           first.set("name", settings::str("Willow"))
           first.set("id", settings::str("st1"))
@@ -356,4 +357,15 @@ test "a station nothing was read of yet is asked about too, kept unless said oth
   t.click(.Button, label="全部保留并复制链接")
   t.run_for(ui::move_most_ms)
   if calls.length() != 1 || calls[0].0 != "workspace.invite" { panic("taken out unasked") }
+}
+
+///|
+test "a station of a build carried before it said so is asked about; one after that says nothing is not the app's" {
+  let (w, platform) = page_cases[0]
+  for case in [("0.1.17155", true), ("0.1.17183", true), ("0.1.17184", false), ("0.1.17154", false)] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = add_people_carried_tester(w, platform, calls, fn() { Ok(settings::obj([])) }, build=case.0)
+    add_people_carried_link(t, w)
+    if (calls.length() == 0) != case.1 || (t.find("要先移除哪些电脑？") is Some(_)) != case.1 { panic(case.0) }
+  }
 }

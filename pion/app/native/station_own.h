@@ -189,7 +189,10 @@ static inline char *station_own_release(const char *data, const char *carried, c
   int lock = held ? open(held, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
   while (lock >= 0 && flock(lock, LOCK_EX) != 0 && errno == EINTR) {
   }
-  int code = station_own_run(argv, NULL);
+  // (and may have put a newer one there: that one is run, and never taken away for this)
+  long now = station_own_newest(data);
+  int code = now > has ? 0 : station_own_run(argv, NULL);
+  if (now > has) snprintf(build, sizeof build, "%ld", now);
   if (lock >= 0) close(lock);
   free(held);
   free(archive);
