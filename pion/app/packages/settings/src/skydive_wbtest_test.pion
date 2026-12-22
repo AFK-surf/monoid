@@ -168,3 +168,22 @@ test "skydive capsule state reducer and command dispatch" {
   }
   reset()
 }
+
+test "skydive capsule window id tracks arbitrary window ids" {
+  reset()
+  if skydive_capsule_window_id() != 0 {
+    panic("default capsule window id must be 0")
+  }
+  skydive_set_capsule_window_id(42)
+  if skydive_capsule_window_id() != 42 {
+    panic("skydive_capsule_window_id must return 42")
+  }
+  if !skydive_is_capsule_window_id(42) || skydive_is_capsule_window_id(1) {
+    panic("skydive_is_capsule_window_id mismatch for wid 42")
+  }
+  skydive_set_capsule_window_id(0)
+  if skydive_capsule_window_id() != 0 {
+    panic("clearing capsule window id must return 0")
+  }
+  reset()
+}

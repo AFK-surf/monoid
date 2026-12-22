@@ -357,10 +357,10 @@ else
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
   # Bundle pinned Skydive helper (v0.1.0) into Contents/Helpers when override/token is configured.
   if [ "${STILLFAIL_NO_SKYDIVE:-}" != 1 ]; then
-    if [ -n "${MONOID_SKYDIVE_DIR:-}" ] || [ -n "${SKYDIVE_TOKEN:-}" ] || [ -n "${PION_TOKEN:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ "${SKYDIVE_REQUIRED:-}" = 1 ]; then
+    if [ -n "${MONOID_SKYDIVE_DIR:-}" ] || [ -n "${SKYDIVE_RELEASE_TOKEN:-}" ] || [ -n "${SKYDIVE_TOKEN:-}" ] || [ -n "${PION_TOKEN:-}" ] || [ -n "${GH_TOKEN:-}" ] || [ "${SKYDIVE_REQUIRED:-}" = 1 ]; then
       bash "$D/fetch-skydive.sh" darwin-arm64 "$APPDIR/Contents/Helpers" || exit 1
     else
-      echo "mac-app.sh: skipping Skydive helper (set MONOID_SKYDIVE_DIR or SKYDIVE_TOKEN/PION_TOKEN/GH_TOKEN to bundle)"
+      echo "mac-app.sh: skipping Skydive helper (set MONOID_SKYDIVE_DIR or SKYDIVE_RELEASE_TOKEN/SKYDIVE_TOKEN/PION_TOKEN/GH_TOKEN to bundle)"
     fi
   fi
   # Built in the Electron app's place: what that app's updater runs out of the app it has put in place to open it

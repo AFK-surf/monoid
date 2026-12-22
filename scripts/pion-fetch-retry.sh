@@ -27,6 +27,25 @@ done
 export GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1024}"
 export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-20}"
 
+# Scope read-only credentials strictly to private AFK-surf/skydive.git without polluting global github.com/.
+skydive_tok="${SKYDIVE_RELEASE_TOKEN:-${SKYDIVE_TOKEN:-${PION_TOKEN:-}}}"
+unset SKYDIVE_RELEASE_TOKEN SKYDIVE_TOKEN
+if [ -n "$skydive_tok" ]; then
+  [ "${GITHUB_ACTIONS:-}" != "true" ] || echo "::add-mask::$skydive_tok"
+  skydive_auth="$(printf 'x-access-token:%s' "$skydive_tok" | base64 | tr -d '\r\n')"
+  unset skydive_tok
+  [ "${GITHUB_ACTIONS:-}" != "true" ] || echo "::add-mask::$skydive_auth"
+  skydive_cfg_idx="${GIT_CONFIG_COUNT:-0}"
+  # Empty value clears any less-specific inherited extraheader (e.g., global github.com/ PION_TOKEN) for this URL only.
+  export "GIT_CONFIG_KEY_${skydive_cfg_idx}=http.https://github.com/AFK-surf/skydive.git.extraheader"
+  export "GIT_CONFIG_VALUE_${skydive_cfg_idx}="
+  skydive_cfg_idx="$((skydive_cfg_idx + 1))"
+  export "GIT_CONFIG_KEY_${skydive_cfg_idx}=http.https://github.com/AFK-surf/skydive.git.extraheader"
+  export "GIT_CONFIG_VALUE_${skydive_cfg_idx}=AUTHORIZATION: basic ${skydive_auth}"
+  export GIT_CONFIG_COUNT="$((skydive_cfg_idx + 1))"
+  unset skydive_auth skydive_cfg_idx
+fi
+
 timeout_sec="${PION_FETCH_TIMEOUT_SEC:-30}"
 # Seconds to wait before each retry (a test sets 0s); three attempts in all.
 read -r -a delays <<< "${PION_FETCH_RETRY_DELAYS:-2 4}"

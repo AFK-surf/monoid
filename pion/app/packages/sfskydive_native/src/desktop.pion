@@ -300,12 +300,11 @@ fn open_capsule_now() -> Unit {
 }
 
 fn close_capsule_now() -> Unit {
-  let h = hostapi::host()
-  for wid in [1, 2, 3, 4, 5, 6, 7, 8] {
-    if settings::skydive_is_capsule_window_id(wid) {
-      (h.window_close_id)(wid)
-      settings::skydive_set_capsule_window_id(0)
-    }
+  let wid = settings::skydive_capsule_window_id()
+  if wid > 0 {
+    let h = hostapi::host()
+    (h.window_close_id)(wid)
+    settings::skydive_set_capsule_window_id(0)
   }
   settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, capsule_open: false } })
   with_tracker(fn(tr) { tr.reset(open=false) })
@@ -463,7 +462,10 @@ fn handle_hotkey_post(raw : String, _bytes : Option[Bytes]) -> Unit {
   match settings::text(Some(v), "id") {
     "skydive_toggle" => toggle_capsule_now()
     "skydive_stop" => {
-      send_if_running(json_obj([("type", codec::Json::String("stop"))]))
+      let cur = settings::skydive_state_untracked()
+      if !settings::skydive_capsule_can_stop(cur) {
+        send_if_running(json_obj([("type", codec::Json::String("stop"))]))
+      }
       settings::skydive_capsule_dispatch("stop")
     }
     _ => ()

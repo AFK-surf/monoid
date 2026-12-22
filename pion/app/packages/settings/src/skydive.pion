@@ -137,6 +137,10 @@ pub fn skydive_set_capsule_window_id(wid : Int) -> Unit {
   skydive_capsule_wid_kept.v = wid
 }
 
+pub fn skydive_capsule_window_id() -> Int {
+  skydive_capsule_wid_kept.v
+}
+
 pub fn skydive_is_capsule_window_id(wid : Int) -> Bool {
   wid > 0 && skydive_capsule_wid_kept.v == wid
 }

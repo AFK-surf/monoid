@@ -6,12 +6,14 @@
 #
 # Environment overrides:
 #   MONOID_SKYDIVE_DIR   Use a local directory containing the archive (or unpacked helper files).
-#   SKYDIVE_TOKEN        Preferred GitHub token for private AFK-surf/skydive release assets.
-#   PION_TOKEN           Fallback token (CI default).
-#   GH_TOKEN             Fallback token.
+#   SKYDIVE_RELEASE_TOKEN  Preferred read-only token for private AFK-surf/skydive.
+#   SKYDIVE_TOKEN          Fallback token.
+#   PION_TOKEN             Fallback token.
+#   GH_TOKEN               Fallback token.
 #   SKYDIVE_SKIP_DOWNLOAD=1  Fail if local archive is missing (used by tests).
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAG="v0.1.0"
 REPO="AFK-surf/skydive"
 TARGET="${1:-}"
@@ -69,7 +71,9 @@ verify_sha256() {
 }
 
 resolve_token() {
-  if [ -n "${SKYDIVE_TOKEN:-}" ]; then
+  if [ -n "${SKYDIVE_RELEASE_TOKEN:-}" ]; then
+    printf '%s' "$SKYDIVE_RELEASE_TOKEN"
+  elif [ -n "${SKYDIVE_TOKEN:-}" ]; then
     printf '%s' "$SKYDIVE_TOKEN"
   elif [ -n "${PION_TOKEN:-}" ]; then
     printf '%s' "$PION_TOKEN"
@@ -127,43 +131,51 @@ for a in data.get("assets", []):
       echo "fetch-skydive.sh: release asset $ASSET not found in $REPO@$TAG" >&2
       exit 1
     fi
-    curl -fsSL \
+    # Two-step download: never follow redirects with Authorization attached (prevents leaking token to CDN/S3).
+    HEADERS="$TMP/asset-headers"
+    HTTP_STATUS="$(curl -fsS -D "$HEADERS" -w '%{http_code}' -o "$ARCHIVE" \
       -H "Accept: application/octet-stream" \
       -H "Authorization: Bearer $TOKEN" \
-      "$ASSET_URL" -o "$ARCHIVE"
+      "$ASSET_URL")"
+    case "$HTTP_STATUS" in
+      301|302|303|307|308)
+        SIGNED_URL="$(python3 -c '
+import sys
+loc = ""
+for raw in open(sys.argv[1], "r", encoding="latin-1"):
+    if raw.lower().startswith("location:"):
+        loc = raw.split(":", 1)[1].strip()
+print(loc)
+' "$HEADERS")"
+        if [ -z "$SIGNED_URL" ]; then
+          echo "fetch-skydive.sh: HTTP $HTTP_STATUS missing Location header for $ASSET" >&2
+          exit 1
+        fi
+        case "$SIGNED_URL" in
+          https://*) ;;
+          *)
+            echo "fetch-skydive.sh: refusing non-HTTPS redirect URL for $ASSET" >&2
+            exit 1
+            ;;
+        esac
+        rm -f "$ARCHIVE"
+        curl -fsSL "$SIGNED_URL" -o "$ARCHIVE"
+        ;;
+      200) ;;
+      *)
+        echo "fetch-skydive.sh: unexpected HTTP status $HTTP_STATUS downloading $ASSET" >&2
+        exit 1
+        ;;
+    esac
   elif command -v gh >/dev/null 2>&1; then
     gh release download "$TAG" --repo "$REPO" --pattern "$ASSET" --dir "$TMP"
   else
-    echo "fetch-skydive.sh: no GitHub token found (set SKYDIVE_TOKEN, PION_TOKEN, GH_TOKEN, or install gh)" >&2
+    echo "fetch-skydive.sh: no GitHub token found (set SKYDIVE_RELEASE_TOKEN, SKYDIVE_TOKEN, PION_TOKEN, GH_TOKEN, or install gh)" >&2
     exit 1
   fi
 fi
 
 verify_sha256 "$ARCHIVE" || exit 1
 
-UNPACK="$TMP/unpack"
-mkdir -p "$UNPACK"
-case "$ASSET" in
-  *.tar.gz)
-    tar -xzf "$ARCHIVE" -C "$UNPACK"
-    ;;
-  *.zip)
-    python3 -c '
-import sys, zipfile
-with zipfile.ZipFile(sys.argv[1]) as zf:
-    zf.extractall(sys.argv[2])
-' "$ARCHIVE" "$UNPACK"
-    ;;
-esac
-
-FOUND_HOST="$(find "$UNPACK" -type f -name "$HOST_BIN" | head -n 1 || true)"
-FOUND_RTC="$(find "$UNPACK" -type f -name "$RTC_LIB" | head -n 1 || true)"
-if [ -z "$FOUND_HOST" ] || [ -z "$FOUND_RTC" ]; then
-  echo "fetch-skydive.sh: archive $ASSET is missing $HOST_BIN or $RTC_LIB" >&2
-  exit 1
-fi
-
-cp "$FOUND_HOST" "$DEST/$HOST_BIN"
-cp "$FOUND_RTC" "$DEST/$RTC_LIB"
-chmod 0755 "$DEST/$HOST_BIN" "$DEST/$RTC_LIB"
+python3 "$SCRIPT_DIR/fetch-skydive-extract.py" "$ARCHIVE" "$HOST_BIN" "$RTC_LIB" "$DEST" || exit 1
 echo "fetch-skydive.sh: verified and installed $HOST_BIN + $RTC_LIB ($TAG, $TARGET)"

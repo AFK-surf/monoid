@@ -446,6 +446,7 @@ jobs:
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
         id: git-prune
         env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PION_SHA: ${{ steps.pin.outputs.pion_sha }}
           USE_SEED: ${{ steps.pin.outputs.use_seed }}
@@ -1365,6 +1366,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Prewarm shared sfapp CAS variants (plain, 60fps judge, 120fps judge)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -1571,6 +1574,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfpages (1/1) + graduated motion judge gates (60/120fps)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -1837,6 +1842,8 @@ jobs:
 
       - name: Build and exercise the web Wasm bundles (stillfail_web)
         id: build
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null &
@@ -2165,6 +2172,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test (weighted LPT, 1/1)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -2384,6 +2393,8 @@ jobs:
       # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
       # during sfapp's link phase without starving sfapp's critical path)
       - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -2974,6 +2985,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp motion judge gates (60/120fps, shard ${{ matrix.shard }})
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3221,6 +3234,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3459,6 +3474,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_realsize layout & budget gates (1/1) + graduated motion judge (60/120fps)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -3919,6 +3936,8 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run replay tests (1,2,3/4) with motion at 60 and 120 fps (1/2)
+        env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
@@ -4119,6 +4138,7 @@ jobs:
 
       - name: Configure toolchain & start Android arm64 gate
         env:
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
@@ -4552,6 +4572,7 @@ jobs:
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           # build-qbe.sh times itself with python3; the image has python.exe only.
@@ -5007,6 +5028,7 @@ jobs:
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          SKYDIVE_RELEASE_TOKEN: ${{ secrets.SKYDIVE_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           # build-qbe.sh times itself with python3; the image has python.exe only.
