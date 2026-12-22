@@ -380,7 +380,7 @@ pub struct Db {
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
   /// Process-level file commit stamp tracking (file_stamp.pion).
-  mut file_stamp_key : String
+  opened_file_key : Option[String]
   mut conn_has_temp : Bool
   mut conn_has_untrusted_temp : Bool
   mut query_only : Bool
@@ -912,7 +912,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
-    file_stamp_key: "",
+    opened_file_key: file_stamp_key_for_path(path),
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -938,10 +938,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
   // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
   // every shared generation on each attach because it treats an unknown write target conservatively.
   match db.set_synchronous_normal() {
-    Ok(_) => {
-      db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
-      Ok(db)
-    }
+    Ok(_) => Ok(db)
     Err(e) => {
       db.close()
       Err(sql_error(e.code, e.message))
@@ -967,7 +964,6 @@ pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   shared_schema_forget_path(path)
   file_stamp_forget_path(path)
-  db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
   bump_all_shared_writes()
   Ok(db)
 }
@@ -986,7 +982,6 @@ pub fn Db::create_isolated(path : String, wait_ms : Int = 250) -> Result[Db, Sql
   db.isolated_shared_writes = true
   shared_schema_forget_path(path)
   file_stamp_forget_path(path)
-  db.file_stamp_key = file_stamp_key_for_path(path).unwrap_or("")
   Ok(db)
 }
 
@@ -1093,7 +1088,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     pending_usage_sessions: [],
     usage_range_session: None,
     table_gens: Map::new(),
-    file_stamp_key: "",
+    opened_file_key: None,
     conn_has_temp: false,
     conn_has_untrusted_temp: false,
     query_only: false,
@@ -1498,7 +1493,6 @@ fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError
     Ok(_) => {
       shared_schema_forget_path(self.path)
       file_stamp_forget_path(self.path)
-      self.file_stamp_key = file_stamp_key_for_path(self.path).unwrap_or("")
       if !self.isolated_shared_writes { bump_all_shared_writes() }
       self.kept.drop_all()
       Ok(())
