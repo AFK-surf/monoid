@@ -1416,19 +1416,127 @@ test "desktop notice window pins address only the chat whose button was pressed"
   t.set_window_level_supported(true)
   tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
   let a = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.run_for(ui::move_most_ms)
+  let levels = ["window_level:\{a}:1"]
+  let press = fn(wid : Int, label : String, level : Int) {
+    if !cw_press(t, wid, sf::t(label)) { panic("missing " + label) }
+    t.run_for(ui::move_most_ms)
+    levels.push("window_level:\{wid}:\{level}")
+    check_chat_levels(t, levels)
+    check_chat_pin(t, 0, None)
+  }
+  press(a, "web-pages.chatWindow.unpin", 0)
+  // (its level the person's now: the next notice opens a window more, pinned as a new one is)
   tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
   t.run_for(ui::move_most_ms)
   guard sfbase::chat_window_of("ws1/st1", "s-c2") is Some(b) && b != a else { panic("missing second chat") }
-  let levels = ["window_level:\{a}:1", "window_level:\{b}:1"]
+  levels.push("window_level:\{b}:1")
   check_chat_levels(t, levels)
-  for wid in [b, a] {
-    if !cw_press(t, wid, sf::t("web-pages.chatWindow.unpin")) { panic("missing unpin") }
+  check_chat_pin(t, a, Some(false))
+  check_chat_pin(t, b, Some(true))
+  press(a, "web-pages.chatWindow.pin", 1)
+  press(b, "web-pages.chatWindow.unpin", 0)
+  check_chat_pin(t, a, Some(true))
+  check_chat_pin(t, b, Some(false))
+}
+
+test "desktop notice window is one for every notice: the next chat takes it in place, its size, role and level kept, the first window left alone" {
+  new_run()
+  let src = notice_window_on(sffixture::fixture("home-workspaces"))
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  t.set_window_level_supported(true)
+  let main = ws_seen(t, src, 0)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  t.set_window_beside_size(wid, 480.0, 700.0)
+  t.run_for(ui::move_most_ms)
+  // (another workspace's, its menu open over the chat before it: gone with that chat)
+  if !cw_press(t, wid, sf::t("common.more")) { panic("missing more") }
+  t.run_for(ui::move_most_ms)
+  let open = fn() {
+    let on = signals::ref_new(false)
+    t.in_window(wid, fn() { on.v = t.find(sf::t("web-main.chat.archive")) is Some(_) })
+    on.v
+  }
+  if !open() { panic("setup: the menu did not open") }
+  tap_chat_notice(t, "/o/ws2/st2/s-w2\n1")
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || sfbase::chat_window_of("ws2/st2", "s-w2") != Some(wid) { panic("the second notice did not take the window") }
+  if sfbase::chat_window_of("ws1/st1", "s-c2") is Some(_) { panic("the chat before it is still said to be there") }
+  if open() { panic("the menu of the chat before it stayed") }
+  if t.window_ids_fronted() != [wid, wid] || t.window_role(wid) != "chat-notice" { panic("not brought to the front as it was") }
+  t.in_window(wid, fn() { if t.size() != (480.0, 700.0) { panic("its size changed") } })
+  check_chat_levels(t, ["window_level:\{wid}:1"])
+  check_chat_pin(t, wid, Some(true))
+  if cw_composers(t, wid) != 1 { panic("not the second chat's page: " + cw_listed(cw_words(t, wid))) }
+  if ws_seen(t, src, 0) != main || sfbase::app.nav.top() != .Chat(cw_chat) || cw_composers(t, 0) != 1 { panic("the first window changed") }
+  // (two taps with no frame between: the last one's chat, none said to be shown but it)
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  tap_chat_notice(t, "/o/ws2/st2/s-w2\n1")
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || sfbase::chat_window_of("ws2/st2", "s-w2") != Some(wid) || sfbase::chat_window_of("ws1/st1", "s-c2") is Some(_) {
+    panic("two taps at once left the window wrong")
+  }
+}
+
+test "desktop notice window: two notices before its first frame leave one window, on the second's chat" {
+  new_run()
+  let src = notice_window_on(sffixture::fixture("home"))
+  let t = wsw_tester(src, 60.0)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if sfbase::chat_window_of("ws1/st1", "s-c2") != Some(wid) || sfbase::chat_window_of("ws1/st1", "s-c1") is Some(_) { panic("wrong chat said to be there") }
+  if !cw_finds(t, wid, "好的，我来处理。") { panic("wrong chat drawn") }
+}
+
+test "desktop notice window going on to another chat gives the one before it back to the first window that holds its place, the core told so first" {
+  let calls : Array[Made] = []
+  let (t, src) = cw_desk(calls, 60.0)
+  enable_notice_window(src)
+  t.run_for(ui::move_most_ms)
+  tap_chat_notice(t, "/o/ws1/st1/s-c1\n3")
+  t.run_for(ui::move_most_ms)
+  let wid = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+  if !cw_held_here(t) || cw_composers(t, 0) != 0 || !cw_window_shows(calls, "ws1/st1", "s-c1", wid) { panic("setup: the chat is not the window's") }
+  let from = calls.length()
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 || sfbase::chat_window_of("ws1/st1", "s-c2") != Some(wid) { panic("the window did not go on") }
+  if sfbase::app.nav.top() != .Chat(cw_chat) || cw_held_here(t) || cw_composers(t, 0) != 1 { panic("the first window did not read its chat on") }
+  for i in from..<(calls.length() + 1) {
+    let shown = collections::ordered_map_values_iter(cw_showing(calls, "ws1/st1", "s-c1", i)).any(fn(s) { s.0 && s.1 })
+    if !shown { panic("a moment no window was said to show the chat") }
+  }
+  if cw_window_shows(calls, "ws1/st1", "s-c1", wid) || !cw_window_shows(calls, "ws1/st1", "s-c2", wid) || !cw_window_shows(calls, "ws1/st1", "s-c1", 0) {
+    panic("the core was told wrong of who shows what")
+  }
+}
+
+test "desktop notice window holding a draft or an answer not sent is left alone; the next notice opens one more, which the ones after share" {
+  for kind in ["draft", "answer"] {
+    let calls : Array[Made] = []
+    let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+    let t = wide_tester(calls, mode=if kind == "answer" { "chat-ask-text" } else { "chat" }, w=1440.0, h=900.0, before=fn(s) { made.v = Some(s); enable_notice_window(s) }, windows_beside=true)
     t.run_for(ui::move_most_ms)
-    levels.push("window_level:\{wid}:0")
-    check_chat_levels(t, levels)
-    check_chat_pin(t, a, Some(wid != a))
-    check_chat_pin(t, b, Some(false))
-    check_chat_pin(t, 0, None)
+    tap_chat_notice(t, "/o/ws1/st1/s-c1\n99")
+    t.run_for(ui::move_most_ms)
+    let first = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    t.in_window(first, fn() {
+      t.tap_text(if kind == "answer" { "比如：对话页更顺滑了" } else { "发消息" })
+      t.type_text("还没写完")
+    })
+    t.run_for(ui::move_most_ms)
+    tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+    t.run_for(ui::move_most_ms)
+    guard sfbase::chat_window_of("ws1/st1", "s-c2") is Some(second) && second != first else { panic(kind + ": the window with it was taken") }
+    if sfbase::chat_window_of("ws1/st1", "s-c1") != Some(first) { panic(kind + ": gone from its window") }
+    if kind == "draft" && sfbase::writing(collections::opt_unwrap(made.v), "ws1/st1:s-c1").field.text() != "还没写完" { panic("setup: no draft") }
+    tap_chat_notice(t, "/o/ws1/st1/s-c4\n1")
+    t.run_for(ui::move_most_ms)
+    if t.windows_beside().length() != 2 || sfbase::chat_window_of("ws1/st1", "s-c4") != Some(second) { panic(kind + ": the free window not taken") }
   }
 }
 

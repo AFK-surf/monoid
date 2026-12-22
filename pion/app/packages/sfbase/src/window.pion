@@ -407,7 +407,7 @@ pub fn open_window(p : Page, notice? : Bool, floating? : Bool, at_cursor? : Bool
           windows_open.set(key, .Here(wid))
           windows_here_set(wid, p, owner=owner)
           if notice.unwrap_or(false) { windows_here_notice.set(wid, true) }
-          if floating.unwrap_or(false) { chat_window_set_floating(wid, true) }
+          if floating.unwrap_or(false) { chat_window_level(wid, true) |> ignore }
           windows_here_told(p, wid)
           windows_here_changed()
           (window_page_given.v)(p, wid, owner)
@@ -791,9 +791,10 @@ pub fn window_has_terminal(station : String, terminal : String) -> Bool {
 /// screens switched to): in a window of this run beside its first, what it shows and how a way to it finds it too, so
 /// that the screen it left is no window's and a way to `next` brings this window to the front.
 pub fn lone_page_replace(next : Page) -> Unit {
-  let was = lone_page.v
   lone_page.v = Some(next)
   let wid = ui::current_window_id()
+  // (by the run's own list: a window opened this moment has no tree yet to have set lone_page)
+  let held = collections::ordered_map_get_mapkey(windows_here_show, wid)
   // (told the window's tree last: what it shows is made again at once, what the page it left let go of asking whether
   // a window shows it still, window_has_terminal, by what the window shows now)
   guard wid > 0 && collections::ordered_map_contains_mapkey(windows_here_show, wid) else {
@@ -801,13 +802,13 @@ pub fn lone_page_replace(next : Page) -> Unit {
     return
   }
   let prev_owner = collections::ordered_map_get_mapkey(windows_here_owner, wid).unwrap_or("")
-  match collections::ordered_map_get_mapkey(windows_here_show, wid) {
+  match held {
     Some(p) => windows_here_untold(p, wid, prev_owner)
     Option::None => ()
   }
   windows_here_set(wid, next, owner=window_page_owner(next))
   windows_here_told(next, wid)
-  match collections::opt_bind(was, fn(w) { window_key_for_owner(w, prev_owner) }) {
+  match collections::opt_bind(held, fn(w) { window_key_for_owner(w, prev_owner) }) {
     Some(key) if collections::ordered_map_get_mapkey(windows_open, key) is Some(.Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
   }

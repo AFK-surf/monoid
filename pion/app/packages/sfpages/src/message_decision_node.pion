@@ -654,6 +654,7 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 ///|
 fn decision_reply_reset() -> Unit {
   reply_fields.clear()
+  reply_cards.clear()
   option_picks.clear()
 }
 
@@ -673,6 +674,16 @@ fn decision_reply_node(v : view::View, src : sfbase::Source, here : MessageNodeH
     decision_reply_card_node(r, src, here, m)
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Whether a text card of chat `r` drawn now holds an answer not sent (sfbase's chat_answer_written).
+fn reply_written(r : sfbase::ChatRef) -> Bool {
+  for k in reply_cards.keys() {
+    if reply_cards.get(k) is Some((chat, card, shut)) && chat == r.station + "\u{1}" + r.session && card.alive() && !shut() &&
+    reply_fields.get(k) is Some(f) && f.text().trim() != "" { return true }
+  }
+  false
 }
 
 ///|
@@ -707,6 +718,10 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
     })
   }
   let shut = fn() { decision_shut(here) != "" || here_moving(here) }
+  for k in reply_cards.keys() {
+    if reply_cards.get(k) is Some((_, card, _)) && !card.alive() { reply_cards.remove(k) }
+  }
+  reply_cards.set(key, (here.station + "\u{1}" + here.session, v, shut))
   v.reacts(shut, fn(off) { if off && field.focused() { field.let_go() } })
   // (Comma's look: its QuestionCard's 16pt card, the field's 8pt corners corner_inset in concentric with it, 回复 at its
   // foot's end)

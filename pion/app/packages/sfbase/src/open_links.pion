@@ -279,6 +279,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
     if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
       if chat_window_front_at(r, at) { flush_keep(); return true }
+      // It goes in the window the last notice's chat is in, where that one is free (chat_window_open).
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
       // the app, the system may bring the app forward first: the window goes to the display under the pointer.
       let made = signals::ref_new(false)

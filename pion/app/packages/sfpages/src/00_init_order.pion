@@ -5353,6 +5353,11 @@ let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{
 
 // origin: message_decision_node.mbt:431:1:45:64
 let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
+
+// (message_decision_node.pion's: each text card drawn now, by reply_fields' key: its chat, its node, whether it takes no
+// answer, reply_written)
+// monoid-process-global: a chat has one live view in the run, each card said with its chat; emptied with reply_fields
+let reply_cards : collections::OrderedMap[String, (String, view::View, () -> Bool)] = collections::ordered_map_new()
 // monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
 let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
 
@@ -19290,6 +19295,7 @@ let ot_failed_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=.Fu
 let init_chat_window_moved : Unit = {
   sfbase::chat_window_moved.v = chat_read_moved
   sfbase::chat_window_closed_left.v = chat_read_closed_left
+  sfbase::chat_answer_written.v = reply_written
 }
 
 // origin: scheduling_page.pion

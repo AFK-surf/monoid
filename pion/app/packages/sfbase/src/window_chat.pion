@@ -72,12 +72,48 @@ pub fn chat_window_floating() -> Bool {
   chat_floating.get()
 }
 
+///|
+/// The person's own choice for window `wid`: a notice's window whose level they chose stays theirs, never taken for
+/// another notice (notice_window_free).
 pub fn chat_window_set_floating(wid : Int, on : Bool) -> Unit {
-  guard wid > 0 && window_here_page(wid) is Some(.Chat(_)) && ui::window_level_supported() else { return }
+  guard chat_window_level(wid, on) else { return }
+  if windows_here_notice.contains(wid) { windows_here_notice.set(wid, false) }
+}
+
+///|
+/// The level window `wid` of a chat is put at: whether it is a chat's and the host has levels.
+fn chat_window_level(wid : Int, on : Bool) -> Bool {
+  guard wid > 0 && window_here_page(wid) is Some(.Chat(_)) && ui::window_level_supported() else { return false }
   ui::as_window(wid, fn() {
     ui::window_set_level(wid, if on { .Floating } else { .Normal })
     chat_floating.set(on)
   })
+  true
+}
+
+///|
+/// Whether something of the person's is written in chat `r` and not sent: its draft (words, quotes, files, one being
+/// heard) or the answer in a card of it (chat_answer_written).
+fn chat_unsent(r : ChatRef) -> Bool {
+  let key = r.station + ":" + r.session
+  signals::untracked(fn() {
+    if speech_holds(key) || (chat_answer_written.v)(r) { return true }
+    guard collections::ordered_map_get_mapkey(writings, key) is Some(w) else { return false }
+    w.field.composing() || w.field.text().trim() != "" || w.uploading.get() || !w.quotes.get().is_empty() || !w.files.get().is_empty()
+  })
+}
+
+///|
+/// The notices' window the next notice's chat goes in: the last one opened by a notice, unless its level was chosen by
+/// the person (chat_window_set_floating) or something written in it is not sent. None: a window more.
+fn notice_window_free() -> Option[Int] {
+  let mut free : Option[Int] = None
+  for wid in windows_here_notice.keys() {
+    if windows_here_notice.get(wid) == Some(true) && windows_here_show.get(wid) is Some(.Chat(r)) && !chat_unsent(r) {
+      free = Some(wid)
+    }
+  }
+  free
 }
 
 ///|
@@ -90,18 +126,32 @@ pub fn chat_window_set_floating(wid : Int, on : Bool) -> Unit {
 /// Chat `r` to a window of its own (在新窗口打开): one showing it already brought to the front. The window that showed the chat stops
 /// showing it (its page, still on the stack, showing only that it is there: chat_page_made's), its own attention to it
 /// let go of (`left`); what reads it (its subscription, held by the page there as by the window)
-/// never let go of, where it was in it, what was read and its draft going on there. Whether it went.
+/// never let go of, where it was in it, what was read and its draft going on there. A notice's (`notice`) goes in the
+/// notices' window where one is free (notice_window_free), in place of the chat it shows. Whether it went.
 pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : Bool) -> Bool {
   guard chat_window_opens(r) else { return false }
   if window_front(.Chat(r)) {
     return true
   }
-  let previous = if src.read_only { Option::None } else { chat_window_reader(src, r) }
-  let floating = notice.unwrap_or(false) && ui::window_level_supported() && signals::untracked(fn() {
+  let from_notice = notice.unwrap_or(false)
+  if from_notice && notice_window_free() is Some(wid) {
+    // (brought to the front by who asked, at the notice's message: chat_window_front_at)
+    chat_window_replace(src, wid, r)
+    return true
+  }
+  let floating = from_notice && ui::window_level_supported() && signals::untracked(fn() {
     let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
     prefs is Some(_) && settings::pref_from(prefs, "noticeWindowOnTop") != "off"
   })
-  guard open_window(.Chat(r), notice?=notice, floating=floating, at_cursor?=at_cursor) else { return false }
+  chat_window_moves(src, r, fn() { open_window(.Chat(r), notice?=notice, floating=floating, at_cursor?=at_cursor) })
+}
+
+///|
+/// Chat `r` shown by a window of its own as `put` puts it there, the window that showed it before letting go of it
+/// after. Whether `put` did.
+fn chat_window_moves(src : Source, r : ChatRef, put : () -> Bool) -> Bool {
+  let previous = if src.read_only { Option::None } else { chat_window_reader(src, r) }
+  guard put() else { return false }
   match previous {
     Some((wid, v)) => {
       // (the window it went to told the core first that it shows the chat, then the one it left let go of it: never a
@@ -114,6 +164,42 @@ pub fn chat_window_open(src : Source, r : ChatRef, notice? : Bool, at_cursor? : 
     }
     None => ()
   }
+  true
+}
+
+///|
+/// Chat `r` in window `wid` (a chat's window of its own) in place of the chat it shows, the window kept as it is (its
+/// size, its place, its level). That chat is left as its window closing leaves it: read on by the window that holds its
+/// place, else let go of. What is open over its page (a menu, a picture) goes with it.
+fn chat_window_replace(src : Source, wid : Int, r : ChatRef) -> Unit {
+  guard windows_here_show.get(wid) is Some(.Chat(was)) else { return }
+  if chat_window_source(was) is Some(at) && chat_window_heir(at, was, wid) is Some((by, dest, v)) {
+    chat_focus_handed(by, was, v, dest)
+  }
+  chat_window_moves(src, r, fn() {
+    ui::as_window(wid, fn() {
+      sf::close_all_presented()
+      if viz_full_open() { viz_close_full() }
+      release_preview()
+      (chat_window_moved.v)(r)
+      lone_page_replace(.Chat(r))
+    })
+    true
+  })
+  |> ignore
+  chat_window_gone(was, wid)
+}
+
+///|
+/// The chat's window this is goes on to chat `r` (chat_window_replace), else the window that shows `r` already comes to
+/// the front. Whether it went on.
+pub fn chat_window_here_replace(src : Source, r : ChatRef) -> Bool {
+  let wid = ui::current_window_id()
+  if signals_untracked_window(r) is Some(other) && other != wid {
+    ui::window_front_here(other) |> ignore
+    return false
+  }
+  chat_window_replace(src, wid, r)
   true
 }
 
@@ -375,7 +461,8 @@ pub fn chat_window_front_at(r : ChatRef, at : Option[Double]) -> Bool {
 }
 
 ///|
-/// Window `wid` of this run, showing chat `r`, closed (window_here_gone's): its reader the first window's again where
+/// Window `wid` of this run, showing chat `r`, closed (window_here_gone's) or gone on to another chat
+/// (chat_window_replace): its reader the first window's again where
 /// its page there is (made again by chat_page_made as the window's goes), as it was taken back; else left.
 fn chat_window_gone(r : ChatRef, wid : Int) -> Unit {
   ignore(wid)

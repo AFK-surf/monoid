@@ -125,7 +125,7 @@ fn window_inbox_next(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     sfbase::go_to(chat, seq)
   }
   let keep = attention_keep_on_open(src, next)
-  sfbase::window_here_replace(.Chat(chat)) |> ignore
+  sfbase::chat_window_here_replace(src, chat) |> ignore
   if keep { sfbase::after_page_opens(fn() { attention_keep(src, next, false) }) }
 }
 
@@ -166,7 +166,7 @@ fn window_inbox_node(slot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         let next = fn() { sf::t("web-pages.chatWindow.next", args=[("n", count.get().to_string())]) }
         sf::capsule_words_button_node(p, next, next, fn() { window_inbox_next(src, r) }, fn() { att_rest_words }, room=8.0, tips=tips, quiet=true, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
         // (在收件箱查看 as the group's icon key, beside the window's own: its words its name and tip)
-        sf::icon_button_node(p, "bell", fn() { sf::t("web-pages.chatWindow.inInbox") }, fn() { window_inbox_view(src, r) }, tips=tips, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
+        sf::icon_button_node(p, "inbox", fn() { sf::t("web-pages.chatWindow.inInbox") }, fn() { window_inbox_view(src, r) }, tips=tips, loc="src/sfdesk/window_inbox.pion@stillfail") |> ignore
       }, loc="src/sfdesk/window_inbox.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/window_inbox.pion@stillfail")
