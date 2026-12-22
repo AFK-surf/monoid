@@ -794,13 +794,14 @@ let carried_said_first : Int = 17184
 /// `go` (someone let in, by email or by `link`) at once where there is nothing to ask; else after a step of the panel's
 /// own that asks one thing, what becomes of the stations the app carries, its two answers the buttons that go on. The
 /// form is left as it was, under it. Of what the form followed (`st.there`), never read anew here: a topic read outside
-/// what shows it may say nothing yet.
-fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : () -> Unit) -> Unit {
+/// what shows it may say nothing yet. `go` is given the stations they are let in beside as they stand at that press (each
+/// answered for, or needing no question): what comes while it waits for the cloud was never asked about.
+fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Bool, go : (codec::Json) -> Unit) -> Unit {
   let there = match st.there.untracked() {
     Some(xs) => collections::arr_filter(xs, fn(x) { !st.settled.untracked().contains(text(Some(x), "id")) })
     None => return
   }
-  if there.length() == 0 { go(); return }
+  if there.length() == 0 { go(st.seen.untracked()); return }
   st.refused.set("")
   let ids = fn(xs : Array[codec::Json]) { collections::arr_map(xs, fn(x) { text(Some(x), "id") }) }
   // (of these alone: one come in meanwhile is asked about before anyone is let in)
@@ -1097,7 +1098,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     |> ignore
     b.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()).then(add_people_last_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_after_carried(core, here, st, true, fn() { add_people_link(core, here, st) }) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::button_node(n, fn() { tr("android-settings.add.linkCopy") }, fn() { add_people_after_carried(core, here, st, true, fn(seen) { add_people_link(core, here, st, seen) }) }, busy=fn() { st.linking.get() }, disabled=fn() { add_people_link_role(st) == "" || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
@@ -1239,7 +1240,7 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
       }
     }, fn() {
       p.focus_let_go()
-      add_people_after_carried(core, here, st, false, fn() { add_people_go(core, here, st) })
+      add_people_after_carried(core, here, st, false, fn(seen) { add_people_go(core, here, st, seen) })
     }, tone=.Primary, busy=fn() { is_doing(core, ["workspace.addMembers"], [("account", here.sub), ("workspace", here.workspace)]) }, disabled=fn() { add_people_emails(st).length() == 0 || st.there.get() is Option::None }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -1252,13 +1253,13 @@ fn add_people_foot(v : view::View, core : Core, here : Here, st : AddPeople, clo
 /// Those to add added (`workspace.addMembers`) with the role chosen: what came of it said in the form's place (joined,
 /// added to join at their first sign-in, in already, whose mail could not be sent; where the lock's change no station took yet, that sentence), or
 /// why not under it.
-fn add_people_go(core : Core, here : Here, st : AddPeople) -> Unit {
+fn add_people_go(core : Core, here : Here, st : AddPeople, seen : codec::Json) -> Unit {
   let emails = signals::untracked(fn() { add_people_emails(st) })
   guard emails.length() > 0 else { return }
   st.error.set("")
   (core.call)(
     "workspace.addMembers",
-    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("stations", st.seen.untracked()), ("account", str(here.sub))]),
+    obj([("workspace", str(here.workspace)), ("role", str(st.role.untracked())), ("emails", codec::Json::Array(collections::arr_map(emails, str))), ("stations", seen), ("account", str(here.sub))]),
     fn(r) {
       match r {
         // (a change of the lock no station took yet: its sentence in the done words' place)
@@ -1301,7 +1302,7 @@ fn add_people_link_said(st : AddPeople) -> String {
 /// A link to whoever opens it first, of the role it may have, put on the system's clipboard and shown under its button:
 /// reuse the same role's link while it can still hold a seat, or replace it with a new one. Take back the old link first
 /// so the replacement holds just one seat even if this device's clock is ahead of the cloud.
-fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
+fn add_people_link(core : Core, here : Here, st : AddPeople, seen : codec::Json) -> Unit {
   let role = signals::untracked(fn() { add_people_link_role(st) })
   guard role != "" && !st.linking.untracked() else { return }
   let (held_role, held_id, held_url, held_expiry) = st.link.untracked()
@@ -1316,7 +1317,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
   st.error.set("")
   st.linking.set(true)
   if held_id == "" {
-    add_people_link_make(core, here, st, role)
+    add_people_link_make(core, here, st, role, seen)
     return
   }
   (core.call)("workspace.revokeInvitation", obj([("workspace", str(here.workspace)), ("invitation", str(held_id)), ("account", str(here.sub))]), fn(r) {
@@ -1327,7 +1328,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
       }
       _ => {
         st.link.set(("", "", "", Option::None))
-        add_people_link_make(core, here, st, role)
+        add_people_link_make(core, here, st, role, seen)
       }
     }
   })
@@ -1335,8 +1336,8 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
 
 ///|
 /// add_people_link's link of `role` made, kept with its role, id and expiry, and copied.
-fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String) -> Unit {
-  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("stations", st.seen.untracked()), ("account", str(here.sub))]), fn(r) {
+fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String, seen : codec::Json) -> Unit {
+  (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("stations", seen), ("account", str(here.sub))]), fn(r) {
     st.linking.set(false)
     match r {
       Ok(v) => {

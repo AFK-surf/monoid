@@ -51,13 +51,14 @@ export class DirectoryStations {
   async createEnrollment(sub: string, workspace: string, name: string, alone = false): Promise<{ token: string; expires_at: number }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
-    if (alone && !this.#alone(workspace)) fail(409, "not_alone");
+    if (alone && !this.#alone(workspace, sub)) fail(409, "not_alone");
     return this.enrollment(sub, workspace, name, false, alone);
   }
 
-  /** Whether `workspace` is one person's, nobody else added or invited, with no whole station but `station`. */
-  #alone(workspace: string, station: string | null = null): boolean {
+  /** Whether `workspace` is `sub`'s alone, nobody else added or invited, with no whole station but `station`: they may have left it to another since they asked. */
+  #alone(workspace: string, sub: string, station: string | null = null): boolean {
     return this.#db.onePersons(workspace)
+      && Boolean(this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, sub))
       && this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station)!.n === 0;
   }
 
@@ -278,7 +279,7 @@ export class DirectoryStations {
     // Re-enrolling in the same workspace under the other mode counts toward that mode's cap.
     const sameKind = member && (existing?.rig === 1) === rig;
     if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
-    if (row!.alone === 1 && !this.#alone(workspace, station)) fail(409, "not_alone");
+    if (row!.alone === 1 && !this.#alone(workspace, row!.created_by as string, station)) fail(409, "not_alone");
     const left = join ? [] : was.filter((w) => w !== workspace);
     // A whole station whose identity this cloud never enrolled before, enrolled by one who claimed a referral: the
     // claim counts (referrals.ts). Each identity is noted as enrolled for good, and the account as having begun.

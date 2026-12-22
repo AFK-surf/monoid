@@ -58,6 +58,20 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     assert.deepEqual(await invite({ stations: [] }), [409, "stations_changed"]);
     assert.equal(await add({ stations: ["another", mac.id] }), 200);
 
+    // Its person left it to another between the token and its use: one person's still, and not theirs.
+    const { code: next } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const left = ((await (await bob("POST", "/v1/workspaces", { name: "Left", invite_code: next })).json()) as any).id as string;
+    const late = ((await (await bob("POST", `/v1/workspaces/${left}/enrollments`, { name: "Mac", alone: true })).json()) as any).token as string;
+    const dave = h.as(await h.login("dave"));
+    const toDave = (await (await bob("POST", `/v1/workspaces/${left}/invitations`, { role: "owner", email: "dave@example.test" })).json()) as any;
+    assert.equal((await dave("POST", "/v1/invitations/accept", { token: toDave.token })).status, 200);
+    const me = ((await (await bob("GET", `/v1/workspaces/${left}`)).json()) as any).members.find((m: any) => m.email === "bob@example.test").sub as string;
+    assert.equal((await bob("DELETE", `/v1/workspaces/${left}/members/${me}`)).status, 200);
+    const second = await station();
+    assert.deepEqual(await second.enroll(late), [409, "not_alone"]);
+    const theirs = (await (await dave("GET", `/v1/workspaces/${left}`)).json()) as any;
+    assert.deepEqual([theirs.members.length, theirs.invitations.length, theirs.stations], [1, 0, []]);
+
     // One a person adds by hand is held to neither: nobody else need be out, nor its adding said.
     assert.deepEqual(await (await station()).enroll(await token({})), [200, false]);
     assert.equal(await invite({ stations: [mac.id] }), 200);
