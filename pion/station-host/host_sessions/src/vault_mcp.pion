@@ -314,9 +314,9 @@ fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
 // A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
 // the store's `sessionRemoved`).
 // The workspaces whose grants here it ended are answered, to be told so.
-fn VaultRuns::archived(self : VaultRuns, session : String, remoting : Remoting) -> Array[String] {
+fn VaultRuns::archived(self : VaultRuns, session : String, remoting : Remoting, db : Option[sql_db::Db] = None) -> Array[String] {
   let _ = self.cancel_session(session)
-  let ended = self.door.end_session_workspaces(session)
+  let ended = self.door.end_session_workspaces(session, db=db)
   if self.plane.is_none() { return ended }
   let told = self.away.with_lock(fn(held) {
     let told : Array[(String,String,String)] = []
