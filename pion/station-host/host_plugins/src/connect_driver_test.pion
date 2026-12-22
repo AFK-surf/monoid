@@ -360,3 +360,59 @@ test "connect (R3): a connect's users together post at most 120 messages a minut
   c.now = EMIT_WINDOW_MS
   ck(d.perform(proto::Effect::EmitConnectMessage(1000L, "fresh-uid", "room-1", "m")) is proto::AsyncResult::Ack(_), "a minute on, again")
 }
+
+test "connect: ws_send secretRef substitutes JSON-escaped secret, checks host and pins raw+escaped echo even on send failure" (w : World) {
+  station_sys::set_world(w)
+  let tricky = "bot-7Hq2\"quote\\slash\t99"
+  let escaped = "bot-7Hq2\\\"quote\\\\slash\\t99"
+  let secret_fn = fn(_k : String, _h : String) -> Result[Secret, proto::PolicyError] {
+    Ok(Secret::{ value: tricky, active: fn() { true } })
+  }
+  let f = FakeWire::new()
+  let c = TestClock::{ now: 0L }
+  let posted : Array[ConnectMessage] = []
+  let data = temp_data("connect-ws-send-secret")
+  let env = CallEnv::{ secret: fn(_p, k, h) { secret_fn(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let d = ConnectDriver::new(PluginTools::new(data, SyncBox::new()), WS, "monoid.example.connect-echo", echo_manifest(), crypto::sha256_hex(echo_wasm()), echo_wasm(), f.wire(secret=secret_fn), env, fn(m) { posted.push(m) })
+  ck(d.start() is Ok(_), "started")
+  // Valid ws_send with secretRef on the open socket: JSON-escaped without Bearer prefix.
+  ck(d.perform(proto::Effect::WsSend(10L, 1L, "{\"op\":2,\"d\":{\"token\":\"{{MONOID_SECRET}}\"}}", false, "bot_token")) is proto::AsyncResult::Ack(_), "ws_send secretRef ack")
+  match f.socks.get(1L) {
+    Some(s) => {
+      let last = s.got[s.got.length() - 1]
+      ck(last == "{\"op\":2,\"d\":{\"token\":\"" + escaped + "\"}}", "substituted without prefix: " + last)
+    }
+    None => panic("socket 1")
+  }
+  // Fail-closed on binary: true or wrong placeholder count.
+  ck(d.perform(proto::Effect::WsSend(11L, 1L, "AAEC", true, "bot_token")) is proto::AsyncResult::Failed(_, "ws_secret_binary", _), "binary refused")
+  ck(d.perform(proto::Effect::WsSend(12L, 1L, "{\"op\":2}", false, "bot_token")) is proto::AsyncResult::Failed(_, "ws_secret_placeholder", _), "missing placeholder refused")
+  ck(d.perform(proto::Effect::WsSend(13L, 1L, "{{MONOID_SECRET}}{{MONOID_SECRET}}", false, "bot_token")) is proto::AsyncResult::Failed(_, "ws_secret_placeholder", _), "duplicate placeholder refused")
+  // Inbound frame echoing either raw or JSON-escaped secret is withheld.
+  let before = posted.length()
+  ck(d.frame(1L, "{\"user\":\"u1\",\"thread\":\"t1\",\"text\":\"echo " + tricky + "\"}") is Err(_), "raw echo withheld")
+  ck(d.frame(1L, "{\"user\":\"u1\",\"thread\":\"t1\",\"text\":\"echo " + escaped + "\"}") is Err(_), "escaped echo withheld")
+  ck(posted.length() == before, "raw and escaped echoes withheld")
+  // Even when wire.send fails, both raw and escaped forms are still recorded in given/pinned.
+  let f2 = FakeWire::new()
+  let mut fail_send = false
+  let base_wire = f2.wire(secret=secret_fn)
+  let wire2 = Wire::{
+    open: base_wire.open,
+    send: fn(conn, text, bin) {
+      if fail_send {
+        return Err("broken pipe")
+      }
+      (base_wire.send)(conn, text, bin)
+    },
+    close: base_wire.close,
+  }
+  let posted2 : Array[ConnectMessage] = []
+  let d2 = ConnectDriver::new(PluginTools::new(temp_data("connect-ws-send-fail"), SyncBox::new()), WS, "monoid.example.connect-echo", echo_manifest(), crypto::sha256_hex(echo_wasm()), echo_wasm(), wire2, env, fn(m) { posted2.push(m) })
+  ck(d2.start() is Ok(_), "started 2")
+  fail_send = true
+  ck(d2.perform(proto::Effect::WsSend(20L, 1L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "bot_token")) is proto::AsyncResult::Failed(_, "ws_send", _), "send failure reported")
+  let before2 = posted2.length()
+  ck(d2.frame(1L, "{\"user\":\"u1\",\"thread\":\"t1\",\"text\":\"" + escaped + "\"}") is Err(_), "escaped echo still withheld after send failure")
+  ck(posted2.length() == before2, "nothing posted after send failure echo")
+}

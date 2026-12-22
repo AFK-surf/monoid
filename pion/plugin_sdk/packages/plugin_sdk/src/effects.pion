@@ -73,14 +73,22 @@ pub fn Effects::ws_connect(self : Effects, url : String, secret_ref : String) ->
 
 pub fn Effects::ws_send(self : Effects, conn : Int64, payload : String) -> Int64 {
   let id = self.id()
-  self.items.push(proto::Effect::WsSend(id, conn, payload, false))
+  self.items.push(proto::Effect::WsSend(id, conn, payload, false, ""))
+  id
+}
+
+/// A text WebSocket message whose single `proto::WS_SECRET_PLACEHOLDER` (`{{MONOID_SECRET}}`) is replaced by the
+/// host with the JSON-string-escaped value of `secret_ref` before the frame goes (omitting `inject.header`/`prefix`).
+pub fn Effects::ws_send_with_secret(self : Effects, conn : Int64, payload : String, secret_ref : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::WsSend(id, conn, payload, false, secret_ref))
   id
 }
 
 /// A binary WebSocket message: `payload_b64` is its bytes in standard base64 (the host sends them as one binary frame).
 pub fn Effects::ws_send_binary(self : Effects, conn : Int64, payload_b64 : String) -> Int64 {
   let id = self.id()
-  self.items.push(proto::Effect::WsSend(id, conn, payload_b64, true))
+  self.items.push(proto::Effect::WsSend(id, conn, payload_b64, true, ""))
   id
 }
 

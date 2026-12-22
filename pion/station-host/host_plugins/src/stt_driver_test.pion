@@ -213,6 +213,23 @@ test "stt: a refused format, a service that cannot be reached, a loopback answer
   // (the service failing ends the session as an error, its socket closed)
   service_says(d4, 1L, websocket::Message::Text("{\"type\":\"error\",\"message\":\"quota\"}"))
   ck(stt_ended(told4) == "error:stt_service" && !stt_sock(f4, 1L).open, "the service's failure: " + stt_ended(told4))
+  // (ws_send secretRef: JSON-escaped substitution without prefix + escaped echo withheld)
+  let tricky = "sk-stt\"quote\\slash\t99"
+  let escaped = "sk-stt\\\"quote\\\\slash\\t99"
+  let f_sec = FakeWire::new()
+  let told_sec : Array[SttEvent] = []
+  let sec_fn = fn(_k : String, _h : String) -> Result[Secret, proto::PolicyError] {
+    Ok(Secret::{ value: tricky, active: fn() { true } })
+  }
+  let env_sec = CallEnv::{ secret: fn(_p, k, h) { sec_fn(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let d_sec = SttDriver::new(PluginTools::new(temp_data("stt-ws-send-secret"), SyncBox::new()), WS, "monoid.example.stt-stream", "stt-000000000000000000000009", stt_manifest("provider_stt_stream_demo"), crypto::sha256_hex(stt_wasm("provider_stt_stream_demo")), stt_wasm("provider_stt_stream_demo"), f_sec.wire(secret=sec_fn), env_sec, "sub-lin", "dev-1", fn(ev) { told_sec.push(ev) })
+  let _ = d_sec.start(stt_ask("pcm_s16le"))
+  ck(d_sec.perform(proto::Effect::WsSend(10L, 1L, "{\"auth\":\"{{MONOID_SECRET}}\"}", false, "api_key")) is proto::AsyncResult::Ack(_), "stt ws_send secretRef ack")
+  let got_s = stt_sock(f_sec, 1L).got
+  ck(got_s[got_s.length() - 1] == "{\"auth\":\"" + escaped + "\"}", "stt substituted without prefix")
+  ck(d_sec.perform(proto::Effect::WsSend(11L, 1L, "AAEC", true, "api_key")) is proto::AsyncResult::Failed(_, "ws_secret_binary", _), "stt binary refused")
+  service_says(d_sec, 1L, websocket::Message::Text("{\"type\":\"partial\",\"segment\":0,\"text\":\"" + escaped + "\"}"))
+  ck(stt_said(told_sec) == "", "stt escaped echo withheld")
   // (a stream losing its service hears nothing more)
   let f5 = FakeWire::new()
   let told5 : Array[SttEvent] = []
