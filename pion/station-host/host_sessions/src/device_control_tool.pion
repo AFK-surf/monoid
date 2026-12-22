@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_devices"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_common"
@@ -9,6 +10,9 @@ import "station_sys"
 enum DeviceControlTarget {
   Airplay(host_devices::AirplayDevice)
   AndroidTv(String, String, String, ImmArray[String])
+  RigAirplay(host_devices::AirplayDevice, String, String, String, host_devices::DevicesService)
+  RigAndroidTv(String, String, String, ImmArray[String], String, String, String, host_devices::DevicesService)
+  Tunnel(Int, String, String)
 }
 
 struct DeviceControlJob {
@@ -31,6 +35,28 @@ fn DeviceControlJob::run(self : DeviceControlJob, w : World) -> Unit {
       Ok(result) => base_codec::json_stringify(result)
       Err(e) => e.message
     }
+    RigAirplay(device, rig_id, station_id, session, svc) => {
+      let run_stop = host_runtime::CancelToken::child(self.stop)
+      match svc.open_rig_device_tunnel(device.workspace, rig_id, station_id, session, device.id, run_stop) {
+        Err(e) => e.message
+        Ok(prep) => {
+          match prep.target {
+            host_devices::RigDeviceTarget::Airplay(live_dev) => {
+              let out = match host_devices::airplay_control(w, run_stop, self.data, self.assets, live_dev, self.action, payload, self.audio) {
+                Ok(result) => base_codec::json_stringify(result)
+                Err(e) => e.message
+              }
+              if let Some(tid) = prep.tunnel_id { svc.release_rig_tunnel(tid) }
+              out
+            }
+            _ => {
+              if let Some(tid) = prep.tunnel_id { svc.release_rig_tunnel(tid) }
+              "device kind changed; no longer an AirPlay device"
+            }
+          }
+        }
+      }
+    }
     AndroidTv(id,workspace,target,protocols) => {
       let device = host_devices::AndroidTvDevice::{id,workspace,target,protocols:protocols.to_array()}
       let result = if self.action == "screenshot" { self.screenshot(w,device) } else {
@@ -41,14 +67,52 @@ fn DeviceControlJob::run(self : DeviceControlJob, w : World) -> Unit {
       }
       match result { Ok(value) => base_codec::json_stringify(value); Err(e) => e }
     }
+    RigAndroidTv(id, workspace, _target, _protocols, rig_id, station_id, session, svc) => {
+      let run_stop = host_runtime::CancelToken::child(self.stop)
+      match svc.open_rig_device_tunnel(workspace, rig_id, station_id, session, id, run_stop) {
+        Err(e) => e.message
+        Ok(prep) => {
+          match prep.target {
+            host_devices::RigDeviceTarget::AndroidTv(tid, tws, ttarget, tprotos) => {
+              let device = host_devices::AndroidTvDevice::{ id: tid, workspace: tws, target: ttarget, protocols: tprotos.to_array() }
+              let result = if self.action == "screenshot" { self.screenshot(w, device, stop=run_stop) } else {
+                match host_devices::android_tv_control(w, run_stop, self.data, device, self.action, payload.unwrap_or(base_codec::json_obj([]))) {
+                  Ok(result) => Ok(result)
+                  Err(e) => Err(e.message)
+                }
+              }
+              if let Some(rtid) = prep.tunnel_id { svc.release_rig_tunnel(rtid) }
+              match result { Ok(value) => base_codec::json_stringify(value); Err(e) => e }
+            }
+            _ => {
+              if let Some(rtid) = prep.tunnel_id { svc.release_rig_tunnel(rtid) }
+              "device kind changed; no longer an Android TV device"
+            }
+          }
+        }
+      }
+    }
+    Tunnel(port, kind, device_id) => {
+      let res = if kind == "android_tv" && self.action == "screenshot" {
+        device_http_post_screenshot(w, self.stop, port, self.data, self.directory, device_id)
+      } else if kind == "airplay" && self.action == "stream_audio" {
+        device_http_post_stream_audio(w, self.stop, port, self.audio)
+      } else {
+        device_http_post_action(w, self.stop, port, self.action, self.payload)
+      }
+      match res { Ok(v) => v; Err(e) => e }
+    }
   }
   answer(self.rid,Ok(answer_text),self.done)
 }
 
-fn DeviceControlJob::screenshot(self : DeviceControlJob, w : World, device : host_devices::AndroidTvDevice) -> Result[base_codec::Json,String] {
-  let picture = match host_devices::android_tv_screenshot(w,self.stop,self.data,device) { Ok(p) => p; Err(e) => return Err(e.message) }
+fn DeviceControlJob::screenshot(self : DeviceControlJob, w : World, device : host_devices::AndroidTvDevice, stop~ : host_runtime::CancelToken = self.stop) -> Result[base_codec::Json,String] {
+  if host_runtime::cancelled(stop) { return Err("cancelled") }
+  let picture = match host_devices::android_tv_screenshot(w,stop,self.data,device) { Ok(p) => p; Err(e) => return Err(e.message) }
+  if host_runtime::cancelled(stop) { return Err("cancelled") }
   let directory = if self.directory == "" { self.data+"/run" } else { self.directory }
   if !fs_mkdir_p(w,directory) { return Err("cannot prepare the screenshot directory") }
+  if host_runtime::cancelled(stop) { return Err("cancelled") }
   let path = directory+"/android-tv-"+device.id+"-"+clock_now_ms(w).to_string()+".png"
   if !station_sys::write_file_atomic(path,picture.png) { return Err("cannot save the Android TV screenshot") }
   Ok(base_codec::json_obj([
@@ -57,36 +121,240 @@ fn DeviceControlJob::screenshot(self : DeviceControlJob, w : World, device : hos
   ]))
 }
 
-fn device_control_mcp(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, session : String, workspace : Option[String], id : base_codec::Json, args : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+fn resolve_device_control_target(
+  w : World,
+  db : sql_db::Db,
+  tunnels : LocalDeviceTunnels,
+  data : String,
+  ws : String,
+  session : String,
+  given : String,
+  devices : Option[host_devices::DevicesService],
+  plane : Option[host_mesh::PlaneInbox],
+) -> Result[DeviceControlTarget, (String, Bool)] {
+  let is_rig = match host_devices::sqlite_workspace_is_rig(data + "/stillfail.db", ws) {
+    Ok(flag) => flag
+    Err(e) => return Err((e.message, true))
+  }
+  let all_devices = match devices {
+    Some(svc) => match collect_workspace_devices(w, db, svc, plane, data, ws, session) {
+      Ok(ds) => ds
+      Err(e) => return Err((e, true))
+    }
+    None => {
+      let rows = match registered_devices(db, ws) { Ok(rs) => rs; Err(e) => return Err((e, true)) }
+      let (sid, sname) = local_station_info(w, data)
+      let out : Array[WorkspaceDevice] = []
+      for row in rows { out.push(workspace_device_from_station_row(row, sid, sname)) }
+      out
+    }
+  }
+  let picked = match resolve_named_device(all_devices, given) {
+    Ok(d) => d
+    Err(_) => {
+      if is_rig {
+        return Err(("Devices on rigs need an owner grant through device_use.", false))
+      }
+      return Err(("No device " + given + ". Call device_list for the devices in this workspace.", false))
+    }
+  }
+  if picked.kind != "airplay" && picked.kind != "android_tv" {
+    return Err((picked.name + " is a " + picked.kind + " device, not an airplay or android_tv device: use device_use instead.", false))
+  }
+  let (self_id, _) = local_station_info(w, data)
+  let is_local_rig = picked.via == "rig" && (picked.rig_id == "" || picked.rig_id == self_id)
+  // For local rig devices, ALWAYS enforce live `probe_rig_tunnel` (held, expiry, revocation, deletion)
+  // even before reusing an already-open tunnel port!
+  if is_local_rig {
+    let rid = if picked.rig_id != "" { picked.rig_id } else { self_id }
+    match devices {
+      Some(svc) => match svc.probe_rig_tunnel(ws, rid, self_id, session, picked.id) {
+        Ok(_) => ()
+        Err(e) => {
+          if e.status == 403 && e.message.contains("no owner-signed grant") {
+            return Err((picked.name + " requires owner approval before control: call device_use {device: " + base_codec::json_stringify(base_codec::json_str(picked.name)) + ", reason: \"...\"} first.", false))
+          }
+          return Err((e.message, true))
+        }
+      }
+      None => return Err(("devices service unavailable for rig authorization", true))
+    }
+  }
+  // 1. Reuse an already-open tunnel port (`device_use` opened it for local station, remote station, or authorized rig).
+  match lookup_workspace_device_port(tunnels, plane, session, picked.id) {
+    Some(port) => return Ok(DeviceControlTarget::Tunnel(port, picked.kind, picked.id))
+    None => ()
+  }
+  let is_local_whole = picked.via == "station" && (picked.station == "" || picked.station == self_id)
+  // 2. Local whole-station device: enforce local rig-workspace gate if this station is a rig in `ws`, else run directly.
+  if is_local_whole {
+    if is_rig {
+      match devices {
+        Some(svc) => match svc.probe_rig_tunnel(ws, self_id, self_id, session, picked.id) {
+          Ok(_) => return match picked.kind {
+            "airplay" => Ok(DeviceControlTarget::RigAirplay(host_devices::AirplayDevice::{ id: picked.id, workspace: ws, target: picked.target }, self_id, self_id, session, svc.clone()))
+            _ => Ok(DeviceControlTarget::RigAndroidTv(picked.id, ws, picked.target, picked.protocols, self_id, self_id, session, svc.clone()))
+          }
+          Err(e) => {
+            if e.status == 403 && e.message.contains("no owner-signed grant") {
+              return Err((picked.name + " requires owner approval before control: call device_use {device: " + base_codec::json_stringify(base_codec::json_str(picked.name)) + ", reason: \"...\"} first.", false))
+            }
+            return Err((e.message, true))
+          }
+        }
+        None => return Err((picked.name + " requires owner approval before control: call device_use {device: " + base_codec::json_stringify(base_codec::json_str(picked.name)) + ", reason: \"...\"} first.", false))
+      }
+    }
+    return match picked.kind {
+      "airplay" => Ok(DeviceControlTarget::Airplay(host_devices::AirplayDevice::{ id: picked.id, workspace: ws, target: picked.target }))
+      _ => Ok(DeviceControlTarget::AndroidTv(picked.id, ws, picked.target, picked.protocols))
+    }
+  }
+  // 3. Remote whole-station device: auto-open peer device tunnel via mesh plane (Node `module.ts:334-335`).
+  if picked.via == "station" {
+    match plane {
+      Some(p) => match plane_open_device_tunnel(p, session, ws, picked.station, picked.id, picked.name) {
+        Ok(port) => return Ok(DeviceControlTarget::Tunnel(port, picked.kind, picked.id))
+        Err(e) => return Err((e, false))
+      }
+      None => return Err(("this station cannot reach devices over the mesh", false))
+    }
+  }
+  // 4. Rig device: local rig already passed live `probe_rig_tunnel` above; remote rig opens via mesh plane.
+  if picked.via == "rig" {
+    if is_local_rig {
+      let rid = if picked.rig_id != "" { picked.rig_id } else { self_id }
+      match devices {
+        Some(svc) => return match picked.kind {
+          "airplay" => Ok(DeviceControlTarget::RigAirplay(host_devices::AirplayDevice::{ id: picked.id, workspace: ws, target: picked.target }, rid, self_id, session, svc.clone()))
+          _ => Ok(DeviceControlTarget::RigAndroidTv(picked.id, ws, picked.target, picked.protocols, rid, self_id, session, svc.clone()))
+        }
+        None => return Err(("devices service unavailable for rig authorization", true))
+      }
+    }
+    if !rig_device_may_use(db, ws, session, picked) {
+      return Err((picked.name + " requires owner approval before control: call device_use {device: " + base_codec::json_stringify(base_codec::json_str(picked.name)) + ", reason: \"...\"} first.", false))
+    }
+    match plane {
+      Some(p) => match plane_open_device_tunnel(p, session, ws, picked.rig_id, picked.id, picked.name) {
+        Ok(port) => return Ok(DeviceControlTarget::Tunnel(port, picked.kind, picked.id))
+        Err(e) => return Err((e, false))
+      }
+      None => return Err(("this station cannot reach devices over the mesh", false))
+    }
+  }
+  Err((picked.name + " requires owner approval before control: call device_use {device: " + base_codec::json_stringify(base_codec::json_str(picked.name)) + ", reason: \"...\"} first.", false))
+}
+
+struct DeviceControlResolveJob {
+  db_path : String
+  data : String
+  assets : String
+  tunnels : LocalDeviceTunnels
+  ws : String
+  session : String
+  given : String
+  directory : String
+  action : String
+  payload : String
+  audio : String
+  stop : host_runtime::CancelToken
+  rid : String
+  done : host_http::Pending
+  devices : Option[host_devices::DevicesService]
+  plane : host_mesh::PlaneInbox
+}
+
+fn DeviceControlResolveJob::run(self : DeviceControlResolveJob, w : World) -> Unit {
+  if host_runtime::cancelled(self.stop) {
+    answer(self.rid, Err("station stopping"), self.done)
+    return
+  }
+  let resolved = match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+    Ok(wdb) => {
+      let r = resolve_device_control_target(w, wdb, self.tunnels, self.data, self.ws, self.session, self.given, self.devices, Some(self.plane))
+      wdb.close()
+      r
+    }
+    Err(e) => Err((e.message, true))
+  }
+  match resolved {
+    Ok(target) => {
+      let job = DeviceControlJob::{ data: self.data, assets: self.assets, device: target, directory: self.directory, action: self.action, payload: self.payload, audio: self.audio, stop: self.stop, rid: self.rid, done: self.done }
+      job.run(w)
+    }
+    Err((msg, is_err)) => {
+      let rpc = RpcResult::{
+        jsonrpc: "2.0",
+        id: match base_codec::json_parse(self.rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+        result: text_result(msg, is_err),
+      }
+      let _ = self.done.send(reply(200, rpc.to_json()))
+    }
+  }
+}
+
+fn DeviceControlResolveJob::refuse(self : DeviceControlResolveJob) -> Unit {
+  answer(self.rid, Err("station stopping"), self.done)
+}
+
+fn device_control_mcp(
+  w : World,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  pool : WaitPool,
+  session : String,
+  workspace : Option[String],
+  id : base_codec::Json,
+  args : base_codec::Json,
+  done : host_http::Pending,
+  devices~ : Option[host_devices::DevicesService] = None,
+  plane~ : Option[host_mesh::PlaneInbox] = None,
+  workers~ : Option[Scope] = None,
+) -> Option[base_codec::Json] {
   let given = field(args,"device").trim()
   let action = field(args,"action").trim()
   if given == "" { return Some(text_result("device is required: call device_list first.",false)) }
   if action == "" { return Some(text_result("action is required.",false)) }
   let ws = workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or(""))
   if ws == "" || ws == "*" { return Some(text_result("workspace required",true)) }
-  match host_devices::sqlite_workspace_is_rig(owner.data+"/stillfail.db",ws) {
-    Ok(false) => ()
-    Ok(true) => return Some(text_result("Devices on rigs need an owner grant through device_use.",false))
-    Err(e) => return Some(text_result(e.message,true))
-  }
-  let rows = match registered_devices(db,ws) { Ok(rows) => rows; Err(e) => return Some(text_result(e,true)) }
-  let named = station_common::ascii_lower(given)
-  let mut picked : Option[base_codec::Json] = None
-  for row in rows {
-    if field(row,"id") == given { picked = Some(row); break }
-    if station_common::ascii_lower(field(row,"name")) == named { picked = Some(row) }
-  }
-  let row = match picked { Some(row) => row; None => return Some(text_result("No device "+given+". Call device_list for the devices in this workspace.",false)) }
-  let kind = field(row,"kind")
-  let label = field(row,"name")
-  let device_id = field(row,"id")
-  let target = field(row,"target")
-  let device = match kind {
-    "airplay" => DeviceControlTarget::Airplay(host_devices::AirplayDevice::{id:device_id,workspace:ws,target})
-    "android_tv" => DeviceControlTarget::AndroidTv(device_id,ws,target,host_devices::android_tv_protocols(row).to_imm())
-    _ => return Some(text_result(label+" is a "+kind+" device, not an airplay or android_tv device: use device_use instead.",false))
-  }
   let payload = base_codec::json_stringify(prop(args,"args"))
-  let job = DeviceControlJob::{data:owner.data,assets:owner.assets,device,directory:session_workspace_dir(db,session),action,payload,audio:field(args,"audio_path"),stop:owner.stop,rid:base_codec::json_stringify(id),done}
+  let audio = field(args,"audio_path")
+  let directory = session_workspace_dir(db,session)
+  let rid = base_codec::json_stringify(id)
+  // When `plane` is present, offload peer device discovery + tunnel lookup/open onto the bounded `pool`.
+  match plane {
+    Some(p) => {
+      let dev_opt = match devices { Some(s) => Some(s.clone()); None => None }
+      let job = DeviceControlResolveJob::{
+        db_path: owner.data + "/stillfail.db",
+        data: owner.data,
+        assets: owner.assets,
+        tunnels: owner.device_tunnels,
+        ws: ws,
+        session: session,
+        given: given,
+        directory: directory,
+        action: action,
+        payload: payload,
+        audio: audio,
+        stop: owner.stop,
+        rid: rid,
+        done: done,
+        devices: move dev_opt,
+        plane: p,
+      }
+      if pool.submit(Job::DeviceControlResolve(job)) {
+        return None
+      }
+      return Some(text_result("the station is busy; ask again shortly", true))
+    }
+    None => ()
+  }
+  let device = match resolve_device_control_target(w, db, owner.device_tunnels, owner.data, ws, session, given, devices, plane) {
+    Ok(t) => t
+    Err((msg, is_err)) => return Some(text_result(msg, is_err))
+  }
+  let job = DeviceControlJob::{data:owner.data,assets:owner.assets,device,directory,action,payload,audio,stop:owner.stop,rid,done}
   if pool.submit(DeviceControl(job)) { None } else { Some(text_result("the station is busy; ask again shortly",true)) }
 }

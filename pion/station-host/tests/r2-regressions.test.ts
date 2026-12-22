@@ -465,6 +465,9 @@ test("a Claude chat receives station instructions and resumes its SQLite session
       '  shift',
       'done',
       'IFS= read -r prompt',
+      'project=$(pwd -P | sed \'s/[^A-Za-z0-9]/-/g\')',
+      'mkdir -p "$CLAUDE_CONFIG_DIR/projects/$project"',
+      'printf \'{"type":"assistant","sessionId":"%s"}\\n\' "$sid" >> "$CLAUDE_CONFIG_DIR/projects/$project/$sid.jsonl"',
       'url=$(cat "$CLAUDE_CONFIG_DIR/mcp-url")',
       'curl -fsS -o /dev/null "$url" -H "Authorization: Bearer $STILLFAIL_MCP_TOKEN" -H "Content-Type: application/json" --data \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_state","arguments":{"kind":"all_done","done":"Fixture answered"}}}\'',
       // The first turn's ID is in its result. Some resumed streams have no init frame at all.

@@ -172,6 +172,9 @@ fn codex_emit_live(turn : ThreadTurn, method : String, params : base_codec::Json
 
 enum Answer {
   Open(ThreadTurn)
+  OpenRetried(ThreadTurn)
+  CheckTools(ThreadTurn, String, String)
+  ReleaseForTools(ThreadTurn)
   Release(ThreadTurn)
   Started(ThreadTurn)
   // The RPC confirms that Codex accepted the steer. Its userMessage item
@@ -200,11 +203,43 @@ fn codex_send(write : (String) -> Result[Unit,String], state : CodexState, metho
   write(CodexRequest::{id:Some(id),method:method,params:params}.to_json()+"\n")
 }
 
-fn codex_open(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn) -> Result[Unit,String] {
+fn codex_station_tools_failed(frame : base_codec::Json) -> Bool {
+  if !matches_null(prop(frame, "error")) { return false }
+  match prop(prop(frame, "result"), "data") {
+    Arr(items) => {
+      for s in items {
+        if field(s, "name") == "stillfail" && field(s, "runtimeStatus") == "failed" {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn codex_check_tools(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, tid : String, rollout_path : String) -> Result[Unit,String] {
+  let params = base_codec::json_obj([
+    ("threadId", base_codec::json_str(tid)),
+    ("serverName", base_codec::json_str("stillfail")),
+    ("detail", base_codec::json_str("toolsAndAuthOnly")),
+  ])
+  codex_send(write, state, "mcpServerStatus/list", params, Answer::CheckTools(turn, tid, rollout_path))
+}
+
+fn codex_open(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, retried~ : Bool = false, host_home~ : String = "") -> Result[Unit,String] {
   if turn.fresh { turn.thread_id = "" }
   let params = match base_codec::json_parse(turn.request.options) { Ok(Obj(fields)) => fields; _ => return Err("invalid Codex thread settings") }
-  let method = if turn.thread_id != "" { base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id)); "thread/resume" } else { "thread/start" }
-  codex_send(write,state,method,base_codec::json_obj(params),Answer::Open(turn))
+  let home_dir = if host_home != "" { host_home } else { station_sys::homedir() }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  codex_inject_host_skills_off(params, home_dir, sep=sep)
+  let method = if turn.thread_id != "" {
+    base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id))
+    base_codec::json_obj_set(params,"excludeTurns",base_codec::json_bool(true))
+    "thread/resume"
+  } else { "thread/start" }
+  let answer = if retried { Answer::OpenRetried(turn) } else { Answer::Open(turn) }
+  codex_send(write,state,method,base_codec::json_obj(params),answer)
 }
 
 fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, turn : ThreadTurn, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Result[Unit,String] {
@@ -248,7 +283,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Open(t) | Release(t) | Started(t) | Steer(t, _, _) | Accepted(t, _) =>
+      Open(t) | OpenRetried(t) | CheckTools(t, _, _) | ReleaseForTools(t) | Release(t) | Started(t) | Steer(t, _, _) | Accepted(t, _) =>
       if t.request.input.turn == input.turn { let _ = state.pending.remove(id) }
       Renew | RateLimits(_, _) => ()
     }
@@ -544,8 +579,12 @@ fn codex_oversized(write : (String) -> Result[Unit,String], state : CodexState, 
     RateLimits(reply, _) => { let _ = reply.send(Err("oversized Codex reply")) }
     // A successful resume can include the whole history. We already know which thread we resumed.
     Open(turn) if turn.thread_id != "" && !matches_null(prop(frame,"result")) && matches_null(prop(frame,"error")) =>
+    return codex_check_tools(write,state,turn,turn.thread_id,"")
+    OpenRetried(turn) if turn.thread_id != "" && !matches_null(prop(frame,"result")) && matches_null(prop(frame,"error")) =>
     return codex_opened(write,state,turn,turn.thread_id,"",now_ms~)
-    Open(turn) | Release(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
+    CheckTools(turn, tid, rollout_path) =>
+    return codex_opened(write,state,turn,tid,rollout_path,now_ms~)
+    Open(turn) | OpenRetried(turn) | Release(turn) | ReleaseForTools(turn) | Started(turn) => codex_finish(state,turn,Some("other: oversized Codex reply"))
   }
   Ok(())
 }
@@ -608,9 +647,40 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       let _ = state.loaded.remove(turn.request.input.key)
       codex_open(write,state,turn)
     }
+    ReleaseForTools(turn) => {
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+      let err_v = prop(frame, "error")
+      if !matches_null(err_v) {
+        let msg = field(err_v, "message")
+        let why = if msg != "" { msg } else { "Codex thread/unsubscribe failed" }
+        codex_finish(state, turn, Some(why))
+        return Ok(())
+      }
+      let _ = state.loaded.remove(turn.request.input.key)
+      codex_open(write,state,turn,retried=true)
+    }
     Open(turn) => {
       let thread = prop(prop(frame,"result"),"thread")
+      let tid = field(thread,"id")
+      let path = field(thread,"path")
+      if turn.thread_id != "" && tid != "" && !host_runtime::cancelled(turn.request.stop) {
+        codex_check_tools(write,state,turn,tid,path)
+      } else {
+        codex_opened(write,state,turn,tid,path,now_ms~)
+      }
+    }
+    OpenRetried(turn) => {
+      let thread = prop(prop(frame,"result"),"thread")
       codex_opened(write,state,turn,field(thread,"id"),field(thread,"path"),now_ms~)
+    }
+    CheckTools(turn, tid, rollout_path) => {
+      if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
+      if codex_station_tools_failed(frame) {
+        on_log("WARN agents::codex: a thread's station tools had failed; loading it again profile=" + state.profile + " thread=" + tid)
+        turn.thread_id = tid
+        return codex_send(write,state,"thread/unsubscribe",base_codec::json_obj([("threadId",base_codec::json_str(tid))]),Answer::ReleaseForTools(turn))
+      }
+      codex_opened(write,state,turn,tid,rollout_path,now_ms~)
     }
     Started(turn) => {
       let tid = field(prop(prop(frame,"result"),"turn"),"id")

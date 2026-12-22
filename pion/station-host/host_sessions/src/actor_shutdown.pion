@@ -20,6 +20,7 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     let _ = owner.tags_told.remove(key)
     end_archived_site_signins(w,db,owner,key)
     if let Some(browser) = connects { browser.archive_browser(key) }
+    let _ = owner.device_tunnels.close(key, None)
     remoting.archived(key,db=Some(db))
     release_archived_passwords(passwords,key,clock_now_ms(w),db=Some(db))
     // (its plugin asks withdrawn with their cards: host_plugins asks.pion)

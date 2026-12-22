@@ -234,6 +234,7 @@ pub enum Request {
   // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
   // them up, as it does after any request it takes.
   StoreChanged
+  ToldRows(String)
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.

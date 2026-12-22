@@ -1,0 +1,275 @@
+import "locate"
+import "nodepath"
+import "station_sys"
+
+// Bounded discovery of host Codex skills under `~/.agents/skills` (`station/src/agents/codex.ts` `hostSkillsOff`),
+// so personal skills do not leak into workspace chats.
+let HOST_SKILLS_MAX_DEPTH : Int = 7
+let HOST_SKILLS_MAX_ENTRIES : Int = 4000
+let HOST_SKILLS_MAX_DURATION_MS : Int64 = 2000L
+
+fn is_not_skills_dir(name : String) -> Bool {
+  name == ".git" || name == "node_modules" || name == ".venv"
+}
+
+fn sort_strings_lex(items : Array[String]) -> Array[String] {
+  let n = items.length()
+  for i in 1..<n {
+    let key = items[i]
+    let mut j = i - 1
+    while j >= 0 && items[j] > key {
+      items[j + 1] = items[j]
+      j = j - 1
+    }
+    items[j + 1] = key
+  }
+  items
+}
+
+fn codex_host_skills_off(
+  root : String,
+  sep~ : String = "/",
+  max_depth~ : Int = HOST_SKILLS_MAX_DEPTH,
+  max_entries~ : Int = HOST_SKILLS_MAX_ENTRIES,
+  max_duration_ms~ : Int64 = HOST_SKILLS_MAX_DURATION_MS,
+) -> Array[String] {
+  if root == "" { return [] }
+  match station_sys::stat_raw(root) {
+    Some(st) if st.starts_with("dir|") => ()
+    _ => return []
+  }
+  let found : Array[String] = []
+  let visited : Map[String, Bool] = Map::new()
+  let root_real = station_sys::realpath(root).unwrap_or(root)
+  visited.set(root_real, true)
+  let stack : Array[(String, Int)] = [(root, 0)]
+  let start_us = clock_monotonic_us()
+  let mut entries_seen = 0
+  while stack.length() > 0 {
+    let (dir, depth) = match stack.pop() {
+      Some(p) => p
+      None => break
+    }
+    if max_duration_ms >= 0L && (clock_monotonic_us() - start_us) / 1000L > max_duration_ms {
+      break
+    }
+    let names = match station_sys::read_dir(dir) {
+      Some(xs) => xs
+      None => continue
+    }
+    let child_depth = depth + 1
+    for name in names {
+      if name == "" || name == "." || name == ".." { continue }
+      entries_seen = entries_seen + 1
+      if entries_seen > max_entries {
+        return sort_strings_lex(found)
+      }
+      if max_duration_ms >= 0L && (clock_monotonic_us() - start_us) / 1000L > max_duration_ms {
+        return sort_strings_lex(found)
+      }
+      let child = nodepath::join(sep, [dir, name])
+      match station_sys::stat_raw(child) {
+        Some(st) if st.starts_with("dir|") => {
+          if is_not_skills_dir(name) { continue }
+          if child_depth < max_depth {
+            let real = station_sys::realpath(child).unwrap_or(child)
+            if !visited.contains(real) {
+              visited.set(real, true)
+              stack.push((child, child_depth))
+            }
+          }
+        }
+        Some(st) if st.starts_with("file|") => {
+          if name == "SKILL.md" { found.push(child) }
+        }
+        _ => ()
+      }
+    }
+  }
+  sort_strings_lex(found)
+}
+
+fn codex_host_skills_off_for_home(home : String, sep : String) -> Array[String] {
+  if home == "" { return [] }
+  codex_host_skills_off(nodepath::join(sep, [home, ".agents", "skills"]), sep=sep)
+}
+
+// Off-actor injection of host Codex skills (`~/.agents/skills/**/SKILL.md`) into Codex `thread/start` /
+// `thread/resume` `params.config["skills.config"]` (`station/src/agents/codex.ts` `hostSkillsOff`).
+fn codex_inject_host_skills_off(params : Array[(String, base_codec::Json)], home : String, sep~ : String = "/") -> Unit {
+  if home == "" { return }
+  let paths = codex_host_skills_off_for_home(home, sep)
+  if paths.length() == 0 { return }
+  let cfg_fields : Array[(String, base_codec::Json)] = match base_codec::json_get(base_codec::json_obj(params), "config") {
+    Some(Obj(fs)) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for kv in fs { copy.push(kv) }
+      copy
+    }
+    _ => []
+  }
+  let entries : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  match base_codec::json_get(base_codec::json_obj(cfg_fields), "skills.config") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        let p = field(x, "path")
+        if p != "" { seen.set(p, true) }
+        entries.push(x)
+      }
+    }
+    _ => ()
+  }
+  for p in paths {
+    if seen.contains(p) { continue }
+    seen.set(p, true)
+    entries.push(base_codec::json_obj([
+      ("path", base_codec::json_str(p)),
+      ("enabled", base_codec::json_bool(false)),
+    ]))
+  }
+  base_codec::json_obj_set(cfg_fields, "skills.config", base_codec::json_arr(entries))
+  base_codec::json_obj_set(params, "config", base_codec::json_obj(cfg_fields))
+}
+
+fn claude_is_file(path : String) -> Bool {
+  match station_sys::stat_raw(path) {
+    Some(st) => st.starts_with("file|")
+    None => false
+  }
+}
+
+enum ClaudeTranscriptLookup {
+  Found(String)
+  Missing
+  ReadError
+}
+
+// Claude Code transcript lookup (`station/src/agents/claude.ts` `transcriptAt`):
+// checks realpath(cwd)'s project, then cwd's project, then every directory under `<home>/projects`
+// without artificial entry/time truncation, distinguishing directory read errors from truly missing transcripts.
+fn claude_transcript_lookup(
+  home : String,
+  session_id : String,
+  cwd : String,
+) -> ClaudeTranscriptLookup {
+  if home == "" || session_id == "" { return ClaudeTranscriptLookup::Missing }
+  let real_cwd = station_sys::realpath(cwd).unwrap_or(cwd)
+  let checked : Array[String] = []
+  for candidate_cwd in [real_cwd, cwd] {
+    match locate::claude_project(candidate_cwd) {
+      Some(proj) => {
+        if checked.contains(proj) { continue }
+        checked.push(proj)
+        let here = home + "/projects/" + proj + "/" + session_id + ".jsonl"
+        if claude_is_file(here) { return ClaudeTranscriptLookup::Found(here) }
+      }
+      None => ()
+    }
+  }
+  let projects_dir = home + "/projects"
+  match station_sys::read_dir(projects_dir) {
+    Some(dirs) => {
+      for d in dirs {
+        if d == "" || d == "." || d == ".." || checked.contains(d) { continue }
+        let p = projects_dir + "/" + d + "/" + session_id + ".jsonl"
+        if claude_is_file(p) { return ClaudeTranscriptLookup::Found(p) }
+      }
+      ClaudeTranscriptLookup::Missing
+    }
+    None => match station_sys::lstat_raw_err(projects_dir) {
+      Err(code) if code == -2 => ClaudeTranscriptLookup::Missing
+      _ => ClaudeTranscriptLookup::ReadError
+    }
+  }
+}
+
+fn claude_transcript_at(
+  home : String,
+  session_id : String,
+  cwd : String,
+) -> Option[String] {
+  match claude_transcript_lookup(home, session_id, cwd) {
+    ClaudeTranscriptLookup::Found(p) => Some(p)
+    ClaudeTranscriptLookup::Missing | ClaudeTranscriptLookup::ReadError => None
+  }
+}
+
+// Links a transcript found in another project directory into `realpath(cwd)`'s project directory
+// (`station/src/agents/claude.ts` `bringTranscript`): hard link first, else symlink.
+fn claude_bring_transcript(w : World, home : String, session_id : String, cwd : String, found : String) -> Unit {
+  let real_cwd = station_sys::realpath(cwd).unwrap_or(cwd)
+  let proj = match locate::claude_project(real_cwd) {
+    Some(p) => p
+    None => return
+  }
+  let dir = home + "/projects/" + proj
+  let here = dir + "/" + session_id + ".jsonl"
+  if here == found { return }
+  let _ = station_sys::mkdir_p(dir)
+  if !hard_link(found, here) && !station_sys::symlink(found, here, is_dir=false) {
+    io_eprintln(w, "claude: could not bring transcript for session " + session_id + " to " + here)
+  }
+}
+
+// Off-actor Claude Code `--resume` transcript verification and linking (`station/src/agents/claude.ts` `open`):
+// never runs on the sessions actor; validates transcript existence (and links across project dirs if cwd moved)
+// right before spawning the Claude process. When the transcript is truly missing, falls back to a fresh
+// `--session-id <new_uuid>` and updates `STILLFAIL_RUNTIME_SESSION_ID` so argv, env, and runner fallback ID stay aligned.
+fn resolve_claude_resume_spec(
+  w : World,
+  spec : station_drivers::DriverLaunchSpec,
+  profile_home : String,
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is station_drivers::RuntimeKind::Claude) { return spec }
+  let mut idx = -1
+  let n = spec.args.length()
+  for i in 0..<(n - 1) {
+    if spec.args[i] == "--resume" && spec.args[i + 1] != "" {
+      idx = i
+      break
+    }
+  }
+  if idx < 0 { return spec }
+  let sid = spec.args[idx + 1]
+  match claude_transcript_lookup(profile_home, sid, spec.cwd) {
+    ClaudeTranscriptLookup::Found(found) => {
+      claude_bring_transcript(w, profile_home, sid, spec.cwd, found)
+      spec
+    }
+    ClaudeTranscriptLookup::ReadError => spec
+    ClaudeTranscriptLookup::Missing => {
+      let fresh = fresh_id()
+      if !station_drivers::is_valid_uuid_v4(fresh) { return spec }
+      let next_args : Array[String] = []
+      for i in 0..<n {
+        if i == idx {
+          next_args.push("--session-id")
+          continue
+        }
+        if i == idx + 1 {
+          next_args.push(fresh)
+          continue
+        }
+        next_args.push(spec.args[i])
+      }
+      let next_env : Array[(String, String)] = []
+      let mut replaced_env = false
+      for pair in spec.env {
+        let (k, v) = pair
+        if k == "STILLFAIL_RUNTIME_SESSION_ID" {
+          replaced_env = true
+          if station_drivers::is_valid_uuid_v4(fresh) {
+            next_env.push((k, fresh))
+          }
+        } else {
+          next_env.push((k, v))
+        }
+      }
+      if !replaced_env && station_drivers::is_valid_uuid_v4(fresh) {
+        next_env.push(("STILLFAIL_RUNTIME_SESSION_ID", fresh))
+      }
+      station_drivers::DriverLaunchSpec::{ ..spec, args: next_args.to_imm(), env: next_env.to_imm() }
+    }
+  }
+}

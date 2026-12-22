@@ -1,10 +1,13 @@
 import "host_native"
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
+import "net"
 import "rig_proto"
 import "sqlite_ffi"
 import "station_devices"
 import "station_common"
+import "station_sys"
 
 extern "C" fn hd_resolve_device_ip(host : Ptr, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_link_local_device_ip(ip : Ptr) -> Int
@@ -278,6 +281,236 @@ pub fn DevicesService::open_peer_device(
     Err(e) => { tcp_close(w, fd); Err(e) }
     _ => { tcp_close(w, fd); Err(device_tunnel_error(409, "device target changed during dial")) }
   }
+}
+
+extern "C" fn hd_serial_open(path : Ptr) -> Int
+extern "C" fn hd_fd_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_fd_write_nb(fd : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn hd_fd_close(fd : Int) -> Int
+
+// Validate a TCP device target with the same DNS/loopback/link-local checks as `open_peer_device`,
+// then connect and re-validate to guard against TOCTOU reservation changes.
+pub fn connect_checked_device_tcp(
+  w : World,
+  host : String,
+  port : Int,
+  cancel : host_runtime::CancelToken,
+  check_literal : (String, Int) -> Result[Option[String], RigTunnelError],
+) -> Result[Int, RigTunnelError] {
+  if port < 1 || port > 65535 {
+    return Err(device_tunnel_error(502, "invalid device target port"))
+  }
+  let ip = match check_literal(host, port)? {
+    Some(addr) => addr
+    None => {
+      let addr = match resolve_device_hostname(host) {
+        Some(a) => a
+        None => return Err(device_tunnel_error(502, "cannot resolve the device target"))
+      }
+      match check_literal(addr, port)? {
+        Some(a) => a
+        None => return Err(device_tunnel_error(502, "cannot resolve the device target to a numeric address"))
+      }
+    }
+  }
+  if link_local_device_ip(ip) {
+    return Err(device_tunnel_error(403, "link-local device targets are refused"))
+  }
+  let fd = match connect_cancellable(w, ip, port, cancel, 10000) {
+    Ok(fd) => fd
+    Err(_) => return Err(device_tunnel_error(502, "cannot connect to the device target"))
+  }
+  if check_literal(ip, port) is Err(e) {
+    tcp_close(w, fd)
+    return Err(e)
+  }
+  Ok(fd)
+}
+
+pub fn open_serial_device_fd(w : World, stop : host_runtime::CancelToken, path : String, baud : Int) -> Result[Int, String] {
+  if station_sys::os_name() == "win32" {
+    return Err("serial ports are not reached on Windows stations yet")
+  }
+  let stty_flag = if station_sys::os_name() == "darwin" { "-f" } else { "-F" }
+  let speed = if baud > 0 { baud } else { 115200 }
+  let _ = host_upkeep::command(w, stop, ["stty", stty_flag, path, "raw", "-echo", speed.to_string()], 5000)?
+  if host_runtime::cancelled(stop) {
+    return Err("serial connection was cancelled")
+  }
+  let fd = hd_serial_open(path.as_cstr())
+  let _ = path.length()
+  if fd < 0 {
+    return Err("cannot open serial device: " + path)
+  }
+  Ok(fd)
+}
+
+fn write_all_fd_nb(
+  w : World,
+  fd : Int,
+  bytes : Bytes,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+  test_on_eagain~ : Option[() -> Unit] = None,
+) -> Result[Unit, String] {
+  let total = bytes.length()
+  if total == 0 { return Ok(()) }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = opened?
+  if !reactor.add(w, fd, 1, net::EV_WRITE) {
+    reactor.close(w)
+    return Err("cannot watch serial fd for write")
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut offset = 0
+  let mut notified_eagain = false
+  while offset < total {
+    if host_runtime::cancelled(token) {
+      reactor.close(w)
+      return Err("serial write cancelled")
+    }
+    let slice_bytes = if offset == 0 { bytes } else { bytes.slice(offset, total) }
+    let n = hd_fd_write_nb(fd, bytes_data_ptr(slice_bytes), slice_bytes.length())
+    let _ = slice_bytes.length()
+    if n > 0 {
+      offset = offset + n
+      continue
+    }
+    if n == -1 {
+      reactor.close(w)
+      return Err("serial fd closed during write")
+    }
+    if !notified_eagain {
+      notified_eagain = true
+      if let Some(cb) = test_on_eagain { cb() }
+    }
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      return Err("serial write timed out")
+    }
+    let batch = match reactor.wait(w, ((remaining + 999L) / 1000L).to_int()) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        return Err(e)
+      }
+    }
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          return Err("serial write cancelled")
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          return Err("serial write timed out")
+        }
+        host_runtime::Ready::Source(_, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            reactor.close(w)
+            return Err("serial fd error during write")
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  Ok(())
+}
+
+pub fn bridge_serial_socket(
+  w : World,
+  client_fd : Int,
+  serial_fd : Int,
+  cancel : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  let _ = tcp_set_nonblock(w, client_fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cancel)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => {
+      tcp_close(w, client_fd)
+      let _ = hd_fd_close(serial_fd)
+      return Err(e)
+    }
+  }
+  if !reactor.add(w, client_fd, 1, net::EV_READ) || !reactor.add(w, serial_fd, 2, net::EV_READ) {
+    reactor.close(w)
+    tcp_close(w, client_fd)
+    let _ = hd_fd_close(serial_fd)
+    return Err("cannot watch serial bridge")
+  }
+  let buf = ptr_alloc(16384L)
+  let mut deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut res : Result[Unit, String] = Ok(())
+  let mut stop_loop = false
+  while !stop_loop && !host_runtime::cancelled(cancel) {
+    let remaining = deadline - clock_monotonic_us()
+    if timeout_ms > 0 && remaining <= 0L {
+      res = Err("serial bridge timed out")
+      break
+    }
+    let rem_ms = (remaining + 999L) / 1000L
+    let wait_ms = if timeout_ms <= 0 || rem_ms > 250L { 250 } else { rem_ms.to_int() }
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => { res = Err(e); break }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => { stop_loop = true }
+        host_runtime::Ready::Timeout => ()
+        host_runtime::Ready::Source(1, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            stop_loop = true
+          } else {
+            while !stop_loop {
+              let n = hd_tcp_read_nb(client_fd, buf, 16384)
+              if n > 0 {
+                deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+                let chunk = bytes_from_ptr(buf, n)
+                if write_all_fd_nb(w, serial_fd, chunk, cancel, 10000).is_err() {
+                  stop_loop = true
+                }
+              } else if n == 0 || n == -1 {
+                stop_loop = true
+              } else {
+                break
+              }
+            }
+          }
+        }
+        host_runtime::Ready::Source(2, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            stop_loop = true
+          } else {
+            while !stop_loop {
+              let n = hd_fd_read_nb(serial_fd, buf, 16384)
+              if n > 0 {
+                deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+                let chunk = bytes_from_ptr(buf, n)
+                if write_all_bytes_nosig(w, client_fd, chunk, cancel, 10000).is_err() {
+                  stop_loop = true
+                }
+              } else if n == 0 || n == -1 {
+                stop_loop = true
+              } else {
+                break
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  ptr_free(buf)
+  reactor.close(w)
+  tcp_close(w, client_fd)
+  let _ = hd_fd_close(serial_fd)
+  res
 }
 
 // A device can be removed or replaced while the serial port is opening.
