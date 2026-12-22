@@ -335,10 +335,10 @@ let local_join_tries : signals::Signal[Int] = signals::signal(0, same=fn(a, b) {
 // monoid-process-global: the one station this machine has, whichever window asks
 let local_join_failed : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-/// Whether the cloud can be asked now: no connection of this device's is said down. Looked at only once a try failed: the
-/// core's status is held by nothing else past the first page.
+/// Whether the cloud can be asked now: no connection of this device's is said down. Looked at only once a try failed, and
+/// till this machine is in a workspace: the core's status is held by nothing else past the first page.
 pub fn local_join_reach(src : Source) -> Bool {
-  !local_join_failed.get() || settings::text(src.topic("status", ordered_none()).get().value, "state") != "trouble"
+  !local_join_failed.get() || settings::field(settings::local_station_now(), "workspace") is Some(codec::Json::Object(_)) || settings::text(src.topic("status", ordered_none()).get().value, "state") != "trouble"
 }
 
 /// Whether the installer is at work on this machine's station.
