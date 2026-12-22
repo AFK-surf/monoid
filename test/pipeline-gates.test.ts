@@ -2993,6 +2993,32 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
 });
 
+test("pion-ui: test_check_android_java heavy E2E path gate fails closed and keeps full input list", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  assert.match(planJob, /py_java_e2e:\s*\$\{\{\s*steps\.py-java-e2e\.outputs\.py_java_e2e\s*\}\}/);
+  assert.match(planJob, /id:\s*py-java-e2e/);
+  assert.match(planJob, /changed\.z\.ok/);
+  assert.match(planJob, /sys\.exit\(1 if hit else 0\)/);
+  assert.match(planJob, /then\s*\n\s*echo "py_java_e2e=false" >> "\$GITHUB_OUTPUT"\s*\n\s*else\s*\n\s*echo "py_java_e2e=true" >> "\$GITHUB_OUTPUT"/);
+  for (const required of [
+    "pion/app/scripts/check-android-java.py",
+    "pion/app/scripts/test_check_android_java.py",
+    "pion/app/scripts/android-pion.sh",
+    "pion/app/scripts/env.sh",
+    "pion/app/pion.lock",
+    ".github/workflows/pion-ui.yml",
+    "pion/app/android/",
+  ]) {
+    assert.ok(planJob.includes(required), `py-java-e2e gate missing input ${required}`);
+  }
+  const uiCheck = jobBlock(pionUi, "pion-ui-check");
+  assert.match(uiCheck, /PY_JAVA_E2E:\s*\$\{\{\s*needs\.plan\.outputs\.py_java_e2e\s*\}\}/);
+  assert.match(uiCheck, /"\$\{PY_JAVA_E2E:-true\}"\s*=\s*"false"/);
+  assert.match(uiCheck, /STILLFAIL_SKIP_ANDROID_JAVA_E2E=1/);
+  // Host build keeps running the real check-android-java.py gate unconditionally.
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-host-build"), /STILLFAIL_SKIP_ANDROID_JAVA_E2E|py_java_e2e/);
+});
+
 test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {
   const fullWorkflows = new Set([
     ".github/workflows/pion-station-main.yml",

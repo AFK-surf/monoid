@@ -129,7 +129,11 @@ def main() -> int:
         )
 
         # 1) Counterexample: [case_pass, case_early_exit (_exit(0)), case_panic] in one batch
-        r1 = run_cli([pkg, "--shard", "1/1", "--include-file-substr", "a_suite", "--chunk-size", "8", "--jobs", "1"], env)
+        pkg_bin = os.path.join(tmp, "pkg.testbin")
+        r1 = run_cli(
+            [pkg, "--shard", "1/1", "--include-file-substr", "a_suite", "--chunk-size", "8", "--jobs", "1", "--save-testbin", pkg_bin],
+            env,
+        )
         if r1.returncode != 1 or "passed=1, expected_upstream_red=0, unexpected_failed=2" not in r1.stdout:
             sys.stderr.write(f"CASE 1 FAILED (rc={r1.returncode}):\n{r1.stdout}\n{r1.stderr}\n")
             return 1
@@ -184,18 +188,19 @@ def main() -> int:
         if r2c_excl.returncode != 2 or "alpha_test.pion" not in r2c_excl.stderr:
             sys.stderr.write(f"CASE 2c-excl FAILED (rc={r2c_excl.returncode}):\n{r2c_excl.stdout}\n{r2c_excl.stderr}\n")
             return 1
-        r2c_ok = run_runner([exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion"], env)
+        exact_bin = os.path.join(tmp, "exact.testbin")
+        r2c_ok = run_runner([exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--save-testbin", exact_bin], env)
         if r2c_ok.returncode != 0 or "1/1 tests (total pkg tests=3" not in r2c_ok.stdout:
             sys.stderr.write(f"CASE 2c-exact FAILED (rc={r2c_ok.returncode}):\n{r2c_ok.stdout}\n{r2c_ok.stderr}\n")
             return 1
         r2c_union = run_runner(
-            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-file-substr", "beta_test"],
+            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-file-substr", "beta_test", "--reuse-testbin", exact_bin],
             env,
         )
         if r2c_union.returncode != 0 or "2/2 tests (total pkg tests=3" not in r2c_union.stdout:
             sys.stderr.write(f"CASE 2c-union FAILED (rc={r2c_union.returncode}):\n{r2c_union.stdout}\n{r2c_union.stderr}\n")
             return 1
-        r2c_sub = run_runner([exact_pkg, "--shard", "1/1", "--include-file-substr", "alpha_test"], env)
+        r2c_sub = run_runner([exact_pkg, "--shard", "1/1", "--include-file-substr", "alpha_test", "--reuse-testbin", exact_bin], env)
         if r2c_sub.returncode != 1 or "extra_alpha_must_not_run" not in r2c_sub.stdout:
             sys.stderr.write(f"CASE 2c-substr-neg FAILED (rc={r2c_sub.returncode}):\n{r2c_sub.stdout}\n{r2c_sub.stderr}\n")
             return 1
@@ -203,7 +208,7 @@ def main() -> int:
 
         # 2d) --include-name-substr selects single tests by name (union with file selectors) and an unmatched one exits 2.
         r2d_union = run_runner(
-            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-name-substr", "exact_beta"],
+            [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--include-name-substr", "exact_beta", "--reuse-testbin", exact_bin],
             env,
         )
         if r2d_union.returncode != 0 or "2/2 tests (total pkg tests=3" not in r2d_union.stdout:
@@ -229,7 +234,7 @@ def main() -> int:
             wrong_allow,
         )
         r4 = run_runner(
-            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", wrong_allow, "--jobs", "1"],
+            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", wrong_allow, "--jobs", "1", "--reuse-testbin", pkg_bin],
             env,
         )
         if r4.returncode != 1 or "KNOWN-FAIL SIGNATURE MISMATCH" not in r4.stdout:
@@ -253,7 +258,7 @@ def main() -> int:
             exact_allow,
         )
         r5 = run_runner(
-            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", exact_allow, "--jobs", "1"],
+            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", exact_allow, "--jobs", "1", "--reuse-testbin", pkg_bin],
             env,
         )
         if r5.returncode != 0 or "passed=1, expected_upstream_red=1, unexpected_failed=0" not in r5.stdout:
@@ -278,7 +283,7 @@ def main() -> int:
             pass_allow,
         )
         r6 = run_runner(
-            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", pass_allow, "--jobs", "1"],
+            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", pass_allow, "--jobs", "1", "--reuse-testbin", pkg_bin],
             env,
         )
         if r6.returncode != 0 or "::notice::Known upstream-red test now PASSES" not in r6.stdout:
@@ -302,7 +307,7 @@ def main() -> int:
             prefix_allow,
         )
         r7 = run_runner(
-            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", prefix_allow, "--jobs", "1"],
+            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", prefix_allow, "--jobs", "1", "--reuse-testbin", pkg_bin],
             env,
         )
         if r7.returncode != 1 or "KNOWN-FAIL SIGNATURE MISMATCH" not in r7.stdout:

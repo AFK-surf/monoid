@@ -413,8 +413,10 @@ class CheckAndroidJavaTest(unittest.TestCase):
     def test_end_to_end_aapt2_javac_positive_and_missing_dep_negative(self) -> None:
         """When Android SDK + javac are present (enforced on Linux CI), verify real android-pion.sh
         + aapt2 + javac passes for pion on variant=beta and fails when androidx.webkit is dropped."""
+        if os.environ.get("STILLFAIL_SKIP_ANDROID_JAVA_E2E") == "1":
+            self.skipTest("STILLFAIL_SKIP_ANDROID_JAVA_E2E=1 (no Android Java inputs changed)")
         try:
-            _android_jar, _aapt2_bin, javac_bin = MOD.find_sdk_tools(None, "36")
+            _android_jar, aapt2_bin, javac_bin = MOD.find_sdk_tools(None, "36")
         except MOD.GateError:
             if os.environ.get("CI") == "true" and sys.platform == "linux":
                 raise
@@ -486,12 +488,14 @@ class CheckAndroidJavaTest(unittest.TestCase):
                 thread.start()
                 try:
                     cache_dir = root / "cache"
+                    pos_work = root / "work-pos"
                     repo_url = f"http://127.0.0.1:{port}"
                     rc = MOD.main(
                         [
                             "--app-dir", str(app_dir),
                             "--invar-dir", str(invar_dir),
                             "--cache-dir", str(cache_dir),
+                            "--work-dir", str(pos_work),
                             "--repo-url", repo_url,
                             "--core", "pion",
                             "--variant", "beta",
@@ -499,15 +503,30 @@ class CheckAndroidJavaTest(unittest.TestCase):
                     )
                     self.assertEqual(rc, 0)
 
-                    # Negative proof: drop androidx.webkit from apk.lock -> javac must fail!
+                    # Negative proof: drop androidx.webkit from apk.lock -> run_gate's lock->classpath->javac must fail!
+                    # Reuse the positive run's staged dir and compiled/linked aapt2 outputs so we don't pay for a
+                    # second android-pion.sh + aapt2 compile/link pass (apk.lock deps do not affect R.java).
+                    staged_cfg = json.loads((pos_work / "stage-pion" / "apk.json").read_text(encoding="utf-8"))
+                    orig_run_checked = MOD.run_checked
+
+                    def skip_aapt2_link(cmd: list[str], what: str, env: dict[str, str] | None = None) -> None:
+                        if cmd and cmd[0] == str(aapt2_bin):
+                            return
+                        orig_run_checked(cmd, what, env=env)
+
                     lock_file.write_text("", encoding="utf-8")
-                    with self.assertRaises(MOD.GateError) as ctx:
+                    with (
+                        patch.object(MOD, "stage_via_android_pion", return_value=staged_cfg),
+                        patch.object(MOD, "compile_res_dirs", return_value=None),
+                        patch.object(MOD, "run_checked", side_effect=skip_aapt2_link),
+                        self.assertRaises(MOD.GateError) as ctx,
+                    ):
                         MOD.run_gate(
                             MOD.argparse.Namespace(
                                 app_dir=str(app_dir),
                                 invar_dir=str(invar_dir),
                                 cache_dir=str(cache_dir),
-                                work_dir=None,
+                                work_dir=str(pos_work),
                                 sdk_dir=None,
                                 core="pion",
                                 variant="beta",
