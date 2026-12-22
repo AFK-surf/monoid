@@ -18,10 +18,11 @@ fn b6c2e_events_connect(h : Harness, sess : RuntimeSession) -> Unit {
 
 fn b6c2e_events_open(h : Harness, sess : RuntimeSession, stations : Bool = true) -> Unit {
   b6c2e_events_connect(h, sess)
-  answer_me(h, [IT_WS1])
   if stations {
+    answer_me(h, [IT_WS1])
     rct_reply(h, rct_ws_url(), 200, rct_view(1, "full"))
   } else {
+    b6c2e_answer_count(h, 0)
     answer_workspace(h, IT_WS1, [])
   }
 }
