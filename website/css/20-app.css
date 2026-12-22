@@ -121,7 +121,7 @@
 .send .ci-i { width: 17px; height: 17px; color: inherit; }
 .field { flex: 1; min-width: 0; display: grid; align-items: center; }
 .field > * { grid-area: 1 / 1; min-width: 0; }
-.typed { display: flex; align-items: center; visibility: hidden; color: var(--c-text); }
+.typed { display: flex; align-items: center; overflow: hidden; visibility: hidden; color: var(--c-text); }
 .ty { position: relative; }
 .ty > span { display: block; white-space: nowrap; }
 
@@ -136,7 +136,29 @@
 .login > b { margin-bottom: 10px; font-size: 15px; }
 .inp, .go { width: 100%; height: 38px; display: flex; align-items: center; padding: 0 12px; border-radius: 8px; justify-self: start; }
 .inp { box-shadow: inset 0 0 0 1px var(--c-line); color: var(--c-sub); font-size: 13px; }
-.go { justify-content: center; background: var(--c-text); color: var(--c-main); font-weight: 500; }
+.go { position: relative; justify-content: center; background: var(--c-text); color: var(--c-main); font-weight: 500; }
+/* A screenshot of that page, drawn as the page was: the draft's tile, the message's picture, and the one on its way between. */
+.shot { display: block; width: 276px; height: 250px; padding: 17.25px 18px 0; overflow: hidden; background: var(--c-main); color: var(--c-text); text-align: left; transform-origin: 0 0; }
+.shot .login { width: 240px; grid-template-columns: 240px; } .shot .go { width: 320px; } .shot .inp { color: var(--c-sub); }
+.me-pic { display: flex; justify-content: flex-end; padding-top: 20px; } .me-pic + .me { padding-top: 8px; }
+.pic { width: 166px; height: 150px; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--c-line); } .pic .shot { scale: .6; }
+.tile { display: block; width: 56px; height: 56px; border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 1px var(--c-line); } .tile .shot { scale: .224; }
+.hero-win .cmp { flex-wrap: wrap; height: auto; min-height: 48px; row-gap: 0; padding-top: 8px; padding-bottom: 8px; }
+.hero-win .cmp .ci-i { flex: none; }
+
+/* Only while the picture plays (30-motion.css). .ptr and .fly are as large as the window, so 100% is the window's edge. */
+.att, .cut, .fly, .ptr { display: none; }
+.att { flex: 0 0 100%; height: 0; margin-left: -6px; opacity: 0; }
+.pane { position: relative; }
+.cut { position: absolute; left: 10px; top: 258px; width: 276px; height: 250px; border: 1px solid var(--c-sub); background: color-mix(in srgb, var(--c-text) 9%, transparent); }
+.fly, .ptr { position: absolute; inset: 0; pointer-events: none; }
+.fly { z-index: 2; --page: calc(100% - 285px) 258px; --tile: 340px 650px; }
+.fly .shot { border-radius: 6px; box-shadow: 0 0 0 1px var(--c-line), 0 12px 32px rgba(9, 10, 14, .22); }
+.ptr { z-index: 3; --from: calc(100% - 200px) 640px; --sel-a: calc(100% - 289px) 256px; --sel-b: calc(100% - 13px) 506px; --at-button: calc(100% - 72px) 484px; --at-send: calc(100% - 331px) 734px; --at-merge: 374px 536px; }
+.ptr > i { position: relative; display: block; width: 22px; height: 24px; transform-origin: 3px 2px; }
+.ptr > i::before { content: ""; position: absolute; left: -17px; top: -18px; width: 40px; height: 40px; border-radius: 50%; background: var(--c-blue); }
+.ptr svg { position: relative; display: block; overflow: visible; fill: #111; stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgba(9, 10, 14, .3)); }
+.ptr .cross { position: absolute; left: -9px; top: -10px; fill: none; opacity: 0; } .cross path { stroke-width: 3.5; } .cross path + path { stroke: #111; stroke-width: 1.5; }
 
 /* Pages: a title, then cards */
 .pool-win { height: 616px; } .fleet-win { height: 640px; } .remote-win { height: 512px; }
@@ -243,6 +265,8 @@
 @media (max-width: 1080px) {
   .hero-win { grid-template-columns: 56px 240px minmax(0, 1fr); }
   .hero-win .pane { display: none; }
+  .hero-win :is(.fly, .cross) { display: none; }
+  .ptr { --sel-a: calc(100% - 200px) 732px; --sel-b: calc(100% - 200px) 732px; --at-button: calc(100% - 200px) 660px; --at-send: calc(100% - 35px) 734px; --at-merge: 350px 536px; }
 }
 @media (max-width: 960px) {
   .win:is(.pool-win, .fleet-win, .remote-win) { grid-template-columns: minmax(0, 1fr); height: auto; }

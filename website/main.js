@@ -142,6 +142,22 @@
     }
   }
 
+  // ---- GitHub's stars: the number the build wrote runs up from zero, on the first page of a visit ----
+  for (const a of $$(".gh:not([data-stars=''])")) {
+    const n = $(".gh-n", a), stars = +a.dataset.stars, said = (v) => v.toLocaleString(root.lang);
+    let seen = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    try { seen ||= !!sessionStorage.getItem("stars"); sessionStorage.setItem("stars", "1"); } catch { /* no storage: it runs again */ }
+    if (seen) continue;
+    n.style.minWidth = `${n.getBoundingClientRect().width}px`;
+    let from;
+    const step = (now) => {
+      const t = Math.min(1, (now - (from ??= now)) / 800);
+      n.textContent = said(Math.round(stars * (1 - (1 - t) ** 3)));
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
   // ---- Motion (css/30-motion.css): each picture plays once, while it is in view ----
   // A reply comes word by word: its words are wrapped here, by the page's language (Chinese and Japanese have no spaces).
   if ("IntersectionObserver" in window) {
