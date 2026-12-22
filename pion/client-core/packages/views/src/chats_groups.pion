@@ -508,6 +508,31 @@ fn chat_asks(db : sql::Sql, wr : store::ChatWindowRow) -> (Bool, Option[String])
   }
 }
 
+// Keep input positions even when an overlay no longer has a stored row.
+fn batch_chat_asks(db : sql::Sql, rows : Array[(store::ChatWindowRow, base_codec::Json, Int64)]) -> Array[(Bool, Option[String])] {
+  let out : Array[(Bool, Option[String])] = []
+  let stmt = "SELECT j.key, c.asks, c.tone FROM json_each(?1) AS j CROSS JOIN chat AS c " +
+  "WHERE c.station = j.value->>0 AND c.archived = j.value->>1 AND c.id = j.value->>2"
+  while out.length() < rows.length() {
+    let start = out.length()
+    let keys : Array[base_codec::Json] = []
+    while keys.length() < store::MANUAL_BATCH && out.length() < rows.length() {
+      let wr = rows[out.length()].0
+      keys.push(base_codec::json_arr([base_codec::json_str(wr.station), base_codec::json_int(wr.archived), base_codec::json_str(wr.id)]))
+      out.push((false, None))
+    }
+    let args = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))]
+    match db.query_each(stmt, args, fn(r : sql::SqlRow) -> Bool {
+      out[start + r.col_int(0)] = (r.col_int(1) == 1, r.col_opt_text(2))
+      true
+    }) {
+      sql::SqlResult::Err(_) => { for i in start..<out.length() { out[i] = (false, None) } }
+      _ => ()
+    }
+  }
+  out
+}
+
 /// The keys of a station's rows that show otherwise here than their records say (`local.ts` `overlaid`): each change
 /// from here (a rename, a pin, an archiving, a classification) by its thread, else its session, as
 /// `station\x01thread` / `station\x01session`.
