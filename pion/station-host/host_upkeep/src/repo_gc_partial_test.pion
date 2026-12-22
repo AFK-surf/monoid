@@ -342,11 +342,25 @@ test "a roll-up past the pack limit still, its packs in use, is a failure" (w : 
   rgp_done(home)
 }
 
-fn rgp_old_git_case(home : String, kind : String, failure : String) -> Unit {
+fn rgp_copy_home(src : String, dst : String) -> Unit {
+  let _ = station_sys::rmdir(dst)
+  let (code, out) = wqu_run_sync("/bin/cp", ["-Rp", src, dst], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+  debug_assert(code == 0, "copy template home: " + out)
+}
+
+fn rgp_old_git_case(home : String, kind : String, failure : String, template : Option[String] = None) -> Unit {
   let partial = kind == "partial"
-  let repo = if partial { rgp_partial_clone(home, 2, 2) } else { rgp_whole_clone(home, if kind == "loose" { 0 } else { 2 }) }
+  let repo = match template {
+    Some(tpl) => {
+      rgp_copy_home(tpl, home)
+      home + "/data/repos/" + (if partial { "demo" } else { "whole" })
+    }
+    None => if partial { rgp_partial_clone(home, 2, 2) } else { rgp_whole_clone(home, if kind == "loose" { 0 } else { 2 }) }
+  }
   if partial {
-    debug_assert(station_sys::rename(home + "/remote.git", home + "/offline"), "disconnect origin")
+    if template.is_none() {
+      debug_assert(station_sys::rename(home + "/remote.git", home + "/offline"), "disconnect origin")
+    }
   } else {
     let _ = rgp_git(home, repo, ["hash-object", "-w", "--stdin"])
   }
@@ -406,7 +420,15 @@ test "old git packs partial, whole and loose clones by object ID" (w : World) {
 test "old git keeps every pack in the failed group" (w : World) {
   station_sys::set_world(w)
   for kind in ["whole", "partial"] {
-    for failure in ["index", "pack"] { rgp_old_git_case(wqu_tmp_dir("gc-oldgit"), kind, failure) }
+    let tpl = wqu_tmp_dir("gc-oldgit-tpl")
+    if kind == "partial" {
+      let _ = rgp_partial_clone(tpl, 2, 2)
+      debug_assert(station_sys::rename(tpl + "/remote.git", tpl + "/offline"), "disconnect origin")
+    } else {
+      let _ = rgp_whole_clone(tpl, 2)
+    }
+    for failure in ["index", "pack"] { rgp_old_git_case(wqu_tmp_dir("gc-oldgit"), kind, failure, template=Some(tpl)) }
+    rgp_done(tpl)
   }
 }
 

@@ -1470,7 +1470,7 @@ test("station-host-macos-build runs host_connects/tests' --terminal-hub-core and
   }
   assert.equal(count(/"\$hc_bin" --terminal-hub-(core|tail)( |$)/), 0, "the whole core or tail is not run beside its parts");
   const main = readFileSync(new URL("../pion/station-host/host_connects/tests/src/main.pion", import.meta.url), "utf8");
-  assert.match(build, /TMPDIR="\$hc_a_tmp" "\$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 & p_hc_a=/);
+  assert.match(build, /\( t_lane=\$\(date \+%s\); rc_l=0; TMPDIR="\$hc_a_tmp" "\$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 \|\| rc_l=\$\?; echo "station-host-macos-build: phase2 hc-a in \$\(\( \$\(date \+%s\) - t_lane \)\)s"; exit "\$rc_l" \) & p_hc_a=/);
   const fast = build.slice(build.indexOf("rc_fast=0"), build.indexOf('exit "$rc_fast"'));
   const flags = [...fast.matchAll(/TMPDIR="\$hc_lane_tmp" "\$hc_bin" (--[\w-]+) \|\| .*rc_fast=1/g)].map((m) => m[1]);
   assert.deepEqual(flags, ["--read-lane", "--linux-desktop-media", "--feishu-wsr", "--r2-parity"]);

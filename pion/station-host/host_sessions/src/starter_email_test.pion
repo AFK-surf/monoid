@@ -80,15 +80,19 @@ test "a turn held for its starter's email goes on once STARTER_EMAIL_MS ran out,
   // (a fresh connect id, so no answer from another test is kept)
   let _ = db.run("UPDATE sessions SET created_by='slack:dsw:U7' WHERE key='ds:C1:1'", [])
   let row2 = se_row(db, "ds:C1:1")
+  let before = owner.mono_ms()
   debug_assert(starter_email_waits(owner, db, row2, now), "held while the platform has not answered")
-  let mono = owner.mono_ms()
-  let delay = starter_email_waits_delay_ms(mono)
-  debug_assert(delay > 0L && delay <= STARTER_EMAIL_MS, "the actor wakes as the wait runs out: " + delay.to_string())
-  debug_assert(!starter_email_waits_due(mono), "not run out yet")
-  debug_assert(starter_email_waits_due(mono + STARTER_EMAIL_MS), "run out: delivered again")
-  debug_assert(!starter_email_waits_due(mono + STARTER_EMAIL_MS + 1L), "told once")
+  let after = owner.mono_ms()
+  let until = match STARTER_EMAIL_WAITS.with_lock(fn(w) { w.get("ds:C1:1") }) { Some(u) => u; None => panic("wait recorded") }
+  let base = until - STARTER_EMAIL_MS
+  debug_assert(base >= before && base <= after, "wait recorded within call: " + base.to_string())
+  let delay = starter_email_waits_delay_ms(base)
+  debug_assert(delay == STARTER_EMAIL_MS, "the actor wakes as the wait runs out: " + delay.to_string())
+  debug_assert(!starter_email_waits_due(base), "not run out yet")
+  debug_assert(starter_email_waits_due(until), "run out: delivered again")
+  debug_assert(!starter_email_waits_due(until + 1L), "told once")
   // Run out: the turn starts with no person, and is not held again for the same ask.
-  STARTER_EMAIL_WAITS.with_lock(fn(w) { w.set("ds:C1:1", mono - 1L) })
+  STARTER_EMAIL_WAITS.with_lock(fn(w) { w.set("ds:C1:1", base - 1L) })
   debug_assert(!starter_email_waits(owner, db, row2, now), "goes on once run out")
   debug_assert(session_person(db, row2) == "", "no person yet")
   // The answer coming late is there for the next turn's process.
