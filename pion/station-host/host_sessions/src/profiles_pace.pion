@@ -1034,7 +1034,7 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
 
 // A member's ask for a profile on the machine's login: the login checked as accounts/index.ts `newMachineProfile` does,
 // then made (`adopt_machine_profile`).
-fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, list_json : String, body_raw : String = "{}") -> Result[String, (Int, String)] {
+fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, list_json : String, body_raw : String = "{}", record_local_login~ : Bool = false) -> Result[String, (Int, String)] {
   let id = "machine-" + runtime
   let list : Array[base_codec::Json] = match base_codec::json_parse(list_json) { Ok(Arr(items)) => items; _ => [] }
   let mut found : Option[base_codec::Json] = None
@@ -1052,14 +1052,18 @@ fn finish_adopt_machine_profile_id(w : World, data : String, runtime : String, l
     _ => if runtime == "claude" { "Claude Code" } else { "Codex" }
   }
   let body = match base_codec::json_parse(body_raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  adopt_machine_profile(w, data, id, runtime, name, body)
+  if record_local_login {
+    adopt_machine_profile(w, data, id, runtime, name, body, record_local_login=true)
+  } else {
+    adopt_machine_profile(w, data, id, runtime, name, body)
+  }
 }
 
 // A profile on the machine's login (`id`, of `runtime`) made: its one way, for a member's ask and an admin's alike. Its
 // config.json entry written (`adopt_machine_profile_config`), and only then its home made, a Codex one's linked to the
 // machine's login where nothing is there (`codex_machine_login_kept`, as every start of its app-server does again:
 // launch.pion `codex_home_ready`); that failing is said in the log, the profile kept.
-fn adopt_machine_profile(w : World, data : String, id : String, runtime : String, name : String, body : base_codec::Json) -> Result[String, (Int, String)] {
+fn adopt_machine_profile(w : World, data : String, id : String, runtime : String, name : String, body : base_codec::Json, record_local_login~ : Bool = false) -> Result[String, (Int, String)] {
   let codex_src = if runtime == "codex" {
     let user_home = match machine_home_dir(w) { "" => "."; h => h }
     let codex_home = match session_env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => user_home + "/.codex" }
@@ -1076,6 +1080,7 @@ fn adopt_machine_profile(w : World, data : String, id : String, runtime : String
     codex_src,
     host_upkeep::config_lang(w, data).tr("station.machine.alreadyUsed", []),
     fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] { host_upkeep::update_config(w, data, change) },
+    record_local_login=record_local_login,
   )?
   let home = data + "/homes/" + id
   // (the profile is made whether or not its home is linked now: one not linked is said in the log here, and linked
@@ -1091,7 +1096,8 @@ fn adopt_machine_profile(w : World, data : String, id : String, runtime : String
 // The machine profile `id` written into config.json through `update` (host_upkeep's `update_config`, one at a time),
 // nothing made on disk before it, so a write that fails leaves nothing behind: a duplicate refused; a Codex one's home
 // only looked at (its auth.json the machine's `codex_src`, a link to it, or nothing there), anything else refused as
-// it is (codex_refresh.pion `codex_home_login_refusal`), left as it is; its manager fields kept.
+// it is (codex_refresh.pion `codex_home_login_refusal`), left as it is; its manager fields kept. When
+// `record_local_login` is true, `runtime` is deduplicated into `localLogins` in the same `update`.
 fn adopt_machine_profile_config(
   data : String,
   id : String,
@@ -1102,6 +1108,7 @@ fn adopt_machine_profile_config(
   already_used : String,
   update : ((Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String],
   look~ : (String) -> Result[String, Int] = station_sys::lstat_raw_err,
+  record_local_login~ : Bool = false,
 ) -> Result[String, (Int, String)] {
   let mut conflict = false
   match update(
@@ -1138,6 +1145,17 @@ fn adopt_machine_profile_config(
       append_profile_manager_fields(made_fields, body)
       existing_list.push(base_codec::json_obj(made_fields))
       base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(existing_list))
+      if record_local_login {
+        let taken = values(prop(base_codec::json_obj(fs), "localLogins"))
+        let mut seen = false
+        for item in taken {
+          if item is Str(s) && s == runtime { seen = true; break }
+        }
+        if !seen {
+          taken.push(base_codec::json_str(runtime))
+          base_codec::json_obj_set(fs, "localLogins", base_codec::json_arr(taken))
+        }
+      }
       Ok(true)
     },
   ) {

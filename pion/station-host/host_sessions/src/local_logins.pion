@@ -39,16 +39,10 @@ fn take_local_logins(w : World, data : String, logins : Array[base_codec::Json])
   if due.length() == 0 { return made }
   let list = base_codec::json_stringify(base_codec::json_arr(logins))
   for runtime in due {
-    match finish_adopt_machine_profile_id(w, data, runtime, list, body_raw="{\"localOnly\":true}") {
+    match finish_adopt_machine_profile_id(w, data, runtime, list, body_raw="{\"localOnly\":true}", record_local_login=true) {
       Ok(id) => made.push(id)
       Err((_, why)) => { host_upkeep::station_log_warn(w, "profiles", "this machine's login is not taken up", [("runtime", base_codec::json_str(runtime)), ("error", base_codec::json_str(why))]); continue }
     }
-    let _ = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
-      let taken = values(prop(base_codec::json_obj(fs), "localLogins"))
-      taken.push(base_codec::json_str(runtime))
-      base_codec::json_obj_set(fs, "localLogins", base_codec::json_arr(taken))
-      Ok(true)
-    })
   }
   made
 }
