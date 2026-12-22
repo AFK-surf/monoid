@@ -1398,7 +1398,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: app-windows-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/setup
+          # (upload-artifact drops what all its paths share, pion/app)
+          path: ${{ runner.temp }}/setup/app
       # (the watchdog's stack capture, stillfail_reports_win.c's, on ARM64 natively and x64's under Prism)
       - name: The reports' test (native ARM64 and x64 under Prism) on ARM64 Windows
         run: |
