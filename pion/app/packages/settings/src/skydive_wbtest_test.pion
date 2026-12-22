@@ -209,3 +209,43 @@ test "skydive capsule window id tracks arbitrary window ids" {
   }
   reset()
 }
+
+test "skydive_format_hotkey_accel and skydive_set_hotkey_accel validate and persist combos" {
+  reset()
+  if skydive_format_hotkey_accel(ui::key_space, 0) != Option::None {
+    panic("bare Space must not format as a global hotkey")
+  }
+  if skydive_format_hotkey_accel(ui::key_space, ui::mod_alt) != Some("Alt+Space") {
+    panic("Alt+Space formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_of_char('k'), ui::mod_ctrl | ui::mod_shift_key) != Some("Ctrl+Shift+K") {
+    panic("Ctrl+Shift+K formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_space, ui::mod_cmd | ui::mod_shift_key) != Some("Meta+Shift+Space") {
+    panic("Meta+Shift+Space formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_code_f5, ui::mod_alt) != Some("Alt+F5") {
+    panic("Alt+F5 formatting mismatch")
+  }
+  if skydive_format_hotkey_accel(ui::key_of_char('+'), ui::mod_ctrl) != Option::None {
+    panic("plus key must be rejected for hotkey_parse.h compatibility")
+  }
+  let calls : signals::Ref[Array[String]] = signals::ref_new([])
+  skydive_set_actions(SkydiveUiActions::{
+    ..skydive_noop_actions(),
+    set_hotkey_accel: fn(accel) { calls.v.push(accel) },
+  })
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, hotkey_recording: true } })
+  skydive_set_hotkey_accel("Ctrl+Shift+K")
+  let s1 = skydive_state_untracked()
+  if s1.hotkey_recording || s1.hotkey_accel != "Ctrl+Shift+K" || calls.v != ["Ctrl+Shift+K"] {
+    panic("skydive_set_hotkey_accel did not persist combo and exit recording")
+  }
+  skydive_update_state(fn(s) { SkydiveUiState::{ ..s, hotkey_recording: true } })
+  skydive_set_hotkey_accel("")
+  let s2 = skydive_state_untracked()
+  if s2.hotkey_recording || s2.hotkey_accel != "" || calls.v != ["Ctrl+Shift+K", ""] {
+    panic("skydive_set_hotkey_accel reset did not clear accel")
+  }
+  reset()
+}

@@ -2,6 +2,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 fn skydive_has_row(parts : Array[SettingsPart], key : String) -> Bool {
@@ -213,6 +214,89 @@ test "skydive capsule renders 1:1 Comma pill, step bubble, and confirm card clea
   }
   if t.find("Move the selected drafts from Inbox to Archive.") is None {
     panic("skydive capsule did not render confirm card body")
+  }
+  settings::reset()
+}
+
+test "skydive shortcut recorder cancels on Escape, resets on Backspace/Delete, and records combos" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let recorded : signals::Ref[Array[String]] = signals::ref_new([])
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    hotkey_enabled: true,
+    hotkey_registered: true,
+    hotkey_accel: "Alt+Space",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    set_hotkey_accel: fn(accel) { recorded.v.push(accel) },
+  })
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1080.0, h=760.0, platform=0)
+  t.draw()
+  // Keys outside recording mode must not mutate hotkey_accel.
+  t.key(ui::key_of_char('k'), mods=ui::mod_ctrl | ui::mod_shift_key)
+  t.draw()
+  if !recorded.v.is_empty() || settings::skydive_state_untracked().hotkey_accel != "Alt+Space" {
+    panic("shortcut changed while not recording")
+  }
+  // Start recording and cancel with Escape.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_escape)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Alt+Space" || !recorded.v.is_empty() {
+    panic("Escape must cancel shortcut recording without changing accel")
+  }
+  // Record Ctrl+Shift+K.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_of_char('k'), mods=ui::mod_ctrl | ui::mod_shift_key)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Ctrl+Shift+K" || recorded.v != ["Ctrl+Shift+K"] {
+    panic("Ctrl+Shift+K recording failed")
+  }
+  // Reset to default with Backspace.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_code_backspace)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "" || recorded.v != ["Ctrl+Shift+K", ""] {
+    panic("Backspace must reset hotkey_accel to default empty string")
+  }
+  // Record Meta+Shift+Space.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_space, mods=ui::mod_cmd | ui::mod_shift_key)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "Meta+Shift+Space" || recorded.v != ["Ctrl+Shift+K", "", "Meta+Shift+Space"] {
+    panic("Meta+Shift+Space recording failed")
+  }
+  // Reset to default with Delete.
+  settings::skydive_update_state(fn(s) { settings::SkydiveUiState::{ ..s, hotkey_recording: true } })
+  t.draw()
+  t.key(ui::key_code_delete)
+  t.draw()
+  if settings::skydive_state_untracked().hotkey_recording || settings::skydive_state_untracked().hotkey_accel != "" || recorded.v != ["Ctrl+Shift+K", "", "Meta+Shift+Space", ""] {
+    panic("Delete must reset hotkey_accel to default empty string")
   }
   settings::reset()
 }

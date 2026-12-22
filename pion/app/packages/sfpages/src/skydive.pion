@@ -269,14 +269,14 @@ fn sd_keycap(parent : view::View, cap : String, state : Int, held : () -> Bool) 
   |> ignore
 }
 
-fn sd_shortcut_keys(x : view::View, caps : Array[String], state : Int, label : String) -> Unit {
+fn sd_shortcut_keys(x : view::View, caps : Array[String], state : Int, label : () -> String) -> Unit {
   x.box(fn(b : view::View) -> Unit {
     b
     .row(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
     .gap(.Is(comma_tokens::space_xs), loc="src/sfpages/skydive.pion@stillfail")
     .padding(.Is((0.0, 0.0, 0.0, comma_tokens::space_xxs)), loc="src/sfpages/skydive.pion@stillfail")
     .focusable(.Is(true))
-    .says(.Is(Some(view::said(view::Role::Button, label=label + ": " + caps.join(" ")))), loc="src/sfpages/skydive.pion@stillfail")
+    .says(.By(fn() { Some(view::said(view::Role::Button, label=label() + ": " + caps.join(" "))) }), loc="src/sfpages/skydive.pion@stillfail")
     .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/skydive.pion@stillfail")
     .ring(.By(fn() {
       if b.focus_shown() {
@@ -431,7 +431,7 @@ fn skydive_qcc_card(parent : view::View, layer : comma_ui::Layer, dialog_open : 
         fn() { sf::t("web-pages.skydive.shortcut.title") },
         fn() { sf::t("web-pages.skydive.shortcut.description") },
         fn(x : view::View) -> Unit {
-          sd_shortcut_keys(x, caps, st, sf::t("web-pages.skydive.section.title"))
+          sd_shortcut_keys(x, caps, st, fn() { sf::t("web-pages.skydive.section.title") })
         },
         error_by=fn() {
           if binding.3 {
@@ -589,6 +589,28 @@ pub fn skydive_node(v : view::View, _core : settings::Core, on_back~ : () -> Uni
       settings::skydive_set_unrestricted_dialog_open(on)
     }
   }, at_start=false)
+  v.on_key_first(fn(k : view::Key) -> Bool {
+    if dialog_open.untracked() || !settings::skydive_state_untracked().hotkey_recording {
+      return false
+    }
+    if k.code == ui::key_escape && k.mods == 0 {
+      settings::skydive_update_state(fn(s) {
+        settings::SkydiveUiState::{ ..s, hotkey_recording: false }
+      })
+      return true
+    }
+    if (k.code == ui::key_code_backspace || k.code == ui::key_code_delete) && k.mods == 0 {
+      settings::skydive_set_hotkey_accel("")
+      return true
+    }
+    match settings::skydive_format_hotkey_accel(k.code, k.mods) {
+      Some(accel) => {
+        settings::skydive_set_hotkey_accel(accel)
+        true
+      }
+      Option::None => false
+    }
+  }) |> ignore
   let blocks = fn() { ["qcc"] }
   sf::page_node(
     v,

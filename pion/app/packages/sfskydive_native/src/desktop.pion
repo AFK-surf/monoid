@@ -361,9 +361,29 @@ fn toggle_capsule_now() -> Unit {
   }
 }
 
-fn sync_hotkeys(enabled : Bool) -> Unit {
+fn start_session_cmd(cur : settings::SkydiveUiState, prompt : String, voice_mode : Bool) -> String {
+  json_obj([
+    ("type", codec::Json::String("start")),
+    ("prompt", codec::Json::String(prompt)),
+    ("reasoning", codec::Json::String(cur.reasoning)),
+    ("voice_mode", if voice_mode { codec::Json::True } else { codec::Json::False }),
+    ("dry_run", if cur.dry_run { codec::Json::True } else { codec::Json::False }),
+  ])
+}
+
+fn helper_is_running() -> Bool {
+  sd_slots.with_lock(fn(st : SkydiveSlots) -> Bool {
+    match st.link {
+      Some(l) => !l.is_exited() && sd_running_flag.load() != 0
+      None => false
+    }
+  })
+}
+
+fn sync_hotkeys(enabled : Bool, accel : String) -> Unit {
+  let effective = if accel != "" { accel } else { "Alt+Space" }
   let toggle_ok = if enabled {
-    hostapi::hotkey_set("skydive_toggle", "Alt+Space")
+    hostapi::hotkey_set("skydive_toggle", effective)
   } else {
     hostapi::hotkey_clear("skydive_toggle")
     false
@@ -374,6 +394,7 @@ fn sync_hotkeys(enabled : Bool) -> Unit {
     settings::SkydiveUiState::{
       ..s,
       hotkey_enabled: enabled,
+      hotkey_accel: accel,
       hotkey_registered: toggle_ok,
       hotkey_error: if enabled && !toggle_ok { "failed" } else { "" },
       emergency_stop_registered: stop_ok,
@@ -613,7 +634,12 @@ pub fn install(w : World) -> Unit {
         settings::SkydiveUiState::{ ..s, auth_status: "signed_out", auth_email: "", auth_error: "" }
       })
     },
-    set_hotkey_enabled: fn(next : Bool) { sync_hotkeys(next) },
+    set_hotkey_enabled: fn(next : Bool) {
+      sync_hotkeys(next, settings::skydive_state_untracked().hotkey_accel)
+    },
+    set_hotkey_accel: fn(accel : String) {
+      sync_hotkeys(settings::skydive_state_untracked().hotkey_enabled, accel)
+    },
     set_dry_run: fn(next : Bool) {
       send_if_running(json_obj([("type", codec::Json::String("set_dry_run")), ("dry_run", if next { codec::Json::True } else { codec::Json::False })]))
     },
@@ -628,13 +654,7 @@ pub fn install(w : World) -> Unit {
     toggle_capsule: toggle_capsule_now,
     start_prompt: fn(prompt : String) {
       let cur = settings::skydive_state_untracked()
-      let _ = send_cmd(json_obj([
-        ("type", codec::Json::String("start")),
-        ("prompt", codec::Json::String(prompt)),
-        ("reasoning", codec::Json::String(cur.reasoning)),
-        ("voice_mode", codec::Json::False),
-        ("dry_run", if cur.dry_run { codec::Json::True } else { codec::Json::False }),
-      ]))
+      let _ = send_cmd(start_session_cmd(cur, prompt, false))
     },
     send_text: fn(text : String) {
       let id = "sd-" + sd_next_sub_id.fetch_add(1).to_string()
@@ -645,6 +665,11 @@ pub fn install(w : World) -> Unit {
       }
     },
     set_mic: fn(on : Bool) {
+      let cur = settings::skydive_state_untracked()
+      if on && (!helper_is_running() || !settings::skydive_capsule_is_running(cur)) {
+        let _ = send_cmd(start_session_cmd(cur, "", true))
+        return
+      }
       match skydive_client::skydive_control_line("set_mic", if on { "1" } else { "0" }) {
         Some(line) => send_if_running(line)
         None => ()
@@ -680,5 +705,6 @@ pub fn install(w : World) -> Unit {
       ]))
     },
   })
-  sync_hotkeys(settings::skydive_state_untracked().hotkey_enabled)
+  let init = settings::skydive_state_untracked()
+  sync_hotkeys(init.hotkey_enabled, init.hotkey_accel)
 }

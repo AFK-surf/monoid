@@ -142,6 +142,7 @@ pub struct SkydiveUiActions {
   pub auth_import_json : (String) -> Unit
   pub auth_logout : () -> Unit
   pub set_hotkey_enabled : (Bool) -> Unit
+  pub set_hotkey_accel : (String) -> Unit
   pub set_dry_run : (Bool) -> Unit
   pub set_reasoning : (String) -> Unit
   pub set_unrestricted : (Bool) -> Unit
@@ -166,6 +167,7 @@ pub fn skydive_noop_actions() -> SkydiveUiActions {
     auth_import_json: fn(_) { },
     auth_logout: fn() { },
     set_hotkey_enabled: fn(_) { },
+    set_hotkey_accel: fn(_) { },
     set_dry_run: fn(_) { },
     set_reasoning: fn(_) { },
     set_unrestricted: fn(_) { },
@@ -427,6 +429,100 @@ pub fn skydive_set_hotkey_mode(next : Bool) -> Unit {
   skydive_update_state(fn(s) {
     SkydiveUiState::{ ..s, hotkey_enabled: next, hotkey_registered: if next { s.hotkey_registered } else { false } }
   })
+}
+
+///|
+/// Update the global toggle-capsule shortcut accelerator and exit recording mode.
+pub fn skydive_set_hotkey_accel(accel : String) -> Unit {
+  let clean = utf16::trim(accel, chars=" \t\r\n")
+  (skydive_actions().set_hotkey_accel)(clean)
+  skydive_update_state(fn(s) {
+    SkydiveUiState::{ ..s, hotkey_accel: clean, hotkey_recording: false }
+  })
+}
+
+///|
+/// Format a modified key press into a canonical `hotkey_parse.h` accelerator string
+/// (`Ctrl+Shift+K`, `Meta+Shift+Space`, `Alt+Space`), returning `None` for bare or unsupported keys.
+pub fn skydive_format_hotkey_accel(code : Int, mods : Int) -> Option[String] {
+  let m = mods & (ui::mod_ctrl | ui::mod_alt | ui::mod_shift_key | ui::mod_cmd)
+  if m == 0 {
+    return Option::None
+  }
+  let key = if code == ui::key_space {
+    "Space"
+  } else if code == ui::key_code_enter {
+    "Enter"
+  } else if code == ui::key_tab {
+    "Tab"
+  } else if code == ui::key_escape {
+    "Escape"
+  } else if code == ui::key_code_up {
+    "Up"
+  } else if code == ui::key_code_down {
+    "Down"
+  } else if code == ui::key_code_left {
+    "Left"
+  } else if code == ui::key_code_right {
+    "Right"
+  } else if code == ui::key_code_backspace {
+    "Backspace"
+  } else if code == ui::key_code_delete {
+    "Delete"
+  } else if code == ui::key_code_f1 {
+    "F1"
+  } else if code == ui::key_code_f2 {
+    "F2"
+  } else if code == ui::key_code_f3 {
+    "F3"
+  } else if code == ui::key_code_f4 {
+    "F4"
+  } else if code == ui::key_code_f5 {
+    "F5"
+  } else if code == ui::key_code_f6 {
+    "F6"
+  } else if code == ui::key_code_f7 {
+    "F7"
+  } else if code == ui::key_code_f8 {
+    "F8"
+  } else if code == ui::key_code_f9 {
+    "F9"
+  } else if code == ui::key_code_f10 {
+    "F10"
+  } else if code == ui::key_code_f11 {
+    "F11"
+  } else if code == ui::key_code_f12 {
+    "F12"
+  } else if code >= 1033 && code <= 1126 {
+    let ch = code - 1000
+    if ch >= 97 && ch <= 122 {
+      (ch - 32).unsafe_to_char().to_string()
+    } else if (ch >= 65 && ch <= 90) || (ch >= 48 && ch <= 57) {
+      ch.unsafe_to_char().to_string()
+    } else {
+      match ch {
+        44 | 45 | 46 | 47 | 59 | 61 | 91 | 92 | 93 | 96 | 39 => ch.unsafe_to_char().to_string()
+        _ => return Option::None
+      }
+    }
+  } else {
+    return Option::None
+  }
+  let parts : Array[String] = []
+  if (m & ui::mod_ctrl) != 0 {
+    parts.push("Ctrl")
+  }
+  if (m & ui::mod_alt) != 0 {
+    parts.push("Alt")
+  }
+  if (m & ui::mod_cmd) != 0 {
+    parts.push("Meta")
+  }
+  if (m & ui::mod_shift_key) != 0 {
+    parts.push("Shift")
+  }
+  parts.push(key)
+  Some(parts.join("+"))
 }
 
 ///|
