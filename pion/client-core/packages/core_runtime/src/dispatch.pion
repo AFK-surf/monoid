@@ -60,7 +60,7 @@ let DEFAULT_CALL_POLICY : CallPolicy = CallPolicy::new(None)
 fn call_policy(call_name : String) -> CallPolicy {
   match call_name {
     "settings.set" => CallPolicy::new(Some("settings"))
-    "prefs.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, prefs_follower_mode=PrefsFollowerMode::ByPatchKeys, device_prefs_write=true)
+    "prefs.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, yield_first=true, drain_mode=CallDrainMode::OwnMarkYield, prefs_follower_mode=PrefsFollowerMode::ByPatchKeys, device_prefs_write=true)
     "client.device" => CallPolicy::new(Some("prefs"))
     "keys.set" => CallPolicy::new(Some("prefs"), defer_prefs_push=true, prefs_follower_mode=PrefsFollowerMode::None, device_prefs_write=true)
     "files.tabs" => CallPolicy::new(Some("prefs"), prefs_follower_mode=PrefsFollowerMode::FilesTabsOnly, device_prefs_write=true)
@@ -492,6 +492,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           let threads : Map[String, Bool] = Map::new()
           threads.set(sync::chat_thread_key(station, thread), true)
           emit_topic_refresh(sess, tname, touched_threads=Some(threads))
+        } else if policy.yield_first && tname == "prefs" && call_ok && !reread_tried && app_waits() && frame_refreshes_may(sess) {
+          drop_queued_whole_refresh(sess, tname)
+          refresh_later(sess, tname)
         } else {
           emit_topic_refresh(sess, tname, changed_keys=ck)
           if ck.is_none() { drop_queued_whole_refresh(sess, tname) }
@@ -521,7 +524,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
           queued += 1
         }
         if queued > 0 {
-          let _ = run_frame_refreshes(sess)
+          let _ = run_frame_refreshes(sess, yield_first=policy.yield_first)
         }
         if !had_own {
           sess.refreshes.own_from = -1
