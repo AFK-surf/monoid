@@ -1402,8 +1402,8 @@ jobs:
       # (the watchdog's stack capture, stillfail_reports_win.c's, on ARM64 natively and x64's under Prism)
       - name: The reports' test (native ARM64 and x64 under Prism) on ARM64 Windows
         run: |
-          "$RUNNER_TEMP/setup/app/out/reports-arm64/reports_test_win-arm64.exe"
-          "$RUNNER_TEMP/setup/app/out/reports-arm64/reports_test_win-x64.exe"
+          "$RUNNER_TEMP/setup/out/reports-arm64/reports_test_win-arm64.exe"
+          "$RUNNER_TEMP/setup/out/reports-arm64/reports_test_win-x64.exe"
       - name: Installed, updated and taken away (e2e/win/setup.sh), on ARM64 Windows
         run: |
           # (the system's own, as its registry keeps it: Git Bash is x64's, which Windows runs emulated, and every program
@@ -1411,15 +1411,15 @@ jobs:
           os=$(reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | tr -d '\r' | awk '/PROCESSOR_ARCHITECTURE/ { print $NF }')
           echo "Windows on $os"
           [ "$os" = ARM64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
-          exe=$(ls "$RUNNER_TEMP"/setup/app/out/setup-arm64/stillfail-setup-*.exe)
+          exe=$(ls "$RUNNER_TEMP"/setup/out/setup-arm64/stillfail-setup-*.exe)
           [ -s "$exe.raw.sha256" ] || { echo "::error::no $(basename "$exe").raw.sha256 beside the installer"; exit 1; }
-          bash "$RUNNER_TEMP/setup/app/e2e/win/setup.sh" "$exe"
+          bash "$RUNNER_TEMP/setup/e2e/win/setup.sh" "$exe"
       - if: always()
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: app-windows-arm64-setup-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/setup/app/out/setup-arm64/*.log
-            ${{ runner.temp }}/setup/app/out/setup-arm64/result.txt
+            ${{ runner.temp }}/setup/out/setup-arm64/*.log
+            ${{ runner.temp }}/setup/out/setup-arm64/result.txt
           if-no-files-found: warn

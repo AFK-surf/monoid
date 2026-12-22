@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
@@ -3182,6 +3182,17 @@ for (const frag of ${JSON.stringify(fragments)}) {
   }
 }
 
+// What actions/upload-artifact strips from its files: the deepest directory common to all of its paths. A directory
+// counts whole, a file or a glob by the directory it is in.
+function artifactPrefix(paths: string[]): string {
+  const dirs = paths.map(path => {
+    const whole = statSync(join(import.meta.dirname, "..", path), { throwIfNoEntry: false })?.isDirectory();
+    return (whole ? path : posix.dirname(path)).split("/");
+  });
+  const differs = dirs[0]!.findIndex((part, i) => dirs.some(dir => dir[i] !== part));
+  return (differs < 0 ? dirs[0]! : dirs[0]!.slice(0, differs)).map(part => part + "/").join("");
+}
+
 test("preview runs the ARM64 installer from the build artifact with its relative inputs", t => {
   const jobs = docs[".github/workflows/preview.yml"]!.jobs!;
   const name = "app-windows-arm64-${{ github.sha }}";
@@ -3192,6 +3203,10 @@ test("preview runs the ARM64 installer from the build artifact with its relative
     "pion/app/out/reports-arm64/reports_test_win-arm64.exe", "pion/app/out/reports-arm64/reports_test_win-x64.exe",
     "pion/app/e2e/win", "pion/app/scripts/waitfor.mjs",
   ]);
+  const prefix = artifactPrefix(paths);
+  assert.equal(prefix, "pion/app/");
+  assert.equal(artifactPrefix([...paths, "pion/updater/packages/updater_sys/native"]), "pion/");
+  const inArtifact = (path: string) => path.slice(prefix.length);
   const steps = jobs["windows-arm64-setup"]!.steps!;
   assert.match(steps[0]!.run!, /Add-MpPreference -ExclusionPath/);
   assert.ok(!steps.some(s => s.uses?.startsWith("actions/checkout@") || s.run?.includes("rm -rf .git")));
@@ -3199,19 +3214,21 @@ test("preview runs the ARM64 installer from the build artifact with its relative
   assert.equal(download?.with?.name, name);
   assert.equal(download?.with?.path, "${{ runner.temp }}/setup");
   const runs = steps.map(s => s.run).join("\n");
-  for (const path of paths.slice(2, 4)) assert.ok(runs.includes('"$RUNNER_TEMP/setup/' + path.slice(5) + '"'));
-  assert.ok(runs.includes('exe=$(ls "$RUNNER_TEMP"/setup/app/out/setup-arm64/stillfail-setup-*.exe)'));
-  assert.ok(runs.includes('bash "$RUNNER_TEMP/setup/app/e2e/win/setup.sh" "$exe"'));
+  for (const path of paths.slice(2, 4)) assert.ok(runs.includes('"$RUNNER_TEMP/setup/' + inArtifact(path) + '"'));
+  const out = inArtifact(posix.dirname(paths[0]!));
+  const e2e = inArtifact(paths[4]!);
+  assert.ok(runs.includes(`exe=$(ls "$RUNNER_TEMP"/setup/${out}/stillfail-setup-*.exe)`));
+  assert.ok(runs.includes(`bash "$RUNNER_TEMP/setup/${e2e}/setup.sh" "$exe"`));
   const logs = steps.find(s => s.uses?.startsWith("actions/upload-artifact@"));
   assert.deepEqual(String(logs?.with?.path).trim().split("\n"), [
-    "${{ runner.temp }}/setup/app/out/setup-arm64/*.log", "${{ runner.temp }}/setup/app/out/setup-arm64/result.txt",
+    `\${{ runner.temp }}/setup/${out}/*.log`, `\${{ runner.temp }}/setup/${out}/result.txt`,
   ]);
 
-  // The artifact strips the common pion/ directory.
+  // The artifact as download-artifact unpacks it.
   const dir = mkdtempSync(join(tmpdir(), "arm64-setup-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, path.slice(5)), { recursive: true });
-  const d = join(dir, "app/e2e/win");
+  for (const path of paths.slice(4)) cpSync(join(import.meta.dirname, "..", path), join(dir, inArtifact(path)), { recursive: true });
+  const d = join(dir, e2e);
   const setup = readFileSync(join(d, "setup.sh"), "utf8");
   assert.ok(setup.includes('"$D/../../scripts/waitfor.mjs"'));
   assert.ok(existsSync(join(d, "../../scripts/waitfor.mjs")));
