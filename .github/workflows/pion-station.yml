@@ -745,14 +745,19 @@ jobs:
             native-zig-cache-v1-linux-x64-
 
       - name: Restore mesh Cargo target cache
+        id: native-mesh-cargo
         if: matrix.slot == 'mesh'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-linux-x64
-          key: native-mesh-cargo-v3-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
+          key: native-mesh-cargo-v4-linux-x64-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock') }}
           restore-keys: |
+            native-mesh-cargo-v4-linux-x64-${{ env.RUST_TOOLCHAIN }}-
             native-mesh-cargo-v3-linux-x64-${{ env.RUST_TOOLCHAIN }}-
-            native-mesh-cargo-v2-linux-x64-${{ env.RUST_TOOLCHAIN }}-
+
+      - name: Unpack mesh Cargo target cache
+        if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-matched-key != ''
+        run: python3 .github/cargo_cache.py unpack mesh-linux-x64
 
       - name: Build missing Linux gate natives
         env:
