@@ -104,6 +104,88 @@ fn ClientCore::choose_auto_pool_active(self : ClientCore, ws : String, station :
   if pool.length() > 1 && self.choose_is_auto_mode(ws, up, picked, pool=pool, kept=kept) { Some(pool) } else { None }
 }
 
+/// Which model controls list what the whole pool runs.
+fn pick_follows_auto_pool(of_name : String) -> Bool {
+  of_name == "new" || of_name == "connect-new:preset-auto"
+}
+
+/// Where the picks of a control not saved to a station yet are kept. A preset's dialog changes between its two controls
+/// (`preset`, one station's; `preset-auto`, the pool's) with one model picked, so both keep it in one place.
+fn choose_adding_key(station : String, form : String) -> String {
+  station + "\u{1}" + (if form == "preset-auto" { "preset" } else { form })
+}
+
+fn choose_is_preset(o : present::ChooseOf) -> Bool {
+  match o { present::ChooseOf::ConnectNew(f) => f == "preset" || f == "preset-auto"; _ => false }
+}
+
+/// The union a control lists, none where it lists one station's models.
+fn ClientCore::choose_auto_of(self : ClientCore, station : String, o : present::ChooseOf) -> Option[AutoOptions] {
+  match o {
+    present::ChooseOf::New => self.choose_auto_options(choose_scope_of(station), station)
+    present::ChooseOf::ConnectNew("preset-auto") => self.choose_auto_preset_options(choose_scope_of(station), station)
+    _ => None
+  }
+}
+
+/// The pool a preset left to automatic assignment starts among. The preset says so itself, so the station or preset
+/// the new chat page holds now does not matter, nor whether the dialog's own station is in the pool.
+fn ClientCore::choose_auto_pool_for_preset(self : ClientCore, ws : String) -> Option[Array[base_codec::Json]] {
+  if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return None }
+  guard self.choose_online(ws) is Ok((up, _)) else { return None }
+  let pool = self.choose_auto_pool(up, choose_allowlisted(up))
+  if pool.length() > 0 { Some(pool) } else { None }
+}
+
+fn ClientCore::choose_auto_preset_options(self : ClientCore, ws : String, station : String) -> Option[AutoOptions] {
+  if choose_hub_workspace(station) != "" { return None }
+  guard self.choose_auto_pool_for_preset(ws) is Some(pool) else { return None }
+  if self.choose.adding.get(choose_adding_key(station, "preset-auto")) is Some(saved) {
+    return Some(self.choose_auto_pool_options(ws, pool, auto_clean_choice(saved)))
+  }
+  // Nothing picked yet: how a chat would run by default, never what a preset picked on the new chat page binds.
+  let kept = match self.choose_record(choose_auto_choice_key(ws)) {
+    Some(c) => c
+    None => match self.choose_pick_best(pool, ws, None, remember=false, sticky=false) {
+      Some(lead) => self.choose_kept_choice(ws, row_text(lead, "id"))
+      None => base_codec::json_obj([])
+    }
+  }
+  let raw = auto_clean_choice(kept)
+  let a = self.choose_auto_pool_options(ws, pool, raw)
+  if self.choose_auto_matches(pool, raw).length() > 0 { return Some(a) }
+  match self.choose_auto_default_target(ws, pool, raw, [], built=Some(a.sources)) {
+    Some((_, r)) => Some(AutoOptions::{ ..a, choice: auto_clean_choice(present::picked_value(r)) })
+    None => Some(a)
+  }
+}
+
+/// A preset's control as it is now. A model picked while the other control was shown can be one `options` lacks:
+/// it stays the value, for `resolve_choice` would put the first model listed in its place and the preset would be
+/// saved with that.
+fn choose_preset_now(options : Array[base_codec::Json], saved : Option[base_codec::Json], r : present::Resolved, lang : String) -> ChooseNow {
+  let value = match saved {
+    None => present::cj_without(present::cj_with(present::picked_value(r), "model", base_codec::Json::Null), "tui")
+    Some(s) => {
+      let m = present::cj_text(s, "model")
+      let listed = m.is_none() || present::match_tiered(options, m, lang).is_some() ||
+      present::option_of(options, m, lang, runtime=present::cj_text(s, "runtime"), profile=present::cj_text(s, "profile")).is_some()
+      if listed { present::picked_value(r) } else { s }
+    }
+  }
+  ChooseNow::{ options, value, current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }
+}
+
+/// Whether control `o` on `station` listed the pool as it was last made (`choose_pick_watches_auto_pool`).
+fn ClientCore::choose_note_auto_pick(self : ClientCore, station : String, o : present::ChooseOf, listed : Bool) -> Unit {
+  let held = match o {
+    present::ChooseOf::New => self.choose.auto_pick_stations
+    present::ChooseOf::ConnectNew("preset-auto") => self.choose.auto_preset_stations
+    _ => return
+  }
+  if listed { held.set(station, true) } else { held.remove(station) }
+}
+
 fn auto_overview_changes_pick(cols : Array[String], delta : Option[OverviewDelta]) -> Bool {
   match delta {
     Some(d) => d.model_changed || d.row_changed || d.scheduling_enforced_changed || d.fit_changed || d.profiled_changed
@@ -112,8 +194,9 @@ fn auto_overview_changes_pick(cols : Array[String], delta : Option[OverviewDelta
 }
 
 // Watch the previous pool through a contraction and the current pool on expansion.
-fn ClientCore::choose_pick_watches_auto_pool(self : ClientCore, ws : String, station : String) -> Bool {
-  if ws.length() == 0 || choose_hub_workspace(station) != "" { return false }
+fn ClientCore::choose_pick_watches_auto_pool(self : ClientCore, ws : String, station : String, of_name : String) -> Bool {
+  if ws.length() == 0 || choose_hub_workspace(station) != "" || !pick_follows_auto_pool(of_name) { return false }
+  if of_name != "new" { return self.choose.auto_preset_stations.contains(station) || self.choose_auto_pool_for_preset(ws).is_some() }
   let kept = self.choose_kept(ws)
   let picked = self.choose_picked_one(ws)
   if picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return false }
@@ -268,6 +351,8 @@ fn ClientCore::choose_auto_options(self : ClientCore, ws : String, station : Str
 
 fn auto_outside(agg : Option[AutoOptions], stations : Array[present::ChooseStation], station : String) -> Array[present::ChooseStation] {
   guard agg is Some(a) else { return stations }
+  // An account lent to a station outside the pool would run no chat started automatically.
+  if !auto_pool_has(a.pool, station) { return [] }
   let out : Array[present::ChooseStation] = []
   for st in stations {
     let mut inside = false

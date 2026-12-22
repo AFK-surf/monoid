@@ -1,0 +1,111 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A preset left to automatic assignment (`autoStation`) picks its model of what the whole pool runs: its dialog's model
+// capsule asks the core's `connect-new:preset-auto`, never the one station's `connect-new:preset`.
+
+fn pap_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("preset auto pick: " + what) }
+}
+
+fn pap_press(t : ui::Tester, label : String) -> Unit {
+  match press(t, label) { Ok(_) => (); Err(e) => panic((e).to_string()) }
+  t.run_for(ui::move_most_ms)
+}
+
+/// The fixture of `mode`, its calls kept in `calls`, each topic's value as `value` makes it.
+fn pap_source(mode : String, calls : Array[Made], value : (String, collections::OrderedMap[String, codec::Json], codec::Json) -> Option[codec::Json]) -> sfbase::Source {
+  let base = preset_calls(mode, calls)
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    match got.value {
+      Some(v) => sfbase::Topic::{ ..got, value: value(name, params, v) }
+      Option::None => got
+    }
+  } }
+}
+
+fn pap_of(params : collections::OrderedMap[String, codec::Json]) -> String {
+  settings::text(Some(codec::Json::Object(params)), "of")
+}
+
+test "an automatic preset's model is found and picked among the pool's, its account left out" {
+  new_run()
+  let calls : Array[Made] = []
+  let model = match codec::parse_json("{\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\",\"effort\":\"high\",\"profile\":\"p1\",\"profiles\":[\"p1\"]}") { Ok(v) => v; Err(_) => panic("model") }
+  let src = pap_source("newchat-preset-edit", calls, fn(name, params, v) {
+    match v {
+      codec::Json::Object(m) if name == "preset" => {
+        let c = m.copy()
+        c.set("model", model)
+        c.set("autoStation", codec::Json::True)
+        Some(codec::Json::Object(c))
+      }
+      codec::Json::Object(m) if name == "pick" && pap_of(params) == "connect-new:preset-auto" => {
+        let c = m.copy()
+        c.set("options", codec::Json::Array(collections::arr_map(settings::items(Some(v), "options"), fn(o) {
+          match o {
+            codec::Json::Object(om) if settings::text(Some(o), "model") == "claude-opus-5-5" => {
+              let x = om.copy()
+              x.set("model", codec::Json::String("claude-opus-5-6"))
+              x.set("name", codec::Json::String("Opus 5.6"))
+              codec::Json::Object(x)
+            }
+            other => other
+          }
+        })))
+        Some(codec::Json::Object(c))
+      }
+      _ => Some(v)
+    }
+  })
+  let t = match preset_mode("newchat-preset-edit", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  pap_must(shows(t, "自动分配") && shows(t, "Opus 5.6 · High"), "named of the pool's models, no account: " + runs(t))
+  pap_press(t, "保存")
+  let kept = settings::field(Some(named(calls, "preset.put")[0].params), "model")
+  pap_must(settings::text(kept, "model") == "claude-opus-5-6" && settings::text(kept, "effort") == "high", "saved as it was")
+  pap_must(settings::field(kept, "profile") is Option::None && settings::field(kept, "profiles") is Option::None, "saved with no account")
+  // Its capsule pressed: the model goes into the pool's control.
+  new_run()
+  calls.clear()
+  let t2 = match preset_mode("newchat-preset-edit", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  pap_press(t2, "Opus 5.6 · High")
+  let saves = named(calls, "pick.save")
+  pap_must(saves.length() == 1, "one pick.save")
+  let sp = Some(saves[0].params)
+  pap_must(settings::text(sp, "of") == "connect-new:preset-auto" && settings::text(sp, "model") == "claude-opus-5-6", "into the pool's control")
+  pap_must(settings::field(sp, "profile") is Option::None && settings::field(sp, "profiles") is Option::None, "with no account")
+  for c in calls {
+    if c.name.starts_with("pick.") { pap_must(settings::text(Some(c.params), "of") == "connect-new:preset-auto", c.name + " of the pool's control") }
+  }
+}
+
+test "a model picked stays as 自动分配 is turned on, before the pool's control answers too" {
+  new_run()
+  let calls : Array[Made] = []
+  let src = pap_source("newchat-preset-new", calls, fn(name, params, v) {
+    if name == "pick" && pap_of(params) == "connect-new:preset-auto" { Option::None } else { Some(v) }
+  })
+  let t = match preset_mode("newchat-preset-new", wide=true, src=src) { Ok(x) => x; Err(e) => panic((e).to_string()) }
+  t.tap_text("比如：still.fail 开发")
+  t.type_text("代码审查")
+  t.frame()
+  pap_press(t, "不限模型")
+  pap_press(t, "Opus 5.5")
+  t.click(.Button, label="确认")
+  t.run_for(ui::move_most_ms)
+  pap_press(t, "不限 Station")
+  pap_press(t, "自动分配")
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  pap_must(shows_start(t, "Opus 5.5 · "), "the model still named: " + runs(t))
+  pap_press(t, "创建")
+  let made = Some(named(calls, "preset.add")[0].params)
+  let model = settings::field(made, "model")
+  pap_must(settings::flag(made, "autoStation") && settings::text(model, "model") == "claude-opus-5-5", "made with its model")
+  pap_must(settings::field(model, "profile") is Option::None && settings::field(model, "profiles") is Option::None, "and no account")
+}

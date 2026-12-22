@@ -166,29 +166,27 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
     }
     present::ChooseOf::ConnectNew(form) => {
+      let saved = match self.choose.adding.get(choose_adding_key(station, form)) {
+        Some(s) if form == "preset-auto" => Some(auto_clean_choice(s))
+        x => x
+      }
+      // (the pool's models, whether or not the dialog's own station can be read)
+      let agg = if auto_checked { auto_options } else { self.choose_auto_of(station, o) }
+      if agg is Some(a) {
+        if a.sources.length() == 0 { return Ok(None) }
+        return Ok(Some(choose_preset_now(a.options, saved, a.resolve_choice(lang), lang)))
+      }
       let ov = match self.choose_model_overview(station) {
         Some(x) => x
         None => return Ok(None)
       }
-      if form == "preset" {
+      if choose_is_preset(o) {
         let (options, base) = self.choose_on_station(station)
-        let saved = self.choose.adding.get(station + "\u{1}preset")
-        return match saved {
-          Some(s) => {
-            let r = present::resolve_choice(options, s, lang, subsets=true)
-            Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
-          }
-          None => {
-            let v = present::cj_without(present::cj_with(present::picked_value(base), "model", base_codec::Json::Null), "tui")
-            Ok(Some(ChooseNow::{ options, value: v, current: base_codec::Json::Null, fixed: false, quiet: true, runnable: 0 }))
-          }
-        }
+        let r = match saved { Some(s) => present::resolve_choice(options, s, lang, subsets=true); None => base }
+        return Ok(Some(choose_preset_now(options, saved, r, lang)))
       }
       let options = self.choose_models_of(station, ov, choose_scope_of(station), None)
-      let asked = match self.choose.adding.get(station + "\u{1}" + form) {
-        Some(x) => x
-        None => base_codec::json_obj([])
-      }
+      let asked = saved.unwrap_or(base_codec::json_obj([]))
       let r = present::resolve_choice(options, asked, lang, subsets=true)
       Ok(Some(ChooseNow::{ options, value: present::picked_value(r), current: base_codec::Json::Null, fixed: false, quiet: false, runnable: 0 }))
     }
@@ -922,7 +920,7 @@ fn ClientCore::choose_hub_now(self : ClientCore, station : String, ws : String, 
   }
   match o {
     present::ChooseOf::ConnectNew(form) => {
-      let asked = match self.choose.adding.get(station + "\u{1}" + form) {
+      let asked = match self.choose.adding.get(choose_adding_key(station, form)) {
         Some(x) => x
         None => base_codec::json_obj([])
       }

@@ -437,12 +437,13 @@ pub fn ClientCore::link_surface_refresh(self : ClientCore, st : String) -> Array
     out.push((tname, fn(t : protocol::Topic) -> Bool { self.chat_topic_at(t, st) }))
   }
   out.push(("pick", fn(t : protocol::Topic) -> Bool {
-    if topic_text(t, "of") != "new" { return false }
+    let of_name = topic_text(t, "of")
+    if !pick_follows_auto_pool(of_name) { return false }
     let tst = topic_text(t, "station")
     let t_ws = self.membership.station_workspace(tst, fallback_ws=self.workspace)
     if st_ws != "" && t_ws != "" && t_ws != st_ws { return false }
     let auto_ws = if t_ws != "" { t_ws } else if st_ws != "" { st_ws } else { choose_scope_of(tst) }
-    self.choose_pick_watches_auto_pool(auto_ws, tst)
+    self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)
   }))
   for tname in ["station", "stationDiag"] {
     out.push((tname, fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == st }))

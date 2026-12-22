@@ -46,7 +46,15 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   if clear {
     match o {
-      present::ChooseOf::ConnectNew(form) => self.choose.adding.remove(station + "\u{1}" + form)
+      present::ChooseOf::ConnectNew(form) => {
+        self.choose.adding.remove(choose_adding_key(station, form))
+        // (nothing drafted or borrowed under the preset's other control puts a model back)
+        if choose_is_preset(o) {
+          let other = choose_pick_key(station, if form == "preset" { "connect-new:preset-auto" } else { "connect-new:preset" })
+          self.choose_lent_drop(other)
+          self.choose.drafts.remove(other)
+        }
+      }
       present::ChooseOf::Board(id) => self.choose_put(choose_board_key(station, id), None)
       _ => ()
     }
@@ -70,7 +78,7 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   }
   if runtime_only {
     let want = cj_string(params, "runtime")
-    let agg = match o { present::ChooseOf::New => self.choose_auto_options(choose_scope_of(station), station); _ => None }
+    let agg = self.choose_auto_of(station, o)
     match self.choose_now_of(station, o, auto_options=agg, auto_checked=true) {
       Err(e) => return Err(e)
       Ok(None) => ()
@@ -328,8 +336,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   let scope_ws = choose_scope_of(station)
   let keeps_usual = match o {
     present::ChooseOf::New | present::ChooseOf::Board(_) | present::ChooseOf::Session(_) => true
-    present::ChooseOf::ConnectNew(f) => f == "preset"
-    _ => false
+    _ => choose_is_preset(o)
   }
   if keeps_usual {
     self.choose_keep_usual(scope_ws, next)
@@ -372,7 +379,7 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true))]))
     }
     present::ChooseOf::ConnectNew(form) => {
-      self.choose.adding.set(station + "\u{1}" + form, next)
+      self.choose.adding.set(choose_adding_key(station, form), if form == "preset-auto" { auto_clean_choice(next) } else { next })
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true))]))
     }
     present::ChooseOf::Board(id) => {

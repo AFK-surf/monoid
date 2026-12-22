@@ -1,0 +1,166 @@
+// A preset left to automatic assignment picks among what every station in the pool runs, whichever station its dialog
+// asks and whatever the new chat page has picked.
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "store"
+
+let CPA_AUTO : String = "connect-new:preset-auto"
+let CPA_ONE : String = "connect-new:preset"
+
+/// Maple (`st1`), the dialog's station, runs Codex alone and is not in the pool; Elm (`st2`) runs Opus, Oak (`st3`) Gemini.
+fn cpa_core() -> ClientCore {
+  let (core, _, _) = cp_core(effect::Runtime::new(), ChStation::new())
+  ch_overview(core, "st1", "{\"accountSubsets\":true,\"profiles\":[{\"id\":\"c1\",\"name\":\"Codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"}}]}")
+  ch_overview(core, "st2", union_overview("claude-opus-5-6", "claude", 4))
+  ch_overview(core, "st3", union_overview("gemini-4-neon", "agy", 0))
+  core
+}
+
+fn cpa_params(of_name : String, more : String) -> String {
+  "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"" + of_name + "\"" + more + "}"
+}
+
+fn cpa_slot(core : ClientCore) -> base_codec::Json {
+  core.choose.adding.get(ch_st("st1") + "\u{1}preset").unwrap_or(base_codec::Json::Null)
+}
+
+/// What the control runs on now names no `field` (its shape leaves a null out).
+fn cpa_unset(panel : base_codec::Json, field : String) -> Bool {
+  present::cj_text(present::cj_at(panel, "value"), field).is_none()
+}
+
+fn cpa_lists(panel : base_codec::Json, want : Array[String], none : Array[String]) -> Unit {
+  let opts = ch_s(panel, "options")
+  for m in want { ch_must(opts.contains(m), m + " listed: " + opts) }
+  for m in none { ch_must(!opts.contains(m), m + " not listed: " + opts) }
+}
+
+test "choose preset auto: the pool's models, whatever the new chat page holds" {
+  for held in ["", "station", "preset"] {
+    let core = cpa_core()
+    if held == "station" { core.choose_keep_station(CH_WS, "st1") }
+    if held == "preset" {
+      let records = "{\"records\":{\"pa\":{\"id\":\"pa\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Bound\",\"instructions\":\"\",\"dirs\":[],\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}}},\"before\":[]}"
+      let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+      let _ = ch_ok(core, 90, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pa\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+      ch_must(core.choose_bound(CH_WS) is Some((_, Some(_), _)), "a preset binding its model is picked")
+    }
+    let panel = ch_pick(core, 1, ch_st("st1"), CPA_AUTO)
+    cpa_lists(panel, ["claude-opus-5-6", "gemini-4-neon"], ["gpt-6-astra", "borrowable", "fromStation"])
+    ch_must(cpa_unset(panel, "model"), "no model picked yet")
+    ch_must(ch_text(panel, ["draft", "model"]) == "gemini-4-neon", "the default is the idle station's: " + ch_s(panel, "draft"))
+    ch_must(!present::cj_in(panel, "otherStations"), "nothing lent to a station outside the pool")
+    // One station's control is as before.
+    let one = ch_pick(core, 2, ch_st("st1"), CPA_ONE)
+    cpa_lists(one, ["gpt-6-astra"], ["claude-opus-5-6", "gemini-4-neon"])
+  }
+}
+
+test "choose preset auto: a model saved is kept for both controls, without an account, till cleared" {
+  let core = cpa_core()
+  let _ = ch_ok(core, 1, "pick.set", cpa_params(CPA_AUTO, ",\"model\":\"claude-opus-5-6\",\"runtime\":\"claude\",\"profile\":\"a\""))
+  let done = ch_ok(core, 2, "pick.save", cpa_params(CPA_AUTO, ""))
+  ch_must(present::cj_true(done, "saved"), "saved")
+  let slot = cpa_slot(core)
+  ch_must(ch_s(slot, "model") == "claude-opus-5-6" && ch_s(slot, "runtime") == "claude", "slot: " + base_codec::json_stringify(slot))
+  ch_must(!present::cj_in(slot, "profile") && !present::cj_in(slot, "profiles"), "no account of one station")
+  ch_must(core.choose_record(choose_auto_choice_key(CH_WS)).is_none(), "the new chat page's choice untouched")
+  for of_name in [CPA_AUTO, CPA_ONE, CPA_AUTO] {
+    let panel = ch_pick(core, 3, ch_st("st1"), of_name)
+    ch_must(ch_text(panel, ["value", "model"]) == "claude-opus-5-6", of_name + " keeps the model: " + ch_s(panel, "value"))
+  }
+  let auto = ch_pick(core, 4, ch_st("st1"), CPA_AUTO)
+  ch_must(ch_text(auto, ["valueOption", "model"]) == "claude-opus-5-6" && !ch_s(auto, "runtimesMissing").contains("claude"), "runs in the pool")
+  let _ = ch_ok(core, 5, "pick.set", cpa_params(CPA_ONE, ",\"effort\":\"high\""))
+  let _ = ch_ok(core, 6, "pick.set", cpa_params(CPA_AUTO, ",\"clear\":true"))
+  ch_must(present::cj_none(cpa_slot(core)) && core.choose.drafts.get(choose_pick_key(ch_st("st1"), CPA_ONE)).is_none(), "cleared")
+  for of_name in [CPA_AUTO, CPA_ONE] {
+    ch_must(cpa_unset(ch_pick(core, 7, ch_st("st1"), of_name), "model"), of_name + " has no model")
+  }
+}
+
+test "choose preset auto: one station's pick goes into the pool without its account" {
+  let core = cpa_core()
+  ch_overview(core, "st2", union_overview("gpt-6-astra", "codex", 4))
+  let _ = ch_ok(core, 1, "pick.save", cpa_params(CPA_ONE, ",\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"profile\":\"c1\""))
+  ch_must(ch_s(cpa_slot(core), "profile") == "c1", "one station keeps its account: " + base_codec::json_stringify(cpa_slot(core)))
+  let panel = ch_pick(core, 2, ch_st("st1"), CPA_AUTO)
+  ch_must(ch_text(panel, ["value", "model"]) == "gpt-6-astra" && cpa_unset(panel, "profile"), ch_s(panel, "value"))
+  ch_must(ch_s(panel, "accounts") == "[]" && !present::cj_true(panel, "accountWarn"), "no account to warn of")
+}
+
+test "choose preset auto: a runtime alone, and an effort alone, resolve in the pool" {
+  let core = cpa_core()
+  let _ = ch_ok(core, 1, "pick.set", cpa_params(CPA_AUTO, ",\"model\":\"gemini-4-neon\""))
+  let _ = ch_ok(core, 2, "pick.set", cpa_params(CPA_AUTO, ",\"runtime\":\"claude\""))
+  ch_must(ch_text(ch_pick(core, 3, ch_st("st1"), CPA_AUTO), ["draft", "model"]) == "claude-opus-5-6", "the pool's model on Claude")
+  let _ = ch_ok(core, 4, "pick.set", cpa_params(CPA_AUTO, ",\"clear\":true"))
+  ch_overview(core, "st3", union_overview("claude-opus-5-6", "claude", 0))
+  let _ = ch_ok(core, 5, "pick.save", cpa_params(CPA_AUTO, ",\"effort\":\"high\""))
+  ch_must(ch_s(cpa_slot(core), "model") == "claude-opus-5-6" && ch_s(cpa_slot(core), "effort") == "high", base_codec::json_stringify(cpa_slot(core)))
+}
+
+test "choose preset auto: a pool of one other station, and none" {
+  let core = cpa_core()
+  ch_overview(core, "st3", "{\"profiles\":[]}")
+  cpa_lists(ch_pick(core, 1, ch_st("st1"), CPA_AUTO), ["claude-opus-5-6"], ["gpt-6-astra", "gemini-4-neon"])
+  ch_must(core.choose_auto_options(CH_WS, ch_st("st1")).is_none(), "the new chat page still needs two")
+  ch_overview(core, "st2", "{\"profiles\":[]}")
+  ch_must(core.choose_auto_preset_options(CH_WS, ch_st("st1")).is_none(), "no pool")
+  cpa_lists(ch_pick(core, 2, ch_st("st1"), CPA_AUTO), ["gpt-6-astra"], ["claude-opus-5-6"])
+}
+
+test "choose preset auto: an open control follows its pool apart from the new chat page's" {
+  let (core, dbs) = pool_open(3)
+  let other = pcs_address(2)
+  let here = pcs_address(3)
+  let topic = fn(of_name : String) -> protocol::Topic {
+    protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(here)), ("of", base_codec::json_str(of_name))] }
+  }
+  let auto = topic(CPA_AUTO)
+  let mut up = true
+  core.set_choose_host(fn(st : String) -> Bool { st != other || up }, fn() -> Int64 { 1000000L })
+  core.note_station_link(other, ConnectionState::Connected)
+  let snapshot = cp_j(ce_snapshot(false, ""))
+  ce_send(core, here, "overview", base_codec::json_stringify(snapshot))
+  ce_send(core, other, "overview", base_codec::json_stringify(present::cj_with(snapshot, "autoChats", cp_j("{\"enabled\":true,\"canEdit\":true}"))))
+  // The page is fixed to one station: only the preset's control follows the pool.
+  core.choose_keep_station(OPS_WS, "st3")
+  let _ = ce_pick_refreshes(core, auto)
+  let shown = fn(want : Bool) -> Unit {
+    let _ = core.evaluate_pick_topic(1L, topic("new"))
+    ch_must(core.evaluate_pick_topic(2L, auto) is Some(protocol::CoreEvent::Value(_, _, _)), "control shown")
+    ch_must(core.choose.auto_preset_stations.contains(here) == want && !core.choose.auto_pick_stations.contains(here), "held apart " + want.to_string())
+  }
+  let patch = fn(field : String, of_name : String, expected : Int) -> Unit {
+    ce_send(core, other, "overview-patch", "{\"set\":{" + field + "}}")
+    let n = ce_pick_refreshes(core, topic(of_name))
+    ch_must(n == expected, of_name + " refreshes " + n.to_string() + " for " + field)
+  }
+  let link = fn(of_name : String) -> Bool {
+    for pair in core.link_surface_refresh(other) {
+      let (name, only) = pair
+      if name == "pick" && only(topic(of_name)) { return true }
+    }
+    false
+  }
+  shown(true)
+  patch("\"counts\":{\"sessions\":5,\"running\":3,\"warm\":0}", CPA_AUTO, 1)
+  patch("\"counts\":{\"sessions\":5,\"running\":2,\"warm\":0}", "new", 0)
+  patch("\"counts\":{\"sessions\":5,\"running\":1,\"warm\":0}", CPA_ONE, 0)
+  patch("\"autoChats\":{\"canEdit\":true,\"enabled\":false}", CPA_AUTO, 1)
+  shown(false)
+  patch("\"autoChats\":{\"canEdit\":true,\"enabled\":true}", CPA_AUTO, 1)
+  shown(true)
+  up = false
+  core.note_station_link(other, ConnectionState::Disconnected("offline"))
+  ch_must(link(CPA_AUTO) && !link("new") && !link(CPA_ONE), "pool gone on disconnect")
+  shown(false)
+  up = true
+  core.note_station_link(other, ConnectionState::Connected)
+  ch_must(link(CPA_AUTO) && !link("new"), "pool back on reconnect")
+  shown(true)
+  dbs.dispose()
+}
