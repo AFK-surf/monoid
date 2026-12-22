@@ -126,7 +126,37 @@ export type CloudState = {
   hub?: CloudHub;
   /// Home workspace's Monoid Garden binding (full stations only; absent on rigs or when disconnected).
   garden?: CloudGarden;
+  /// Enterprise organization policy pushed in the station's `state` frame (`allow_claude_artifacts` defaults true when omitted by older clouds).
+  org?: CloudOrg;
 };
+
+export type CloudOrg = {
+  id: string;
+  name: string;
+  managed: boolean;
+  mode?: string;
+  allow_external_xshare?: boolean;
+  allow_claude_artifacts?: boolean;
+  workspaces: string[];
+};
+
+export function cloudOrgOf(raw: unknown): CloudOrg | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (o.managed !== true) return null;
+  return {
+    id: typeof o.id === "string" ? o.id : "",
+    name: typeof o.name === "string" ? o.name : "",
+    managed: true,
+    ...(typeof o.mode === "string" && o.mode !== "" ? { mode: o.mode } : {}),
+    allow_external_xshare: o.allow_external_xshare === true,
+    allow_claude_artifacts: o.allow_claude_artifacts !== false,
+    workspaces: Array.isArray(o.workspaces) ? o.workspaces.filter((w): w is string => typeof w === "string") : [],
+  };
+}
+
+export const orgAllowsClaudeArtifacts = (state: CloudState | null | undefined): boolean =>
+  !(state?.org?.managed === true && state.org.allow_claude_artifacts === false);
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
 export const MODE_PENDING_S = 3600;
@@ -529,6 +559,9 @@ export function readState(data: string): CloudState | null {
   const garden = state.rig === undefined ? cloudGardenOf(raw.garden) : null;
   if (garden !== null) state.garden = garden;
   else delete state.garden;
+  const org = cloudOrgOf(raw.org);
+  if (org !== null) state.org = org;
+  else delete state.org;
   const at = (v: any) => Number.isSafeInteger(v?.at);
   const rigPending: Record<string, RigSelf & { at: number }> = {};
   const legacyPending = rigSelfOf(raw.rig_pending);
@@ -615,6 +648,7 @@ function stateText(s: CloudState): string {
   if (s.full_pending !== undefined && Object.keys(s.full_pending).length > 0) out.full_pending = s.full_pending;
   if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
   if (s.garden !== undefined && s.rig === undefined && cloudGardenOf(s.garden) !== null) out.garden = s.garden;
+  if (s.org !== undefined && cloudOrgOf(s.org) !== null) out.org = s.org;
   return JSON.stringify(out, null, 2);
 }
 

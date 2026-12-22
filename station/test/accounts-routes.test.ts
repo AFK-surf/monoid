@@ -34,7 +34,7 @@ const member = viewer("dev@example.com", "member");
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"] } = {}) {
+async function rig(o: { approval?: string; data?: string; store?: Store; quota?: { n: number }; readQuota?: AccountsDeps["quota"]; resetQuota?: AccountsDeps["resetQuota"]; codex?: AccountsDeps["codex"]; hub?: AccountsDeps["hub"]; hermes?: AccountsDeps["hermes"]; machine?: MachineLogins; check?: AccountsDeps["check"]; checkOnStart?: boolean; discover?: AccountsDeps["discover"]; clock?: Clock.Clock; workspaces?: string[]; shared?: AccountsDeps["shared"]; urls?: AccountsDeps["urls"]; claudeVersion?: string; ownReset?: boolean; acp?: AccountsDeps["acp"]; loginBack?: AccountsDeps["loginBack"]; orgAllowsClaudeArtifacts?: AccountsDeps["orgAllowsClaudeArtifacts"] } = {}) {
   const data = o.data ?? temp("routes");
   const path = join(data, "config.json");
   if (!existsSync(path)) {
@@ -83,6 +83,7 @@ async function rig(o: { approval?: string; data?: string; store?: Store; quota?:
     shared: o.shared,
     urls: o.urls,
     loginBack: o.loginBack,
+    orgAllowsClaudeArtifacts: o.orgAllowsClaudeArtifacts,
     ...(o.claudeVersion !== undefined ? { claudeVersion: () => o.claudeVersion! } : {}),
   });
   accounts.start();
@@ -3495,5 +3496,28 @@ for (const cap of [false, true]) test(cap ? "transient checks retry the oldest f
   } finally {
     release();
     await t.close();
+  }
+});
+
+test("organization policy disables claudeArtifacts in settings and views and rejects turning it on", async () => {
+  let orgAllowed = false;
+  const s = await rig({ orgAllowsClaudeArtifacts: () => orgAllowed });
+  try {
+    assert.equal(s.accounts.profiles().find((p) => p.id === "cc")?.claudeArtifacts, false);
+    assert.equal(s.view("cc")?.claudeArtifacts, false);
+    assert.equal((await s.call("PUT", "/profiles/cc", { claudeArtifacts: true }))[0], 403);
+    assert.equal((await s.call("PUT", "/profiles/cc", { claudeArtifacts: false }))[0], 200);
+    assert.equal(s.view("cc")?.claudeArtifacts, false);
+    orgAllowed = true;
+    // The profile itself was saved with false above, so view remains false until flipped back on.
+    assert.equal(s.view("cc")?.claudeArtifacts, false);
+    assert.equal((await s.call("PUT", "/profiles/cc", { claudeArtifacts: true }))[0], 200);
+    assert.equal(s.accounts.profiles().find((p) => p.id === "cc")?.claudeArtifacts, true);
+    assert.equal(s.view("cc")?.claudeArtifacts, true);
+    orgAllowed = false;
+    assert.equal(s.accounts.profiles().find((p) => p.id === "cc")?.claudeArtifacts, false);
+    assert.equal(s.view("cc")?.claudeArtifacts, false);
+  } finally {
+    await s.close();
   }
 });

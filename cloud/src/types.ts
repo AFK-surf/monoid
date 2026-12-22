@@ -436,6 +436,7 @@ export interface OrgPolicy {
   allow_byod_station: boolean;
   guests_policy: OrgPolicyMode;
   xshare_policy: OrgPolicyMode;
+  claude_artifacts_policy: OrgPolicyMode;
 }
 
 export type OrgProvisionTarget = {
@@ -549,6 +550,7 @@ export interface OrgWorkspaceView {
   transport_mode?: WorkspaceTransportMode;
   allow_guests_override: boolean | null;
   allow_external_xshare_override: boolean | null;
+  allow_claude_artifacts_override: boolean | null;
   /** Its one agent station, if any. */
   agent_station: string | null;
   agent_stations: string[];

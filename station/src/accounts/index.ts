@@ -423,6 +423,8 @@ export type AccountsDeps = {
     /// person asks (adding an account on it, pressing its check), never for a check of the station's own.
     use<A>(id: string, work: (address: string) => Promise<A>): Promise<A>;
   };
+  /// Whether the station's organization policy allows Claude Code Artifacts (defaults to true for standalone stations).
+  orgAllowsClaudeArtifacts?: () => boolean;
   shared?: {
     status(profile: Profile, recheck?: boolean, restricted?: string): Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
     /// `workspace`: the viewer's, whose stations alone it names (null: all).
@@ -881,18 +883,24 @@ export class Accounts {
     if (this.isConsoleOnly()) throw saidRefusal(lang, 403, "station.refused.profile.consoleManaged");
   }
 
+  /// Whether the station's organization policy allows Claude Code Artifacts (`true` outside orgs or when allowed).
+  orgAllowsClaudeArtifacts(): boolean {
+    return this.deps.orgAllowsClaudeArtifacts?.() !== false;
+  }
+
   private currentSettings() {
     const raw = this.deps.config.raw();
     const consoleOnly = this.isConsoleOnly();
+    const orgArtifacts = this.orgAllowsClaudeArtifacts();
     const made = this.settingsMade;
-    if (made !== null && made.raw === raw && made.checks === this.checksChanged && made.consoleOnly === consoleOnly) return made;
-    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels, consoleOnly);
+    if (made !== null && made.raw === raw && made.checks === this.checksChanged && made.consoleOnly === consoleOnly && made.orgArtifacts === orgArtifacts) return made;
+    const settings = hubConfig(raw, this.deps.data, this.found, this.allowedModels, consoleOnly, orgArtifacts);
     const byId = new Map<string, Profile>();
     for (const p of settings.profiles) if (!byId.has(p.id)) byId.set(p.id, p);
-    this.settingsMade = { raw, checks: this.checksChanged, consoleOnly, settings, byId };
+    this.settingsMade = { raw, checks: this.checksChanged, consoleOnly, orgArtifacts, settings, byId };
     return this.settingsMade;
   }
-  private settingsMade: { raw: unknown; checks: number; consoleOnly: boolean; settings: HubConfig; byId: Map<string, Profile> } | null = null;
+  private settingsMade: { raw: unknown; checks: number; consoleOnly: boolean; orgArtifacts: boolean; settings: HubConfig; byId: Map<string, Profile> } | null = null;
 
   settings(): HubConfig {
     return this.currentSettings().settings;
@@ -1266,6 +1274,9 @@ export class Accounts {
       const background = typeof givenBackground === "boolean" ? givenBackground : typeof existing?.backgroundOnMessage === "boolean" ? existing.backgroundOnMessage : undefined;
       const givenClaudeArtifacts = get("claudeArtifacts");
       if (givenClaudeArtifacts !== undefined && typeof givenClaudeArtifacts !== "boolean") throw new Refusal(400, "claudeArtifacts must be a boolean");
+      if (givenClaudeArtifacts === true && !this.orgAllowsClaudeArtifacts()) {
+        throw new Refusal(403, "Claude Code Artifacts are disabled by your organization policy. Change it in the organization console.");
+      }
       const claudeArtifacts = typeof givenClaudeArtifacts === "boolean" ? givenClaudeArtifacts : typeof existing?.claudeArtifacts === "boolean" ? existing.claudeArtifacts : undefined;
       // An Antigravity CLI profile's quota asked of Google's API beside its CLI (agy-quota.ts `agyQuota` `direct`).
       const givenDirect = get("directQuota");

@@ -283,6 +283,9 @@ fn ProfileDoor::edit_profile_with(
       Some(_) => return Some(said_json(400, flag + " must be a boolean"))
     }
   }
+  if patch.get("claudeArtifacts") is Some(Bool(true)) && !org_allows_claude_artifacts_disk(self.data) {
+    return Some(said_json(403, "Claude Code Artifacts are disabled by your organization policy. Change it in the organization console."))
+  }
   match patch.get("backgroundOnMessage") {
     None | Some(Bool(_)) => ()
     Some(_) => { patch.remove("backgroundOnMessage"); () }

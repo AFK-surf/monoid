@@ -339,7 +339,26 @@ fn resolve_profile_home_for(is_win : Bool, data : String, home : String) -> Stri
 
 fn is_borrowed(p : base_codec::Json) -> Bool { prop(prop(p,"share"),"borrowed") is Bool(true) }
 fn is_pool_copy(p : base_codec::Json) -> Bool { is_borrowed(p) && field(prop(p,"share"),"origin") == "pool" }
-fn claude_artifacts_enabled(p : base_codec::Json) -> Bool { !is_pool_copy(p) && !(prop(p,"claudeArtifacts") is Bool(false)) }
+fn org_allows_claude_artifacts_json(cloud : base_codec::Json) -> Bool {
+  let org = prop(cloud,"org")
+  !(prop(org,"managed") is Bool(true) && prop(org,"allow_claude_artifacts") is Bool(false))
+}
+fn org_allows_claude_artifacts(w : World, data : String) -> Bool {
+  match disk_json(w,data + "/mesh/cloud.json") {
+    Ok(cloud) => org_allows_claude_artifacts_json(cloud)
+    Err(_) => true
+  }
+}
+fn org_allows_claude_artifacts_disk(data : String) -> Bool {
+  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(cloud) => org_allows_claude_artifacts_json(cloud)
+      Err(_) => true
+    }
+    Err(_) => true
+  }
+}
+fn claude_artifacts_enabled(p : base_codec::Json, org_allows~ : Bool = true) -> Bool { org_allows && !is_pool_copy(p) && !(prop(p,"claudeArtifacts") is Bool(false)) }
 fn claude_subscription(p : base_codec::Json) -> Bool { field(p,"runtime") == "claude" && field(prop(p,"access"),"kind") == "subscription" }
 
 fn status_object(text : String) -> Option[base_codec::Json] {

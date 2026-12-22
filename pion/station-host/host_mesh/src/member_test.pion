@@ -555,7 +555,7 @@ fn org_test_door(viewer : Viewer) -> Door {
 }
 
 fn org_test_policy(mode : String) -> station_cloud::OrgPolicy {
-  station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode, allow_external_xshare: false, workspaces: ["w1"] }
+  station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode, allow_external_xshare: false, allow_claude_artifacts: true, workspaces: ["w1"] }
 }
 
 test "a home agent keeps its active member stream and loses station control" (w : World) {
@@ -610,7 +610,7 @@ test "directional workspace rejects reverse requests and revokes active forward 
   let p = stream_test_plane("/org-forward", peer, true)
   let store = p.client.store
   let s = match store.state { Some(st) => st; None => panic("state") }
-  let compute = station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["w1"] }
+  let compute = station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, allow_claude_artifacts: true, workspaces: ["w1"] }
   s.org = Some(compute)
   s.access = "oneway"
   s.vault_allow = false

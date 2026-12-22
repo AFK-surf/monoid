@@ -256,6 +256,7 @@ export function hubConfig(
   found: (id: string) => readonly string[] | null = () => null,
   allowed: (id: string) => readonly string[] | null = found,
   consoleOnly = false,
+  orgAllowsClaudeArtifacts = true,
 ): HubConfig {
   const disabledRuntimes: Runtime[] = Array.isArray(raw?.disabledRuntimes)
     ? [...new Set<Runtime>(raw.disabledRuntimes.map((r: unknown) => runtimeKind(r)).filter((r: Runtime | undefined): r is Runtime => r !== undefined))]
@@ -497,7 +498,7 @@ export function hubConfig(
       ...(allowlist ? { modelPolicy: "allowlist", allowedModels, excludedModels, ...(rawUpstreamAllowed !== undefined ? { upstreamAllowedModels: rawUpstreamAllowed } : {}) } : {}),
       model: allowlist ? (runs.length > 0 ? ownModel ?? runs[0] : undefined) : ownModel,
       backgroundOnMessage,
-      claudeArtifacts: !(isPoolBorrowed && allRuntimes.includes("claude")) && p.claudeArtifacts !== false,
+      claudeArtifacts: orgAllowsClaudeArtifacts && !(isPoolBorrowed && allRuntimes.includes("claude")) && p.claudeArtifacts !== false,
       enabled: p.enabled !== false,
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),

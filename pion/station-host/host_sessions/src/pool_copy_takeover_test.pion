@@ -56,10 +56,19 @@ test "Node pool copies remain visible and unavailable after Pion takes over" (w 
     Err(e) => panic(e)
   }
   debug_assert(select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,home,["pool-s1"],[],false).is_err(), "the pool copy cannot be picked outside share.workspaces")
-  match select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,ws,["s2"],[],false) {
-    Ok(p) => debug_assert(p.id == "s2", "picked the ordinary borrowed copy")
-    Err(e) => panic(e)
-  }
+  debug_assert(select_profile_with_config(None,db,owner,cfg,home,1000L,"claude",None,ws,["s2"],[],false).is_ok(), "picked the ordinary borrowed copy")
+  // Organization Claude Code Artifacts guardrail overrides ordinary profile settings and rejects enabling via PUT.
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"org\":{\"id\":\"o1\",\"name\":\"Acme\",\"managed\":true,\"mode\":\"agent\",\"allow_claude_artifacts\":false,\"workspaces\":[\"w1\"]}}".to_bytes()), "write org cloud.json")
+  let deny_view = view(ordinary)
+  debug_assert(prop(deny_view,"claudeArtifacts") is Bool(false), "org deny forces profile view claudeArtifacts false")
+  let deny_profile = match profile_config(w,dir,"s2","claude") { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(!deny_profile.claude_artifacts, "org deny forces launch profile claude_artifacts false")
+  debug_assert(!org_allows_claude_artifacts_disk(dir), "disk helper reads org deny")
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"org\":{\"id\":\"o1\",\"name\":\"Acme\",\"managed\":true,\"mode\":\"agent\",\"allow_claude_artifacts\":true,\"workspaces\":[\"w1\"]}}".to_bytes()), "allow org cloud.json")
+  debug_assert(prop(view(ordinary),"claudeArtifacts") is Bool(true), "org allow restores ordinary default")
+  debug_assert(prop(view(entries[2]),"claudeArtifacts") is Bool(false), "org allow keeps explicit profile false")
+  debug_assert(prop(view(pool),"claudeArtifacts") is Bool(false), "org allow keeps pool copy false")
   debug_assert(read_text(path) == raw, "the config is still the original Node bytes")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

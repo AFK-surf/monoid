@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Cloud, readState, seenDevicesOf, writeState, type CloudState } from "../src/cloud/state.ts";
+import { Cloud, orgAllowsClaudeArtifacts, readState, seenDevicesOf, writeState, type CloudState } from "../src/cloud/state.ts";
 import { applyState } from "../src/cloud/presence.ts";
 import { member } from "../src/mesh/peer.ts";
 import { setStationLang } from "../src/ops/i18n.ts";
@@ -29,6 +29,40 @@ test("cloud.json round-trips Hub settings and drops invalid Hub settings", (t) =
 
   writeFileSync(file, JSON.stringify({ ...enrolled, hub: { ...hub, workspaces: [" ", null] } }));
   assert.deepEqual(readState(data), enrolled);
+});
+
+test("cloud.json round-trips org policy and defaults omitted allow_claude_artifacts to true", (t) => {
+  const data = mkdtempSync(join(tmpdir(), "cloud-org-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  writeState(data, enrolled);
+  const cloud = new Cloud(data, false);
+  try {
+    assert.equal(orgAllowsClaudeArtifacts(cloud.state), true);
+    applyState(cloud, JSON.stringify({
+      type: "state", origin: enrolled.origin, workspace: "w", workspace_name: "Team", name: "s0",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+      org: { id: "org_1", name: "Acme", managed: true, mode: "agent", allow_external_xshare: false, allow_claude_artifacts: false, workspaces: ["w"] },
+    }));
+    assert.equal(orgAllowsClaudeArtifacts(cloud.state), false);
+    assert.equal(readState(data)?.org?.allow_claude_artifacts, false);
+
+    applyState(cloud, JSON.stringify({
+      type: "state", origin: enrolled.origin, workspace: "w", workspace_name: "Team", name: "s0",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+      org: { id: "org_1", name: "Acme", managed: true, mode: "agent", allow_external_xshare: false, workspaces: ["w"] },
+    }));
+    assert.equal(orgAllowsClaudeArtifacts(cloud.state), true);
+    assert.equal(readState(data)?.org?.allow_claude_artifacts, true);
+
+    applyState(cloud, JSON.stringify({
+      type: "state", origin: enrolled.origin, workspace: "w", workspace_name: "Team", name: "s0",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [], revocations: [],
+    }));
+    assert.equal(cloud.state?.org, undefined);
+    assert.equal(orgAllowsClaudeArtifacts(cloud.state), true);
+  } finally {
+    cloud.close();
+  }
 });
 
 test("reloading a Cloud update keeps the Hub and only tells listeners when the state changes", async () => {

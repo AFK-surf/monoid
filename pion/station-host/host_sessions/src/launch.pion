@@ -227,7 +227,8 @@ fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_
 
 fn profile_config(w : World, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,data + "/config.json")?
-  parse_profile_config(cfg,data,id,runtime,allow_disabled=allow_disabled)
+  let org_artifacts = org_allows_claude_artifacts(w,data)
+  parse_profile_config(cfg,data,id,runtime,allow_disabled=allow_disabled,org_claude_artifacts=org_artifacts)
 }
 
 // A batch walks the original entries, but a lookup by id always parses the first one.
@@ -240,7 +241,7 @@ fn first_profile_positions(raw : Array[base_codec::Json]) -> Map[String, Int] {
   first
 }
 
-fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String, positions~ : Option[Map[String, Int]] = None, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
+fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String, positions~ : Option[Map[String, Int]] = None, allow_disabled~ : Bool = false, org_claude_artifacts~ : Bool = true) -> Result[station_drivers::Profile,String] {
   let entries = match prop(cfg,"profiles") {
     Arr(a) => a
     _ => {
@@ -252,12 +253,12 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
   }
   if let Some(first) = positions {
     return match first.get(id) {
-      Some(i) => parse_profile_entry(entries[i],data,id,runtime,allow_disabled=allow_disabled)
+      Some(i) => parse_profile_entry(entries[i],data,id,runtime,allow_disabled=allow_disabled,org_claude_artifacts=org_claude_artifacts)
       None => Err("unknown session profile")
     }
   }
   for j in entries {
-    if field(j,"id") == id { return parse_profile_entry(j,data,id,runtime,allow_disabled=allow_disabled) }
+    if field(j,"id") == id { return parse_profile_entry(j,data,id,runtime,allow_disabled=allow_disabled,org_claude_artifacts=org_claude_artifacts) }
   }
   Err("unknown session profile")
 }
@@ -271,7 +272,7 @@ fn profile_own_runtime(j : base_codec::Json, fallback : String) -> Option[statio
   if fallback != "" && fallback != "mar" { station_drivers::runtime_kind_from_str(fallback) } else { None }
 }
 
-fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false) -> Result[station_drivers::Profile,String] {
+fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime : String, allow_disabled~ : Bool = false, org_claude_artifacts~ : Bool = true) -> Result[station_drivers::Profile,String] {
   let raw_rt = field(j,"runtime")
   if raw_rt == "mar" { return Err("session profile has a different runtime") }
   let runs_rt = if runtime == "mar" {
@@ -301,7 +302,7 @@ fn parse_profile_entry(j : base_codec::Json, data : String, id : String, runtime
   let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
   let share = prop(j,"share")
   if let Some(problem) = station_drivers::acp_profile_problem(j) { return Err(problem) }
-  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
+  Ok(station_drivers::Profile::{..base,acp:station_drivers::acp_spec(prop(j,"acp")),models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),allowed_models:station_drivers::profile_allowed_models(j),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,fast:prop(j,"fast") is Bool(true),access_login:prop(access,"login") is Bool(true),claude_artifacts:if runtime == "claude" { claude_artifacts_enabled(j, org_allows=org_claude_artifacts) } else { !(prop(j,"claudeArtifacts") is Bool(false)) },access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),access_plan:optional(field(access,"plan")),model:optional(field(j,"model")),env:env})
 }
 
 fn claude_token(w : World, profile : station_drivers::Profile) -> Result[Option[String],String] {

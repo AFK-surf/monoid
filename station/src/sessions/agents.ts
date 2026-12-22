@@ -53,7 +53,7 @@ import { claudeCredentialsFile, codexAuthFile } from "../agents/machine-logins.t
 import { permissionsView } from "../api/routes/permissions.ts";
 import { Net, measure } from "../jobs/load.ts";
 import { BilledCooldown, Notifier, ProfileLoginCooldown } from "../cloud/notify.ts";
-import { type Cloud as CloudState } from "../cloud/state.ts";
+import { orgAllowsClaudeArtifacts, type Cloud as CloudState } from "../cloud/state.ts";
 import { RescuePeerCache, readOwnRescueBinding } from "../rescue/trust.ts";
 import { resolveRescueTarget } from "../rescue/client.ts";
 import { screenTools } from "../tools/screen.ts";
@@ -916,6 +916,7 @@ export const AgentsLive = (control: Control) =>
         claudeVersion: () => updates.get().find((v) => v.id === "claude")?.version ?? null,
         loginLost: (lost) => loginLost?.(lost),
         loginBack: (id) => loginBack?.(id),
+        orgAllowsClaudeArtifacts: () => orgAllowsClaudeArtifacts(cloud.state),
         shared: { status: (p, recheck, restricted) => sharing!.status(p, recheck === true, restricted), lendCodex: (p, rejected) => sharing!.lendCodex(p, rejected), lendAgy: (p, rejected) => sharing!.lendAgy(p, rejected), lendVibe: (p, rejected) => sharing!.lendVibe(p, rejected), lendClaude: (p, rejected) => sharing!.lendClaude(p, rejected), isHostUnreachable: (p) => sharing?.isHostUnreachable(p) === true, quotaReset: (p, key) => sharing!.quotaReset(p.id, key), loginUpdated: (id) => { sharing?.loginUpdated(id); }, statusUpdated: (id) => { sharing?.statusUpdated(id); }, view: (p, ws) => sharing?.profileView(p, ws) ?? null, hostName, isConsoleOnly: () => sharing?.isConsoleOnly?.() === true },
       });
       read = () => accounts.settings();
@@ -1163,6 +1164,7 @@ export const AgentsLive = (control: Control) =>
       hub.profilesChanged();
       // What the overview shows changes: told on the event streams.
       let rowsSaid = rowsMadeWith(config.raw());
+      let lastOrgArtifacts = orgAllowsClaudeArtifacts(cloud.state);
       const unlistenOverview = [
         accounts.onChange(() => {
           events.overviewSoon("accounts");
@@ -1187,6 +1189,12 @@ export const AgentsLive = (control: Control) =>
         cloud.listen(() => {
           managedMcp.peersChanged();
           void gardenSync.sync(cloud.state);
+          const nextOrgArtifacts = orgAllowsClaudeArtifacts(cloud.state);
+          if (nextOrgArtifacts !== lastOrgArtifacts) {
+            lastOrgArtifacts = nextOrgArtifacts;
+            hub.profilesChanged();
+            events.overviewSoon("accounts");
+          }
           events.overviewSoon("cloud");
         }),
       ];

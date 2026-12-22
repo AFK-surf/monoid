@@ -234,7 +234,7 @@ test "rig peer-http: security invariants reject waiting rigs, org oneway reverse
   let (oneway_p, oneway_writes_pairs, oneway_q) = rph_plane("st-compute", oneway_cloud)
   let oneway_s = oneway_p.client.store
   let st = match oneway_s.state { Some(x) => x; None => panic("state") }
-  st.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["w1"] })
+  st.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, allow_claude_artifacts: true, workspaces: ["w1"] })
   st.access = "oneway"
   oneway_s.reached = true
   debug_assert(forward_allowed(oneway_s, "w1", peer_full, WR_SECS, true) && !forward_allowed(oneway_s, "w1", peer_full, WR_SECS, false), "org oneway inbound TCP only")

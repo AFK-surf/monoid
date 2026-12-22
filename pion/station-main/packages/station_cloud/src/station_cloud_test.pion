@@ -2514,7 +2514,7 @@ test "organization policy and directional access survive restart" {
   let legacy = match parse_cloud_state(serialize_cloud_state(st)) { Ok(s) => s; Err(e) => panic(e) }
   assert_true(legacy.org.is_none() && legacy.access == "full" && !legacy.vault_allow)
   assert_true(!serialize_cloud_state(st).contains("vault_allow") && !serialize_cloud_state(st).contains("\"mode\""))
-  st.org = Some(OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["home", "client"] })
+  st.org = Some(OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, allow_claude_artifacts: false, workspaces: ["home", "client"] })
   st.rigs = [Rig::{ managed: Some("org"), pool_id: Some("p1"), pool_name: Some("GPU"), isolation_mode: Some("sandboxed"), vault_allow: true,
     id: test_station3_pub, name: "remote", owner: "org:org", owner_email: "", owner_name: "Team", version: None }]
   st.joined.push(Joined::{ workspace: "client", workspace_name: "Client", workspace_emoji: None, workspace_icon: None,
@@ -2525,7 +2525,14 @@ test "organization policy and directional access survive restart" {
   let r = saved.rigs[0]
   assert_true(r.managed == Some("org") && r.pool_id == Some("p1") && r.pool_name == Some("GPU") && r.isolation_mode == Some("sandboxed") && r.vault_allow)
   assert_true(saved.joined[0].access == "oneway" && saved.joined[0].vault_allow)
-  assert_true(match saved.org { Some(o) => o.managed && o.mode == "compute" && o.workspaces.contains("client") && !o.allow_external_xshare; None => false })
+  assert_true(match saved.org { Some(o) => o.managed && o.mode == "compute" && o.workspaces.contains("client") && !o.allow_external_xshare && !o.allow_claude_artifacts; None => false })
+  let old_org_frame = match base_codec::json_parse("{\"type\":\"state\",\"workspace\":\"home\",\"peers\":[],\"org\":{\"id\":\"org\",\"name\":\"Team\",\"managed\":true,\"mode\":\"agent\",\"allow_external_xshare\":false,\"workspaces\":[\"home\"]},\"workspaces\":[]}") { Ok(j) => j; Err(_) => panic("bad frame") }
+  let old_fs = MemCloudFs::new().as_fs()
+  let _ = write_state("/org-compat", sample_cloud_state("home"), old_fs)
+  let old_store = CloudStore::open("/org-compat", old_fs)
+  let _ = apply_frame(old_store, old_org_frame, 100L)
+  assert_true(match old_store.org_policy() { Some(o) => o.allow_claude_artifacts; None => false })
+  assert_true(match enrolled_org("team") { Some(o) => !o.allow_claude_artifacts; None => false })
 }
 
 test "state membership changes clear organization policy and restricted home access" {

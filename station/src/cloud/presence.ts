@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type CloudGarden, type RigSelf, MODE_PENDING_S, cloudGardenOf, cloudHubOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
+import { type Cloud as CloudState, type CloudGarden, type RigSelf, MODE_PENDING_S, cloudGardenOf, cloudHubOf, cloudOrgOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import type { StationKey } from "./key.ts";
 import type { CloudSaid } from "./plane.ts";
@@ -735,6 +735,11 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         const cloudHub = cloudHubOf(body.hub);
         if (cloudHub !== null) st.hub = cloudHub;
         else delete st.hub;
+        if (!wrongHome) {
+          const org = cloudOrgOf(body.org);
+          if (org !== null) st.org = org;
+          else delete st.org;
+        }
         // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
         if (!wrongHome) {
           const ways = waysSaidOf(body.ways);

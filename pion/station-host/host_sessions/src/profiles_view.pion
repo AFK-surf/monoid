@@ -75,6 +75,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
   // All profiles in this view use the same configuration. Resolving the
   // language per profile would parse both config.json and cloud.json each time.
   let lang = lang_code_of(station_ops::lang_of(Some(field(cfg, "language"))))
+  let org_artifacts = match read(data + "/mesh/cloud.json") { Ok(j) => org_allows_claude_artifacts_json(j); Err(_) => true }
   for p in ps {
     let id = field(p,"id")
     if id == "" || (joined.is_some() && station_drivers::custom_acp(p)) { continue }
@@ -85,7 +86,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     let (check,kept_quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
     // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
     let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
-    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws)
+    let view = profile_view_with(data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,org_claude_artifacts=org_artifacts)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
   match batch { Some(b) => b.profiles.set(key, out); None => () }
@@ -167,6 +168,7 @@ pub fn profile_view(w : World, data : String, p : base_codec::Json, check : base
     all_ws=all_ws,
     manages=manages,
     viewer_ws=viewer_ws,
+    org_claude_artifacts=org_allows_claude_artifacts(w, data),
   )
 }
 
@@ -212,6 +214,7 @@ fn profile_view_with(
   all_ws~ : Array[String] = [],
   manages~ : Bool = true,
   viewer_ws~ : Option[String] = None,
+  org_claude_artifacts~ : Bool = true,
 ) -> base_codec::Json {
   let id = field(p,"id")
   let runtime = field(p,"runtime")
@@ -323,7 +326,7 @@ fn profile_view_with(
   out.push(("enabled",base_codec::json_bool(enabled)))
   out.push(("backgroundOnMessage",base_codec::json_bool(!(prop(p,"backgroundOnMessage") is Bool(false)))))
   if has_name(string_items(runtimes),"claude") {
-    out.push(("claudeArtifacts",base_codec::json_bool(claude_artifacts_enabled(p))))
+    out.push(("claudeArtifacts",base_codec::json_bool(claude_artifacts_enabled(p, org_allows=org_claude_artifacts))))
   }
   if subscription && runtime == "agy" {
     out.push(("directQuota",base_codec::json_bool(prop(p,"directQuota") is Bool(true))))

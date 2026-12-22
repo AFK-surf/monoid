@@ -104,13 +104,14 @@ pub struct OrgPolicy {
   // `agent`: a station serving its one workspace; `compute`: a node of a pool, serving workspaces one way; "" before modes.
   pub mode : String
   pub allow_external_xshare : Bool
+  pub allow_claude_artifacts : Bool
   pub workspaces : Array[String]
 }
 
-// Enrollment returns only the owner id. Deny external sharing until its first complete policy arrives.
+// Enrollment returns only the owner id. Deny external sharing and Claude Code Artifacts until the first complete policy arrives.
 pub fn enrolled_org(id : String) -> Option[OrgPolicy] {
   if id == "" { return None }
-  Some(OrgPolicy::{ id, name: "", managed: true, mode: "", allow_external_xshare: false, workspaces: [] })
+  Some(OrgPolicy::{ id, name: "", managed: true, mode: "", allow_external_xshare: false, allow_claude_artifacts: false, workspaces: [] })
 }
 
 fn parse_org(raw : Option[base_codec::Json]) -> Option[OrgPolicy] {
@@ -121,6 +122,8 @@ fn parse_org(raw : Option[base_codec::Json]) -> Option[OrgPolicy] {
       managed: true,
       mode: json_str_or(base_codec::json_get(v, "mode"), ""),
       allow_external_xshare: station_common::json_bool_field(v, "allow_external_xshare").unwrap_or(false),
+      // Clouds from before this guardrail do not send the field; keep existing org behavior unchanged until set.
+      allow_claude_artifacts: station_common::json_bool_field(v, "allow_claude_artifacts").unwrap_or(true),
       workspaces: json_str_array(base_codec::json_get(v, "workspaces")),
     })
     _ => None
@@ -1185,6 +1188,7 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
       ]
       if o.mode != "" { org_fields.push(("mode", base_codec::json_str(o.mode))) }
       org_fields.push(("allow_external_xshare", base_codec::json_bool(o.allow_external_xshare)))
+      org_fields.push(("allow_claude_artifacts", base_codec::json_bool(o.allow_claude_artifacts)))
       org_fields.push(("workspaces", str_arr_to_json(o.workspaces)))
       fields.push(("org", base_codec::json_obj(org_fields)))
     }
