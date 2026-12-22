@@ -95,10 +95,10 @@ click.
 
 ## When a person is needed
 
-A captcha or a consent that only a person may give (a sign-in: `sign_in`, above): do not try to get around it. Leave
-the page on that step, give the tab to a person with the `screen` tool (a link that opens the tab in their still.fail
-app, where they see it and type into it; post it on a line of its own and people see the screen's card), ask in the
-chat with need_human ("solve the captcha"), and end your turn.
+A captcha or a consent that only a person may give (a sign-in: `sign_in`, above): leave the page on that step, give
+the tab to a person with the `screen` tool (a link that opens the tab in their still.fail app, where they see it and
+type into it; post it on a line of its own and people see the screen's card), ask in the chat with need_human ("solve
+the captcha"), and end your turn.
 When they say it is done, carry on in the same tab.
 
 Never ask for passwords or codes in the chat, and never type someone's credentials you were not given for that
