@@ -356,7 +356,7 @@ test "desk 2560x1392: history.older reply arriving while parked produces 0 parke
   if !(t.find("看看 CI 为什么慢") is Some(_)) {
     panic("expected history content visible after reopening panel")
   }
-  // `history` stays at constant `version: 1`; reopening must still consume the pending reply and arm retry.
+  // `history` stays at constant `version: 1`; reopening must still consume the pending reply and arm retry (500ms).
   t.run_for(600.0)
   for _ in 0..<80 {
     if older_calls.v >= 2 {
@@ -367,6 +367,49 @@ test "desk 2560x1392: history.older reply arriving while parked produces 0 parke
   }
   if !(older_calls.v >= 2) {
     panic("reopening panel after parked history.older reply must retry with constant topic version (older_calls=\{older_calls.v})")
+  }
+  guard older_reply.v is Some(reply2) else {
+    panic("expected saved second history.older reply callback")
+  }
+
+  // Park again and deliver the second reply while parked so the next wake arms the 1000ms backoff timer
+  // (longer than 100ms + `ui::move_most_ms` == 600ms, so re-parking completes strictly inside the backoff window).
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("parked panel must leave 0 extra timers before second history.older reply (due=\{tree.due_count()}, base=\{base_due})")
+  }
+  reply2(Ok(answer))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("second history.older reply while parked must arm 0 retry timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Reopen so `wake` arms the 1000ms retry timer, then re-park 100ms later; unpatched `at_moment` leaks it while parked.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(100.0)
+  sfdesk::side_change(src, r, "close", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(tree.due_count() == base_due) {
+    panic("re-parking within 1000ms retry backoff must leave 0 extra timers (due=\{tree.due_count()}, base=\{base_due})")
+  }
+
+  // Reopen again and verify `at_moment_active` automatically resumes the paused retry timer after waking.
+  sfdesk::side_change(src, r, "open", Some("s-c1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("看看 CI 为什么慢") is Some(_)) {
+    panic("expected history content visible after second reopen")
+  }
+  t.run_for(600.0)
+  for _ in 0..<80 {
+    if older_calls.v >= 3 {
+      break
+    }
+    t.wheel(2300.0, 700.0, -80.0)
+    t.run_for(step)
+  }
+  if !(older_calls.v >= 3) {
+    panic("reopening panel after re-park inside retry backoff must resume retry (older_calls=\{older_calls.v})")
   }
   if !(t.corner_faults() == []) {
     panic("unexpected corner faults after parked history.older reply")
@@ -483,5 +526,130 @@ test "desk 2560x1392: opening non-preview file from parked files tab menu produc
   }
   if !(t.corner_faults() == []) {
     panic("unexpected corner faults after opening non-preview file from parked menu")
+  }
+}
+
+///|
+test "desk 2560x1392: sending file to chat from parked files tab menu produces 0 parked-source-raw-read faults" {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat")
+  let tabs_sig : signals::Signal[(Array[String], String, Int)] = signals::signal(([], "", 1))
+  let added_calls : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "drive" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(fm)) else { return got }
+        let fo = fm.copy()
+        let entries = settings::items(got.value, "entries").copy()
+        entries.push(sffixture::fix_entry("archive.zip", false, 2048, "10/19"))
+        fo.set("entries", codec::Json::Array(entries))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(fo)) }
+      } else {
+        got
+      }
+    } else if name == "driveBrowse" {
+      let got = base.topic(name, params).get().snapshot()
+      let p = Some(codec::Json::Object(params))
+      if settings::text(p, "root") == sffixture::fix_docs && settings::text(p, "path") == "" {
+        guard got.value is Some(codec::Json::Object(bm)) else { return got }
+        let bo = bm.copy()
+        guard settings::field(got.value, "folders") is Some(codec::Json::Object(folders_m)) else { return got }
+        let folders_o = folders_m.copy()
+        let names = settings::items(Some(codec::Json::Object(folders_m)), "").copy()
+        names.push(codec::Json::String("archive.zip"))
+        folders_o.set("", codec::Json::Array(names))
+        bo.set("folders", codec::Json::Object(folders_o))
+        sfbase::Topic::{ ..got, value: Some(codec::Json::Object(bo)) }
+      } else {
+        got
+      }
+    } else if name == "chat" {
+      let got = base.topic(name, params).get().snapshot()
+      guard got.value is Some(codec::Json::Object(cm)) else { return got }
+      let co = cm.copy()
+      let (tabs, front, ver) = tabs_sig.get()
+      let kept = collections::ordered_map_from_array([
+        ("open", codec::Json::Array(collections::arr_map(tabs, fn(s) { codec::Json::String(s) }))),
+        ("shown", codec::Json::String(front)),
+      ])
+      co.set("tabs", codec::Json::Object(kept))
+      sfbase::Topic::{ ..got, value: Some(codec::Json::Object(co)), version: got.version + ver }
+    } else {
+      base.topic(name, params).get().snapshot()
+    }
+  }, call: fn(name, params, reply) {
+    if name == "composer.add" {
+      added_calls.push(params)
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.open" {
+      let tab = settings::text(Some(params), "tab")
+      if tab != "" {
+        let (_, _, v) = tabs_sig.untracked()
+        tabs_sig.set(([tab], tab, v + 1))
+      }
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else if name == "chat.tabs.close" || name == "chat.tabs.clear" {
+      let (_, _, v) = tabs_sig.untracked()
+      tabs_sig.set(([], "", v + 1))
+      reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+    } else {
+      (base.call)(name, params, reply)
+    }
+  } }
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=2560.0, h=1392.0, platform=0, loc="src/sfapp_pages_test/history_park_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tree = collections::opt_unwrap(ui::view_tree())
+
+  // Open the side panel files tab at docs and open the overlay menu on `archive.zip`.
+  sfdesk::tab_place_set("ws1", Some(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "" }))
+  sfdesk::side_change(src, r, "open", Some("files"))
+  t.run_for(ui::move_most_ms)
+  guard t.find("archive.zip") is Some((fx, fy)) else {
+    panic("expected archive.zip visible in side panel files tab")
+  }
+  t.right_click(fx, fy)
+  t.run_for(ui::move_most_ms)
+  let send_label = sf::t("web-pages.drive.sendToChat")
+  if !(t.query(.MenuItem, label=send_label) is Some(_)) {
+    panic("expected sendToChat menu item visible before closing files panel")
+  }
+
+  // Close the files panel while the row menu stays open so `q_src` parks rather than destroys.
+  let w_close_0 = tree.work()
+  sfdesk::side_change(src, r, "close", Some("files"))
+  t.run_for(ui::move_most_ms)
+  let w_close_1 = tree.work()
+  let close_let_go = w_close_1.let_go - w_close_0.let_go
+  if !(close_let_go <= 60) {
+    panic("closing files panel while row menu is open must park rather than destroy subtree (let_go=\{close_let_go})")
+  }
+  if !(t.query(.MenuItem, label=send_label) is Some(_)) {
+    panic("expected sendToChat menu item still visible after parking files panel")
+  }
+
+  // Clicking sendToChat routes through sfbase::files_into; unpatched code calls dragged_of -> st().name -> parked `stations`.
+  t.click(.MenuItem, label=send_label)
+  t.run_for(ui::move_most_ms)
+  if !(added_calls.length() == 1) {
+    panic("expected sendToChat from parked menu to call composer.add once (calls=\{added_calls.length()})")
+  }
+  let files = settings::items(Some(added_calls[0]), "files")
+  if !(files.length() == 1) {
+    panic("expected 1 file in composer.add payload (files=\{files.length()})")
+  }
+  let first = Some(files[0])
+  if !(settings::text(first, "name") == "archive.zip") {
+    panic("expected archive.zip in composer.add payload")
+  }
+  let station_name = settings::text(settings::field(first, "ref"), "stationName")
+  if !(station_name != "") {
+    panic("expected non-empty stationName in composer.add ref payload")
+  }
+  if !(t.corner_faults() == []) {
+    panic("unexpected corner faults after sending file to chat from parked menu")
   }
 }

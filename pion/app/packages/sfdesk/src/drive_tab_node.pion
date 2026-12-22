@@ -463,6 +463,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
   }
   let items = fn(in_ : sfbase::DriveAt, e : core_bus::TypedDriveEntry) -> Array[Option[sf::MenuItem]] {
     let abs = sfbase::dv_absolute(root, sfbase::dv_join(in_.path, e.name))
+    let dragged = dragged_of(in_, e)
     let out : Array[Option[sf::MenuItem]] = []
     // (a file is opened from here: a press picks it)
     if !e.dir {
@@ -472,7 +473,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
       Some(f) => out.push(Some(sf::menu_item_of(sf::t("web-main.preview.openBeside"), icon="panel-open", f)))
       Option::None => ()
     }
-    out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.sendToChat"), icon="send", fn() { sfbase::files_into(chat, dragged_of(in_, e)) })))
+    out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.sendToChat"), icon="send", fn() { sfbase::files_into(chat, dragged) })))
     out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.copyPath"), icon="copy", fn() { sfpages::copy_path(abs) })))
     if !e.dir {
       out.push(Some(sf::menu_item_of(sf::t("web-pages.drive.download"), icon="download", fn() { sfpages::save_entry(act, in_, e) })))
