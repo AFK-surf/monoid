@@ -4045,6 +4045,7 @@ jobs:
           hc_lane_tmp=$(mktemp -d "$job_tmp/hc-lane-XXXXXX")
           hc_tail_tmp=$(mktemp -d "$job_tmp/hc-tail-XXXXXX")
           (
+            t_lane=$(date +%s)
             rc_fast=0
             "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
             "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
@@ -4053,25 +4054,28 @@ jobs:
             TMPDIR="$hc_lane_tmp" "$hc_bin" --linux-desktop-media || { echo "FAILED: host_connects/tests (--linux-desktop-media)"; rc_fast=1; }
             TMPDIR="$hc_lane_tmp" "$hc_bin" --feishu-wsr || { echo "FAILED: host_connects/tests (--feishu-wsr)"; rc_fast=1; }
             TMPDIR="$hc_lane_tmp" "$hc_bin" --r2-parity || { echo "FAILED: host_connects/tests (--r2-parity)"; rc_fast=1; }
+            echo "station-host-macos-build: phase2 fast in $(( $(date +%s) - t_lane ))s"
             exit "$rc_fast"
           ) & p_fast=$!
-          TMPDIR="$hc_tail_tmp" "$hc_bin" --tail-only & p_hc_tail=$!
-          TMPDIR="$hc_a_tmp" "$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 & p_hc_a=$!
-          TMPDIR="$hc_b_tmp" "$hc_bin" --terminal-hub-core-b & p_hc_b=$!
+          ( t_lane=$(date +%s); rc_l=0; TMPDIR="$hc_tail_tmp" "$hc_bin" --tail-only || rc_l=$?; echo "station-host-macos-build: phase2 hc-tail in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_hc_tail=$!
+          ( t_lane=$(date +%s); rc_l=0; TMPDIR="$hc_a_tmp" "$hc_bin" --terminal-hub-core-a --without-feishu-group-r2 || rc_l=$?; echo "station-host-macos-build: phase2 hc-a in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_hc_a=$!
+          ( t_lane=$(date +%s); rc_l=0; TMPDIR="$hc_b_tmp" "$hc_bin" --terminal-hub-core-b || rc_l=$?; echo "station-host-macos-build: phase2 hc-b in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_hc_b=$!
           (
             set -o pipefail
+            t_lane=$(date +%s)
             rc_hr=0
-            ( set -o pipefail; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' ) & p_hr0=$!
-            ( set -o pipefail; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' ) & p_hr1=$!
-            ( set -o pipefail; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' ) & p_hr2=$!
-            ( set -o pipefail; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' ) & p_hr3=$!
+            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-0 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr0=$!
+            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-1 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr1=$!
+            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-2 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr2=$!
+            ( set -o pipefail; t_s=$(date +%s); rc_s=0; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' || rc_s=$?; echo "station-host-macos-build: phase2 hub-rig-3 in $(( $(date +%s) - t_s ))s"; exit "$rc_s" ) & p_hr3=$!
             wait "$p_hr0" || rc_hr=1
             wait "$p_hr1" || rc_hr=1
             wait "$p_hr2" || rc_hr=1
             wait "$p_hr3" || rc_hr=1
+            echo "station-host-macos-build: phase2 hub-rig in $(( $(date +%s) - t_lane ))s"
             exit "$rc_hr"
           ) & p_hr=$!
-          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_up=$!
+          ( t_lane=$(date +%s); rc_l=0; node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" || rc_l=$?; echo "station-host-macos-build: phase2 upkeep-integration in $(( $(date +%s) - t_lane ))s"; exit "$rc_l" ) & p_up=$!
           rc=0
           wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
           p_fast=
