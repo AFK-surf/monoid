@@ -456,7 +456,7 @@ fn sample_kept(j : base_codec::Json, keys : Array[String]) -> Array[(String,base
 // What of a request a sample says: the fields pion/sched reads of a chat or task (`sched_core::request_of`), `require`
 // and `prefer` too, the rest left out; who asked, its key, an account and a repository by pseudonym.
 fn SchedShadow::sample_request(self : SchedShadow, request : base_codec::Json) -> base_codec::Json {
-  let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","taskClass","currentAccountId"])
+  let out = sample_kept(self.renamed(request,["requester","key","currentAccountId"]),["kind","key","source","connectId","presetId","project","channel","requester","runtime","model","speed","taskClass","currentAccountId"])
   match prop(request,"require") { Obj(_) => out.push(("require",base_codec::json_obj(sample_kept(prop(request,"require"),["os","arch","gpu","cpus","minMemGiB","minDiskGiB","labels","screen"])))); _ => () }
   match prop(request,"prefer") { Obj(_) => out.push(("prefer",base_codec::json_obj(sample_kept(self.renamed(prop(request,"prefer"),["cacheRepo"]),["stickyStation","cacheRepo"])))); _ => () }
   base_codec::json_obj(out)

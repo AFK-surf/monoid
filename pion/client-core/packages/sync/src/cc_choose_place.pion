@@ -299,7 +299,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
   }
-  for f in ["runtime", "model", "effort"] {
+  for f in ["runtime", "model", "effort", "speed"] {
     match present::cj_text(preview, f) { Some(v) => fields.push((f, base_codec::json_str(v))); None => () }
   }
   let preset = match present::cj_text(preview, "preset") {

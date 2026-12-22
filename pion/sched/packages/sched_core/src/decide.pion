@@ -129,6 +129,8 @@ fn request_field(r : Request, key : String) -> String {
     r.runtime
   } else if key == "model" {
     r.model
+  } else if key == "speed" {
+    r.speed
   } else {
     ""
   }
