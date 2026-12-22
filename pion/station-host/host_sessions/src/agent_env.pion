@@ -433,6 +433,8 @@ fn pool_cgroup_wrap_argv(program : String, args : Array[String], cgroup_path : S
 /// Unwraps `STILLFAIL_POOL_CGROUP_PATH` from `env_set` before spawning a child process on Linux:
 /// always strips `STILLFAIL_POOL_CGROUP_PATH` from the child env, and when present on Linux verifies
 /// `<cgroup_path>/cgroup.procs` writability (fail-closed), strips all 8 proxy env vars, and wraps `argv`.
+/// Every CLI of an account's checks starts through here, so a `claude` or `codex` only a desktop app brings is named by
+/// its path here once (desktop_launch.pion): an account whose sessions run on it would else check as failed.
 fn pool_cgroup_prepare_spawn(
   w : World,
   argv : Array[String],
@@ -445,6 +447,7 @@ fn pool_cgroup_prepare_spawn(
   let _ = env_set.remove(POOL_CGROUP_ENV_KEY)
   if !env_unset.contains(POOL_CGROUP_ENV_KEY) { env_unset.push(POOL_CGROUP_ENV_KEY) }
   let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
+  let argv = desktop_argv(w, argv, env_set, effective_os)
   let cg = match cg_opt {
     Some(p) if p != "" && effective_os == "linux" => p
     _ => return Ok(argv)

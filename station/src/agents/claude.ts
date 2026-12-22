@@ -32,6 +32,7 @@ import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession } from 
 import { accessKind, expandRoute, isMachine, keyFile, keyHelperCommand, profileEnv, profileFast, profileModel, takesFast } from "./profiles.ts";
 import { runnerBinarySoon, type RunnerInfo } from "./runner.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "./desktop-apps.ts";
 import type { AgentsHost } from "./mb-agents.ts";
 import { TOOL_SERVERS, cleanEnv, unreachable, uuid, type BackgroundTask, type OpenOptions, type Profile } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -496,12 +497,13 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     session.fast = fast;
     session.artifacts = artifacts;
     session.rated = this.raterOf(options.profile);
+    const command = await resolveCommandOrDesktop(this.command, env);
     if (tui) {
       // First-run appearance selection is for a person at a terminal. The TUI still requires a trusted workspace for hooks.
       env.IS_DEMO = "1";
-      await this.start(session, options, process.execPath, [TUI_BRIDGE, TUI_NODE, await runnerBinarySoon(), this.command, ...args], await withShellCommand(this.command, env) as Record<string, string>);
+      await this.start(session, options, process.execPath, [TUI_BRIDGE, TUI_NODE, await runnerBinarySoon(), command, ...args], await withShellCommand(command, env) as Record<string, string>);
     } else {
-      await this.start(session, options, this.command, args, env);
+      await this.start(session, options, command, args, env);
     }
     return session;
   }

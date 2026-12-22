@@ -12,6 +12,7 @@ import { providerAccountRestricted } from "../agents/runtime.ts";
 import { platform } from "../platform/index.ts";
 import { childEgressEnv, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 
 type Json = any;
 
@@ -195,7 +196,7 @@ export async function claudeProbe(
   run = await withShellCommand("claude", run);
   const dir = await mkdtemp(join(tmpdir(), "stillfail-claude-probe-"));
   try {
-    const r = await platform.runnableSoon("claude", PROBE_ARGS, run as NodeJS.ProcessEnv);
+    const r = await platform.runnableSoon(await resolveCommandOrDesktop("claude", run), PROBE_ARGS, run as NodeJS.ProcessEnv);
     const cgroup = wrapCgroupSpawn(r.file, r.args, run);
     return await new Promise<ClaudeProbe>((resolve) => {
       try {

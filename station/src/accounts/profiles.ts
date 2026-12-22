@@ -27,6 +27,7 @@ import { platform, runtimeOsName } from "../platform/index.ts";
 import { wall } from "../ops/fibers.ts";
 import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
+import { resolveCommandOrDesktop } from "../agents/desktop-apps.ts";
 import { claudePlan, codexClaimsSoon } from "./machine.ts";
 import { DEFAULT_SERVICES, type ServiceRegistry } from "./services.ts";
 import type { Profile } from "../sessions/config.ts";
@@ -318,7 +319,7 @@ async function statusOf(
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   env = await childEgressEnv(env, profile);
   env = await withShellCommand(command, env, lookup);
-  const r = await platform.runnableSoon(command, args, env as NodeJS.ProcessEnv);
+  const r = await platform.runnableSoon(await resolveCommandOrDesktop(command, env), args, env as NodeJS.ProcessEnv);
   const cgroup = wrapCgroupSpawn(r.file, r.args, env);
   return new Promise((resolve, reject) => {
     execFile(cgroup.program, cgroup.args, { env: cgroup.env, timeout: 20_000, killSignal: "SIGKILL", windowsVerbatimArguments: r.windowsVerbatimArguments }, (error, stdout, stderr) => {
