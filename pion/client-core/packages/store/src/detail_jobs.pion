@@ -82,8 +82,15 @@ fn jobs_edit_apply(edit : JobsEdit, jobs : Array[base_codec::Json]) -> Array[bas
 let JOBS_ONE : String = "SELECT sdj.jobs FROM session_detail_jobs sdj WHERE station=?1 AND key=?2"
 let JOBS_ARRAY : String = "CASE WHEN sdj.jobs='s' THEN '[' || coalesce((SELECT group_concat(json, ',') FROM (SELECT sj.json FROM session_job sj WHERE sj.station=sdj.station AND sj.key=sdj.key ORDER BY sj.ord)), '') || ']' ELSE sdj.jobs END"
 
-fn jobs_sql(db : sql::Sql, stmt : String) -> String {
-  if has_session_job(db) { stmt.replace("sdj.jobs", JOBS_ARRAY) } else { stmt }
+// A compact card only distinguishes absent, empty and nonempty arrays.
+// Leave questionable input to the codec, including arrays that may exceed
+// its nesting limit. Guard json_type with CASE even on malformed text.
+let JOBS_HAS : String = "CASE WHEN sdj.jobs='s' THEN CASE WHEN EXISTS(SELECT 1 FROM session_job sj WHERE sj.station=sdj.station AND sj.key=sdj.key) THEN '[1]' ELSE '[]' END " +
+"WHEN sdj.jobs='[]' THEN '[]' WHEN json_valid(sdj.jobs) THEN CASE WHEN json_type(sdj.jobs)='array' AND (" +
+SM_SHALLOW.replace("sm", "sdj.jobs") + ") THEN CASE WHEN json_array_length(sdj.jobs)>0 THEN '[1]' ELSE '[]' END ELSE sdj.jobs END ELSE sdj.jobs END"
+
+fn jobs_sql(db : sql::Sql, stmt : String, compact_jobs : Bool = false) -> String {
+  if has_session_job(db) { stmt.replace("sdj.jobs", if compact_jobs { JOBS_HAS } else { JOBS_ARRAY }) } else { stmt }
 }
 
 fn job_slot(b : sql::Burst, st : String, key : String, ord : Int64, job : base_codec::Json, text : String) -> sql::SqlResult[Int] {

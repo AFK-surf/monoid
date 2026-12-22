@@ -246,8 +246,8 @@ fn chat_agent_raw_from_card(row_opt : Option[store::SessionAgentCard], key : Str
 }
 
 /// `chat_agent_raw_from_card` of each of `keys` in order (a key named twice twice), with up to 200 missing rows per statement.
-fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json) -> (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) {
-  let rows = store::session_agent_cards_many(db, station, keys)
+fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json, compact_jobs : Bool = false) -> (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) {
+  let rows = store::session_agent_cards_many(db, station, keys, compact_jobs=compact_jobs)
   let raw : Array[session_state::RawSession] = Array::with_capacity(keys.length())
   let jobs : Array[Option[Array[base_codec::Json]]] = Array::with_capacity(keys.length())
   for key in keys {
@@ -595,7 +595,7 @@ pub fn project_chat_by_params(
       let chat_agents_raw : Array[session_state::RawSession] = []
       let chat_agents_out : Array[ShownChatAgent] = []
       let row_connect = j_opt_str_any(chat_doc, "connect")
-      let cards = store::session_agent_cards_many(db, eff_station, agent_keys)
+      let cards = store::session_agent_cards_many(db, eff_station, agent_keys, compact_jobs=compact)
       for ki in 0..<agent_keys.length() {
         let ak = agent_keys[ki]
         let card = cards.get(ak)

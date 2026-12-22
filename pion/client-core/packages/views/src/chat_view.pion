@@ -774,7 +774,7 @@ pub fn project_chat(
     None => base_codec::json_null()
   }
   let (chat_agents_raw, chat_agents_jobs) : (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
-    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc)
+    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc, compact_jobs=compact)
     None => ([], [])
   }
   if thread_rec.is_none() {
@@ -784,7 +784,7 @@ pub fn project_chat(
       let key = j_str(r, "key")
       if key.length() > 0 { keys.push(key) }
     }
-    let cards = store::session_agent_cards_many(db, station, keys)
+    let cards = store::session_agent_cards_many(db, station, keys, compact_jobs=compact)
     for r in agents {
       let key = j_str(r, "key")
       chat_agents_raw.push(session_state::raw_session(r))
