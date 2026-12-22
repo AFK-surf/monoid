@@ -349,6 +349,10 @@ struct SDragged {
 }
 
 struct SDrag {
+  still : signals::Signal[Bool]
+  mut still_due : () -> Unit
+  settling : signals::Signal[Bool]
+  mut settle_due : () -> Unit
   folds : collections::OrderedMap[Int, (String, String, Bool) -> Unit]
   mut opened : Option[(String, String)]
   mut spring_due : () -> Unit
@@ -364,6 +368,29 @@ struct SDrag {
 }
 
 ///|
+pub fn station_drag_actions_hidden() -> Bool {
+  sdrag.what.get().is_some() || sdrag.settling.get() || sdrag.still.get()
+}
+
+///|
+pub fn station_drop_feedback() -> (Bool, String) {
+  (sdrag.settling.get(), sdrag.pulse.get())
+}
+
+fn sdrag_clear_still() -> Unit {
+  let stop = sdrag.still_due
+  sdrag.still_due = fn() { }
+  stop()
+  sdrag.still.set(false)
+}
+
+fn sdrag_clear_settle() -> Unit {
+  (sdrag.settle_due)()
+  sdrag.settle_due = fn() { }
+  sdrag.settling.set(false)
+  sdrag.pulse.set("")
+}
+
 fn sdrag_source_node(v : view::View, what : () -> SDragged) -> Unit {
   let win = ui::reactive_window_id()
   v
@@ -372,6 +399,8 @@ fn sdrag_source_node(v : view::View, what : () -> SDragged) -> Unit {
   .on_drag(fn(d) {
     match d.kind {
       view::DragIs::Down => {
+        sdrag_clear_still()
+        sdrag_clear_settle()
         sdrag.win.set(win)
         sdrag.held.set(Some(v.id()))
         sdrag.row_h.v = v.placed_window_now().3
@@ -386,10 +415,12 @@ fn sdrag_source_node(v : view::View, what : () -> SDragged) -> Unit {
       }
       view::DragIs::Up => {
         match (sdrag.what.untracked(), sdrag_at(d.wx, d.wy)) {
-          (Some(w), Some(t)) => sdrag_drop(w, t)
-          _ => ()
+          (Some(w), Some(t)) => {
+            sdrag_drop(win, w, t)
+            sdrag_let_go(win, keep_settle=true)
+          }
+          _ => sdrag_let_go(win)
         }
-        sdrag_let_go(win)
       }
       view::DragIs::Off => sdrag_let_go(win)
     }
@@ -407,11 +438,14 @@ fn sdrag_restore(win : Int) -> Unit {
   }
 }
 
-fn sdrag_let_go(win : Int) -> Unit {
+fn sdrag_let_go(win : Int, keep_settle~ : Bool = false) -> Unit {
   (sdrag.spring_due)()
   sdrag.spring_due = fn() { }
   sdrag_restore(win)
-  sdrag.pulse.set("")
+  if !keep_settle {
+    sdrag_clear_still()
+    sdrag_clear_settle()
+  }
   sdrag.over.set("")
   sdrag.held.set(Option::None)
   sdrag.row_h.v = 0.0
@@ -539,14 +573,43 @@ fn sdrag_at(x : Double, y : Double) -> Option[RTarget] {
 }
 
 ///|
-fn sdrag_drop(w : SDragged, t : RTarget) -> Unit {
+fn sdrag_drop(win : Int, w : SDragged, t : RTarget) -> Unit {
+  sdrag_clear_still()
   guard sdrag_takes(t) else { return }
   if sdrag.opened == Some((t.realm, t.folder)) { sdrag.opened = Option::None }
-  if t.kind == "folder" && signals::untracked(fn() { sfbase::station_folder_folded(t.realm, t.folder) }) {
-    let key = t.realm + "/" + t.folder
-    signals::after_flush(fn() { sdrag.pulse.set(key)
-      signals::after_flush(fn() { sdrag.pulse.set("") })
-    })
+  sdrag_clear_settle()
+  let closed = t.kind == "folder" && signals::untracked(fn() { sfbase::station_folder_folded(t.realm, t.folder) })
+  let key = t.realm + "/" + t.folder
+  match collections::ordered_map_get_mapkey(sdrag.scrolls, win) {
+    Some((port, _, _, _)) if port.alive() => {
+      // A different row can slide under the pointer after the pulse ends.
+      match port.pointer_here() {
+        Some((dx, dy)) => {
+          sdrag.still.set(true)
+          sdrag.still_due = port.on_window_pointer(fn(pos) {
+            match pos {
+              Option::None => sdrag_clear_still()
+              Some((x, y)) => if (x - dx).abs() > 0.5 || (y - dy).abs() > 0.5 { sdrag_clear_still() }
+            }
+          })
+        }
+        Option::None => ()
+      }
+      // Keep the pulse until a newly nonempty folder has mounted its count.
+      sdrag.settling.set(true)
+      if closed { sdrag.pulse.set(key) }
+      sdrag.settle_due = port.at_moment(port.cause_at() + 220.0, fn() {
+        sdrag.settle_due = fn() { }
+        sdrag.settling.set(false)
+        sdrag.pulse.set("")
+      })
+    }
+    _ => if closed {
+      signals::after_flush(fn() {
+        sdrag.pulse.set(key)
+        signals::after_flush(fn() { sdrag.pulse.set("") })
+      })
+    }
   }
   let items = signals::untracked(fn() { sfbase::station_records_of_ws(t.src, w.ws).1 })
   sfbase::station_records_write(t.src, w.ws, station_membership_ops(items, t.realm, t.folder, [w.id], before=t.before, origin=w.origin))
@@ -676,11 +739,24 @@ pub fn station_rule_node(line : view::View, at : sf::ListAt) -> Unit {
   arc_rule_node(line, at)
 }
 
+fn station_drop_lit(row : view::View, at : sf::ListAt, drop_lit : () -> Bool) -> Unit {
+  row.show(at_once=true, drop_lit, fn(lit) {
+    lit
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail")
+    .points(.Is(false))
+    .presses(.Is(false))
+    .radius(.By(fn() { if at != .Whole { compact_outer_corner() } else { 0.0 } }), loc="src/sfpages/station_folders_node.pion@stillfail")
+    .ground(.By(fn() { sf::alpha(sf::theme().p.accent, 0.08) }), loc="src/sfpages/station_folders_node.pion@stillfail")
+    .edge(.By(fn() { (1.0, sf::alpha(sf::theme().p.accent, 0.55)) }), loc="src/sfpages/station_folders_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/station_folders_node.pion@stillfail")
+}
+
 pub fn station_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, loose : Bool) -> Unit {
   line.box(fn(h) {
     if loose {
       let over = sdrop_node(h, RTarget::{ node: h, key: "loose", kind: "loose", realm: "", folder: "", before: "", src, ws: fn() { ws }, win: ui::reactive_window_id() })
-      h.ground(.By(fn() { if over() { sf::theme().p.selected } else { 0L } })) |> ignore
+      station_drop_lit(h, at, over)
       rsection_node(h, at, fn() { sf::t("web-pages.stations.folders.ungrouped") }, fn(_, _) { })
     } else {
       rsection_node(h, at, fn() { sf::t("web-main.folders.view_folders") }, fn(acts, size) {
@@ -705,7 +781,8 @@ pub fn station_folder_empty_node(line : view::View, src : sfbase::Source, ws : S
   }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
 }
 
-pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> core_bus::TypedStationFolder, count : () -> Int, online : () -> Int, on_fold? : (String, String, Bool) -> Unit) -> Unit {
+pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, f : () -> core_bus::TypedStationFolder, count : () -> Int, online : () -> Int, on_fold? : (String, String, Bool) -> Unit, row_width? : () -> Double) -> Unit {
+  let row_width = row_width.unwrap_or(fn() { 0.0 })
   let fold = on_fold.unwrap_or(sfbase::station_folder_fold)
   let first = signals::untracked(f)
   let touch = !signals::untracked(sf::pointer_rests)
@@ -718,11 +795,18 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       sf::style_node(slot, fn() { compact_row_apart })
     }
     let over = sdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::reactive_window_id() })
-    let offers = fn() { !touch && (sf::lit_in_node(slot) || slot.focus_within()) }
+    let hidden = station_drag_actions_hidden
     let btn = sf::action_box_node(slot, fn() { f().name + " " + online().to_string() + "/" + count().to_string() }, fn(_) {
       let now = signals::untracked(f)
       fold(now.realm, now.id, !signals::untracked(folded))
     }, expanded=fn() { !folded() }, fn(row) {
+      let gkey = fn() { f().realm + "/" + f().id }
+      let row_lit = fn() { !touch && !hidden() && sf::lit_in_node(row) }
+      let offers = row_lit
+      let hover_t = if !touch {
+        motion::hover_fade_keyed(row, gkey, row_lit, duration_ms=80.0, instant_off=hidden, loc="src/sfpages/station_folders_node.pion@stillfail")
+      } else { fn() { 0.0 } }
+      station_drop_lit(row, at, fn() { !touch && over() })
       sf::style_node(row, fn() {
         (if at == .Whole && touch { folder_head_whole } else { folder_head_side })
         .then(sf::list_row_in(at))
@@ -734,11 +818,9 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail")
       .gap(.Is(compact_mark_gap(touch)), loc="src/sfpages/station_folders_node.pion@stillfail")
       .min_height(.Is(Some(if touch { remote_key_reach() } else { folder_head_least })), loc="src/sfpages/station_folders_node.pion@stillfail")
-      // (pointed at on a desktop lit as a chat's line is; a carried row held over it the selected one's)
-      .ground(.By(fn() { if over() { sf::theme().p.selected } else if !touch && sf::lit_in_node(row) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/station_folders_node.pion@stillfail")
+      .ground(.By(fn() { let h = hover_t(); if h <= 0.0 { 0L } else { sf::alpha(sf::theme().p.hover, h) } }), loc="src/sfpages/station_folders_node.pion@stillfail")
       |> ignore
       let collapsed = folded
-      let gkey = fn() { f().realm + "/" + f().id }
       let open_of = fn(col : Bool) -> Double { if col { 0.0 } else { 1.0 } }
       let open_t = motion::NodeWay::new(open_of(signals::untracked(collapsed)))
       let last_gk = signals::ref_new(signals::untracked(gkey))
@@ -766,7 +848,7 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
           if mode == 0 {
             sf::station_mark_node(mark_slot, fn() { if own_mark().starts_with("glyph:") { "" } else { own_mark() } }, fn() { if own_mark().starts_with("glyph:") { own_mark() } else { "" } }, mark, fn() { sf::alpha(sf::theme().p.text, 0.56) }, fn() { 0 }, loc="src/sfpages/station_folders_node.pion@stillfail")
           } else {
-            let ink = fn() { if sf::lit_in_node(row) { sf::theme().p.muted } else { sf::alpha(sf::theme().p.text, 0.56) } }
+            let ink = fn() { if row_lit() { sf::theme().p.muted } else { sf::alpha(sf::theme().p.text, 0.56) } }
             if mode == 1 { sf::icon_node(mark_slot, "users", mark, .By(ink)) |> ignore; return }
             for which in [("folder", false), ("folder-open", true)] {
               mark_slot.box(fn(k) {
@@ -792,34 +874,48 @@ pub fn station_folder_heading_node(line : view::View, src : sfbase::Source, ws :
       .cuts(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail")
       .allow_ellipsis(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail")
       |> ignore
-      row.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-      // (shut: how many it holds, beside its chevron; a mouse's keys in its place as it is pointed at)
-      row.show(at_once=true, fn() { (folded() || open_t.shown(row) < 1.0) && count() > 0 && (touch || !offers()) }, fn(cb) {
+      if touch { row.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }
+      row.show(at_once=true, fn() { (folded() || open_t.shown(row) < 1.0) && count() > 0 }, fn(cb) {
         let pulse = motion::NodeWay::new(1.0)
         cb.reacts(fn() { sdrag.pulse.get() }, fn(key) {
           if key == signals::untracked(gkey) && !signals::untracked(ui::reduced_motion) {
             pulse.go_from(cb, 1.3, 1.0, motion::spring(ratio=0.45, stiffness=420.0, threshold=0.01))
           }
-        })
+        }, at_start=true)
         cb.scale(.By(fn() { pulse.shown(cb) })).alpha(.By(fn() { 1.0 - open_t.shown(cb) })) |> ignore
         cb.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/station_folders_node.pion@stillfail").min_width(.Is(Some(folder_count_w)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
         sf::words_node(cb, fn() { online().to_string() + "/" + count().to_string() }, fn() { folder_count_quiet }, loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_folders_node.pion@stillfail")
-      row.show(at_once=true, offers, fn(acts) {
-        acts.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
-        if !touch {
-          sf::icon_button_node(acts, "plus", fn() { sf::t("web-pages.stations.folders.add") }, fn() {
-            station_folder_pick_sheet(src, signals::untracked(ws), signals::untracked(f))
-          }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0) |> ignore
-        }
-        let more : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-        more.v = Some(sf::icon_button_node(acts, "more", fn() { sf::t("web-pages.remote.folders.more") + " " + f().name }, fn() {
-          match more.v {
-            Some(k) if k.alive() => sf::menu(station_folder_menu(src, signals::untracked(ws), signals::untracked(f)), from=sf::Beside::Node(k), side=view::Side::Bottom)
-            _ => ()
-          }
-        }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0, loc="src/sfpages/station_folders_node.pion@stillfail"))
-      }, loc="src/sfpages/station_folders_node.pion@stillfail")
+      if !touch {
+        row.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfpages/station_folders_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+        let both = signals::computed(fn(_) {
+          let count_w = if folded() && count() > 0 {
+            sf::dmax(folder_count_w, ui::text_advance(online().to_string() + "/" + count().to_string(), size=sf::node_sp(row, ui::tree_theme().text_size(.Caption).0), weight=500)) + compact_mark_gap(touch)
+          } else { 0.0 }
+          folder_plus_fits(row, at, row_width(), f().name, count_w, at != .Whole)
+        }, loc="src/sfpages/station_folders_node.pion@stillfail")
+        row.owns(fn() { both.dispose() }) |> ignore
+        let plus = fn() { both.get() }
+        let actions_w = fn() { if plus() { folder_act_btn * 2.0 + 2.0 } else { folder_act_btn } }
+        row.show(at_once=true, fn() { !offers() }, fn(space) {
+          space.width(.By(fn() { Some(actions_w()) })).shrink(.Is(0.0)) |> ignore
+        })
+        row.show(at_once=true, offers, fn(acts) {
+          acts.row(.Is(true), loc="src/sfpages/station_folders_node.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore
+          acts.show(at_once=true, plus, fn(slot) {
+            sf::icon_button_node(slot, "plus", fn() { sf::t("web-pages.stations.folders.add") }, fn() {
+              station_folder_pick_sheet(src, signals::untracked(ws), signals::untracked(f))
+            }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0) |> ignore
+          })
+          let more : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          more.v = Some(sf::icon_button_node(acts, "more", fn() { sf::t("web-pages.remote.folders.more") + " " + f().name }, fn() {
+            match more.v {
+              Some(k) if k.alive() => sf::menu(station_folder_menu(src, signals::untracked(ws), signals::untracked(f)), from=sf::Beside::Node(k), side=view::Side::Bottom)
+              _ => ()
+            }
+          }, tips=tips, radius=compact_inner_corner, size=folder_act_btn, icon_size=13.0, loc="src/sfpages/station_folders_node.pion@stillfail"))
+        }, loc="src/sfpages/station_folders_node.pion@stillfail")
+      }
       // (its chevron in the end column always, as the chats' Arc folders')
       row.box(fn(cv) {
         cv.width(.Is(Some(end_w)), loc="src/sfpages/station_folders_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/station_folders_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/station_folders_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/station_folders_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/station_folders_node.pion@stillfail") |> ignore

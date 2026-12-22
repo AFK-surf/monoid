@@ -441,3 +441,32 @@ test "Comma: a plain icon key stands off the sidebar's and the page's ground by 
     panic(faults.join(", "))
   }
 }
+
+test "navigation hover permission clears a lit row immediately" {
+  for item in [false, true] {
+    let ok = signals::signal(true)
+    let allowed = fn() { ok.get() }
+    let t = crg_band_window(false, false, fn() { theme().p.bg }, fn(col) {
+      if item {
+        nav_item_node(col, .Side, fn() { false }, fn() { "Row" }, fn(_) { }, fn(_) { }, fn(v) { nav_title_node(v, fn() { "Row" }) }, hover_ok=allowed) |> ignore
+      } else {
+        col.box(fn(r) {
+          r.width(.Is(Some(160.0))).height(.Is(Some(30.0))).on_press(fn() { }) |> ignore
+          nav_ground_node(r, fn() { false }, hover_ok=allowed)
+          r.words(.Is("Row")) |> ignore
+        }) |> ignore
+      }
+    })
+    let word = collections::opt_unwrap(collections::arr_find_first(t.words(),fn(w){w.0 == "Row"}))
+    let (x,y) = (word.1+3.0,word.2+5.0)
+    let lit = fn() { collections::arr_any(t.drawn_rects(), fn(r) { r.4 == theme().p.hover && (!item && r.2 == 160.0 || item) }) }
+    t.move_to(x,y)
+    t.run_for(ui::move_most_ms)
+    if !lit() { panic("missing hover") }
+    ok.set(false)
+    t.draw()
+    if lit() { panic("residual hover") }
+    t.run_for(ui::move_most_ms)
+    if lit() { panic("hover returned while disabled") }
+  }
+}

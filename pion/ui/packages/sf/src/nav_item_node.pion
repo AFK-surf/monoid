@@ -20,24 +20,24 @@ import "view"
 /// pointer's while it is pointed at, the selected one's while `on()`; the room of another under it while `more()`.
 /// Pressed, `press` given the row (what it opens beside it); read out a button named `label()`.
 
-pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, card_tone? : () -> CardTone, indent? : () -> Double, loc~ : String = "") -> Unit {
+pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, card_tone? : () -> CardTone, hover_ok? : () -> Bool, indent? : () -> Double, loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, indent?=indent, loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, hover_ok?=hover_ok, indent?=indent, loc)
 }
 
 ///|
 /// As `nav_item_node`, with optional context menu (`on_menu`) and extra vertical room (`roomy`) for inline buttons.
 
-pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> CardTone, indent? : () -> Double, loc~ : String = "") -> Unit {
+pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> CardTone, hover_ok? : () -> Bool, indent? : () -> Double, loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
   let roomy = match roomy { Some(v) => v, None => fn() { false } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, indent?=indent, loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, hover_ok?=hover_ok, indent?=indent, loc)
 }
 
 ///|
@@ -55,10 +55,17 @@ pub enum CardTone {
 /// to fix keeping its red line, full red while open, one not in use flat with a dashed line (its words as they are, never
 /// faded, nor its focus ring); the pointer's ground over it while pointed at. Its changes eased as
 /// nav_ground_node's are, its focus ring the theme's whatever it says.
-fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone) -> Unit {
+fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone, hover_ok? : () -> Bool) -> Unit {
   let hover = motion::NodeWay::new(0.0)
   let chosen = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui") })
+  let hoverable = hover_ok.unwrap_or(fn() { true })
+  v.reacts(fn() { (hoverable(), lit_in_node(v)) }, fn(state) {
+    if !state.0 {
+      hover.put(0.0, loc="src/controls/nav_item_node.pion@ui")
+    } else {
+      hover.go_ms(v, if state.1 { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui")
+    }
+  })
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/nav_item_node.pion@ui") })
   v
   .focus_ring_theme(loc="src/controls/nav_item_node.pion@ui")
@@ -89,7 +96,7 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
 }
 
 ///|
-fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> CardTone], indent? : () -> Double, loc : String) -> Unit {
+fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> CardTone], hover_ok? : () -> Bool, indent? : () -> Double, loc : String) -> Unit {
   let comma_card = comma_look_set.untracked() && card_tone is Some(_)
   parent.box(made_for=loc, fn(o) {
     // (rows that keep room for lines under the title stand as cards: 6 apart, so two lit at once never read as one)
@@ -132,8 +139,8 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         }
       }, loc="src/controls/nav_item_node.pion@ui")
       match card_tone {
-        Some(ct) if comma_card => comma_card_ground_node(r, on, ct)
-        _ => nav_ground_node(r, on)
+        Some(ct) if comma_card => comma_card_ground_node(r, on, ct, hover_ok?=hover_ok)
+        _ => nav_ground_node(r, on, hover_ok?=hover_ok)
       }
       // (its mark beside its first line alone, the lines under them from the mark's edge, as its foot's capsules are:
       // one edge down the row, the user, 2026-11-10: 「第二行到底对哪里齐」)
