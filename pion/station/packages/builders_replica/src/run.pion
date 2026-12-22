@@ -498,8 +498,10 @@ pub fn run_replica_restore(argv : Array[String], db : String, data : String) -> 
   0
 }
 
-/// `--builder replica-carry [--shell-dir <dir>] [--sep <sep>]`
-/// Reads ONLY the first stdin line; 1:1 aligned with `station/mb/src/reader/main.mbt:768-866`.
+/// `--builder replica-carry [--shell-dir <dir>] [--sep <sep>] [--keep-open]`
+/// Without `--keep-open`, reads ONLY the first stdin line and exits 0 (1:1 aligned with
+/// `station/mb/src/reader/main.mbt:768-866`); with `--keep-open`, serves sequential requests
+/// on one process until stdin EOF or stdout write failure.
 pub fn run_replica_carry(argv : Array[String]) -> Int {
   let shell_dir = match flag_first(argv, "--shell-dir") {
     Some(d) => d
@@ -509,29 +511,34 @@ pub fn run_replica_carry(argv : Array[String]) -> Int {
     Some(s) => s
     None => "/"
   }
+  let keep_open = has_flag(argv, "--keep-open")
   if !host_shim::start(shell_dir, true) {
     return 1
   }
   let client = builders_core::ShellClient::new()
-  let line = match client.next_line() {
-    Some(l) => l
-    None => {
-      host_shim::stop()
-      return 0
+  let mut write_failed = false
+  while true {
+    let line = match client.next_line() {
+      Some(l) => l
+      None => break
     }
-  }
-  let answer = handle_carry_line(client, sep, line)
-  match answer {
-    Ok(v) => {
-      let _ = client.say_line("{\"answer\":" + js_json::stringify(v) + "}")
+    let answer = handle_carry_line(client, sep, line)
+    let out = match answer {
+      Ok(v) => "{\"answer\":" + js_json::stringify(v) + "}"
+      Err(m) => base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(m))]))
     }
-    Err(m) => {
-      let failed = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(m))]))
-      let _ = client.say_line(failed)
+    if !keep_open {
+      let _ = client.say_line(out)
+      break
     }
+    if !client.say_line(out) {
+      write_failed = true
+      break
+    }
+    host_shim::malloc_trim()
   }
   host_shim::stop()
-  0
+  if write_failed { 1 } else { 0 }
 }
 
 fn handle_carry_line(client : builders_core::ShellClient, sep : String, line : String) -> Result[js_json::JValue, String] {

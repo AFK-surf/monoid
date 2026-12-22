@@ -25,6 +25,7 @@ import { Retire } from "./retire.ts";
 import { RetireAsks, chatCards } from "./retire-asks.ts";
 import { retireTools } from "../tools/retire.ts";
 import { wall } from "../ops/fibers.ts";
+import { closeCarryProgram, peekCarryProgram } from "./carry.ts";
 import { ProgramRunner } from "./runner.ts";
 import { Handoffs, openHandoffChat } from "./handoff.ts";
 
@@ -82,6 +83,8 @@ export const CopiesLive = Layer.effectDiscard(
     // Archived conversations sealed into each transcript-carrying S3/R2 target and, once archived long enough, let go of
     // the disk; brought back as they are read or shown again (cloud-archive.ts).
     const readers = yield* Readers;
+    readers.onTrim(() => peekCarryProgram()?.trimIdle() ?? 0);
+    yield* Effect.addFinalizer(() => Effect.promise(() => closeCarryProgram()));
     const hub = agents.hub;
     const cloudArchive: CloudArchive = new CloudArchive({
       wakeCleanup: () => compact.wake(),
