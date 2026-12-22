@@ -1641,7 +1641,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       Ok(j) => field(j, "to").trim()
                       Err(_) => ""
                     }
-                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done))) {
+                    match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true) {
                       Ok(_) => continue
                       Err(err) => reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(err))])))
                     }

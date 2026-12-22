@@ -1033,17 +1033,23 @@ fn preturn_prepare_turn(
     let (rt_sub, prof_sub) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned, only_paid=true)
     if !handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned, only_paid=true) {
       (rt_sub, prof_sub)
-    } else if try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None, subscription_only=true).is_ok() {
-      return false
     } else {
-      // (it cannot be handed off now: a billed-per-use key here runs it rather than none)
-      maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned)
+      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None, subscription_only=true) {
+        Ok(_) => return false
+        Err(e) => {
+          log_handoff_refusal(w_opt, key, "pre_turn_exhausted_subscription_only", e)
+          // (it cannot be handed off now: a billed-per-use key here runs it rather than none)
+          maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_sub, prof_sub, pinned)
+        }
+      }
     }
   } else {
     let (rt_any, prof_any) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_in, prof_in, pinned)
-    if can_handoff && skip_mark != "skip" && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_any, prof_any, pinned) &&
-    try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None).is_ok() {
-      return false
+    if can_handoff && skip_mark != "skip" && handoff_is_locally_exhausted(w_opt, db, owner, cfg, home, now_ms, row, key, rt_any, prof_any, pinned) {
+      match try_submit_cross_station_handoff(w_opt, db, owner, key, "pre_turn_exhausted", "", now_ms, "", "", TurnFailKind::Other, None) {
+        Ok(_) => return false
+        Err(e) => log_handoff_refusal(w_opt, key, "pre_turn_exhausted", e)
+      }
     }
     (rt_any, prof_any)
   }

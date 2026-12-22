@@ -1135,7 +1135,10 @@ fn handle_turn_ended_failover_with(
               owner.release_slot(key)
               true
             }
-            Err(_) => false
+            Err(e) => {
+              log_handoff_refusal(w_opt, key, "rate_limit", e)
+              false
+            }
           }
         }
         SubscriptionsSpent => {
@@ -1146,7 +1149,10 @@ fn handle_turn_ended_failover_with(
               owner.release_slot(key)
               true
             }
-            Err(_) => rate_limit_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, leaving_id, error_msg, now_ms, on_start)
+            Err(e) => {
+              log_handoff_refusal(w_opt, key, "rate_limit_subscription_only", e)
+              rate_limit_paid_fallback(w_opt, group_opt, engine, db, owner, key, run, leaving_id, error_msg, now_ms, on_start)
+            }
           }
         }
       }
