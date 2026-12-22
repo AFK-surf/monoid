@@ -635,8 +635,68 @@ test("jobs independent of Wasm restore only their platform's receipts", () => {
   for (const job of ["check-base", "check-station", "check-station-pr", "check-side-core", "station-host-sessions",
     "ui-windows", "station-win-arm64", "station-win-arm64-tests"]) {
     const target = job === "ui-windows" ? "win32-x64" : job.startsWith("station-win") ? "win32-arm64" : "linux-x64";
-    assert.ok(jobBlock(pipeline, job).includes(`with: { targets: ${target}, manifests:`), job);
+    const expected = job === "station-host-sessions"
+      ? `with: { targets: ${target}, exclude-parts: 'pion-reader,station-pion', manifests:`
+      : `with: { targets: ${target}, manifests:`;
+    assert.ok(jobBlock(pipeline, job).includes(expected), job);
   }
+});
+
+test("natives-readers-linux runs when natives-build-linux is skipped and station-host-sessions skips reader receipts", () => {
+  const readerMatrix = '{"include":[{"target":"linux-x64","parts":"station-pion:linux-x64"}]}';
+  for (const opts of [pr, queue]) {
+    const withReaders = { ...opts, outputs: { linux_host_readers_matrix: readerMatrix } };
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "success" }, withReaders), true);
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "skipped" }, withReaders), true);
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "failure" }, withReaders), false);
+    assert.equal(evalJob("natives-readers-linux", { "natives-build-linux": "cancelled" }, withReaders), false);
+    assert.equal(evalJob("natives-readers-linux", { plan: "failure", "natives-build-linux": "skipped" }, withReaders), false);
+    assert.equal(
+      evalJob("natives-readers-linux", { "natives-build-linux": "skipped" }, { ...opts, outputs: { linux_host_readers_matrix: '{"include":[]}' } }),
+      false,
+    );
+  }
+
+  const jobs = docs[".github/workflows/pipeline.yml"]!.jobs!;
+  const readerJob = jobs["natives-readers-linux"]!;
+  assert.equal((readerJob as { env?: Record<string, string> }).env?.STAGE1_OK, "${{ needs.natives-build-linux.result }}");
+  const readerNatives = readerJob.steps!.find((step) => step.uses === "./.github/actions/natives")!;
+  for (const [stage1, want] of [["success", "natives-linux-x64-shell natives-linux-x64-readers"], ["skipped", ""]] as const) {
+    const val: unknown = evaluate(String(readerNatives.with?.manifests), {
+      lookup: (p: string) => p === "env.STAGE1_OK" ? stage1 : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64-shell natives-linux-x64-readers" : "",
+      cancelled: false,
+      needs: [],
+    }).value;
+    assert.equal(val, want, `natives-readers-linux manifests when STAGE1_OK=${stage1}`);
+  }
+
+  assert.deepEqual(needsOf(jobBlock(pipeline, "station-host-sessions")), ["plan", "natives-build-linux"]);
+  const sessionsNatives = jobs["station-host-sessions"]!.steps!.find((step) => step.uses === "./.github/actions/natives")!;
+  assert.equal(sessionsNatives.with?.targets, "linux-x64");
+  assert.equal(sessionsNatives.with?.["exclude-parts"], "pion-reader,station-pion");
+  for (const [buildResult, want] of [["success", "natives-linux-x64-shell natives-linux-x64-readers"], ["skipped", ""]] as const) {
+    const val: unknown = evaluate(String(sessionsNatives.with?.manifests), {
+      lookup: (p: string) => p === "needs.natives-build-linux.result" ? buildResult : p === "needs.plan.outputs.branch_manifests" ? "natives-linux-x64-shell natives-linux-x64-readers" : "",
+      cancelled: false,
+      needs: [],
+    }).value;
+    assert.equal(val, want, `station-host-sessions manifests when natives-build-linux=${buildResult}`);
+  }
+
+  // GitHub Actions compiles any `run:` containing `${{ ... }}` into `format(...)`, capped at 21,000 chars.
+  const planNatives = jobs.plan!.steps!.find((step) => step.id === "natives")!;
+  const run = String(planNatives.run ?? "");
+  const parts = run.split(/(\$\{\{.*?\}\})/s);
+  const exprArgs: string[] = [];
+  const fmt = parts.map((p) => {
+    if (p.startsWith("${{")) {
+      exprArgs.push(p.slice(3, -2).trim());
+      return `{${exprArgs.length - 1}}`;
+    }
+    return p.replaceAll("'", "''").replaceAll("{", "{{").replaceAll("}", "}}");
+  }).join("");
+  const exprLen = `format('${fmt}', ${exprArgs.join(", ")})`.length;
+  assert.ok(exprLen < 21000, `plan natives run expression length ${exprLen} >= 21000`);
 });
 
 test("native status jobs cover every build and main bypasses the join", () => {
