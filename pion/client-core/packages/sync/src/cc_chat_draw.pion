@@ -516,6 +516,15 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
   let changed : Map[String, Bool] = Map::new()
   for id in ids { changed.set(id, true) }
   let mut sessions = known_sessions
+  let k = self.opened_kept
+  for key in k.summaries.keys() {
+    guard k.summaries.get(key) is Some(h) && h.stations.contains(prefix) else { continue }
+    if sessions.is_none() { sessions = self.chat_sessions_of_ids(st, ids) }
+    guard sessions is Some(names) else { return self.forget_drawn_named_pages(prefix) }
+    let matches = fn(id : String) -> Bool { h.deps.contains(prefix + id) }
+    if (opened_any(ids, matches) || opened_any(names.keys(), matches)) &&
+    (h.chat_gen != self.chat_gen_now() || !h.mark_summary(prefix, changed) || !h.mark_summary(prefix, names)) { k.drop_summary(key) }
+  }
   for page_key in self.chat_pages.keys() {
     let page = match self.chat_pages.get(page_key) { Some(v) => v; None => continue }
     if page.draw.summary_touched(prefix, changed, false) { touched.set(page_key, true) }

@@ -11,6 +11,8 @@ fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
   self.pending_checks.clear()
   self.fetches.clear()
   self.clear_parsed()
+  self.summaries.clear()
+  self.summary_order.clear()
   self.entries.clear()
   self.order.clear()
 }

@@ -57,6 +57,8 @@ struct OpenedKeptState {
   parsed_order : Array[String]
   mut parsed_head : Int
   entries : Map[String, OpenedKeptEntry]
+  summaries : Map[String, OpenedSummaryHeld]
+  summary_order : Array[String]
   order : Array[String]
   mut next_id : Int64
 }
@@ -64,7 +66,7 @@ struct OpenedKeptState {
 fn OpenedKeptState::new() -> OpenedKeptState {
   OpenedKeptState::{
     fetches: Map::new(), pending_checks: Map::new(), raw_digests: Map::new(), raw_base: Map::new(), raw_rows: Map::new(), raw_db_id: 0, raw_opened_gen: -1L, raw_chat_gen: -1L, raw_rollback: -1L,
-    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), order: [], next_id: 0L }
+    parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), summaries: Map::new(), summary_order: [], order: [], next_id: 0L }
 }
 
 // The same target can change across a rollback. Only the exact source text identifies a parse.
@@ -121,23 +123,23 @@ fn OpenedKeptState::shaped_item(
 
 fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
   self.entries.remove(key)
-  self.remove_from_order(key)
+  remove_opened_key(self.order, key)
 }
 
 fn OpenedKeptState::touch(self : OpenedKeptState, key : String) -> Unit {
-  self.remove_from_order(key)
+  remove_opened_key(self.order, key)
   self.order.push(key)
 }
 
-fn OpenedKeptState::remove_from_order(self : OpenedKeptState, key : String) -> Unit {
-  let kept : Array[String] = []
-  for k in self.order {
-    if k != key { kept.push(k) }
-  }
-  self.order.clear()
-  for k in kept {
-    self.order.push(k)
-  }
+fn opened_any(keys : Array[String], predicate : (String) -> Bool) -> Bool {
+  for key in keys { if predicate(key) { return true } }
+  false
+}
+
+fn remove_opened_key(order : Array[String], key : String) -> Unit {
+  let kept = order.copy()
+  order.clear()
+  for k in kept { if k != key { order.push(k) } }
 }
 
 fn OpenedKeptState::put(self : OpenedKeptState, key : String, entry : OpenedKeptEntry) -> Unit {
@@ -248,31 +250,15 @@ fn opened_sig_of_sigs(raw : Array[(String, Option[String], String, Bool, Bool)])
 }
 
 fn ClientCore::opened_kept_dirty_prefix(self : ClientCore, prefix : String) -> Unit {
-  for okey in self.opened_kept.entries.keys() {
-    let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
-    if entry.dirty { continue }
-    if (entry.station + "\u{1}").starts_with(prefix) || entry.station.starts_with(prefix) {
-      entry.dirty = true
-      continue
-    }
-    let mut hit = false
-    for st in entry.dep_stations.keys() {
-      if (st + "\u{1}").starts_with(prefix) || st.starts_with(prefix) {
-        hit = true
-        break
-      }
-    }
-    if !hit {
-      for k in entry.dep_targets.keys() {
-        if k.starts_with(prefix) {
-          hit = true
-          break
-        }
-      }
-    }
-    if hit {
-      entry.dirty = true
-    }
+  let k = self.opened_kept
+  let matches = fn(st : String) -> Bool { (st + "\u{1}").starts_with(prefix) }
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) && (matches(h.station) || opened_any(h.stations.keys(), fn(s) { s.starts_with(prefix) }) ||
+      opened_any(h.deps.keys(), fn(s) { s.starts_with(prefix) })) { k.drop_summary(key) }
+  }
+  for key in k.entries.keys() {
+    if k.entries.get(key) is Some(e) && !e.dirty && (matches(e.station) || opened_any(e.dep_stations.keys(), matches) ||
+      opened_any(e.dep_targets.keys(), fn(s) { s.starts_with(prefix) })) { e.dirty = true }
   }
 }
 
@@ -282,27 +268,12 @@ fn ClientCore::opened_kept_forget_workspace(self : ClientCore, ws : String, stat
   let matches_station = fn(st : String) -> Bool {
     stations.contains(st) || st.starts_with(ws_pref) || choose_scope_of(st) == ws
   }
-  let remove_keys : Array[String] = []
-  for okey in self.opened_kept.entries.keys() {
-    let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
-    let mut drop = matches_station(entry.station)
-    if !drop {
-      for st in entry.dep_stations.keys() {
-        if matches_station(st) {
-          drop = true
-          break
-        }
-      }
-    }
-    if drop {
-      remove_keys.push(okey)
-    }
+  let k = self.opened_kept
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) && (matches_station(h.station) || opened_any(h.auth.keys(), matches_station)) { k.drop_summary(key) }
   }
-  if remove_keys.length() == 0 {
-    return
-  }
-  for k in remove_keys {
-    self.opened_kept.drop_key(k)
+  for key in k.entries.keys() {
+    if k.entries.get(key) is Some(e) && (matches_station(e.station) || opened_any(e.dep_stations.keys(), matches_station)) { k.drop_key(key) }
   }
 }
 
@@ -471,11 +442,14 @@ fn ClientCore::advance_opened_lists(
     }
     entry.chat_gen = gen_after
   }
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) && !h.advance_chat(station, prefix, touched_keys, drop_station_all, drop_raw, deleted, gen_before, gen_after) { k.drop_summary(key) }
+  }
   let touched_pages : Map[String, Bool] = Map::new()
   for pkey in self.chat_pages.keys() {
     let page = match self.chat_pages.get(pkey) { Some(p) => p; None => continue }
     if page.draw.summary_touched(prefix, touched_keys, drop_station_all) { touched_pages.set(pkey, true) }
-    page.draw.advance_opened_summary_chat(station, touched_pages.contains(pkey), drop_raw, deleted, gen_before, gen_after)
+    if page.draw.opened_summary_held is Some(h) && !k.holds_summary(h) { page.draw.opened_summary_held = None }
     if page.draw.opened_chat_gen != gen_before {
       continue
     }
@@ -515,7 +489,15 @@ fn ClientCore::advance_opened_table(self : ClientCore, station : String, touched
   for rk in touched { hit.set(rk, true) }
   if raw { for rk in touched { k.raw_rows.remove(rk) } }
   if raw { k.raw_opened_gen = og_after }
-  for key in self.chat_pages.keys() { if self.chat_pages.get(key) is Some(page) { page.draw.advance_opened_summary_table(station, hit, og_before, og_after) } }
+  for key in k.summaries.keys() {
+    if k.summaries.get(key) is Some(h) {
+      if hit.contains(h.split_raw) || (h.split_raw == "" && h.station == station) { k.drop_summary(key) }
+      else if h.opened_gen == og_before { h.opened_gen = og_after }
+    }
+  }
+  for key in self.chat_pages.keys() {
+    if self.chat_pages.get(key) is Some(p) && p.draw.opened_summary_held is Some(h) && !k.holds_summary(h) { p.draw.opened_summary_held = None }
+  }
   for okey in k.entries.keys() {
     let entry = match k.entries.get(okey) { Some(e) => e; None => continue }
     if entry.dirty || entry.opened_gen != og_before || hit.contains(entry.split_raw) || (entry.split_raw == "" && entry.station == station) { continue }
