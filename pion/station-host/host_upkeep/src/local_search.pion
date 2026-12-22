@@ -233,17 +233,19 @@ fn is_protected_path(p : String, protect : Array[String]) -> Bool {
 let SEARCH_SKIPPED_DIRS : Array[String] = ["node_modules","target","dist","build","__pycache__","venv","Pods","DerivedData","Library","AppData"]
 
 /// Where a store's search indexes are asked of its builder (host_sessions `ReadIndexBuilder`): the store by its path
-/// as given and as it really is, the asks it takes in turn (scope, session list), and its wake, rung once till the
-/// builder runs (`woken`).
+/// as given and as it really is, the asks it takes in turn (scope, session list, sidecar), and its wake, rung once
+/// till the builder runs (`woken`).
 pub struct SearchIndexTo {
   pub path : String
   pub real : String
-  pub asks : host_runtime::BoundedChan[(Bool, Bool)]
+  pub asks : host_runtime::BoundedChan[(Bool, Bool, Bool)]
   pub wake : Channel[Bool]
   pub woken : AtomicInt
 }
 
 let SEARCH_INDEX_ENQUEUER : Mutex[Array[SearchIndexTo]] = Mutex::new([])
+let SEARCH_SIDECAR_WAKE_MS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+let SEARCH_SIDECAR_WAKE_THROTTLE_MS : Int64 = 5000L
 
 pub fn set_search_index_enqueuer(to : Option[SearchIndexTo]) -> Unit {
   SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) {
@@ -276,7 +278,14 @@ fn search_db_main_path(db : sql_db::Db) -> String {
   }
 }
 
-fn try_enqueue_search_index(db : sql_db::Db, scope_pending : Bool, list_pending : Bool) -> Bool {
+fn try_enqueue_search_index(
+  db : sql_db::Db,
+  scope_pending : Bool,
+  list_pending : Bool,
+  sidecar_pending~ : Bool = false,
+  now_ms~ : Int64 = 0L,
+) -> Bool {
+  if !scope_pending && !list_pending && !sidecar_pending { return false }
   let mut found : Option[SearchIndexTo] = None
   SEARCH_INDEX_ENQUEUER.with_lock(fn(cur) { if cur.length() > 0 { found = Some(cur[0]) } })
   match found {
@@ -284,7 +293,27 @@ fn try_enqueue_search_index(db : sql_db::Db, scope_pending : Bool, list_pending 
       let path = search_db_main_path(db)
       if path == "" { return false }
       if path != to.path && path != to.real && station_sys::realpath(path).unwrap_or(path) != to.real { return false }
-      if !to.asks.try_send((scope_pending, list_pending)) { return false }
+      let mut send_sidecar = sidecar_pending
+      if send_sidecar && now_ms > 0L {
+        let mut allow = false
+        SEARCH_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          match m.get(to.real) {
+            Some(last) if now_ms >= last && now_ms - last < SEARCH_SIDECAR_WAKE_THROTTLE_MS => allow = false
+            _ => allow = true
+          }
+        })
+        if !allow {
+          send_sidecar = false
+        }
+      }
+      if !scope_pending && !list_pending && !send_sidecar { return false }
+      if !to.asks.try_send((scope_pending, list_pending, send_sidecar)) { return false }
+      if send_sidecar && now_ms > 0L {
+        SEARCH_SIDECAR_WAKE_MS.with_lock(fn(m) {
+          if m.length() >= 16 && !m.contains(to.real) { m.clear() }
+          m.set(to.real, now_ms)
+        })
+      }
       if to.woken.fetch_add(1) == 0 { let _ = to.wake.send(true) }
       true
     }
@@ -306,6 +335,7 @@ pub fn run_local_search(
   source~ : String = "other",
   conn_verified~ : Bool = true,
   expected_file_id~ : Option[String] = None,
+  read_conn~ : Option[SearchReadConn] = None,
 ) -> Result[String, String] {
   let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let req_typist = match station_common::json_str_field(raw_json, "typist") {
@@ -331,6 +361,7 @@ pub fn run_local_search(
     },
     conn_verified~,
     expected_file_id~,
+    read_conn~,
   )
 }
 
@@ -500,6 +531,10 @@ pub fn run_local_search_with(
   conn_verified~ : Bool = true,
   expected_file_id~ : Option[String] = None,
   deadline_ms~ : Option[Int64] = None,
+  read_conn~ : Option[SearchReadConn] = None,
+  sidecar_db~ : Option[sql_db::Db] = None,
+  sidecar_fallback_status~ : Option[String] = None,
+  on_sidecar_invalidate~ : Option[() -> Unit] = None,
 ) -> Result[String, String] {
   let ask = upkeep_routes_wire::SearchQuery::from_json(raw)?
   if ask.query.trim() == "" { return Err("search requires a query") }
@@ -522,10 +557,34 @@ pub fn run_local_search_with(
     asked_raw
   }
   let kinds_csv = log_kinds_csv(resolved_kinds)
-  let emit_summary = fn(cache_hit : String, preempted : Bool, truncated : Bool, hits : Int) -> Unit {
+  let emit_summary = fn(
+    cache_hit : String,
+    preempted : Bool,
+    truncated : Bool,
+    hits : Int,
+    idx_status : String,
+    idx_cand_threads : Int,
+    idx_cand_blocks : Int,
+    idx_delta_rows : Int,
+  ) -> Unit {
     log_info(
       "search summary",
-      search_summary_fields(source, req_again, kinds_csv, words, t0_us, cpu0, cache_hit, preempted, truncated, hits),
+      search_summary_fields(
+        source,
+        req_again,
+        kinds_csv,
+        words,
+        t0_us,
+        cpu0,
+        cache_hit,
+        preempted,
+        truncated,
+        hits,
+        idx_status~,
+        idx_cand_threads~,
+        idx_cand_blocks~,
+        idx_delta_rows~,
+      ),
     )
   }
   let (db_kinds, has_file) = db_search_kinds_info(ask)
@@ -538,7 +597,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0)
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0)
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -565,7 +624,8 @@ pub fn run_local_search_with(
   let db_path0 = db.path()
   let file_backed = search_is_file_backed(db_path0)
   let base_cacheable = req_typist_str != "" && offset == 0 && words.length() > 0 && (want_chat || want_msg || want_job) && !db.is_closed() && !db.preempted() && db.autocommit()
-  let cur_fid0 = if base_cacheable && file_backed { sqlite_ffi::file_id(db_path0) } else { None }
+  let need_fid = file_backed && (base_cacheable || (want_msg && conn_verified && !db.is_closed() && !db.preempted() && db.autocommit()))
+  let cur_fid0 = if need_fid { sqlite_ffi::file_id(db_path0) } else { None }
   let fid_ok = if !file_backed {
     true
   } else {
@@ -624,7 +684,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0)
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -632,6 +692,30 @@ pub fn run_local_search_with(
     upkeep_routes_wire::SearchQuery::{ query: ask.query, kinds: Some(remaining_kinds), limit: ask.limit }
   } else {
     ask
+  }
+  let mut active_sidecar : Option[sql_db::Db] = None
+  let mut acq_sidecar_status = "disabled"
+  let mut acq_sidecar_needs_build = false
+  if remaining_kinds.contains("message") && file_backed && fid_ok {
+    match sidecar_db {
+      Some(d) => {
+        active_sidecar = Some(d)
+        acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
+      }
+      None => match read_conn {
+        Some(rc) => {
+          active_sidecar = rc.acquire_sidecar(data)
+          acq_sidecar_status = rc.sidecar_status()
+          acq_sidecar_needs_build = rc.sidecar_needs_build()
+        }
+        None => {
+          acq_sidecar_status = sidecar_fallback_status.unwrap_or("disabled")
+        }
+      }
+    }
+  } else if sidecar_db.is_some() && remaining_kinds.contains("message") && (!file_backed || fid_ok) {
+    active_sidecar = sidecar_db
+    acq_sidecar_status = sidecar_fallback_status.unwrap_or("ok")
   }
   let flags = AtomicInt::new(0)
   let catalog = SearchCatalog::{
@@ -646,20 +730,50 @@ pub fn run_local_search_with(
       Some(origin + "/o/" + station_common::encode_uri_component(v.workspace) + "/" + station_common::encode_uri_component(id) + "/" + station_common::encode_uri_component(chat))
     },
   }
-  let search_res = search_query_with_meta(db, data, search_stop, viewer, effective_ask, catalog, archived=archived, offset=offset, until_ms=Some(deadline), now_ms=clock_ms)
+  let search_res = search_query_with_meta(
+    db,
+    data,
+    search_stop,
+    viewer,
+    effective_ask,
+    catalog,
+    archived=archived,
+    offset=offset,
+    until_ms=Some(deadline),
+    now_ms=clock_ms,
+    sidecar_db=active_sidecar,
+    expected_main_file_id=expected_file_id,
+  )
   match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
-  let (found, trunc_threads_meta, trunc_jobs_meta) = match search_res {
+  let (found, trunc_threads_meta, trunc_jobs_meta, sidecar_telem) = match search_res {
     Ok(v) => v
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0)
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0)
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
       }
     }
   }
+  let (t_idx_status, t_cand_threads, t_cand_blocks, t_delta_rows, t_needs_build, t_invalidate) = sidecar_telem
+  if t_invalidate {
+    match read_conn {
+      Some(rc) => rc.invalidate_sidecar(evict_verified=true)
+      None => ()
+    }
+    match on_sidecar_invalidate {
+      Some(f) => f()
+      None => ()
+    }
+  }
+  let eff_idx_status = if t_idx_status == "disabled" && acq_sidecar_status != "" && acq_sidecar_status != "ok" && acq_sidecar_status != "disabled" {
+    "fallback:" + builders_search::sidecar_fallback_reason_code(acq_sidecar_status)
+  } else {
+    t_idx_status
+  }
+  let eff_sidecar_needs_build = t_needs_build || acq_sidecar_needs_build
   let merged_groups : Array[base_codec::Json] = if reused_groups.length() == 0 {
     found.groups
   } else {
@@ -671,12 +785,24 @@ pub fn run_local_search_with(
   let pending = flags.load()
   let emit_final_summary = fn() -> Unit {
     let (group_trunc, hits) = summarize_search_groups(merged_groups)
-    emit_summary(cache_hit, false, group_trunc || trunc_threads_meta || trunc_jobs_meta, hits)
+    emit_summary(
+      cache_hit,
+      false,
+      group_trunc || trunc_threads_meta || trunc_jobs_meta,
+      hits,
+      eff_idx_status,
+      t_cand_threads,
+      t_cand_blocks,
+      t_delta_rows,
+    )
   }
-  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0) {
+  if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, now_ms=now_ms) {
     emit_final_summary()
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{groups:merged_groups,building:true}.to_json())
+  }
+  if eff_sidecar_needs_build {
+    let _ = try_enqueue_search_index(db, false, false, sidecar_pending=true, now_ms=now_ms)
   }
   if can_cache && pending == 0 && !host_runtime::cancelled(search_stop) && !db.is_closed() && !db.preempted() && db.autocommit() {
     let post_stamp_ok = match ext0 {

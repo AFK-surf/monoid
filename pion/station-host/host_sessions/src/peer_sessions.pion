@@ -260,6 +260,7 @@ fn PeerRead::run(
       source="peer",
       conn_verified=conn_verified,
       expected_file_id=expected_fid,
+      read_conn=read_conn,
     )
     match read_conn {
       Some(rc) => rc.after_search(raw_res.is_ok())

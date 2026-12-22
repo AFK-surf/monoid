@@ -67,6 +67,11 @@
       "why": "a backfill step under the backfill permit, run as the station gets to it after it starts",
       "done": "sandbox_name_meta"
     },
+    "search_sidecar_epoch": {
+      "by": "the sidecar search index builder (host_sessions read_index_search_sidecar.pion, builders_search search_sidecar_epoch.pion)",
+      "why": "installed lazily by the lowest-priority background read-index step after the first entry exists, so whether it is present at stop depends on when the builder ran",
+      "done": "search-index/current"
+    },
     "session_dir_dirty": {
       "by": "an index's backfill (builders_legacy activity.pion)",
       "why": "a backfill step under the backfill permit, run as the station gets to it after it starts",

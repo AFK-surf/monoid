@@ -2436,7 +2436,7 @@ jobs:
       - uses: actions/checkout@v7
         with: &station-host-engines-checkout
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          # Rows parity checks CREATE TABLE in builders_legacy as well as station/src.
+          # Rows parity checks CREATE TABLE in builders_legacy and builders_search as well as station/src.
           # Both jobs can build the launcher and runner when their archives are missing.
           sparse-checkout-cone-mode: false
           sparse-checkout: &host-engine-paths |
@@ -2476,6 +2476,7 @@ jobs:
             /pion/launcher/
             /pion/rules/js/
             /pion/station/packages/builders_legacy/
+            /pion/station/packages/builders_search/
             /pion/station/packages/host_shim/native/
         id: checkout
         timeout-minutes: 1

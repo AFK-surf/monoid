@@ -169,6 +169,7 @@ fn MemberSearchJob::run(
     source="member",
     conn_verified=conn_verified,
     expected_file_id=expected_fid,
+    read_conn=read_conn,
   )
   match read_conn {
     Some(rc) => rc.after_search(res.is_ok())
