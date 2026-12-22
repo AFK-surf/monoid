@@ -219,18 +219,19 @@ fn mv_bodies_json(bodies : Array[form::Json]) -> String {
   base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr(arr))]))
 }
 
-/// The person logs stations of `ws` gave (`chains`, `{genesis, entries}` each) kept (`keepLogs`): each entry the person
-/// logs' rules take after a parent kept, the chain the rules' choice among all (`views::keep_entries`, `person_chain`),
-/// none of the account's own person (read of its own lock, never here), none longer than `MOVED_CHAIN_MOST`, none whose
-/// first entry is not the genesis it is named by. Whether any changed; Err where what is kept could not be read or the
-/// write failed (nothing written over a record not read).
+struct MovedPrecomp {
+  genesis : String
+  head : String
+  made : MovedMade
+}
+
 fn ClientCore::moved_tx_auth_epoch_if_changes(
   self : ClientCore,
   ws : String,
   next_logs : Option[Array[MovedLog]],
   next_bodies : Option[Array[form::Json]],
   now_secs : Double,
-) -> (Int64, Option[MovedMade]) {
+) -> (Int64, Option[MovedPrecomp]) {
   let (st, entries) = if ws == self.workspace {
     (self.lock_state, self.lock_kept_entries)
   } else {
@@ -275,10 +276,10 @@ fn ClientCore::moved_tx_auth_epoch_if_changes(
   } else {
     0L
   }
-  (tx_ep, Some(made))
+  (tx_ep, Some(MovedPrecomp::{ genesis: state.genesis, head: state.head, made }))
 }
 
-fn ClientCore::keep_moved_logs_tx(self : ClientCore, ws : String, chains : Array[base_codec::Json], now_secs : Double) -> Result[(Bool, Bool, Option[MovedMade]), String] {
+fn ClientCore::keep_moved_logs_tx(self : ClientCore, ws : String, chains : Array[base_codec::Json], now_secs : Double) -> Result[(Bool, Bool, Option[MovedPrecomp]), String] {
   match self.moved_logs_next(ws, chains) {
     Ok(Some(logs)) => {
       let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, Some(logs), None, now_secs)
@@ -309,6 +310,11 @@ fn ClientCore::keep_moved_logs_tx(self : ClientCore, ws : String, chains : Array
   }
 }
 
+/// The person logs stations of `ws` gave (`chains`, `{genesis, entries}` each) kept (`keepLogs`): each entry the person
+/// logs' rules take after a parent kept, the chain the rules' choice among all (`views::keep_entries`, `person_chain`),
+/// none of the account's own person (read of its own lock, never here), none longer than `MOVED_CHAIN_MOST`, none whose
+/// first entry is not the genesis it is named by. Whether any changed; Err where what is kept could not be read or the
+/// write failed (nothing written over a record not read).
 pub fn ClientCore::keep_moved_logs(self : ClientCore, ws : String, chains : Array[base_codec::Json]) -> Result[Bool, String] {
   match self.keep_moved_logs_tx(ws, chains, self.rt.now().to_double() / 1000.0) {
     Ok((changed, _, _)) => Ok(changed)
@@ -452,7 +458,7 @@ fn mv_body_refused(ws : String, body : form::Json, logs : Array[(String, Array[f
 
 /// The bodies stations of `ws` gave taken (`keepBodies`), each only where an entry of a log kept here commits to it
 /// under the workspace's tag and its hash is that entry's (`bodyRefused`); none let go. Whether any was.
-fn ClientCore::keep_moved_bodies_tx(self : ClientCore, ws : String, given : Array[base_codec::Json], now_secs : Double) -> Result[(Bool, Bool, Option[MovedMade]), String] {
+fn ClientCore::keep_moved_bodies_tx(self : ClientCore, ws : String, given : Array[base_codec::Json], now_secs : Double) -> Result[(Bool, Bool, Option[MovedPrecomp]), String] {
   match self.moved_bodies_next(ws, given, None) {
     Ok(Some(all)) => {
       let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, None, Some(all), now_secs)
@@ -986,7 +992,7 @@ fn ClientCore::refresh_moved_effective(
   view_changed : Bool = false,
   now_secs_opt : Option[Double] = None,
   tx_epoch_committed : Bool = false,
-  made_opt : Option[MovedMade] = None,
+  made_opt : Option[MovedPrecomp] = None,
 ) -> Unit {
   let primary = ws == self.workspace
   let slot_opt = if primary { None } else { self.extra_locks.get(ws) }
@@ -1017,8 +1023,8 @@ fn ClientCore::refresh_moved_effective(
     None => self.rt.now().to_double() / 1000.0
   }
   let made = match made_opt {
-    Some(m) => m
-    None => {
+    Some(m) if m.genesis == state.genesis && m.head == state.head => m.made
+    _ => {
       // Reuse only the roster verified for the current head by the strict moved-lock rules.
       let carried = match self.lock_writes.reads.get(ws) {
         Some(p) => match p.moved_carried {

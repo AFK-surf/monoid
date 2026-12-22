@@ -373,3 +373,131 @@ test "moved lock keep_moved_given and keep_moved_logs/bodies persist auth_epoch 
     panic("refresh_moved_effective did not see atomic auth_epoch before bumper: snap=" + snap2[0].to_string())
   }
 }
+
+fn ae_mr_confirmed_case(name : String) -> MrCase {
+  let k = lw_keys()
+  let fx0 = mv_fixture(k, [mv_st()], confirm_signer=true)
+  let g2 = r7_other_root()
+  let from = lw_hash(fx0.chain[0])
+  let to = lw_hash(g2)
+  let sb = mr_succeed(from, to, Some(mv_body_hash(fx0.open)))
+  let fx = MvFixture::{ chain: fx0.chain, root_log: mr_log(fx0, [sb]), open: fx0.open, root: fx0.root }
+  let w = rd_world_of(name, fx, [fx0.open])
+  w.st1.routes.set("GET /lock?after=1", (503, "{}"))
+  w.st2.routes.set("GET /lock?after=1", (503, "{}"))
+  MrCase::{ w, fx: fx0, g2, from, to, sb }
+}
+
+test "keep_moved_given mid-write chain swap does not overwrite new chain with stale precomp" {
+  let x = ae_mr_confirmed_case("ae-mr-given-swap")
+  let dev3 = lw_pub_hex(lw_seed(3))
+  if !lock_trusts_in(x.w.core.lock_state, x.w.core.lock_effective, dev3) {
+    panic("precondition: old moved chain A must trust dev3")
+  }
+  if !lock_safe_in(x.w.core.lock_state, x.w.core.lock_effective) {
+    panic("precondition: old moved chain A must be in safe mode")
+  }
+  let digest_a = match x.w.core.lock_digest_by_ws.get(LW_WS) {
+    Some(d) => d
+    None => panic("precondition: missing digest for chain A")
+  }
+  // Arm WaitingReturn targeting linear chain B (which does NOT trust dev3).
+  if mr_read(x, mr_cloud(x.g2, x.from, None, None)) != x.from {
+    panic("precondition: waiting for succeed body on chain A")
+  }
+  let f = x.w.core.moved_read_fence(LW_WS, x.from)
+  match x.w.core.keep_moved_given(f, [], [form_to_codec(x.sb)]) {
+    Ok(true) => ()
+    _ => panic("keep_moved_given failed")
+  }
+  let st_b = match x.w.core.lock_state {
+    Some(s) => s
+    None => panic("missing lock_state after swap to B")
+  }
+  let expected_b = canonical_lock_digest(lock_auth_state(st_b, None)).0
+  let digest_after = match x.w.core.lock_digest_by_ws.get(LW_WS) {
+    Some(d) => d
+    None => panic("missing lock_digest_by_ws after swap to B")
+  }
+  if st_b.genesis != x.to || st_b.head != x.to {
+    panic("expected chain B genesis/head after swap: gen=" + st_b.genesis + " head=" + st_b.head)
+  }
+  let eff_moved = match x.w.core.lock_effective {
+    Some(e) => e.moved
+    None => false
+  }
+  if eff_moved {
+    panic("stale moved lock_effective from chain A overwrote linear chain B")
+  }
+  if digest_after != expected_b || digest_after == digest_a {
+    panic("lock_digest_by_ws overwritten by stale chain A: after=" + digest_after + " expected=" + expected_b)
+  }
+  if lock_trusts_in(x.w.core.lock_state, x.w.core.lock_effective, dev3) {
+    panic("fail-open: device dev3 untrusted in B remained trusted via stale precomp from A")
+  }
+  if !lock_safe_in(x.w.core.lock_state, x.w.core.lock_effective) {
+    panic("chain B safe mode corrupted after swap")
+  }
+}
+
+test "lock_heard_out mid-write chain swap does not overwrite new chain with stale precomp" {
+  let x = ae_mr_confirmed_case("ae-mr-out-swap")
+  let k = lw_keys()
+  let dev3 = lw_pub_hex(lw_seed(3))
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(x.to), 6.0, "member", form::Json::Obj([
+    ("sub", lw_s("u-carol")),
+    ("email", lw_s("carol@example.com")),
+    ("role", lw_s("member")),
+  ]))
+  let head_b = lw_hash(e1)
+  if !lock_trusts_in(x.w.core.lock_state, x.w.core.lock_effective, dev3) {
+    panic("precondition: old moved chain A must trust dev3")
+  }
+  if !lock_safe_in(x.w.core.lock_state, x.w.core.lock_effective) {
+    panic("precondition: old moved chain A must be in safe mode")
+  }
+  let digest_a = match x.w.core.lock_digest_by_ws.get(LW_WS) {
+    Some(d) => d
+    None => panic("precondition: missing digest for chain A")
+  }
+  // Arm WaitingReturn targeting enabled linear chain B = [g2, e1] (which does NOT trust dev3).
+  if mr_read(x, mr_cloud_chain([x.g2, e1], x.from)) != x.from {
+    panic("precondition: waiting for succeed body on chain A")
+  }
+  let out_raw = base_codec::json_obj([
+    ("out", base_codec::json_obj([
+      ("bodies", base_codec::json_arr([form_to_codec(x.sb)])),
+    ])),
+  ])
+  if !x.w.core.lock_heard_out(LW_WS, out_raw) {
+    panic("expected lock_heard_out to absorb succeed body")
+  }
+  let st_b = match x.w.core.lock_state {
+    Some(s) => s
+    None => panic("missing lock_state after swap to B")
+  }
+  let expected_b = canonical_lock_digest(lock_auth_state(st_b, None)).0
+  let digest_after = match x.w.core.lock_digest_by_ws.get(LW_WS) {
+    Some(d) => d
+    None => panic("missing lock_digest_by_ws after swap to B")
+  }
+  if st_b.genesis != x.to || st_b.head != head_b {
+    panic("expected chain B genesis/head after swap: gen=" + st_b.genesis + " head=" + st_b.head)
+  }
+  let eff_moved = match x.w.core.lock_effective {
+    Some(e) => e.moved
+    None => false
+  }
+  if eff_moved {
+    panic("stale moved lock_effective from chain A overwrote linear chain B")
+  }
+  if digest_after != expected_b || digest_after == digest_a {
+    panic("lock_digest_by_ws overwritten by stale chain A: after=" + digest_after + " expected=" + expected_b)
+  }
+  if lock_trusts_in(x.w.core.lock_state, x.w.core.lock_effective, dev3) {
+    panic("fail-open: device dev3 untrusted in B remained trusted via stale precomp from A")
+  }
+  if !lock_safe_in(x.w.core.lock_state, x.w.core.lock_effective) {
+    panic("chain B safe mode corrupted after swap")
+  }
+}

@@ -940,7 +940,7 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   }
   let mut moved_changed = false
   let mut moved_tx_committed = false
-  let mut moved_made : Option[MovedMade] = None
+  let mut moved_made : Option[MovedPrecomp] = None
   let moved_now = self.rt.now().to_double() / 1000.0
   // A web page has no personal pin. Its person's signed log still supplies the effective
   // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`): where the chain moved, or moved nowhere and

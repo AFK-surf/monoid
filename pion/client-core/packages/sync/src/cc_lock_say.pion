@@ -445,7 +445,7 @@ pub fn ClientCore::keep_said_bodies(self : ClientCore, ws : String, bodies : Arr
   }
   let mut now_secs_opt : Option[Double] = None
   let mut tx_auth_epoch = 0L
-  let mut made_opt : Option[MovedMade] = None
+  let mut made_opt : Option[MovedPrecomp] = None
   if added.length() > 0 {
     let now_secs = self.rt.now().to_double() / 1000.0
     now_secs_opt = Some(now_secs)
