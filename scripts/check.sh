@@ -102,6 +102,7 @@ step() {
   while [ "$1" = after ]; do waits="$waits $2"; shift 2; done
   before=""
   if [ "$1" = heavy ]; then before=$light; shift; else light="$light $n"; fi
+  record_root_tests "$@"
   (
     set +e
     for k in $before; do until [ -e "$tmp/step.$k.done" ]; do sleep 0.1; done; done
@@ -388,6 +389,23 @@ elif [ "$mode" = plan-base ]; then
 fi
 
 tests_ran=0
+root_tests_ran=""
+record_root_tests() {
+  _rt_saw=0
+  _rt_skip=0
+  for _rt_a in "$@"; do
+    case "$_rt_a" in
+      --test) _rt_saw=1 ;;
+      --test-skip-pattern=*|--test-name-pattern=*) _rt_skip=1 ;;
+    esac
+  done
+  [ "$_rt_saw" = 1 ] && [ "$_rt_skip" = 0 ] || return 0
+  for _rt_a in "$@"; do
+    case "$_rt_a" in
+      test/*.test.ts) root_tests_ran="$root_tests_ran $_rt_a" ;;
+    esac
+  done
+}
 plan_covers_ran=0
 # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
 # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
@@ -455,10 +473,10 @@ if part ts; then
   # (the core's own files the web imports and typechecks under its stricter settings: a change there alone, #2395's
   # util.ts import in error.ts, passed its own check and turned main red at the next change to the web, 8cb036d5)
   web_reads='^client/(base64|calendar|client-auth|collate|delta-apply|device-topics|format|host-sql|json|whitespace)\.ts$|^shared/whitespace\.ts$'
-  # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
-  # their JS dependencies and the real wasm package even when no TS file changed.
+  # Core tests also run for Rust-only client changes and non-standalone files under test/.
+  # Standalone root test/*.test.ts edits run only the changed test files (below) instead of all 121.
   core_tests=0
-  if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
+  if [ $full = 1 ] && { touches '^(client|web/src/core)/|^package\.json$' || touches_but '^test/' '^test/[A-Za-z0-9._-]+\.test\.ts$'; }; then core_tests=1; fi
 
   # Start the longest part-ts steps first (before launching ~50 smaller steps or blocking on wasm_pkg) so `tests: cloud`
   # does not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
@@ -1210,8 +1228,33 @@ if [ -n "${STILLFAIL_CHECK_PART:-}" ] && part cloud-tests && [ $full = 1 ] && to
 fi
 
 if [ $full = 1 ]; then
-  # `stillfail admin`, through stillfail-cli (its test is one of those, run alone where only the commands changed).
-  if part ts && [ $tests_ran = 0 ] && touches_but '^bin/(stillfail|stillfail\.(cmd|ps1)|admin-cli\.ts)$|^pion/cli/' '^pion/cli/.*(_test\.pion|\.md)$'; then step "stillfail admin wrapper test" node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts; fi
+  # `stillfail admin`, through stillfail-cli (its test is one of those, run alone where only the commands or the test changed).
+  if part ts && [ $tests_ran = 0 ] && touches_but '^bin/(stillfail|stillfail\.(cmd|ps1)|admin-cli\.ts)$|^pion/cli/|^test/stillfail-admin-wrapper\.test\.ts$' '^pion/cli/.*(_test\.pion|\.md)$'; then step "stillfail admin wrapper test" node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts; fi
+  # Run standalone changed root test/*.test.ts files not already executed by a targeted rule above.
+  if [ $full = 1 ] && part ts && [ $tests_ran = 0 ] && [ $core_tests = 0 ]; then
+    changed_root_tests=""
+    while IFS= read -r _rt_f; do
+      case "$_rt_f" in
+        test/*/*.test.ts) continue ;;
+        test/*.test.ts)
+          [ -f "$_rt_f" ] || continue
+          case " $root_tests_ran " in *" $_rt_f "*) continue ;; esac
+          case " $changed_root_tests " in *" $_rt_f "*) continue ;; esac
+          if [ "$_rt_f" = "test/core-client.test.ts" ] && { [ -f web/src/core/iroh-pkg/.stand-in ] || [ ! -f web/src/core/iroh-pkg/built.js ]; }; then
+            later "tests (need the iroh wasm)"
+            continue
+          fi
+          changed_root_tests="${changed_root_tests:+$changed_root_tests }$_rt_f"
+          ;;
+      esac
+    done <<EOF
+$changed
+EOF
+    if [ -n "$changed_root_tests" ]; then
+      # shellcheck disable=SC2086 # safe names enforced by core_tests' regex
+      step "tests: changed" after root after station node --test --test-timeout=60000 $changed_root_tests
+    fi
+  fi
   # The station: it and its tests run whenever it, one of its native parts (the Pion reader's sources and the shell's
   # Cargo files among them, as plan.sh's station says them) or the words it says changed (station_paths and
   # station_paths_but: scripts/plan.sh reads them from these lines for CI's check-station).
