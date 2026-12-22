@@ -148,13 +148,22 @@ async function signIn(): Promise<{ workspace: string; station: string }> {
   return { workspace, station };
 }
 
-/// Words sent in a chat there, once the station has them: `chat.send` answers as they are kept in this core's outbox,
-/// and a process that ends then leaves them there, never said. (`outgoing`: the outbox's message an entry took the place of)
-async function say(message: { station: string; thread: number; text: string; attachments?: J[] }): Promise<J> {
+/// Words sent in a chat (`message`'s `thread`, or its `session` for one being made), once the station has them, `ok`
+/// saying so of the chat's topic: `chat.send` answers as they are kept in this core's outbox, and a process that ends
+/// then leaves them there, never said. What the send answered (`sent`), and what `ok` found (`got`).
+async function say<T>(message: { station: string; thread?: number; session?: string; text: string; attachments?: J[] }, ok: (v: J, sent: J) => T | undefined | false): Promise<{ sent: J; got: T }> {
+  const { station, thread, session } = message;
   const sent = await call("chat.send", message);
-  await until({ topic: "chat", station: message.station, thread: message.thread }, (v) =>
-    (v?.messages ?? []).some((m: J) => m.outgoing === sent.id), 120_000);
-  return sent;
+  console.error(`peer: chat.send: ${JSON.stringify(sent)}`);
+  const got = await until<T>({ topic: "chat", station, ...(session === undefined ? { thread } : { session }) }, (v) => ok(v, sent), 120_000);
+  return { sent, got };
+}
+
+/// Words sent in the chat this peer made, once the station has them: an entry there took the place of the outbox's
+/// message (`outgoing`).
+async function sayMore(chat: { station: string; thread: number }, text: string, attachments?: J[]): Promise<J> {
+  const message = { station: chat.station, thread: chat.thread, text, ...(attachments === undefined ? {} : { attachments }) };
+  return (await say(message, (v, sent) => (v?.messages ?? []).some((m: J) => m.outgoing === sent.id))).sent;
 }
 
 /// A chat made on `station` with `text` its first words, named by them (what comes before what its agent is told to
@@ -164,14 +173,13 @@ async function make(workspace: string, station: string, text: string, attachment
   const { key } = await call("chat.create", { station, runtime: "claude" });
   console.error(`peer: chat.create on ${station}: ${key}`);
   const send = attachments.length > 0 ? { station, session: key, text, attachments } : { station, session: key, text };
-  console.error(`peer: chat.send: ${JSON.stringify(await call("chat.send", send))}`);
   // made, by the key it was asked for with, and its words in it (not gone before the station has them: the row shows
   // them from this core's outbox already, and a process that ends then leaves them there, the station's thread empty)
-  const made = await until<{ session: string; thread: number }>({ topic: "chat", station, session: key }, (v) => {
+  const { got: made } = await say<{ session: string; thread: number }>(send, (v) => {
     const thread = v?.thread?.id;
     if (typeof thread !== "number" || typeof v?.key !== "string" || !(v?.messages ?? []).some((m: J) => m.text === text)) return undefined;
     return { session: v.key, thread };
-  }, 120_000);
+  });
   const name = text.split(" post:")[0];
   console.error(`peer: chat.rename: ${JSON.stringify(await call("chat.rename", { station, thread: made.thread, title: name }))}`);
   return await until<{ session: string; thread: number; title: string }>({ topic: "chats", scope: workspace, mine: false }, (v) => {
@@ -204,7 +212,7 @@ try {
     console.log(`CHAT ${station} ${made.session} ${made.thread} ${made.title}`);
   } else if (cmd === "send") {
     const chat = JSON.parse(readFileSync(chatFile, "utf8"));
-    console.log(JSON.stringify(await say({ station: chat.station, thread: chat.thread, text: rest.join(" ") })));
+    console.log(JSON.stringify(await sayMore(chat, rest.join(" "))));
   } else if (cmd === "createfiles") {
     const cut = rest.indexOf("--");
     const attachments = [];
@@ -227,7 +235,7 @@ try {
       console.error(`peer: put up ${f}: ${JSON.stringify(file)}`);
       attachments.push(file);
     }
-    console.log(JSON.stringify(await say({ station: chat.station, thread: chat.thread, text, attachments })));
+    console.log(JSON.stringify(await sayMore(chat, text, attachments)));
   } else if (cmd === "read") {
     const chat = JSON.parse(readFileSync(chatFile, "utf8"));
     const v = await until({ topic: "chat", station: chat.station, thread: chat.thread }, (v) => v);
