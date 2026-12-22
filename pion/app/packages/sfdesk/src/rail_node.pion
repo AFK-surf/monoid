@@ -332,7 +332,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           }
         },
         fn(k) {
-          sf::icon_node(k.sq, "cursor", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+          sf::icon_node(k.sq, "zap", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         },
       )
       |> ignore
