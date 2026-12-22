@@ -85,7 +85,7 @@ fn nullable_text(text : String) -> base_codec::Json {
   if text == "" { base_codec::json_null() } else { base_codec::json_str(text) }
 }
 
-fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, owner~ : Option[TurnOwner] = None) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"session")
   if parent == "" { return Err(reject("session is required")) }
   let given = field(ask,"key").trim()
@@ -96,6 +96,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   let home = field(cloud,"workspace")
   let args = [base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_str(key)]
   let now = clock_now_ms(w)
+  let cfg_res = failover_disk_json(Some(w),r.data+"/config.json")
+  match owner { Some(o) => o.borrow.drain_placed_statuses(w, r.db); None => () }
   let made : Array[String] = []
   let made_threads : Array[Int64] = []
   let out = r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
@@ -106,7 +108,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
           let thread = peer_thread(db,cloud,ws,child)?
           let row = db.first("SELECT model,profile,context FROM sessions WHERE key=?1",[base_codec::json_str(child)])?.unwrap_or(Map::new())
           let model = if text_column(row,"model") != "" { text_column(row,"model") } else {
-            context_model(disk_json(w,r.data+"/config.json").unwrap_or(base_codec::json_null()),text_column(row,"profile"),"")
+            context_model(cfg_res.unwrap_or(base_codec::json_null()),text_column(row,"profile"),"")
           }
           let cap = sql_db::row_val(row,"context")
           return peer_opened_answer(db,cloud,ws,child,thread,opener,low_context_warning(model,context_window(r.data,model,cap),cap))
@@ -131,15 +133,19 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let title = field(ask,"title")
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
     let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
+    let speed = optional(field(model_copy,"speed")).unwrap_or(field(ask,"speed"))
     let choose = requested != "acp" && named_profile == "" && prop(ask,"choose") is Bool(true) && model.is_none() && (model_copy is Null)
     if !choose && requested != "" && !base_codec::string_in(CONTEXT_RUNTIMES,requested) {
       let _ = created_context(ask,model_copy,Some(requested),data=r.data)?
     }
     let (runtime, profile, model, effort) = if choose {
-      let cfg = match disk_json(w,r.data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
+      let cfg = match cfg_res { Ok(c) => c; Err(e) => return Err(reject(e)) }
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
       let chosen = chosen_here(db,cfg,statuses_kept(db),creator,Some(ws),optional(home),rt_filter,now)?
-      let prof = peer_profile(w,db,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
+      let prof = match (owner, chosen.runtime != "acp") {
+        (Some(o), true) => pick_new_chat_profile(w,db,o,cfg,ws,home,chosen.runtime,chosen.model,speed,now)?
+        _ => peer_profile(w,db,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
+      }
       let eff = if effort != "" { effort } else {
         match usual_effort(db,creator,chosen.runtime,chosen.model,now)? {
           Some(e) => cmft_allowed_effort(db,chosen.runtime,chosen.model,e,prof.id).unwrap_or("")
@@ -148,7 +154,18 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       }
       (chosen.runtime,prof,chosen.model,eff)
     } else {
-      match peer_create_profile(w,db,r.data,ws,home,requested,model,named_profile,false) {
+      let unpinned_health = named_profile == "" && requested != "" && requested != "acp"
+      let first_pick = match (owner, unpinned_health) {
+        (Some(o), true) => match cfg_res {
+          Ok(c) => match pick_new_chat_profile(w,db,o,c,ws,home,requested,model,speed,now) {
+            Ok(p) => Ok((requested,p))
+            Err(e) => Err(e)
+          }
+          Err(e) => Err(reject(e))
+        }
+        _ => peer_create_profile(w,db,r.data,ws,home,requested,model,named_profile,false)
+      }
+      match first_pick {
         Ok((rt,p)) => {
           let eff = if effort != "" || !(model_copy is Null) { effort } else {
             match usual_effort(db,creator,rt,model,now)? {
@@ -158,7 +175,16 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
           }
           (rt,p,model,eff)
         }
-        Err(_) if inherited => (requested,peer_profile(w,db,r.data,ws,home,requested,None,named_profile)?,None,"")
+        Err(_) if inherited => {
+          let prof = match (owner, unpinned_health) {
+            (Some(o), true) => match cfg_res {
+              Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,requested,None,speed,now)?
+              Err(e) => return Err(reject(e))
+            }
+            _ => peer_profile(w,db,r.data,ws,home,requested,None,named_profile)?
+          }
+          (requested,prof,None,"")
+        }
         Err(e) => return Err(e)
       }
     }

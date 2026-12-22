@@ -97,16 +97,19 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let cfg = cfg_res.unwrap_or(base_codec::json_null())
   let statuses = statuses_kept(db)
   let speed = field(args,"speed")
+  let pick_with_speed = fn(ws : String, home : String, rt : String, mod : Option[String], sp : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+    match (owner, rt != "acp") {
+      (Some(o), true) => match cfg_res {
+        Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,sp,now)
+        Err(e) => Err(reject(e))
+      }
+      _ => peer_profile(w,db,data,ws,home,rt,mod,"")
+    }
+  }
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
     fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
-      match (owner, rt != "acp") {
-        (Some(o), true) => match cfg_res {
-          Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,rt,mod,speed,now)
-          Err(e) => Err(reject(e))
-        }
-        _ => peer_profile(w,db,data,ws,home,rt,mod,"")
-      }
+      pick_with_speed(ws,home,rt,mod,speed)
     },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
@@ -115,6 +118,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     fixed_id=fixed_id,
     staged_attachments=staged_attachments,
     told~,
+    pick_profile_speed=Some(pick_with_speed),
   )
 }
 
@@ -137,6 +141,7 @@ fn create_chat_in_db(
   staged_attachments : Option[String] = None,
   // (what it changed, to be told once committed: store.ts `createSession`, `openThread`, `insertOpened`)
   told~ : Array[base_codec::Json] = [],
+  pick_profile_speed~ : Option[(String, String, String, Option[String], String) -> Result[station_drivers::Profile,sql_db::SqlError]] = None,
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let text = field(args,"text").trim()
@@ -188,6 +193,7 @@ fn create_chat_in_db(
     let mut default_model = ""
     let mut use_effort = base_codec::json_null()
     let mut preset_has_model = false
+    let mut preset_model = base_codec::json_null()
     match preset_opt {
       Some(p) => {
         match base_codec::json_get(p, "model") {
@@ -198,17 +204,7 @@ fn create_chat_in_db(
                 return Err(reject("preset already names its model: leave runtime, model, effort, fast, speed and context out"))
               }
             }
-            let pm = base_codec::json_obj(mfs)
-            let prt = field(pm, "runtime").trim()
-            let pmod = field(pm, "model").trim()
-            let peff = field(pm, "effort").trim()
-            if prt != "" {
-              use_rt = base_codec::json_str(prt)
-              let (_, resolved_prof, _) = resolve_connect_profile(data, prt, "")
-              if resolved_prof != "" { use_prof = base_codec::json_str(resolved_prof) }
-            }
-            if pmod != "" { use_model = base_codec::json_str(pmod) }
-            if peff != "" { use_effort = base_codec::json_str(peff) }
+            preset_model = base_codec::json_obj(mfs)
           }
           _ => ()
         }
@@ -218,8 +214,35 @@ fn create_chat_in_db(
     let opener_str = resolve_chat_opener(t,session,sql_db::row_val(src,"created_by"))?
     let ws = optional(text_column(src,"ws")).unwrap_or(field(cloud,"workspace"))
     let model = match preset_opt { Some(p) => prop(p,"model"); None => base_codec::json_null() }
-    if !preset_has_model {
-      let caller_runtime = text_column(src,"runtime")
+    let caller_runtime = text_column(src,"runtime")
+    let mut pinned = false
+    if preset_has_model {
+      let prt = field(preset_model, "runtime").trim()
+      let pmod = field(preset_model, "model").trim()
+      let peff = field(preset_model, "effort").trim()
+      let pprof = field(preset_model, "profile").trim()
+      let pspeed = optional(field(preset_model, "speed")).unwrap_or(field(args, "speed"))
+      let rt = optional(prt).unwrap_or(caller_runtime)
+      if pmod != "" {
+        use_model = base_codec::json_str(pmod)
+      } else if rt != caller_runtime {
+        use_model = base_codec::json_null()
+      }
+      let mod_opt = match use_model { Str(s) => optional(s); _ => None }
+      let profile = if rt == "acp" || pprof != "" {
+        peer_profile_at(None,t,data,ws,field(cloud,"workspace"),rt,mod_opt,pprof)?
+      } else {
+        match pick_profile_speed {
+          Some(f) => f(ws,field(cloud,"workspace"),rt,mod_opt,pspeed)?
+          None => pick_profile(ws,field(cloud,"workspace"),rt,mod_opt)?
+        }
+      }
+      use_rt = base_codec::json_str(rt)
+      default_model = profile.model.unwrap_or("")
+      use_prof = base_codec::json_str(profile.id)
+      if peff != "" { use_effort = base_codec::json_str(peff) }
+      pinned = rt == "acp" || pprof != ""
+    } else {
       let explicit_rt = optional(field(args,"runtime"))
       let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
       let has_cfg_profiles = values(prop(cfg,"profiles")).length() > 0
@@ -269,10 +292,7 @@ fn create_chat_in_db(
           }
         }
       }
-    }
-    if jtext(use_rt) == "acp" && preset_has_model {
-      let profile = peer_profile_at(None,t,data,ws,field(cloud,"workspace"),"acp",optional(jtext(use_model)),field(model,"profile"))?
-      use_prof = base_codec::json_str(profile.id)
+      pinned = jtext(use_rt) == "acp" || field(args,"profile").trim() != ""
     }
     let title = prop(args,"title")
     let opener = base_codec::json_str(opener_str)
@@ -280,7 +300,7 @@ fn create_chat_in_db(
     let (cap,warning) = created_context(args,model,Some(jtext(use_rt)),data~,selected=effective_model)?
     let (key,thread) = new_chat_with_mkdir(t,data,"",opener,use_rt,use_prof,use_model,use_effort,sql_db::row_val(src,"ws"),now,mkdir_fn,fixed_id=use_fixed_id)?
     name_opened_chat(t,key,thread,field(args,"title"))?
-    set_created_chat_options(t,key,jtext(use_rt),args,model,cap,jtext(use_rt)=="acp" || field(model,"profile")!="" || field(args,"profile")!="",false)?
+    set_created_chat_options(t,key,jtext(use_rt),args,model,cap,pinned,false)?
     let child_ws = match t.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)])? {
       Some(wr) => text_column(wr, "workspace")
       None => ""

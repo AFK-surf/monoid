@@ -190,7 +190,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
     | "session.create.preset"
     | "session.create.speed"
     | "session.create.preset.speed"
-    | "session.create.preset.tui" => peer_create(w,self,cloud,ws,req.peer,request)
+    | "session.create.preset.tui" => peer_create(w,self,cloud,ws,req.peer,request,owner=Some(owner))
     other => Err(reject("unknown peer write method " + other))
   }
   reply_peer(req,match result { Ok(v) => Ok(v); Err(e) => Err(e.message) })
