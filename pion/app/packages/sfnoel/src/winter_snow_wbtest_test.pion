@@ -390,3 +390,53 @@ test "winter_snow_an_exported_poster_is_never_frosted" {
   ws_check(live.v > 0, "the live summary's cards are frosted")
   ws_check(exported == 0, "the exported poster's are not")
 }
+
+test "winter_snow_overlay_creates_zero_nodes_while_off_and_mounts_on_toggle" {
+  sfbase::christmas_recap_feature.set(false)
+  recap_reset()
+  let work_made = fn() -> Int {
+    match ui::view_tree() {
+      Some(vt) => vt.work().made
+      None => -1
+    }
+  }
+  let empty = ui::Tester::new(
+    fn(_) { },
+    tree=fn(_) { },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion:410@stillfail",
+  )
+  empty.draw()
+  let empty_made = work_made()
+  ws_check(empty_made >= 0, "baseline tree reports work")
+  let t = ui::Tester::new(
+    fn(_) { },
+    tree=fn(root) { winter_snow_overlay_node(root) },
+    w=1280.0,
+    h=800.0,
+    platform=0,
+    loc="src/sfnoel/winter_snow_wbtest_test.pion:421@stillfail",
+  )
+  t.draw()
+  let off_made = work_made()
+  ws_check(off_made == empty_made, "creates zero extra nodes while snow is off")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(true)
+  t.draw()
+  let mut on_made = 0
+  for f in t.tree_frames() {
+    on_made = on_made + f.made
+  }
+  ws_check(on_made > 0, "mounts overlay nodes once toggled on")
+  t.tree_frames_from_now()
+  sfbase::christmas_recap_feature.set(false)
+  t.draw()
+  let mut off_let_go = 0
+  for f in t.tree_frames() {
+    off_let_go = off_let_go + f.let_go
+  }
+  ws_check(off_let_go > 0, "unmounts overlay cleanly when toggled back off")
+  ws_check(!winter_snow_on(), "snow remains off after cleanup")
+}

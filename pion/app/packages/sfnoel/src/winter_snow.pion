@@ -2440,13 +2440,21 @@ fn ws_layer_mount(
 /// (`winter_snow_on`), nothing at all: no node, no GPU object, no frame.
 pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
   ignore(sides)
-  root.show(at_once=true, fn() {
-    let (w, h) = root.window()
-    ws_on_tracked() && !recap_open() && w > 0.0 && h > 0.0
-  }, fn(n) {
-    n.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
-    ws_layer_mount(n, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark })
-  }, loc=ws_loc)
+  let mount = fn() {
+    root.show(at_once=true, fn() {
+      let (w, h) = root.window()
+      ws_on_tracked() && !recap_open() && w > 0.0 && h > 0.0
+    }, fn(n) {
+      n.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
+      ws_layer_mount(n, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark })
+    }, loc=ws_loc)
+  }
+  let made = signals::ref_new(false)
+  root.reacts(fn() { ws_on_tracked() }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
 }
 
 ///|
