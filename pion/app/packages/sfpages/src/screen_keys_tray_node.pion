@@ -82,9 +82,10 @@ fn foot_clear(u : ScreenUi, at : Double) -> Unit {
 ///|
 /// Height of a shortcut that shows its label and key combination on separate lines.
 fn keys_tray_key_height(v : view::View) -> Double {
-  let t = sf::theme()
-  let lines = ui::tree_theme().text_line * (t.t.meta + t.t.caption) * v.words_scale()
-  sf::dmax(ui::Space::S11.px(), lines + ui::Space::S1.px())
+  let th = ui::tree_theme()
+  let scale = v.words_scale()
+  let lines = ui::sp_at(scale, th.text.meta.1) + ui::sp_at(scale, th.text.caption.1)
+  sf::dmax(ui::Space::S11.px(), lines + ui::Space::S1.px()).ceil()
 }
 
 ///|
