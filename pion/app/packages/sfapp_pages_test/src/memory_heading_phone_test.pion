@@ -1,0 +1,11 @@
+import "sfapptest"
+
+///|
+test "phone memory conflict heading stays readable at large system text sizes" {
+  for scale in [1.0, 1.6] {
+    let t = sfapptest::screen_in("settings-memory-doc-copies", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=scale, loc="src/sfapp_pages_test/memory_heading_phone_test.pion@stillfail")
+    if t.find("Conflicting copy") is Option::None { panic("The full label should be present") }
+    if !(t.audit() == []) { panic("memory conflict audit failed: " + t.audit().join(" | ")) }
+    if !(t.squeeze_faults() == []) { panic("memory conflict squeeze failed: " + t.squeeze_faults().join(" | ")) }
+  }
+}
