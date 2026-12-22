@@ -1583,7 +1583,7 @@ pub let login_step_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medi
 pub let login_step_words_solid : ui::TextStyle = login_step_words.then(ui::text_style(color=.OnPrimary))
 
 // origin: login_step_card_node.mbt:639:5:35:35
-pub let login_paste : ui::Style = ui::css("row w=Full h=S8 mt=S1_5 pl=S3 pr=S1 gap=S1 radius=Inner bg=Bg align=ACenter").then(ui::style(mx=sf::room_of(-lc_step_reach), mb=sf::room_of(-lc_step_reach)))
+pub let login_paste : ui::Style = ui::css("row w=Full h=S8 mt=S1_5 pl=S3 pr=S1 gap=S1 align=ACenter").then(ui::style(mx=sf::room_of(-lc_step_reach), mb=sf::room_of(-lc_step_reach)))
 
 // origin: login_step_card_node.mbt:645:5:41:41
 pub let login_paste_words : ui::Style = ui::css("w=Full")
