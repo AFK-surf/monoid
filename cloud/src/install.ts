@@ -1219,12 +1219,12 @@ join_station() {
     set -- "$cli" "$token"
   done
 }
-# One running in a workspace already joins this one beside it as it runs, by the new release's command: a person may
-# take their time to say yes in the app, and what it does goes on meanwhile. Refused, it is left as it was; joined, the
+# One in a workspace already joins this one before anything of it is touched, by the new release's command: a person may
+# take their time to say yes in the app, and what it runs goes on meanwhile. Refused, it is left as it was; joined, the
 # rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
 joining=""
 { [ -z "$token" ] && [ -z "$token_file" ]; } || joining=yes
-if [ -n "$joining" ] && [ -n "$pid" ]; then
+if [ -n "$joining" ]; then
   if [ -f "$cur/mesh/cloud.json" ] && ! grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
     # (from beside the one installed where the temporary directory's mount runs no programs, noexec)
     new="$tmp/stillfail"

@@ -562,6 +562,17 @@ test("in still.fail's container the installer starts no station, and a restart o
     writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1}`);
     writeFileSync(join(m.home, "said"), "");
 
+    // A new code on the volume before its station runs, over (exit 3): said on to the entrypoint, nothing changed.
+    const receipt = readFileSync(join(data, "run", "station.json"), "utf8");
+    rmSync(join(data, "run", "station.json"));
+    writeFileSync(join(m.home, "refuse"), "3");
+    const over = m.run(["k7m-4x2"], container);
+    assert.equal(over.status, 3, over.out);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
+    rmSync(join(m.home, "refuse"));
+    writeFileSync(join(data, "run", "station.json"), receipt);
+    writeFileSync(join(m.home, "said"), "");
+
     const update = m.run([], container);
     assert.equal(update.status, 0, update.out);
     assert.equal(readFileSync(join(m.root, "told"), "utf8"), "drain\nend\n", "drained, then ended");
