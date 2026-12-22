@@ -68,7 +68,7 @@ test "winter_snow_crest_rests_is_brushed_off_and_fills_back_in_only_by_falling_s
   let c = WsCrest::new("card-1")
   c.fit(300.0)
   let cap = c.cap
-  ws_check(cap >= 6.0 && cap <= 12.0, "depth bounded")
+  ws_check(cap >= 8.0 && cap <= 14.0, "depth bounded")
   ws_check((c.h[10] - cap * ws_crest_rest).abs() < 1.0e-9, "a soft layer already there")
   ws_check(!c.moving(), "at rest, still")
   let mid = c.h[24]
@@ -300,7 +300,6 @@ test "winter_snow_budget_lets_less_fall_on_smaller_or_slower_machines" {
   let web = WsBudget::for_platform(4, false)
   let low = WsBudget::for_platform(0, true)
   ws_check(desk.max_bits() > phone.max_bits() && phone.max_bits() > low.max_bits(), "fewer pieces")
-  ws_check(desk.max_refills() > web.max_refills() && web.max_refills() > low.max_refills(), "fewer refills")
   ws_check(desk.emit_scale() > phone.emit_scale() && phone.emit_scale() > low.emit_scale(), "less let fall")
   ws_check(desk.shed_max() > phone.shed_max() && phone.shed_max() > low.shed_max(), "less shed")
   // (frames coming slow, one after another, take it down; a lone slow one does not)

@@ -112,12 +112,14 @@ fn ws_crest_shader_src() -> String {
   "    vec2 g = uv * vec2(256.0, 64.0);\n" +
   "    float grain = noel_vnoise(g * 0.55) * 0.6 + noel_vnoise(g * 1.7) * 0.4;\n" +
   "    vec3 top = vec3(1.0, 1.0, 1.0);\n" +
-  "    vec3 body = vec3(0.80, 0.87, 0.96);\n" +
-  "    vec3 col = mix(top, body, smoothstep(0.08, 0.95, v));\n" +
-  "    col *= 0.94 + 0.08 * grain;\n" +
-  "    col *= 1.0 - 0.10 * smoothstep(0.72, 1.0, v);\n" +
-  "    float sp = step(0.955, noel_hash12(floor(g))) * (1.0 - smoothstep(0.0, 0.7, v));\n" +
-  "    col = min(col + vec3(sp * 0.35, sp * 0.35, sp * 0.35), vec3(1.0, 1.0, 1.0));\n" +
+  "    vec3 body = vec3(0.84, 0.90, 0.98);\n" +
+  "    vec3 shade = vec3(0.62, 0.72, 0.90);\n" +
+  "    vec3 col = mix(top, body, smoothstep(0.05, 0.85, v));\n" +
+  "    col = mix(col, shade, smoothstep(0.55, 1.0, v) * 0.6);\n" +
+  "    col *= 0.95 + 0.07 * grain;\n" +
+  "    float glint = step(0.93, noel_hash12(floor(g * 0.8))) * (1.0 - smoothstep(0.0, 0.75, v));\n" +
+  "    float fine = step(0.975, noel_hash12(floor(g * 1.9) + vec2(7.0, 3.0))) * (1.0 - smoothstep(0.0, 0.9, v)) * 0.5;\n" +
+  "    col = min(col + vec3(0.40, 0.40, 0.42) * (glint + fine), vec3(1.0, 1.0, 1.0));\n" +
   "    float a = smoothstep(0.0, 0.10, v) * (0.92 + 0.08 * grain);\n" +
   "    return vec4(col * a, a);\n" +
   "  }\n" +

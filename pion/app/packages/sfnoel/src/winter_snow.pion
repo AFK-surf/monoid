@@ -46,7 +46,7 @@ let ws_max_bits : Int = 1400
 let ws_blur_sigma : Double = 3.6
 
 ///| How deep (of its most) a crest lies at rest, and fills back to once brushed.
-let ws_crest_rest : Double = 0.76
+let ws_crest_rest : Double = 0.8
 
 ///|
 /// Whether winter snow is on: `STILLFAIL_SNOW=1` or the 2026 Christmas Recap experiment on (off by default). With
@@ -330,7 +330,7 @@ fn WsCrest::new(key : String) -> WsCrest {
 ///|
 /// How deep snow may lie on a control `w` pt wide.
 fn ws_crest_cap(w : Double) -> Double {
-  ws_clamp(w * 0.03, 6.0, 12.0)
+  ws_clamp(w * 0.035, 8.0, 14.0)
 }
 
 ///|
@@ -940,16 +940,6 @@ fn ws_bit_new(rng : WsRng, x : Double, y : Double, dir_x : Double, scrape : Bool
 }
 
 ///|
-/// A flake falling onto a crest brushed thin, filling it back in: from a little above the control alone (never snow
-/// over the whole window), landing at `u` across it with `deposit` of snow.
-struct WsRefill {
-  bit : WsBit
-  crest : WsCrest
-  start_y : Double
-  deposit : Double
-}
-
-///|
 /// How much snow a layer lets fall at once, for the machine it is on: a desktop's (tier 0) all of it; a phone's, a
 /// browser's or a busier one's (1) less; a slow one's (2, or STILLFAIL_SNOW_LOW=1) least. Frames coming slow take it
 /// down a tier (never above the machine's).
@@ -971,15 +961,6 @@ fn WsBudget::max_bits(self : WsBudget) -> Int {
     0 => ws_max_bits
     1 => 640
     _ => 280
-  }
-}
-
-///|
-fn WsBudget::max_refills(self : WsBudget) -> Int {
-  match self.tier {
-    0 => 120
-    1 => 60
-    _ => 30
   }
 }
 
@@ -1114,8 +1095,11 @@ struct WsEngine {
   // (a finger's or a held pointer's last place in a stroke over the frost; the flakes filling the crests back in; how
   // much of one is owed; how much snow this machine lets fall)
   mut touch_prev : Option[(Double, Double)]
-  refills : Array[WsRefill]
-  mut refill_acc : Double
+  // (whether a button or finger is down in the window: snow is swept and frost wiped only by a press)
+  mut held : Bool
+  // (the sound of the sweeping: the speed of the hand that swept or wiped something this frame)
+  sound : WsSound
+  mut hand : Double
   budget : WsBudget
 }
 
@@ -1250,8 +1234,9 @@ fn WsEngine::new(
     loose: 0.0,
     busy: signals::signal(true, same=fn(a, b) { a == b }),
     touch_prev: None,
-    refills: [],
-    refill_acc: 0.0,
+    held: false,
+    sound: WsSound::new(),
+    hand: 0.0,
     budget: WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1"),
   })
 }
@@ -1281,6 +1266,7 @@ fn WsEngine::drop_card_cache(self : WsEngine, slot : Int) -> Unit {
 fn WsEngine::dispose(self : WsEngine) -> Unit {
   guard !self.gone else { return }
   self.gone = true
+  self.sound.close()
   self.atlas_sh.destroy()
   self.bokeh_sh.destroy()
   self.crest_sh.destroy()
@@ -1503,6 +1489,9 @@ fn WsEngine::wipe(self : WsEngine, places : Array[WsPlace], ax : Double, ay : Do
           Some((cax, cay, cbx, cby)) => {
             let rng = self.rng
             let took = f.rub(p.bx, p.by, p.bw, p.bh, cax, cay, cbx, cby, rad, clip=(p.sx, p.sy, p.sw, p.sh), jitter=fn() { rng.next(lo=0.9, hi=1.08) })
+            if took > 0.0 {
+              self.hand = self.hand.max(speed)
+            }
             // (a piece for every so much scraped off, eight a frame at most, from where the brush just went)
             self.loose = self.loose + took * 0.095 * self.budget.emit_scale()
             let n = self.loose.floor().to_int().min(8)
@@ -1550,7 +1539,8 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
       continue
     }
     let mut lifted = 0.0
-    let mut at_x = 0.0
+    let mut at_lo = 1.0e9
+    let mut at_hi = -1.0e9
     let mut at_n = 0
     for k in 0..=steps {
       let t = k.to_double() / steps.to_double()
@@ -1562,19 +1552,21 @@ fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : D
       let u = (cx - p.bx) / p.bw
       let reach = 15.0 / p.bw * (ws_cells - 1).to_double()
       lifted = lifted + p.crest.brush(u, reach, strength / steps.to_double() * 3.0)
-      at_x = at_x + cx
+      at_lo = at_lo.min(cx)
+      at_hi = at_hi.max(cx)
       at_n += 1
     }
     if at_n == 0 || lifted < 0.3 {
       continue
     }
+    self.hand = self.hand.max(speed)
     // (a piece for every so much swept off, seven a frame at most, off the stretch just swept)
     self.loose = self.loose + lifted * 0.48 * self.budget.emit_scale()
     let n = self.loose.floor().to_int().min(7)
     self.loose = (self.loose - n.to_double()).min(1.0)
-    let mid = at_x / at_n.to_double()
     for _j in 0..<n {
-      let sx = ws_clamp(mid + self.rng.next(lo=-14.0, hi=14.0), p.bx + 4.0, p.bx + p.bw - 4.0)
+      // (spread along the whole stretch just swept, not heaped at its middle)
+      let sx = ws_clamp(self.rng.next(lo=at_lo - 8.0, hi=at_hi + 8.0), p.bx + 4.0, p.bx + p.bw - 4.0)
       let u = (sx - p.bx) / p.bw
       let sy = p.by - p.crest.height_at(u) * self.rng.next(lo=0.2, hi=0.9)
       self.emit_bit(sx, sy, dir_x, false)
@@ -1649,7 +1641,6 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   // motion reduced: still, a thin frost and the crests at rest, drawn once, nothing falling
   if reduced {
     self.bits.clear()
-    self.refills.clear()
     world.touch_events.clear()
     self.touch_prev = None
     self.ptr_prev = self.ptr
@@ -1695,7 +1686,8 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     world.touch_events.clear()
   }
 
-  // the pointer (passing over, no button down: not while a stroke is held, or it would wipe twice)
+  // the pointer, only pressed (a hand passing over wipes and sweeps nothing); not while a stroke over a card is held,
+  // or it would wipe twice
   let (ptr_speed, seg) = match (self.ptr_prev, self.ptr) {
     (Some((ax, ay)), Some((bx, by))) => {
       let dx = bx - ax
@@ -1715,6 +1707,7 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     }
   }
   self.ptr_prev = self.ptr
+  let seg = if self.held { seg } else { None }
   match seg {
     Some((ax, ay, bx, by)) => {
       if self.frost_on && !world.touch_down && !had_touch {
@@ -1775,7 +1768,7 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   self.acc = if self.flakes_on { self.acc + dt } else { 0.0 }
   let hh = self.h
   let wake = match self.ptr {
-    Some((px, py)) if hh > 0.0 => Some((px / hh, 1.0 - py / hh, self.pvx / hh, -self.pvy / hh))
+    Some((px, py)) if hh > 0.0 && self.held => Some((px / hh, 1.0 - py / hh, self.pvx / hh, -self.pvy / hh))
     _ => None
   }
   let n = self.sim.flakes.length()
@@ -1817,10 +1810,12 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
     collections::arr_remove(self.bits, 0) |> ignore
   }
 
+  self.sound.tick(dt, self.hand)
+  self.hand = 0.0
   self.draw(places, dark, reduced=false)
 
   // (still: no frames kept coming till the pointer, a finger or the settings stir it again)
-  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && self.refills.length() == 0 && seg is None && !world.touch_down
+  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && seg is None && !world.touch_down && !self.sound.live
   if still == self.busy.untracked() {
     self.busy.set(!still)
   }
@@ -1875,60 +1870,22 @@ fn ws_touch_drain(
 }
 
 ///|
-/// The crests brushed thin filled back in by snow falling onto them from a little above (never over the whole
-/// window): flakes let fall, more the thinner they are, over where they are thin; each landing adds its snow.
+/// The crests brushed thin filling back in where they lie, slowly, as fresh snow settles on them (never snow falling
+/// from above them, never over the window): quicker the thinner, a press still sweeping them holding it off.
 fn WsEngine::refill(self : WsEngine, places : Array[WsPlace], dt : Double) -> Unit {
-  let mut owed = false
+  guard !self.held else { return }
   for p in places {
     if !p.top_seen {
       continue
     }
-    let rest = p.crest.cap * ws_crest_rest - 0.15
-    let thin : Array[Int] = []
+    let rest = p.crest.cap * ws_crest_rest
+    let k = ws_clamp(dt * 0.55, 0.0, 0.2)
+    let add = dt * 0.55 * p.crest.cap * 0.05
     for i in 0..<ws_cells {
-      if p.crest.h[i] < rest {
-        thin.push(i)
+      let g = p.crest.h[i]
+      if g < rest {
+        p.crest.h[i] = (g + (rest - g) * k + add).min(rest)
       }
-    }
-    if thin.length() == 0 {
-      continue
-    }
-    owed = true
-    let frac = thin.length().to_double() / ws_cells.to_double()
-    self.refill_acc = self.refill_acc + (18.0 + 44.0 * frac) * self.budget.emit_scale() * dt
-    while self.refill_acc >= 1.0 && self.refills.length() < self.budget.max_refills() {
-      self.refill_acc = self.refill_acc - 1.0
-      let ci = thin[self.rng.next(lo=0.0, hi=thin.length().to_double() - 0.01).to_int()]
-      let u = ws_clamp((ci.to_double() + self.rng.next(lo=-0.4, hi=0.4)) / (ws_cells - 1).to_double(), 0.02, 0.98)
-      let x = p.bx + u * p.bw
-      let y0 = p.by - self.rng.next(lo=55.0, hi=125.0)
-      let b = ws_bit_new(self.rng, x, y0, 0.0, true)
-      b.vy = self.rng.next(lo=10.0, hi=40.0)
-      self.refills.push(WsRefill::{ bit: b, crest: p.crest, start_y: y0, deposit: 0.45 + 0.1 * b.size })
-    }
-  }
-  if !owed {
-    self.refill_acc = 0.0
-  }
-  let mut i = 0
-  while i < self.refills.length() {
-    let r = self.refills[i]
-    r.bit.fall(dt)
-    let mut done = true
-    for p in places {
-      if p.top_seen && p.crest.key == r.crest.key {
-        let u = ws_clamp((r.bit.x - p.bx) / p.bw, 0.0, 1.0)
-        if r.bit.y >= p.by - p.crest.height_at(u) - 1.0 {
-          p.crest.catch_flake_to(u, r.deposit, p.crest.cap * ws_crest_rest)
-        } else if r.bit.age < 4.0 {
-          done = false
-        }
-      }
-    }
-    if done {
-      collections::arr_remove(self.refills, i) |> ignore
-    } else {
-      i += 1
     }
   }
 }
@@ -2220,18 +2177,15 @@ fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced
     }
   }
 
-  // 4. what was knocked loose, and the flakes filling the crests back in, from the atlas (fluffy flakes, ragged bits):
+  // 4. what was knocked loose, from the atlas (fluffy flakes, ragged bits):
   // turning, tumbling (drawn narrower as it turns edge on), clear all the way down, fading only at the end of its life
-  // or melting away at the foot of the layer, a refill coming in over its first 28 pt; on light grounds the nearer ones
+  // or melting away at the foot of the layer; on light grounds the nearer ones
   // over a faint cold shadow
   let falling : Array[(WsBit, Double, Double)] = []
   for b in self.bits {
     let k = b.age / b.life
     let edge = 1.0 - ws_ss(h - 42.0, h - 4.0, b.y)
-    falling.push((b, ws_ss(0.0, 0.05, b.age) * (1.0 - ws_ss(0.70, 1.0, k)) * b.alpha * edge, 0.72 + 0.28 * edge))
-  }
-  for r in self.refills {
-    falling.push((r.bit, ws_ss(0.0, 28.0, r.bit.y - r.start_y) * r.bit.alpha, 1.0))
+    falling.push((b, ws_ss(0.0, 0.14, b.age) * (1.0 - ws_ss(0.70, 1.0, k)) * b.alpha * edge, 0.72 + 0.28 * edge))
   }
   let fades = 6
   for lv in 0..<fades {
@@ -2407,9 +2361,18 @@ fn ws_layer_mount(
   |> ignore
   n.on_window_pointer(fn(at) {
     eng.ptr = at
-    eng.busy.set(true)
+    // (a hover moves nothing here: frames come only while a press is down)
+    if eng.held {
+      eng.busy.set(true)
+    }
   })
   |> ignore
+  n.reacts(fn() { n.window_held() }, fn(down) {
+    eng.held = down
+    // (a stroke begins where the press went down, never from where the pointer last was when frames stopped)
+    eng.ptr_prev = eng.ptr
+    eng.busy.set(true)
+  })
   let hook = ui::on_before_frame(fn() {
     if ui::current_window_id() != wid || !n.alive() {
       return

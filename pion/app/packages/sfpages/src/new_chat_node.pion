@@ -5,6 +5,7 @@ import "paint"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfnoel"
 import "signals"
 import "ui"
 import "view"
@@ -1180,13 +1181,25 @@ fn new_offer_node(c : view::View, on : NewOn, style : ui::Style) -> Unit {
 }
 
 ///|
+/// The new-chat picture's drawable: in the Christmas season the machine's robot wears a Santa hat.
+fn new_scene_name(dark : Bool) -> String {
+  let xmas = sfnoel::winter_snow_on()
+  match (xmas, dark) {
+    (true, true) => "illus_new_chat_xmas_dark"
+    (true, false) => "illus_new_chat_xmas"
+    (false, true) => "illus_new_chat_dark"
+    (false, false) => "illus_new_chat"
+  }
+}
+
+///|
 /// The page's head (new_head's): the picture (as wide as `wide` says), what to do, where it starts (while its stations are read,
 /// a made-up one in its bones, still once what they wait on failed).
 fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
   // (320 wide, 230 narrow: the same picture, its size bound to how the page is laid out)
   let own = local_first_is(on)
   if !own { c.pick(fn() { sf::theme().dark }, at_once=true, fn(a, dark) {
-    let name = if dark { "illus_new_chat_dark" } else { "illus_new_chat" }
+    let name = new_scene_name(dark)
     let w_now = fn() {
       if wide() {
         new_scene_w
