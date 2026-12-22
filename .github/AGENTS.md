@@ -55,7 +55,7 @@
   and exposed only when every matched zip completes.
 - Client `put-*` jobs make deltas with `scripts/release-deltas.ts --deadline 150` and upload them before they replace
   the feed. Both steps use `continue-on-error: true` so either can fail without blocking the release.
-  Keep `deltas-web` and `beta-station.yml`'s `deltas-station` separate. All run on `ubuntu-24.04` for fast R2 transfers
+  Keep `deltas-web` and `beta-station.yml`'s `deltas-station-{mac,other}` separate. All run on `ubuntu-24.04` for fast R2 transfers
   and Android's `javac`. Keep deadlines inside 5m. Split work (station uses 3 platform shards) or trim bases (max 10).
 - Stable (`workflows/stable.yml`) runs from main's head against the release's older checkout: a step that needs newer
   scripts takes them from `$GITHUB_SHA` (`git show`, a sparse checkout). Its station is built into a directory and

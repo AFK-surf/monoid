@@ -230,7 +230,7 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
     assert.ok(m, `unmodelled ${path}`);
     assert.ok(needs.includes(m[1]!), `${name} reads needs.${m[1]}, which it must list`);
     if (path === "needs.publish-mac-station-pion-mq.outputs.published") return opts.published ?? "";
-    return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (m[3] === "missing_natives" ? "" : "false") : "") : all[m[1]!];
+    return m[3] ? (m[1] === "plan" && all.plan !== "skipped" ? opts.outputs?.[m[3]] ?? (/^missing_(?:mac_|other_)?natives$/.test(m[3]) ? "" : "false") : "") : all[m[1]!];
   };
   return runs(jobIf(block), { lookup, cancelled: !!opts.cancelled, needs: needs.map((n) => all[n]!) });
 }
@@ -669,10 +669,11 @@ test("beta-station: serialized main concurrency group, main/dispatch only, no jo
   ));
 });
 
-test("beta-station: wait-natives gates station when missing_natives is non-empty", () => {
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_natives: "mesh:linux-x64" } }), true);
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_natives: "" } }), false);
-  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_natives: "mesh:linux-x64" } }), false);
+test("beta-station: wait-natives gates station-mac when missing_mac_natives is non-empty", () => {
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "mesh:darwin-arm64" } }), true);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "", missing_other_natives: "mesh:linux-x64" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "true", missing_mac_natives: "" } }), false);
+  assert.equal(evalStationJob("wait-natives", {}, { outputs: { station: "false", missing_mac_natives: "mesh:darwin-arm64" } }), false);
 
   assert.equal(evalStationJob("station", { "wait-natives": "success" }, { outputs: { station: "true" } }), true);
   assert.equal(evalStationJob("station", { "wait-natives": "skipped" }, { outputs: { station: "true" } }), true);
@@ -700,10 +701,42 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
     assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
   }
 
+  // Execute plan's partition loop directly against empty, mac-only, other-only, and mixed inputs.
+  const partitionMatch = planBlock.match(/missing_mac_natives=\n[\s\S]*?echo "missing_other_natives=\$\{missing_other_natives:-none\}"/);
+  assert.ok(partitionMatch, "plan partitions missing_natives into mac and other outputs");
+  const tmpOut = mkdtempSync(join(tmpdir(), "beta-plan-part-"));
+  try {
+    for (const [input, wantMac, wantOther] of [
+      ["", "", ""],
+      ["station-pion:darwin-arm64 helper:darwin-arm64", "station-pion:darwin-arm64 helper:darwin-arm64", ""],
+      ["mesh:linux-x64 station-pion:win32-arm64", "", "mesh:linux-x64 station-pion:win32-arm64"],
+      [
+        "station-pion:darwin-arm64 shell-station:linux-x64 mesh:win32-x64 shell-apple-station:darwin-arm64 pion-reader:linux-arm64",
+        "station-pion:darwin-arm64 shell-apple-station:darwin-arm64",
+        "shell-station:linux-x64 mesh:win32-x64 pion-reader:linux-arm64",
+      ],
+    ] as const) {
+      const ghOut = join(tmpOut, "out");
+      writeFileSync(ghOut, "");
+      execFileSync("bash", ["-euo", "pipefail", "-c", `missing_natives="$INPUT"\n${partitionMatch[0]!}`], {
+        env: { ...process.env, INPUT: input, GITHUB_OUTPUT: ghOut },
+      });
+      const lines = Object.fromEntries(readFileSync(ghOut, "utf8").trim().split("\n").map(l => {
+        const idx = l.indexOf("=");
+        return [l.slice(0, idx), l.slice(idx + 1)];
+      }));
+      assert.deepEqual(lines, { missing_natives: input, missing_mac_natives: wantMac, missing_other_natives: wantOther });
+    }
+  } finally {
+    rmSync(tmpOut, { recursive: true, force: true });
+  }
+
   const waitBlock = jobBlock(betaStation, "wait-natives");
+  const waitScript = readFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), "utf8");
   assert.doesNotMatch(betaStation, /wait-shell\.sh/, "beta-station must not depend on scripts/wait-shell.sh");
-  assert.match(waitBlock, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
-  assert.match(waitBlock, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
+  assert.match(waitBlock, /bash scripts\/wait-natives\.sh --deadline "\$JOB_END" --poll-interval 2 -- "\$\{missing_mac\[@\]\}"/);
+  assert.match(waitScript, /workflows\/pipeline\.yml\/runs\?branch=main&event=push&per_page=5/);
+  assert.match(waitScript, /workflows\/main-natives-linux\.yml\/runs\?branch=main&per_page=5/);
 });
 
 test("beta-station: only the Mac job uses the keychain and its handoff gates signing", () => {
@@ -720,15 +753,25 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
   assert.match(merge, /release\.sh station --station-merge/);
   const other = jobBlock(betaStation, "station-other");
   assert.match(other, /runs-on: ubuntu-24\.04/);
+  assert.match(other, /needs: \[plan\]/);
+  assert.match(other, /^    timeout-minutes: 12$/m);
+  assert.match(other, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/);
+  assert.match(other, /bash scripts\/wait-natives\.sh/);
+  assert.match(other, /--ready-dir "\$ready_dir"/);
+  assert.match(other, /--platforms "linux-x64 linux-arm64 win32-x64 win32-arm64"/);
+  assert.match(other, /STILLFAIL_NATIVE_READY_DIR="\$ready_dir"/);
+  assert.match(other, /STILLFAIL_MISSING_NATIVES="\$MISSING_OTHER_NATIVES"/);
   assert.match(other, /release\.sh station --station-other/);
   assert.doesNotMatch(other, /KEYCHAIN|RELEASE_SIGNING_KEY|git-history\.sh/);
+  assert.equal(evalStationJob("station-other", {}, { outputs: { station: "true" } }), true);
+  assert.equal(evalStationJob("station-other", {}, { outputs: { station: "false" } }), false);
+  assert.equal(evalStationJob("station-other", {}, { ref: "refs/heads/feature", outputs: { station: "true" } }), false);
+  assert.equal(evalStationJob("station-other", { plan: "failure" }, { outputs: { station: "true" } }), false);
+  assert.match(mac, /needs: \[plan, wait-natives\]/);
   assert.doesNotMatch(merge, /actions\/(setup|natives)|pnpm/);
   assert.match(merge, /STILLFAIL_HAND_EXPECT_SHA256="\$\{digest:\?/);
   assert.match(merge, /STILLFAIL_UNSTAGE_MATCH="stillfail-station-\$p"/);
   for (const job of ["station-mac", "station-other"]) {
-    const block = jobBlock(betaStation, job);
-    assert.match(block, /needs: \[plan, wait-natives\]/);
-    assert.equal(block.match(/^    if: .+$/m)?.[0], mac.match(/^    if: .+$/m)?.[0]);
     assert.ok(merge.includes("needs." + job + ".outputs.hand_sha256"));
     for (const result of ["failure", "cancelled", "skipped"]) {
       assert.equal(evalStationJob("station", { [job]: result }, { outputs: { station: "true" } }), false);
@@ -742,11 +785,14 @@ test("beta-station: only the Mac job uses the keychain and its handoff gates sig
 
 test("beta-station: put-station is independent of client jobs, ignores deltas failure/skip, and drops nothing", () => {
   const putBlock = jobBlock(betaStation, "put-station");
-  assert.deepEqual(needsOf(putBlock).sort(), ["changelog-build", "deltas-station", "plan", "station"]);
+  assert.deepEqual(needsOf(putBlock).sort(), ["changelog-build", "deltas-station-mac", "deltas-station-other", "plan", "station"]);
   assert.equal(evalStationJob("put-station", {}), true);
-  assert.equal(evalStationJob("put-station", { "deltas-station": "failure" }), true);
-  assert.equal(evalStationJob("put-station", { "deltas-station": "skipped" }), true);
-  assert.equal(evalStationJob("put-station", { "deltas-station": "cancelled" }), true);
+  for (const delta of ["deltas-station-mac", "deltas-station-other"]) {
+    for (const r of ["failure", "skipped", "cancelled"]) {
+      assert.equal(evalStationJob("put-station", { [delta]: r }), true, `${delta} ${r}`);
+    }
+  }
+  assert.equal(evalStationJob("put-station", { "deltas-station-mac": "failure", "deltas-station-other": "cancelled" }), true);
   for (const r of ["failure", "cancelled", "skipped"]) {
     assert.equal(evalStationJob("put-station", { station: r }), false, `station ${r}`);
   }
@@ -758,7 +804,9 @@ test("beta-station: put-station is independent of client jobs, ignores deltas fa
   assert.match(putBlock, /DELTAS: deltas-station-\*-\$\{\{ github\.sha \}\}/);
   assert.match(putBlock, /node scripts\/release-deltas\.ts --merge "\$RUNNER_TEMP\/release"/);
   assert.match(putBlock, /STILLFAIL_STAGED_LIST="\$RUNNER_TEMP\/staged-keys" sh scripts\/release-put\.sh "\$RUNNER_TEMP\/release"/);
-  assert.match(jobBlock(betaStation, "deltas-station"), /uses: actions\/upload-artifact@v7\n\s+with: \{ name: "deltas-\$\{\{ env\.PART \}\}-\$\{\{ github\.sha \}\}"/);
+  for (const job of ["deltas-station-mac", "deltas-station-other"]) {
+    assert.match(jobBlock(betaStation, job), /uses: actions\/upload-artifact@v7\n\s+with: \{ name: "deltas-\$\{\{ env\.PART \}\}-\$\{\{ github\.sha \}\}"/);
+  }
 });
 
 test("beta-station: done-station moves deployed/beta-station only when station=true and put-station succeeded", () => {
@@ -1180,19 +1228,27 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
   assert.match(jobBlock(stable, "station-natives-linux"), /^    steps: &station-natives-linux-steps$/m);
 });
 
-test("beta-station: wait-natives waits out a cold publisher: 12 minutes, its deadline 695 s, still failing fast", () => {
+test("beta-station: wait-natives and station-other wait out a cold publisher: 12 minutes, 695 s deadline, still failing fast", () => {
   const wait = jobBlock(betaStation, "wait-natives");
-  assert.match(wait, /^    timeout-minutes: 12$/m);
-  assert.match(wait, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/);
+  const other = jobBlock(betaStation, "station-other");
+  const waitScript = readFileSync(new URL("../scripts/wait-natives.sh", import.meta.url), "utf8");
+  for (const [name, block] of [["wait-natives", wait], ["station-other", other]] as const) {
+    assert.match(block, /^    timeout-minutes: 12$/m, name);
+    assert.match(block, /echo "JOB_END=\$\(\( \$\(date \+%s\) \+ 695 \)\)" >> "\$GITHUB_ENV"/, name);
+  }
   assert.ok(695 <= 12 * 60 - 5 - 10, "the deadline ends before the runner cuts the job");
-  assert.match(wait, /grace=30/);
-  assert.match(wait, /last_liveness=0/);
-  assert.ok(wait.includes('if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge 15 ]; then'));
-  assert.match(wait, /last_liveness=\$now\s+pipe_json=\$\(gh api/);
-  assert.ok(wait.includes("sleep $(( rem < 5 ? rem : 5 ))"));
-  assert.match(wait, /if \[ "\$pipe_active" = 0 \] && \[ "\$mn_active" = 0 \]; then/);
+  assert.match(wait, /bash scripts\/wait-natives\.sh --deadline "\$JOB_END" --poll-interval 2 -- "\$\{missing_mac\[@\]\}"/);
+  assert.match(waitScript, /grace=30/);
+  assert.match(waitScript, /liveness_interval=15/);
+  assert.match(waitScript, /poll_interval=2/);
+  assert.match(waitScript, /last_liveness=0/);
+  assert.ok(waitScript.includes('if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge "$liveness_interval" ]; then'));
+  assert.match(waitScript, /last_liveness=\$now\s+pipe_json=\$\(gh api/);
+  assert.ok(waitScript.includes("sleep $(( rem < poll_interval ? rem : poll_interval ))"));
+  assert.match(waitScript, /if \[ "\$pipe_active" = 0 \] && \[ "\$mn_active" = 0 \]; then/);
   const timeouts = readFileSync(new URL("../scripts/ci-timeouts.py", import.meta.url), "utf8");
   assert.match(timeouts, /^    \("beta-station\.yml", "wait-natives"\): 12,$/m);
+  assert.match(timeouts, /^    \("beta-station\.yml", "station-other"\): 12,$/m);
 });
 
 test("station-host-macos-build saves its CAS with 35 s left, as its 25 s reserve and ~10 s upload need", () => {
@@ -2762,58 +2818,74 @@ test("beta-station plans and waits for natives from the sparse checkout", () => 
 });
 
 test("each station shard downloads only delta inputs and shares one worker pool", () => {
-  const block = jobBlock(betaStation, "deltas-station");
-  assert.ok(block.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
-  assert.ok(block.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
-  assert.doesNotMatch(block, /tar\.xz/);
-  const station = jobBlock(betaStation, "station");
-  assert.deepEqual(needsOf(block), ["plan", "wait-natives", "station-mac", "station-other"]);
-  assert.equal(block.match(/^    if: .+$/m)?.[0], station.match(/^    if: .+$/m)?.[0]);
-  const opts = { outputs: { station: "true" } };
-  for (const result of ["success", "skipped", "failure", "cancelled"]) {
-    for (const pack of ["station-mac", "station-other"]) {
-      assert.equal(evalStationJob("deltas-station", { [pack]: result }, opts), result === "success");
-    }
-    assert.equal(evalStationJob("deltas-station", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
-  }
-  assert.ok(block.includes('STILLFAIL_HAND_EXPECT_SHA256="${2:?'));
-  assert.ok(block.includes('restore mac "$MAC_DIGEST" "$MAC_HAND"'));
-  assert.ok(block.includes('restore other "$OTHER_DIGEST" "$OTHER_HAND"'));
-  assert.ok(block.includes('--station-build "$BUILD_NUMBER" --channel beta'));
-  assert.ok(block.includes('platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")'));
-  assert.ok(block.includes('(unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts'));
-  assert.equal(block.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
-  assert.match(block, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
-  assert.equal(block.match(/release-put\.sh --files/g)?.length, 2);
-  assert.deepEqual([...block.matchAll(/- name: (\S+)\n +platforms: "([^"]+)"/g)].map(m => m.slice(1)), [
-    ["darwin-arm64", "darwin-arm64"],
+  const macBlock = jobBlock(betaStation, "deltas-station-mac");
+  const otherBlock = jobBlock(betaStation, "deltas-station-other");
+  const deltaScript = readFileSync(new URL("../scripts/station-deltas.sh", import.meta.url), "utf8");
+  assert.equal(docs[".github/workflows/beta-station.yml"]!.jobs!["deltas-station"], undefined);
+  assert.ok(deltaScript.includes("win32-*) ext=zip ;; *) ext=tar.gz ;;"));
+  assert.ok(deltaScript.includes('STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext"'));
+  assert.doesNotMatch(deltaScript, /tar\.xz/);
+  assert.ok(deltaScript.includes('STILLFAIL_HAND_EXPECT_SHA256="${2:?'));
+  assert.ok(deltaScript.includes('restore mac "${MAC_DIGEST:-}" "${MAC_HAND:-}"'));
+  assert.ok(deltaScript.includes('restore other "${OTHER_DIGEST:-}" "${OTHER_HAND:-}"'));
+  assert.ok(deltaScript.includes('--station-build "$BUILD_NUMBER" --channel beta'));
+  assert.ok(deltaScript.includes('platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")'));
+  assert.ok(deltaScript.includes('(unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts'));
+  assert.equal(deltaScript.match(/node scripts\/release-deltas\.ts/g)?.length, 1);
+  assert.match(deltaScript, /node scripts\/release-deltas\.ts .*"\$\{platform_args\[@\]\}"/);
+  assert.equal(deltaScript.match(/release-put\.sh --files/g)?.length, 2);
+
+  assert.deepEqual(needsOf(macBlock), ["plan", "wait-natives", "station-mac"]);
+  assert.deepEqual(needsOf(otherBlock), ["plan", "station-other"]);
+  assert.match(macBlock, /PART: station-darwin-arm64/);
+  assert.match(macBlock, /PLATFORMS: "darwin-arm64"/);
+  assert.doesNotMatch(macBlock, /OTHER_HAND|STATION_LINUX|STATION_WIN32/);
+  assert.doesNotMatch(otherBlock, /MAC_HAND|STATION_MAC_SHA256/);
+  assert.deepEqual([...otherBlock.matchAll(/- name: (\S+)\n +platforms: "([^"]+)"/g)].map(m => m.slice(1)), [
     ["linux-x64-win32-arm64", "linux-x64 win32-arm64"],
     ["linux-arm64-win32-x64", "linux-arm64 win32-x64"],
   ]);
-  assert.doesNotMatch(block, /pion\/app\/android/);
-  assert.match(block, /compression-level: 0/);
+  for (const block of [macBlock, otherBlock]) {
+    assert.match(block, /run: bash scripts\/station-deltas\.sh/);
+    assert.doesNotMatch(block, /pion\/app\/android|tar\.xz/);
+    assert.match(block, /compression-level: 0/);
+  }
+  const opts = { outputs: { station: "true" } };
+  for (const result of ["success", "skipped", "failure", "cancelled"]) {
+    assert.equal(evalStationJob("deltas-station-mac", { "station-mac": result }, opts), result === "success");
+    assert.equal(evalStationJob("deltas-station-mac", { "wait-natives": result }, opts), ["success", "skipped"].includes(result));
+    assert.equal(evalStationJob("deltas-station-other", { "station-other": result }, opts), result === "success");
+    assert.equal(evalStationJob("deltas-station-other", { "station-mac": result, "wait-natives": result }, opts), true);
+  }
 });
 
-for (const mode of ["success", "retry", "wrong hash"]) {
-  test(`station delta archive upload: ${mode}`, { skip: process.platform !== "linux" }, t => {
-    const dir = mkdtempSync(join(tmpdir(), "delta-upload-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    mkdirSync(join(dir, "scripts"));
-    const digest = createHash("sha256").update("package").digest("hex");
-    const key = `station/archive/beta/42-${digest}-darwin-arm64.tar.gz`;
-    const fragment = "station-beta.deltas.darwin-arm64.json";
-    const script = (name: string, body: string) => writeFileSync(join(dir, "scripts", name), body);
-    script("with-timeout.sh", 'shift; exec "$@"');
-    script("release-put.sh", `set -eu
+const deltaScript = readFileSync(new URL("../scripts/station-deltas.sh", import.meta.url), "utf8");
+for (const shard of [
+  { label: "mac", platforms: ["darwin-arm64"], handEnv: "MAC" },
+  { label: "other", platforms: ["linux-x64", "win32-arm64"], handEnv: "OTHER" },
+] as const) {
+  for (const mode of ["success", "retry", "wrong hash"]) {
+    test(`station delta archive upload (${shard.label}): ${mode}`, { skip: process.platform !== "linux" }, t => {
+      const dir = mkdtempSync(join(tmpdir(), "delta-upload-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, "scripts"));
+      writeFileSync(join(dir, "scripts/station-deltas.sh"), deltaScript, { mode: 0o755 });
+      const digest = createHash("sha256").update("package").digest("hex");
+      const extOf = (p: string) => (p.startsWith("win32-") ? "zip" : "tar.gz");
+      const keys = shard.platforms.map((p) => `station/archive/beta/42-${digest}-${p}.${extOf(p)}`);
+      const fragments = shard.platforms.map((p) => `station-beta.deltas.${p}.json`);
+      const script = (name: string, body: string) => writeFileSync(join(dir, "scripts", name), body);
+      script("with-timeout.sh", 'shift; exec "$@"');
+      script("release-put.sh", `set -eu
 test "$CLOUDFLARE_API_TOKEN" = fixture
 case "$1" in
-  --unhand) test "$3" = mac; mkdir -p "$2/beta" ;;
+  --unhand) test "$3" = "${shard.handEnv.toLowerCase()}"; mkdir -p "$2/beta" ;;
   --unstage) printf package > "$2/beta/$STILLFAIL_UNSTAGE_MATCH" ;;
   --files)
     cd "$2"
     echo "$2" >> "$RUNNER_TEMP/calls"
     if [ "$2" = "$RUNNER_TEMP/archives" ]; then
-      test "$(cat "${key}")" = package
+      for key in ${keys.join(" ")}; do test "$(cat "$key")" = package; done
       if [ "$MODE" = retry ]; then exit 1; fi
     fi
     for file in station/archive/beta/*; do
@@ -2823,29 +2895,45 @@ case "$1" in
     done ;;
   *) exit 2 ;;
 esac`);
-    script("release-deltas.ts", `import { mkdirSync, writeFileSync } from "node:fs";
+      script("release-deltas.ts", `import { mkdirSync, writeFileSync } from "node:fs";
 if ("CLOUDFLARE_API_TOKEN" in process.env) process.exit(1);
 mkdirSync("deltas/station/archive/beta", { recursive: true });
-writeFileSync("deltas/${key}", "package");
-writeFileSync("deltas/${key}.delta", "delta");
-writeFileSync("deltas/${fragment}", "{}");`);
-    const steps = docs[".github/workflows/beta-station.yml"]!.jobs!["deltas-station"]!.steps!;
-    const run = steps.find(s => s.run?.includes("release-deltas.ts"))!.run!;
-    execFileSync("bash", ["-ec", run], { cwd: dir, env: {
-      PATH: process.env.PATH, RUNNER_TEMP: dir, BUILD_NUMBER: "42", MODE: mode,
-      MAC_HAND: "mac", MAC_DIGEST: "digest", PLATFORMS: "darwin-arm64",
-      STATION_MAC_SHA256: mode === "wrong hash" ? "0".repeat(64) : digest, CLOUDFLARE_API_TOKEN: "fixture",
-    } });
-    if (mode === "wrong hash") {
-      assert.ok(!existsSync(join(dir, "calls")));
-      assert.deepEqual(readdirSync(join(dir, "deltas")), []);
-      return;
-    }
-    assert.equal(readFileSync(join(dir, "calls"), "utf8"), `${dir}/archives\n${dir}/deltas\n`);
-    assert.deepEqual(readFileSync(join(dir, "uploaded"), "utf8").trim().split("\n").sort(), [key, key + ".delta"]);
-    assert.equal(readFileSync(join(dir, "deltas", fragment), "utf8"), "{}");
-    assert.deepEqual(readdirSync(join(dir, "deltas/station/archive/beta")), []);
-  });
+for (const key of ${JSON.stringify(keys)}) {
+  writeFileSync("deltas/" + key, "package");
+  writeFileSync("deltas/" + key + ".delta", "delta");
+}
+for (const frag of ${JSON.stringify(fragments)}) {
+  writeFileSync("deltas/" + frag, "{}");
+}`);
+      const env: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH, RUNNER_TEMP: dir, BUILD_NUMBER: "42", MODE: mode,
+        PLATFORMS: shard.platforms.join(" "), CLOUDFLARE_API_TOKEN: "fixture",
+      };
+      if (shard.handEnv === "MAC") {
+        env.MAC_HAND = "mac";
+        env.MAC_DIGEST = "digest";
+        env.STATION_MAC_SHA256 = mode === "wrong hash" ? "0".repeat(64) : digest;
+      } else {
+        env.OTHER_HAND = "other";
+        env.OTHER_DIGEST = "digest";
+        env.STATION_LINUX_X64_SHA256 = mode === "wrong hash" ? "0".repeat(64) : digest;
+        env.STATION_WIN32_ARM64_SHA256 = mode === "wrong hash" ? "0".repeat(64) : digest;
+      }
+      execFileSync("bash", ["scripts/station-deltas.sh"], { cwd: dir, env });
+      if (mode === "wrong hash") {
+        assert.ok(!existsSync(join(dir, "calls")));
+        assert.deepEqual(readdirSync(join(dir, "deltas")), []);
+        return;
+      }
+      assert.equal(readFileSync(join(dir, "calls"), "utf8"), `${dir}/archives\n${dir}/deltas\n`);
+      const expected = keys.flatMap((k) => [k, k + ".delta"]).sort();
+      assert.deepEqual(readFileSync(join(dir, "uploaded"), "utf8").trim().split("\n").sort(), expected);
+      for (const frag of fragments) {
+        assert.equal(readFileSync(join(dir, "deltas", frag), "utf8"), "{}");
+      }
+      assert.deepEqual(readdirSync(join(dir, "deltas/station/archive/beta")), []);
+    });
+  }
 }
 
 test("preview runs the ARM64 installer from the build artifact with its relative inputs", t => {

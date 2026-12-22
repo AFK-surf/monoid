@@ -39,6 +39,8 @@ jobs:
       build_number: ${{ steps.plan.outputs.build_number }}
       range: ${{ steps.plan.outputs.range }}
       missing_natives: ${{ steps.natives.outputs.missing_natives }}
+      missing_mac_natives: ${{ steps.natives.outputs.missing_mac_natives }}
+      missing_other_natives: ${{ steps.natives.outputs.missing_other_natives }}
     steps:
       - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -91,12 +93,24 @@ jobs:
           missing_natives=$(printf '%s\n' "$all" \
             | grep -E '^(launcher|mesh|runner|rescue|screen|screen-linux|agent-desktop|helper|cli|updater|mar|pion-reader|station-pion|shell-station|shell-apple-station):(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)$' \
             | xargs || true)
+          missing_mac_natives=
+          missing_other_natives=
+          for spec in $missing_natives; do
+            case "$spec" in
+              *:darwin-arm64) missing_mac_natives="${missing_mac_natives:+$missing_mac_natives }$spec" ;;
+              *) missing_other_natives="${missing_other_natives:+$missing_other_natives }$spec" ;;
+            esac
+          done
           echo "missing_natives=$missing_natives" >> "$GITHUB_OUTPUT"
+          echo "missing_mac_natives=$missing_mac_natives" >> "$GITHUB_OUTPUT"
+          echo "missing_other_natives=$missing_other_natives" >> "$GITHUB_OUTPUT"
           echo "missing_natives=${missing_natives:-none}"
+          echo "missing_mac_natives=${missing_mac_natives:-none}"
+          echo "missing_other_natives=${missing_other_natives:-none}"
 
   wait-natives:
     needs: [plan]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && needs.plan.outputs.missing_natives != '' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && needs.plan.outputs.missing_mac_natives != '' }}
     runs-on: ubuntu-24.04
     # main's alone: waits on pipeline.yml's and main-natives-linux.yml's publishers (a cold station-pion or reader build
     # takes their whole 5 minutes, then the upload), ending at once when they are published or no publisher is left.
@@ -121,51 +135,14 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
-      - name: Wait for missing station native archives
+      - name: Wait for missing Mac station native archives
         env:
           GH_TOKEN: ${{ github.token }}
-          MISSING_NATIVES: ${{ needs.plan.outputs.missing_natives }}
+          MISSING_MAC_NATIVES: ${{ needs.plan.outputs.missing_mac_natives }}
         run: |
           set -euo pipefail
-          read -ra targets <<< "$MISSING_NATIVES"
-          t0=$(date +%s)
-          grace=30
-          last_liveness=0
-          while :; do
-            still=$(node scripts/native.ts missing "${targets[@]}")
-            if [ -z "$still" ]; then
-              echo "all required station native archives are published"
-              exit 0
-            fi
-            now=$(date +%s)
-            if [ $(( now - t0 )) -ge "$grace" ] && [ $(( now - last_liveness )) -ge 15 ]; then
-              last_liveness=$now
-              pipe_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?branch=main&event=push&per_page=5" 2>/dev/null || true)
-              mn_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-natives-linux.yml/runs?branch=main&per_page=5" 2>/dev/null || true)
-              if [ -n "$pipe_json" ] && [ -n "$mn_json" ]; then
-                pipe_active=$(printf '%s' "$pipe_json" | jq -r '[.workflow_runs[]? | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")] | length' 2>/dev/null || echo 1)
-                mn_active=$(printf '%s' "$mn_json" | jq -r '[.workflow_runs[]? | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")] | length' 2>/dev/null || echo 1)
-                if [ "$pipe_active" = 0 ] && [ "$mn_active" = 0 ]; then
-                  still=$(node scripts/native.ts missing "${targets[@]}")
-                  if [ -z "$still" ]; then
-                    echo "all required station native archives are published"
-                    exit 0
-                  fi
-                  pipe_sha=$(printf '%s' "$pipe_json" | jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[]? | select(.head_sha == $sha) | "\(.id):\(.status)/\(.conclusion // "none")"][0] // "none"' 2>/dev/null || echo unknown)
-                  mn_sha=$(printf '%s' "$mn_json" | jq -r --arg sha "$GITHUB_SHA" '[.workflow_runs[]? | select(.head_sha == $sha) | "\(.id):\(.status)/\(.conclusion // "none")"][0] // "none"' 2>/dev/null || echo unknown)
-                  echo "::error::no active main native publisher remains (pipeline=$pipe_sha, main-natives-linux=$mn_sha) and station native archives are still missing: $(printf '%s' "$still" | tr '\n' ' ')"
-                  exit 1
-                fi
-              fi
-            fi
-            rem=$(( JOB_END - 10 - $(date +%s) ))
-            if [ "$rem" -le 0 ]; then
-              echo "::error::timed out waiting for station native archives: $(printf '%s' "$still" | tr '\n' ' ')"
-              exit 1
-            fi
-            echo "waiting for remaining station native archives (${rem}s left): $(printf '%s' "$still" | tr '\n' ' ')"
-            sleep $(( rem < 5 ? rem : 5 ))
-          done
+          read -ra missing_mac <<< "$MISSING_MAC_NATIVES"
+          bash scripts/wait-natives.sh --deadline "$JOB_END" --poll-interval 2 -- "${missing_mac[@]}"
 
   station-mac:
     needs: [plan, wait-natives]
@@ -238,8 +215,8 @@ jobs:
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
 
   station-other:
-    needs: [plan, wait-natives]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) }}
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       hand: ${{ steps.hand.outputs.key }}
@@ -249,8 +226,11 @@ jobs:
       win32_x64_sha256: ${{ steps.stage.outputs.win32_x64_sha256 }}
       win32_arm64_sha256: ${{ steps.stage.outputs.win32_arm64_sha256 }}
     environment: production
-    timeout-minutes: 5
+    # main's alone: overlaps setup, build:node, and already-published native fetches with wait-natives.sh, so it shares
+    # wait-natives' cold-publisher timeout ceiling while failing fast when no publisher remains.
+    timeout-minutes: 12
     steps:
+      - run: echo "JOB_END=$(( $(date +%s) + 695 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
@@ -274,7 +254,44 @@ jobs:
           STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_DIR: ${{ runner.temp }}/release
-        run: sh .github/release.sh station --station-other
+          MISSING_OTHER_NATIVES: ${{ needs.plan.outputs.missing_other_natives }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MISSING_OTHER_NATIVES" ]; then
+            sh .github/release.sh station --station-other
+            exit 0
+          fi
+          ready_dir="$RUNNER_TEMP/native-ready"
+          rm -rf "$ready_dir" && mkdir -p "$ready_dir"
+          read -ra missing_other <<< "$MISSING_OTHER_NATIVES"
+          watcher_pid=
+          cleanup() {
+            if [ -n "${watcher_pid:-}" ] && [ "$watcher_pid" -gt 0 ] 2>/dev/null; then
+              kill "$watcher_pid" 2>/dev/null || true
+              wait "$watcher_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+          bash scripts/wait-natives.sh \
+            --deadline "$JOB_END" \
+            --ready-dir "$ready_dir" \
+            --platforms "linux-x64 linux-arm64 win32-x64 win32-arm64" \
+            --poll-interval 2 \
+            -- "${missing_other[@]}" &
+          watcher_pid=$!
+          release_status=0
+          STILLFAIL_NATIVE_READY_DIR="$ready_dir" STILLFAIL_MISSING_NATIVES="$MISSING_OTHER_NATIVES" \
+            sh .github/release.sh station --station-other || release_status=$?
+          if [ "$release_status" -ne 0 ]; then
+            kill "$watcher_pid" 2>/dev/null || true
+            wait "$watcher_pid" 2>/dev/null || true
+            watcher_pid=
+            exit "$release_status"
+          fi
+          watcher_status=0
+          wait "$watcher_pid" || watcher_status=$?
+          watcher_pid=
+          exit "$watcher_status"
       - id: stage
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -384,36 +401,20 @@ jobs:
           sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
 
-  deltas-station:
-    needs: [plan, wait-natives, station-mac, station-other]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' && needs.station-other.result == 'success' }}
+  deltas-station-mac:
+    needs: [plan, wait-natives, station-mac]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-natives.result) && needs.station-mac.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
     continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: darwin-arm64
-            platforms: "darwin-arm64"
-          - name: linux-x64-win32-arm64
-            platforms: "linux-x64 win32-arm64"
-          - name: linux-arm64-win32-x64
-            platforms: "linux-arm64 win32-x64"
     env:
-      PART: station-${{ matrix.name }}
-      PLATFORMS: ${{ matrix.platforms }}
+      PART: station-darwin-arm64
+      PLATFORMS: "darwin-arm64"
       BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
       MAC_HAND: ${{ needs.station-mac.outputs.hand }}
       MAC_DIGEST: ${{ needs.station-mac.outputs.hand_sha256 }}
-      OTHER_HAND: ${{ needs.station-other.outputs.hand }}
-      OTHER_DIGEST: ${{ needs.station-other.outputs.hand_sha256 }}
       STATION_MAC_SHA256: ${{ needs.station-mac.outputs.archive_sha256 }}
-      STATION_LINUX_X64_SHA256: ${{ needs.station-other.outputs.linux_x64_sha256 }}
-      STATION_LINUX_ARM64_SHA256: ${{ needs.station-other.outputs.linux_arm64_sha256 }}
-      STATION_WIN32_X64_SHA256: ${{ needs.station-other.outputs.win32_x64_sha256 }}
-      STATION_WIN32_ARM64_SHA256: ${{ needs.station-other.outputs.win32_arm64_sha256 }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
@@ -440,80 +441,58 @@ jobs:
       - name: Download station packages in parallel and make deltas together
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/deltas" "$RUNNER_TEMP/release/beta"
-          deadline_end=$(( $(date +%s) + 230 ))
-          read -ra platforms <<< "$PLATFORMS"
-          restore() {
-            STILLFAIL_HAND_EXPECT_SHA256="${2:?missing handoff digest}" bash scripts/with-timeout.sh "@$((deadline_end - 45))" sh scripts/release-put.sh --unhand "$RUNNER_TEMP/$1" "${3:?missing handoff}"
-          }
-          hands=()
-          if [[ " $PLATFORMS " == *" darwin-arm64 "* ]]; then
-            restore mac "$MAC_DIGEST" "$MAC_HAND" &
-            hands+=("$!")
-          fi
-          if [[ "$PLATFORMS" != darwin-arm64 ]]; then
-            restore other "$OTHER_DIGEST" "$OTHER_HAND" &
-            hands+=("$!")
-          fi
-          for pid in "${hands[@]}"; do wait "$pid"; done
-          declare -A hashes=(
-            [darwin-arm64]="$STATION_MAC_SHA256"
-            [linux-x64]="$STATION_LINUX_X64_SHA256"
-            [linux-arm64]="$STATION_LINUX_ARM64_SHA256"
-            [win32-x64]="$STATION_WIN32_X64_SHA256"
-            [win32-arm64]="$STATION_WIN32_ARM64_SHA256"
-          )
-          pids=()
-          extensions=()
-          for p in "${platforms[@]}"; do
-            case "$p" in win32-*) ext=zip ;; *) ext=tar.gz ;; esac
-            extensions+=("$ext")
-            dir="$RUNNER_TEMP/other"
-            if [[ "$p" == darwin-arm64 ]]; then dir="$RUNNER_TEMP/mac"; fi
-            (
-              STILLFAIL_UNSTAGE_MATCH="stillfail-station-$p.$ext" bash scripts/with-timeout.sh "@$((deadline_end - 45))" sh scripts/release-put.sh --unstage "$dir" &&
-                mv "$dir/beta/stillfail-station-$p.$ext" "$RUNNER_TEMP/release/beta/"
-            ) &
-            pids+=("$!")
-          done
-          platform_args=()
-          archives=()
-          mkdir -p "$RUNNER_TEMP/archives/station/archive/beta"
-          for i in "${!pids[@]}"; do
-            if wait "${pids[i]}"; then
-              p=${platforms[i]}
-              ext=${extensions[i]}
-              pkg="$RUNNER_TEMP/release/beta/stillfail-station-$p.$ext"
-              digest=$(sha256sum "$pkg")
-              if [[ ${digest%% *} != "${hashes[$p]}" ]]; then
-                echo "::warning::deltas-station: wrong archive hash for $p"
-                continue
-              fi
-              key="station/archive/beta/${BUILD_NUMBER}-${hashes[$p]}-$p.$ext"
-              ln "$pkg" "$RUNNER_TEMP/archives/$key" || cp "$pkg" "$RUNNER_TEMP/archives/$key"
-              archives+=("$key")
-              platform_args+=(--platform "$p" --expect-sha256 "$p=${hashes[$p]}")
-            else
-              echo "::warning::deltas-station: could not download ${platforms[i]}"
-            fi
-          done
-          delta_budget=$(( deadline_end - $(date +%s) - 25 ))
-          if (( ${#platform_args[@]} == 0 || delta_budget < 10 )); then
-            echo "::warning::deltas-station: no packages or too little time left"
-            exit 0
-          fi
-          # Upload verified archives while the unprivileged worker makes the deltas.
-          bash scripts/with-timeout.sh "@$deadline_end" sh scripts/release-put.sh --files "$RUNNER_TEMP/archives" &
-          archive_put_pid=$!
-          delta_status=0
-          (unset CLOUDFLARE_API_TOKEN; bash scripts/with-timeout.sh "@$deadline_end" node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --station-build "$BUILD_NUMBER" --channel beta --deadline "$delta_budget" "${platform_args[@]}") || delta_status=$?
-          # --files takes the files it put. Keep the worker's copies for a retry on failure.
-          if wait "$archive_put_pid"; then
-            for key in "${archives[@]}"; do rm -f "$RUNNER_TEMP/deltas/$key"; done
-          fi
-          if (( delta_status )); then exit "$delta_status"; fi
-          bash scripts/with-timeout.sh "@$deadline_end" sh scripts/release-put.sh --files "$RUNNER_TEMP/deltas"
+        run: bash scripts/station-deltas.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", compression-level: 0, if-no-files-found: ignore, retention-days: 1 }
+
+  deltas-station-other:
+    needs: [plan, station-other]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.plan.outputs.station == 'true' && needs.station-other.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-win32-arm64
+            platforms: "linux-x64 win32-arm64"
+          - name: linux-arm64-win32-x64
+            platforms: "linux-arm64 win32-x64"
+    env:
+      PART: station-${{ matrix.name }}
+      PLATFORMS: ${{ matrix.platforms }}
+      BUILD_NUMBER: ${{ needs.plan.outputs.build_number }}
+      OTHER_HAND: ${{ needs.station-other.outputs.hand }}
+      OTHER_DIGEST: ${{ needs.station-other.outputs.hand_sha256 }}
+      STATION_LINUX_X64_SHA256: ${{ needs.station-other.outputs.linux_x64_sha256 }}
+      STATION_LINUX_ARM64_SHA256: ${{ needs.station-other.outputs.linux_arm64_sha256 }}
+      STATION_WIN32_X64_SHA256: ${{ needs.station-other.outputs.win32_x64_sha256 }}
+      STATION_WIN32_ARM64_SHA256: ${{ needs.station-other.outputs.win32_arm64_sha256 }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-deltas-station-paths
+          sparse-checkout-cone-mode: false
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *beta-station-deltas-station-paths
+          sparse-checkout-cone-mode: false
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+      - uses: ./.github/actions/node
+      - name: Download station packages in parallel and make deltas together
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: bash scripts/station-deltas.sh
       - uses: actions/upload-artifact@v7
         with: { name: "deltas-${{ env.PART }}-${{ github.sha }}", path: "${{ runner.temp }}/deltas", compression-level: 0, if-no-files-found: ignore, retention-days: 1 }
 
@@ -553,7 +532,7 @@ jobs:
           if-no-files-found: error
 
   put-station:
-    needs: [plan, changelog-build, station, deltas-station]
+    needs: [plan, changelog-build, station, deltas-station-mac, deltas-station-other]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.changelog-build.result == 'success' && needs.station.result == 'success'
     runs-on: ubuntu-24.04
     environment: production
