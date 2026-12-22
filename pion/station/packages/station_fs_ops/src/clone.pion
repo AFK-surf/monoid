@@ -3,6 +3,7 @@
 // file system cannot share extents; a verified clone takes a donor only by its exact size and Git blob id.
 
 import "base_codec"
+import "crypto"
 import "fs"
 import "ioerr"
 import "os"
@@ -345,7 +346,7 @@ fn walk_nofollow(w : World, root : String, rel : String) -> Option[(fs::Dir, Str
 /// Reads `src` from its start through `blob <size>\0` SHA-1, copying into `dst` when given: false where it is not
 /// `size` bytes long or its id is not `hash`.
 fn verify_blob(w : World, src : fs::File, dst : Option[fs::File], size : Int64, hash : String) -> Result[Bool, ioerr::IoError] {
-  let h = Sha1Fast::new()
+  let h = crypto::Sha1::new()
   h.update(("blob " + size.to_string()).to_bytes())
   h.update(Bytes::new(1))
   let buf = Bytes::new(262144)
