@@ -460,7 +460,7 @@ export class Logins {
   input(id: string, given: { text?: unknown; key?: unknown }): void {
     const e = this.#entry(id);
     if (!e.run.active) throw new Refused(409, tr(this.#lang(), "station.machineLogin.ended"));
-    if (e.run.secret) throw new Refused(409, "this command asks for a secret (a password or token, read without echo): nothing is typed into it here. Use the tool's browser or device-code login instead (gh auth login --web, az login --use-device-code…), or tell the person this tool cannot be logged in this way");
+    if (e.run.secret) throw new Refused(409, "this command asks for a secret (a password or token, read without echo): nothing is typed into it here. Use the tool's browser or device-code login instead (gh auth login --web, az login --use-device-code…), or ask the person how they prefer to authenticate");
     if (typeof given.key === "string") {
       if (!(given.key in KEYS)) throw new Refused(400, `key: one of ${Object.keys(KEYS).join(", ")}`);
       e.run.input({ key: given.key as Key });

@@ -39,8 +39,7 @@ People see this chat's tabs in their app either way, and may close or drive them
 
 Rules:
 
-- Use it, not a Chrome or Chromium you launch yourself, for anything behind a login: sites often refuse to sign in an
-  automated one, and the vault's sign-ins go only into this one.
+- The vault's sign-ins go only into this browser.
 - `sign_in`, `screen` and `computer` work the same on both engines.
 - Close the tabs you are done with.
 - `browser` with action `tabs` lists this chat's tabs; `stop` closes this chat's environment (its tabs and the
@@ -64,14 +63,14 @@ is the one way to ask:
   `sign_in {site, done: true, name, about}` (it is kept in their vault if they chose so on the card, with no other card;
   other chats then ask for it instead of signing in again; `name` and `about` as skill stillfail-vault says, so that they
   know what it is: 路由器后台登录态（经家里那台 Mac 转发到 127.0.0.1:8443）, not 127.0.0.1 登录态), or `sign_in {site, stuck: "what is left"}` in their language.
-- It does not wait: go on with what does not need it, else end your turn need_human (about the card). Do not post the
-  tab's screen for a sign-in yourself, and never ask for a password or a code in the chat.
+- It does not wait: go on with what does not need it, else end your turn need_human (about the card). Prefer the `sign_in` card over posting
+  the tab's screen or asking for credentials in chat, so passwords stay in the person's password manager/vault.
 - The vault's sign-in ran out (the site asks you to sign in although it was granted): sign in with the site's passkey if
   it offers one (below: the browser signs it), else `sign_in {site, again: true}`.
 - Passkeys: both engines have a platform authenticator of their own (each tab of this chat's Chrome, and Farview's
   profile), so a site asking for a passkey already stored in that sign-in signs with it automatically, with no prompt,
-  and one the site makes is kept with the sign-in. Never register a new passkey on a person's account unless they
-  explicitly ask you to add one.
+  and one the site makes is kept with the sign-in. Ask the account owner before registering a new passkey on their
+  account.
 - A sign-in made before each chat had its own environment is still in the station's own profile: `secret_save {…,
   kind: "browser", browser: "station"}` reads it from there.
 
@@ -82,7 +81,8 @@ on it, in the screenshot's pixels: a tab of this browser (`browser:<targetId>`, 
 (`desktop`). For web pages prefer DevTools (Playwright, chrome-devtools-mcp): they read and act on the page itself and
 are faster and surer. Use `computer` for native apps on the desktop, and for what DevTools cannot reach (a browser
 dialog, a canvas). A person watching sees you work; while one is driving the screen your input by coordinates is
-refused, with the device they hold it from, so wait or ask them. When you are stuck, hand over as below.
+refused (naming the device they hold it from) until they release it or approve you taking control. When a person needs
+to interact directly, you can hand the tab over as below.
 
 On the desktop prefer an app's accessibility tree to screenshots: `computer {action: "tree", app}` (no app: the apps
 running) gives its window as text, an element a line with its ref (e12). `click`, `type`, `set` (replace a field's
@@ -95,11 +95,7 @@ click.
 
 ## When a person is needed
 
-A captcha or a consent that only a person may give (a sign-in: `sign_in`, above): leave the page on that step, give
-the tab to a person with the `screen` tool (a link that opens the tab in their still.fail app, where they see it and
-type into it; post it on a line of its own and people see the screen's card), ask in the chat with need_human ("solve
-the captcha"), and end your turn.
-When they say it is done, carry on in the same tab.
-
-Never ask for passwords or codes in the chat, and never type someone's credentials you were not given for that
-purpose.
+When a page needs a person to act directly (such as a captcha or consent; for a sign-in use `sign_in` above), the
+`screen` tool returns a link that opens that tab in their still.fail app so they can view and type into it. Post that
+link on a line of its own (it renders as the screen's card) with `need_human` and wait for their reply to continue in
+the same tab.

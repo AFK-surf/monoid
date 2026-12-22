@@ -411,7 +411,7 @@ setTimeout(main, 120);
     assert.ok(instr.includes("HOST_MACHINE_MEM"), "<station-memory> present");
     assert.ok(!instr.includes("HOST_PERSON_MEM"), "<person-memory> skipped in Comma Task");
     assert.ok(instr.includes("<comma-memory>\nComma fact A\n</comma-memory>"), "<comma-memory> injected");
-    assert.ok(instr.includes("strictly read-only in a Comma Task"), "read-only Comma rule present");
+    assert.ok(instr.includes("read-only in a Comma Task"), "read-only Comma rule present");
     assert.ok(!instr.includes("Route memory into four layers"), "four-layer write rules omitted");
 
     await waitFor("declared all_done from real turn end", () =>
