@@ -34,7 +34,7 @@ fn ProfileDoor::models_due(self : ProfileDoor, db : sql_db::Db, p : base_codec::
   if self.is_console_only() { return false }
   let id = field(p, "id")
   let at = match self.models_asked_at(db, id) { Some(at) => at; None => return false }
-  if self.quota_polling_paused(db, id) { return false }
+  if self.tokens.checks.contains(id) || self.quota_polling_paused(db, id) { return false }
   if field(p, "runtime") == "agy" && !self.tokens.models_asked_at.contains(id) {
     match status_of(db, id).0 {
       Some(c) => {
@@ -100,6 +100,33 @@ fn ProfileDoor::refresh_due_models(self : ProfileDoor, db : sql_db::Db, ps : Arr
     taken.set(field(due[pick].1, "id"), true)
     if self.refresh_models_of(db, due[pick].1, now) { any = true }
     n = n + 1L
+  }
+  self.retry_due_transient_checks(db, ps, now, taken) || any
+}
+
+// Count completions even if a repeated check changes nothing in the overview.
+fn TokenQuotas::note_check_result(self : TokenQuotas, id : String, check : base_codec::Json, now : Int64) -> Unit {
+  if field(check, "state") == "failed" && field(check, "reason") == "transient" {
+    let streak = match self.check_retry_backoff.get(id) { Some((n, _)) => n + 1; None => 1 }
+    self.check_retry_backoff.set(id, (streak, now + quota_backoff_delay_ms(streak)))
+  } else {
+    let _ = self.check_retry_backoff.remove(id)
+  }
+}
+
+fn ProfileDoor::retry_due_transient_checks(self : ProfileDoor, db : sql_db::Db, ps : Array[base_codec::Json], now : Int64, taken : Map[String, Bool]) -> Bool {
+  if self.is_console_only() { return false }
+  let mut any = false
+  for p in ps {
+    let id = field(p, "id")
+    if taken.contains(id) || self.tokens.checks.contains(id) || prop(p, "enabled") is Bool(false) || is_borrowed(p) { continue }
+    let check = match self.status_of_with_pending(db, id).0 { Some(c) => c; None => continue }
+    if field(check, "state") != "failed" || field(check, "reason") != "transient" || self.quota_polling_paused(db, id) { continue }
+    let due = match self.tokens.check_retry_backoff.get(id) {
+      Some((_, at)) => at
+      None => match prop(check, "checkedAt") { Num(t, _) if t > 0.0 => t.to_int64() + QUOTA_EVERY_MS; _ => 0L }
+    }
+    if now >= due && self.refresh_models_of(db, p, now) { any = true }
   }
   any
 }

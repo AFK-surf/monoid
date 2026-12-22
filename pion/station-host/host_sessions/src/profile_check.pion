@@ -112,7 +112,7 @@ pub fn agy_token_ready(text : String) -> Bool {
   }
 }
 
-fn check_result_at(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
+fn check_result_at(now : Int64, state : String, detail : String, models : Option[Array[String]], plan : Option[String], reason : String = "transient") -> base_codec::Json {
   let listed = match models {
     Some(ms) => {
       let arr : Array[base_codec::Json] = []
@@ -127,6 +127,7 @@ fn check_result_at(now : Int64, state : String, detail : String, models : Option
     ("models", listed),
     ("checkedAt", base_codec::json_int64(now)),
   ]
+  if state == "failed" { fields.push(("reason", base_codec::json_str(reason))) }
   match plan {
     Some(p) if p != "" => fields.push(("plan", base_codec::json_str(p)))
     _ => ()
@@ -134,8 +135,8 @@ fn check_result_at(now : Int64, state : String, detail : String, models : Option
   base_codec::json_obj(fields)
 }
 
-fn check_result(w : World, state : String, detail : String, models : Option[Array[String]], plan : Option[String]) -> base_codec::Json {
-  check_result_at(clock_now_ms(w), state, detail, models, plan)
+fn check_result(w : World, state : String, detail : String, models : Option[Array[String]], plan : Option[String], reason : String = "transient") -> base_codec::Json {
+  check_result_at(clock_now_ms(w), state, detail, models, plan, reason)
 }
 
 fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true) -> Array[String] {
@@ -329,7 +330,7 @@ fn check_api_provider_core(
   }
   let at = match station_drivers::resolve_endpoints(source, effective_endpoint, protocol) {
     Some(e) => e
-    None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None)
+    None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None, "config")
   }
   if source.served && effective_endpoint.is_none() {
     return check_result_at(now, "ok", words.tr("station.profile.servedCold", [("provider", source.name)]), None, None)
@@ -339,7 +340,7 @@ fn check_api_provider_core(
   }
   if source.id == "google-vertex" {
     if station_drivers::vertex_account_project(key).is_none() {
-      return check_result_at(now, "failed", words.tr("station.profile.vertexKeyInvalid", []), None, None)
+      return check_result_at(now, "failed", words.tr("station.profile.vertexKeyInvalid", []), None, None, "auth")
     }
     return check_result_at(now, "unknown", words.tr("station.profile.vertexUnchecked", []), None, None)
   }
@@ -350,7 +351,7 @@ fn check_api_provider_core(
     Some(u) => u
     None => match at.responses {
       Some(u) => u
-      None => match at.anthropic { Some(u) => u + "/v1"; None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None) }
+      None => match at.anthropic { Some(u) => u + "/v1"; None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None, "config") }
     }
   }
   let anthropic_only = at.chat.is_none() && at.responses.is_none()
@@ -378,7 +379,7 @@ fn check_api_provider_core(
     match http_fn("POST", list_at + "/chat/completions", ph, "{}", 15000) {
       Ok((st, _)) if st == 401 || st == 403 => {
         if is_login { return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
-        return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+        return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st))
       }
       Ok((st, _)) if st >= 500 => return check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
       Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
@@ -387,7 +388,7 @@ fn check_api_provider_core(
   }
   if source.id == "openrouter" {
     match http_fn("GET", list_at + "/key", headers, "", 15000) {
-      Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+      Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st))
       Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
       Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
       _ => ()
@@ -396,8 +397,9 @@ fn check_api_provider_core(
   match http_fn("GET", list_at + "/models", headers, "", 15000) {
     Ok((st, _)) if st == 401 || st == 403 => {
       if is_login { return check_result_at(now, "login", words.tr("station.profile.kimiSignedOut", []), None, None) }
-      check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None)
+      check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", source.name), ("status", st.to_string())]), None, None, http_check_failure(st))
     }
+    Ok((st, _)) if station_drivers::is_kimi_code(Some(source.id)) && (st < 200 || st >= 300) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", source.name), ("status", st.to_string())]), None, None)
     Ok((st, _)) if st < 200 || st >= 300 => check_result_at(now, "unknown", words.tr("station.profile.noModelList", [("provider", source.name)]), None, None)
     Ok((_, body)) => {
       let models = parse_model_ids(body, true)
@@ -405,6 +407,10 @@ fn check_api_provider_core(
     }
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
+}
+
+fn http_check_failure(status : Int) -> String {
+  if status == 401 || status == 403 { "auth" } else { "transient" }
 }
 
 fn check_opencode_go_core(
@@ -418,7 +424,7 @@ fn check_opencode_go_core(
   let hdrs = [("authorization", "Bearer " + use_key)]
   match http_fn("GET", base + "/v1/usage", hdrs, "", 15000) {
     Ok((st, _)) if is_login && (st == 401 || st == 403) => return check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
-    Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
+    Ok((st, _)) if st < 200 || st >= 300 => return check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
     _ => ()
   }
@@ -427,7 +433,8 @@ fn check_opencode_go_core(
       let models = parse_model_ids(body, false)
       check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
     }
-    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None)
+    Ok((st, _)) if is_login && (st == 401 || st == 403) => check_result_at(now, "login", words.tr("station.profile.consoleSignedOut", []), None, None)
+    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.modelsUnreadable", [("provider", "OpenCode Go"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
 }
@@ -445,7 +452,7 @@ fn check_anthropic_api_core(
       let models = parse_model_ids(body, false)
       check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
     }
-    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None)
+    Ok((st, _)) => check_result_at(now, "failed", words.tr("station.profile.keyRefused", [("provider", "Anthropic"), ("status", st.to_string())]), None, None, http_check_failure(st))
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
 }
@@ -477,7 +484,9 @@ fn check_cursor_subscription_core(
       let ms = parse_model_ids(body, false, sort_ids=false)
       if ms.length() > 0 { Some(ms) } else { None }
     }
-    _ => None
+    Ok((st, _)) if st == 401 || st == 403 => return check_result_at(now, "login", words.tr("station.profile.cursorKeyRevoked", []), None, None)
+    Ok((st, _)) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", "HTTP " + st.to_string())]), None, None)
+    Err(e) => return check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }
   let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
   check_result_at(now, "ok", detail, models, None)
@@ -588,13 +597,13 @@ fn check_profile_into(
           _ => base
         }
       }
-      Err("too_old") => check_result(w, "failed", words.tr("station.vibe.tooOld", [("version", station_drivers::VIBE_MIN_VERSION)]), None, None)
+      Err("too_old") => check_result(w, "failed", words.tr("station.vibe.tooOld", [("version", station_drivers::VIBE_MIN_VERSION)]), None, None, "config")
       Err("probe_exited") => check_result(w, "failed", words.tr("station.vibe.probeExited", []), None, None)
       Err("probe_timed_out") => check_result(w, "failed", words.tr("station.vibe.probeTimedOut", []), None, None)
       Err(err) => {
         let reason = parse_acp::classify("vibe", err)
         let st = if reason == "auth" && is_sub { "needs_login" } else { "failed" }
-        check_result(w, st, err, None, None)
+        check_result(w, st, err, None, None, if reason == "auth" { "auth" } else { "transient" })
       }
     }
     return match result {
@@ -664,7 +673,7 @@ fn check_profile_checked(
       let urls = colab_urls_for(w)
       return colab_check_with(w, stop, home, urls, words, clock_now_ms(w))
     }
-    return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
+    return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
   }
 
   if kind == "opencode-go" {
@@ -687,7 +696,7 @@ fn check_profile_checked(
     let provider_id = field(access, "provider")
     let source = match station_drivers::find_source(provider_id) {
       Some(s) => s
-      None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None)
+      None => return check_result(w, "failed", words.tr("station.profile.unknownProvider", []), None, None, "config")
     }
     let key = if is_login && (provider_id == "kimi-code" || provider_id == "kimi-code-global") {
       let (k_tok, signed_out) = maybe_renew_kimi_before_check(w, stop, home, provider=provider_id)
@@ -880,7 +889,7 @@ fn check_profile_checked(
           return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
         }
         if field(probed, "state") == "blocked" {
-          return check_result(w, "failed", field(probed, "detail"), None, plan)
+          return check_result(w, "failed", field(probed, "detail"), None, plan, "blocked")
         }
         let detail = if email != "" { words.tr("station.profile.signedIn", []) + words.tr("station.list.comma", []) + email } else { words.tr("station.profile.signedIn", []) }
         return check_result(w, "ok", detail, None, plan)
@@ -963,8 +972,8 @@ fn fx_env_check(w : World, stop : host_runtime::CancelToken, data : String, prof
   }
   match run_status_cmd(w, stop, ["fx", "doctor", "auth", "--json"], env_set, unset, home) {
     Some((_, stdout, _)) => match station_drivers::fx_doctor(stdout) {
-      Some((auth, _, detail)) if auth == "missing" => check_result(w, "failed", words.tr("station.profile.fxNoKey", [("detail", detail)]), None, None)
-      Some((_, false, detail)) => check_result(w, "failed", words.tr("station.profile.fxKeyRefused", [("detail", detail)]), None, None)
+      Some((auth, _, detail)) if auth == "missing" => check_result(w, "failed", words.tr("station.profile.fxNoKey", [("detail", detail)]), None, None, "auth")
+      Some((_, false, detail)) => check_result(w, "failed", words.tr("station.profile.fxKeyRefused", [("detail", detail)]), None, None, "auth")
       Some(_) => check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
       None => check_result(w, "failed", words.tr("station.profile.checkError", [("error", "fx doctor auth --json")]), None, None)
     }

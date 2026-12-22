@@ -43,17 +43,29 @@ while IFS= read -r line; do
 done
 `;
 
-test("the core makes a new chat on a station whose one account failed its check, and shows why its turn cannot run", { skip: off, timeout: 120_000 }, async () => {
-  const w = await coreAndStation(coreBin, REFUSING, { refuseKey: true });
+test("an account refusal stops new chats and explains why an existing chat cannot run", { skip: off, timeout: 120_000 }, async () => {
+  let refuse = false;
+  const w = await coreAndStation(coreBin, REFUSING, { refuseKey: () => refuse });
+  w.core.send({ id: 13, subscribe: { topic: "overview", station: w.st } });
+  w.core.send({ id: 11, subscribe: { topic: "chats", scope: WS } });
+  const account = (state: "ok" | "failed", reason?: string) => w.core.until(13, (v) => {
+    const seen = v?.profiles?.[0]?.check;
+    return seen?.state === state && seen.reason === reason;
+  }, `the core sees the account as ${state}`);
+  await account("ok");
+  const picked = await w.core.call(20, "newChat.create", { station: w.st, scope: WS, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  refuse = true;
   const checked = await ask(w.door, "POST", "/profiles/p/check", {}, { "stillfail-lang": "en" });
   assert.equal(checked.status, 200, checked.text);
   const check = checked.json.check ?? checked.json;
   assert.equal(check.state, "failed", checked.text);
+  assert.equal(check.reason, "auth", checked.text);
   assert.equal(check.detail, "Anthropic refused this key (401)", checked.text);
-  w.core.send({ id: 11, subscribe: { topic: "chats", scope: WS } });
-  await w.core.until(11, (v) => v?.glyph?.online === 1, "the station linked");
-  const picked = await w.core.call(20, "newChat.create", { station: w.st, scope: WS, key: "" });
-  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  await account("failed", "auth");
+  const rejected = await w.core.call(22, "newChat.create", { station: w.st, scope: WS, key: "" });
+  assert.equal(rejected.error?.code, "invalid_params", JSON.stringify(rejected));
+  assert.equal(rejected.error.message, "暂无可用的 Profile，请检查 Profile 或重新登录。");
   const sent = await w.core.call(21, "chat.send", { station: w.st, session: picked.ok.key, text: "the first words" });
   assert.ok(!sent.error, JSON.stringify(sent));
   // (listed as made on the station; its row's preview is whatever came last, the words or the refusal after them, so the

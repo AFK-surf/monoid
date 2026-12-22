@@ -39,6 +39,30 @@ fn enabled_profiles_of(overview : base_codec::Json) -> Array[base_codec::Json] {
   out
 }
 
+/// Only these check results remove a profile from the picker and the list of loans.
+pub fn unavailable_check_state(check : base_codec::Json) -> Option[String] {
+  match cj_string(check, "state") {
+    Some("failed") if cj_string(check, "reason") == Some("transient") => None
+    Some(state) if state == "failed" || state == "login" => Some(state)
+    _ => None
+  }
+}
+
+fn profile_available(p : base_codec::Json) -> Bool {
+  !cj_false(p, "enabled") && unavailable_check_state(cj_at(p, "check")).is_none()
+}
+
+/// Keep the bound account visible in existing chats even when a check prevents a new choice.
+fn available_profiles_of(overview : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for p in all_profiles_of(overview) {
+    if profile_available(p) {
+      out.push(p)
+    }
+  }
+  out
+}
+
 /// `runs`: whether a profile runs on `runtime`.
 fn profile_runs(p : base_codec::Json, runtime : String) -> Bool {
   ch_has(ch_strings(cj_arr(p, "runtimes")), runtime)
@@ -320,7 +344,7 @@ pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[
   } else {
     id
   }
-  let profiles = enabled_profiles_of(overview)
+  let profiles = available_profiles_of(overview)
   for i in 0..<profiles.length() {
     let p = profiles[i]
     if !profile_runs(p, runtime) {
@@ -492,7 +516,7 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
   let words : Map[String, Array[String]] = Map::new()
   let profiles : Array[ModelAccount] = []
   let fallback_efforts : Map[String, base_codec::Json] = Map::new()
-  for p in enabled_profiles_of(overview) {
+  for p in available_profiles_of(overview) {
     let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
     if rts.length() == 0 {
       continue
@@ -727,7 +751,7 @@ pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, 
   let ids_of : Map[String, Array[String]] = Map::new()
   let profiles_of : Map[String, Array[base_codec::Json]] = Map::new()
   let acp_defaults : Array[base_codec::Json] = []
-  let profiles = enabled_profiles_of(overview)
+  let profiles = available_profiles_of(overview)
   for i in 0..<profiles.length() {
     let p = profiles[i]
     if !profile_runs(p, runtime) {
@@ -1196,7 +1220,7 @@ pub fn has_borrowable_options_lazy(
     if !cj_true(ov, "sharing") {
       continue
     }
-    let profiles = enabled_profiles_of(ov)
+    let profiles = available_profiles_of(ov)
     for j in 0..<profiles.length() {
       let p = profiles[j]
       if !profile_lent_map(p, own_here) {
@@ -1284,7 +1308,7 @@ pub fn borrowable_options(
     let mark = station_mark_of(Some(s), s.name)
     let from_text = base_codec::json_str(i18n::tr(lang, "core-views.models.on_station", args=[("station", s.name)]))
     let from_name = base_codec::json_str(s.name)
-    let profiles = enabled_profiles_of(ov)
+    let profiles = available_profiles_of(ov)
     for j in 0..<profiles.length() {
       let p = profiles[j]
       if !profile_lent_map(p, own_here) {
@@ -1433,7 +1457,7 @@ pub fn station_lends(stations : Array[base_codec::Json], here : String, overview
     if !cj_true(o, "sharing") {
       continue
     }
-    let profiles = enabled_profiles_of(o)
+    let profiles = available_profiles_of(o)
     for j in 0..<profiles.length() {
       if profile_lent(profiles[j], own_here) && ch_strings(cj_arr(profiles[j], "models")).length() > 0 {
         return true

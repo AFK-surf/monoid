@@ -400,17 +400,22 @@ export type World = { station: Launched; data: string; id: string; door: Connect
 /// `claude`: what the station's Claude Code is instead of the fake that answers (fault-replica-retire-harness.ts `binOf`).
 /// `hub`: a made-up Monoid Hub the cloud names for the workspace, and the core's env (its Hub timers shortened).
 /// `refuseKey`: answer this station's Anthropic model probes with a 401 on the local plane.
-export async function coreAndStation(coreBin: string, claude?: string, options?: { hub?: Hub; env?: Record<string, string>; refuseKey?: boolean }): Promise<World> {
+export async function coreAndStation(coreBin: string, claude?: string, options?: { hub?: Hub; env?: Record<string, string>; refuseKey?: () => boolean }): Promise<World> {
   const relay = await relayUp();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const s = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
   // (the station says a build the core still talks to: stationDir's 9400 is under its OLDEST_STATION)
   fs.writeFileSync(path.join(s.app, "BUILD"), `${BUILD.replace(/^0\.1\./, "")}\n`);
   const membership = { workspace: WS, workspace_name: "Probe", name: "probe-station", peers: [{ id: s.id, name: "probe-station", ips: [] }], grant_keys: grantKeys };
-  // A turn can trigger another account check. Give every probe the same answer as the initial one.
+  // A turn can trigger another account check. Read the current refusal on every probe.
   const p = await plane(
     () => ({ ...membership, workspaces: [], relay_url: relay, relay_urls: [relay] }),
-    (path) => options?.refuseKey && path.startsWith("/v1/models") ? [401, { error: { type: "authentication_error", message: "invalid x-api-key" } }] : null,
+    (path) => {
+      if (!options?.refuseKey || !path.startsWith("/v1/models")) return null;
+      return options.refuseKey()
+        ? [401, { error: { type: "authentication_error", message: "invalid x-api-key" } }]
+        : [200, { data: [{ id: "claude-opus-5-5" }] }];
+    },
   );
   fs.mkdirSync(path.join(s.data, "mesh"), { recursive: true });
   fs.writeFileSync(path.join(s.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: s.id, origin: p.origin, relay_url: relay, relay_urls: [relay], revocations: [] }));

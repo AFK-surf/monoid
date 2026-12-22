@@ -182,7 +182,7 @@ fn ProfileDoor::apply_quota_checked(
     base_codec::json_obj_set(rf, "detail", base_codec::json_str(detail))
     base_codec::json_obj_set(rf, "checkedAt", sql_db::int64_to_json(now))
     match profile { Some(p) if field(p, "runtime") == "codex" => base_codec::json_obj_set(rf, "codexRevoked", base_codec::json_bool(true)); _ => () }
-    let revoked = base_codec::json_obj(rf)
+    let revoked = without_key(base_codec::json_obj(rf), "reason")
     let _ = db.run_profile_status_profile(
       "INSERT INTO profile_status(profile,check_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json",
       [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(revoked))], id

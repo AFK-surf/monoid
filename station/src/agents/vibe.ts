@@ -343,6 +343,8 @@ const STEER = "vibe:";
 const BRIDGE_FILE = "vibe-bridge.py";
 const BRIDGE = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? `../../assets/agents/${BRIDGE_FILE}` : `./${BRIDGE_FILE}`, import.meta.url));
 
+export class VibeTooOld extends Error {}
+
 /// Whether Vibe `version` (its `agentInfo.version`) is one the station runs.
 export function vibeVersionOk(version: unknown): boolean {
   const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(typeof version === "string" ? version : "");
@@ -561,7 +563,7 @@ export class VibeDriver extends AcpDriver<VibeSession> {
 
   /// Too old a Vibe (one without delegated OIDC, resume, or config options) is refused, with what to do.
   protected async initialized(_session: VibeSession, answer: Json) {
-    if (!vibeVersionOk(answer.result?.agentInfo?.version)) throw new Error(tr(stationLang(), "station.vibe.tooOld", { version: VIBE_MIN_VERSION }));
+    if (!vibeVersionOk(answer.result?.agentInfo?.version)) throw new VibeTooOld(tr(stationLang(), "station.vibe.tooOld", { version: VIBE_MIN_VERSION }));
   }
 
   protected async ready(session: VibeSession, options: OpenOptions, probe: boolean) {

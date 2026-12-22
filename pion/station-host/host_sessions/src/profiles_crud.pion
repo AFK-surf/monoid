@@ -148,6 +148,7 @@ fn ProfileDoor::edit_profile(self : ProfileDoor, w : World, db : sql_db::Db, own
     overview,
     catalog=station_sessions::check_allowed_models(stored_check_json(db, id)),
     on_updated=Some(fn(body_keys : Array[String], next_prof : base_codec::Json) -> Unit {
+      let _ = self.tokens.check_retry_backoff.remove(id)
       self.tokens.clear_quota_backoff(id)
       if prop(next_prof, "enabled") is Bool(false) {
         let _ = self.tokens.agy.due.remove(id)
@@ -551,6 +552,7 @@ fn ProfileDoor::edit_profile_with(
 }
 
 fn ProfileDoor::delete_profile_status(self : ProfileDoor, db : sql_db::Db, id : String) -> Unit {
+  let _ = self.tokens.check_retry_backoff.remove(id)
   self.tokens.status_writes.drop(id)
   let _ = db.run_profile_status_profile("DELETE FROM profile_status WHERE profile=?1", [base_codec::json_str(id)], id)
 }

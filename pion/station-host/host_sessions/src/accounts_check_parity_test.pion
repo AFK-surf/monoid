@@ -84,6 +84,11 @@ test "parity(accounts-check): jev zero-HTTP, google-vertex zero-HTTP, opencode-g
   let oc_bad = check_opencode_go_core(now, "http://mock/zen/go", "bad", false, words, mock_provider)
   debug_assert(field(oc_bad, "state") == "failed", "opencode-go bad 401 failed")
   let ant_bad = check_anthropic_api_core(now, "http://mock/ant", "bad", words, mock_provider)
+  debug_assert(field(ant_bad, "reason") == "auth", "401 is an auth rejection")
+  for status in [408, 429, 503] {
+    let outage = check_anthropic_api_core(now, "http://mock/ant", "bad", words, fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((status, "")) })
+    debug_assert(field(outage, "reason") == "transient", "retry temporary HTTP errors")
+  }
   debug_assert(field(ant_bad, "state") == "failed" && saw_x_api_key == "bad", "anthropic-api sends x-api-key")
   let own_good = check_api_provider_core(now, ac_source("custom"), Some("http://mock/own/v1"), Some("chat_completions"), "good", false, words, None, None, mock_provider)
   debug_assert(field(own_good, "state") == "unknown", "custom 404 -> unknown")

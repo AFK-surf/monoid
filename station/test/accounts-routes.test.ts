@@ -2439,13 +2439,13 @@ test("an own subscription's models are read again each hour, once, its copies to
     await time.adjust(5 * 60_000);
     await settle();
     assert.equal(checks, 2, "not asked again within the hour");
-    // A read that fails keeps what was found, and tells nobody.
+    // A read that fails keeps what was found and tells copies about the change in health.
     listed = null;
     for (let i = 0; i < 12; i++) await time.adjust(5 * 60_000);
     await settle();
     assert.equal(checks, 3);
     assert.deepEqual(t.accounts.health("ag").check?.models, ["gemini-4-neon", "gemini-helium"]);
-    assert.deepEqual(told, ["ag"]);
+    assert.deepEqual(told, ["ag", "ag"]);
   } finally {
     await t.close();
   }
@@ -3400,6 +3400,51 @@ test("allowlist policy snapshots the selections of discovered Devin Fusion pairs
     assert.deepEqual(kept().allowedModels, ["claude-opus-5-5", on]);
     assert.equal((await t.call("PUT", "/profiles/p1", { modelPolicy: "blocklist" }))[0], 200);
     assert.deepEqual(kept().disabledModels, [off]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("transient checks retry unchanged failures with backoff and tell copies only on health changes", async () => {
+  const time = testClock();
+  const data = temp("check-retry");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "ag", runtime: "claude", home: "homes/ag", access: { kind: "anthropic-api", key: "fixture" } }],
+    connects: [],
+  }));
+  let reason = "transient";
+  let checks = 0;
+  const told: string[] = [];
+  const t = await rig({
+    data, clock: time.clock, checkOnStart: true,
+    shared: { status: async () => ({ check: null, quota: null }), hostName: () => "Studio", view: () => null, statusUpdated: (id: string) => told.push(id) },
+    check: async () => {
+      checks++;
+      return reason ? { state: "failed", reason, detail: "same", models: null, checkedAt: 0 } : { state: "ok", detail: "ok", models: null, checkedAt: 0 };
+    },
+  });
+  try {
+    const tick = async () => { await time.adjust(300_000); await settle(); };
+    await time.adjust(3_000);
+    await settle();
+    assert.equal(checks, 1);
+    await tick();
+    for (const rounds of [1, 3, 6, 12, 12]) {
+      const before: number = checks;
+      for (let i = 1; i < rounds; i++) await tick();
+      assert.equal(checks, before);
+      await tick();
+      assert.equal(checks, before + 1);
+    }
+    assert.deepEqual(told, []);
+    for (reason of ["auth", "config", "blocked", "transient", ""]) {
+      await t.accounts.askedCheck("ag", "en", true);
+      const before: number = checks;
+      await tick();
+      await tick();
+      assert.equal(checks, before + (reason === "transient" ? 1 : 0));
+    }
+    assert.deepEqual(told, Array(5).fill("ag"));
   } finally {
     await t.close();
   }

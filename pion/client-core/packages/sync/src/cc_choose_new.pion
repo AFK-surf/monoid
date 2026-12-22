@@ -344,6 +344,13 @@ fn ClientCore::choose_choice_of(self : ClientCore, addr : String, of_name : Stri
   }
 }
 
+fn all_profiles_unavailable(profiles : Array[base_codec::Json]) -> Bool {
+  for p in profiles {
+    if present::unavailable_check_state(present::cj_at(p, "check")).is_none() { return false }
+  }
+  profiles.length() > 0
+}
+
 /// `#onStationFor`: `#onStation` of control `of_name` (a board draft's of its station's models whole).
 fn ClientCore::choose_on_station_for(self : ClientCore, addr : String, of_name : String) -> Result[(Array[base_codec::Json], present::Resolved), String] {
   if of_name == "new" {
@@ -620,7 +627,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   }
   let have = read_profiles.is_some()
   set("waiting", base_codec::json_bool(!have))
-  let lends = have && profiles.length() == 0 && !joined && self.choose_lends(scope_ws, addr)
+  let unavailable = have && options.length() == 0 && all_profiles_unavailable(profiles)
+  let lends = have && (profiles.length() == 0 || unavailable) && !joined && self.choose_lends(scope_ws, addr)
   let mut disabled = false
   let mut not_in_workspace = false
   for i in 0..<all.length() {
@@ -633,7 +641,9 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   }
   let scope_missing = !joined && not_in_workspace
   set("profileScopeMissing", base_codec::json_bool(scope_missing))
-  let blocked : Option[String] = if have && profiles.length() == 0 {
+  let blocked : Option[String] = if unavailable && lends {
+    None
+  } else if have && profiles.length() == 0 {
     if lends {
       None
     } else if disabled {
@@ -656,6 +666,10 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   }
   let problem : Option[String] = if !have {
     Some(i18n::tr(lang, "core-logic.choose.problem.loading", args=[("name", name)]))
+  } else if unavailable && lends {
+    Some(i18n::tr(lang, "core-logic.choose.problem.unavailable_borrow", args=[("name", name)]))
+  } else if unavailable {
+    Some(i18n::tr(lang, "core-logic.choose.problem.unavailable_profiles", args=[("name", name)]))
   } else if lends && not_in_workspace {
     Some(i18n::tr(lang, "core-logic.choose.problem.scope_borrow", args=[("name", name)]))
   } else if lends {
