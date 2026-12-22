@@ -107,16 +107,22 @@ test "B3 F-11 F-12 F-15: build_connects_overview emits workerBind, feishu subobj
   let done_ch : Channel[String] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      match box.receive() {
-        Some(ConnectsCmd::ListOverviews(reply_ch)) => {
-          let _ = reply_ch.send(overviews_payload)
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(ConnectsCmd::ListOverviews(reply_ch))) => {
+            let _ = reply_ch.send(overviews_payload)
+          }
+          _ => break
         }
-        _ => ()
       }
     })
     let items = build_connects_overview(w, data, handle, Map::new())
+    box.stop()
+    handle.browser.stop()
     let _ = done_ch.send(base_codec::json_stringify(base_codec::json_arr(items)))
   })
+  box.release(w)
+  handle.browser.release(w)
   let items = match done_ch.recv() {
     Some(raw) => match base_codec::json_parse(raw) { Ok(base_codec::Json::Arr(xs)) => xs; _ => panic("bad overview arr") }
     None => panic("no overview items")
@@ -208,12 +214,14 @@ test "B3 F-22: NameBook persists non-Telegram people/channels to *-names.json an
   let port = tcp_local_port(w, listener)
   let base = "http://127.0.0.1:" + port.to_string()
   let req_count = AtomicInt::new(0)
+  let srv_stop = AtomicInt::new(0)
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       for _ in 0..<3 {
         let peer = tcp_accept(w, listener)
         if peer < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, peer); break }
         let _ = req_count.fetch_add(1)
         let raw = tcp_read(w, peer, 4096)
         let resp_body = if raw.contains("/users.info") {
@@ -235,6 +243,9 @@ test "B3 F-22: NameBook persists non-Telegram people/channels to *-names.json an
     // Cached calls must not hit HTTP again
     slack_learn_person(w, stop, people, base, "xoxb-test", "sl1", "U100", data=data, team_id="T_TEAM")
     slack_learn_channel(w, stop, people, base, "xoxb-test", "sl1", "C_ENG", data=data, team_id="T_TEAM")
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
   })
   tcp_close(w, listener)
 
@@ -327,18 +338,26 @@ test "B3 review P2-6 & P2-7: F-15 first-connect error vs post-connect reconnecti
   let t_port = tcp_local_port(w, t_listener)
   let t_stop = host_runtime::CancelToken::new()
   let live_tname : Channel[String] = Channel::new(1)
+  let t_srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       let peer = tcp_accept(w, t_listener)
       if peer >= 0 {
-        let req = tcp_read(w, peer, 4096)
-        debug_assert(req.contains("/open-apis/tenant/v2/tenant/query"), "F-12: fetches tenant/v2/tenant/query")
-        let body = "{\"code\":0,\"data\":{\"tenant\":{\"name\":\"Live Org\",\"tenant_key\":\"tk_live\"}}}"
-        let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
-        tcp_close(w, peer)
+        if t_srv_stop.load() != 0 {
+          tcp_close(w, peer)
+        } else {
+          let req = tcp_read(w, peer, 4096)
+          debug_assert(req.contains("/open-apis/tenant/v2/tenant/query"), "F-12: fetches tenant/v2/tenant/query")
+          let body = "{\"code\":0,\"data\":{\"tenant\":{\"name\":\"Live Org\",\"tenant_key\":\"tk_live\"}}}"
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+          tcp_close(w, peer)
+        }
       }
     })
     let fetched = feishu_fetch_tenant_name(w, t_stop, "http://127.0.0.1:" + t_port.to_string(), "t-tok")
+    t_srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", t_port)
+    if wake >= 0 { tcp_close(w, wake) }
     let _ = live_tname.send(fetched)
   })
   tcp_close(w, t_listener)
@@ -357,14 +376,20 @@ test "B3 review P2-6 & P2-7: F-15 first-connect error vs post-connect reconnecti
   let done_ch : Channel[String] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      match box.receive() {
-        Some(ConnectsCmd::ListOverviews(reply_ch)) => { let _ = reply_ch.send(overviews_payload) }
-        _ => ()
+      while true {
+        match box.recv_timeout(5000L) {
+          Ok(Some(ConnectsCmd::ListOverviews(reply_ch))) => { let _ = reply_ch.send(overviews_payload) }
+          _ => break
+        }
       }
     })
     let items = build_connects_overview(w, data, handle, Map::new())
+    box.stop()
+    handle.browser.stop()
     let _ = done_ch.send(base_codec::json_stringify(base_codec::json_arr(items)))
   })
+  box.release(w)
+  handle.browser.release(w)
 
   // Wave 4 P2-1 (a) & (b): stale worker A late write & late exit cannot overwrite or clear newer worker B (rebind + reconnect)
   // Case 1: rebind to new app (cli_new)
@@ -486,19 +511,27 @@ test "B3 review P1-1, P1-2, P2-9: NameBook cold-start offline hit, all platforms
   debug_assert(namebook_lookup_person_for_surface(data, "feishu:tk1", "fs_cold", "ou_cold") == Some("冷启动张三"), "Wave2 Item 2: exact Feishu connect hits")
 
   // Failed lookup triggers 10-min backoff: second immediate call must make 0 HTTP calls
+  let srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       let peer = tcp_accept(w, listener)
       if peer >= 0 {
-        let _ = hits.fetch_add(1)
-        let _ = tcp_read(w, peer, 2048)
-        let body = "{\"ok\":false,\"error\":\"user_not_found\"}"
-        let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
-        tcp_close(w, peer)
+        if srv_stop.load() != 0 {
+          tcp_close(w, peer)
+        } else {
+          let _ = hits.fetch_add(1)
+          let _ = tcp_read(w, peer, 2048)
+          let body = "{\"ok\":false,\"error\":\"user_not_found\"}"
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+          tcp_close(w, peer)
+        }
       }
     })
     slack_learn_person(w, stop, fresh_people, base, "xoxb-tok", "sl_cold", "U_MISS", data=data, team_id="T_COLD")
     slack_learn_person(w, stop, fresh_people, base, "xoxb-tok", "sl_cold", "U_MISS", data=data, team_id="T_COLD")
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
   })
   tcp_close(w, listener)
   debug_assert(hits.load() == 1, "P2-9: failed lookup must back off and not retry immediately")
@@ -570,17 +603,25 @@ test "B3 Wave2 Item 1: concurrent NameBook writes never clobber same file and Sl
   let port = tcp_local_port(w, listener)
   let base = "http://127.0.0.1:" + port.to_string()
   let learned_ch : Channel[Option[(String, String, String, Int64)]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       let peer = tcp_accept(w, listener)
       if peer >= 0 {
-        let _ = tcp_read(w, peer, 4096)
-        let body = "{\"ok\":true,\"user\":{\"id\":\"U_ACK\",\"profile\":{\"display_name\":\"Ack Alice\",\"email\":\"ack@example.com\"}}}"
-        let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
-        tcp_close(w, peer)
+        if srv_stop.load() != 0 {
+          tcp_close(w, peer)
+        } else {
+          let _ = tcp_read(w, peer, 4096)
+          let body = "{\"ok\":true,\"user\":{\"id\":\"U_ACK\",\"profile\":{\"display_name\":\"Ack Alice\",\"email\":\"ack@example.com\"}}}"
+          let _ = tcp_write(w, peer, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+          tcp_close(w, peer)
+        }
       }
     })
     let res = slack_learn_person_mem(w, stop, people, base, "xoxb-tok", "sl_ack", "U_ACK", data=ack_data, team_id="T_ACK", persist=false)
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
     let _ = learned_ch.send(res)
   })
   tcp_close(w, listener)
@@ -637,11 +678,13 @@ test "B3 rows-parity: NameBook lowercases email, always emits picture key, persi
   let deferred_bot : Channel[Option[(String, String, String, Int64)]] = Channel::new(1)
   let deferred_bot_2 : Channel[Option[(String, String, String, Int64)]] = Channel::new(1)
 
+  let srv_stop = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       for _ in 0..<4 {
         let peer = tcp_accept(w, listener)
         if peer < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, peer); break }
         let raw = tcp_read(w, peer, 4096)
         let body = if raw.contains("user=U_ADA") {
           "{\"ok\":true,\"user\":{\"id\":\"U_ADA\",\"is_bot\":false,\"profile\":{\"display_name\":\"Ada\",\"email\":\"Ada@Example.test\",\"image_72\":\"\"}}}"
@@ -663,6 +706,9 @@ test "B3 rows-parity: NameBook lowercases email, always emits picture key, persi
     let _ = deferred_bot_2.send(bot_rec_2)
     slack_learn_person(w, stop, people, base, "xoxb-tok", "sl_n", "USLACKBOT", data=data, team_id="T_N")
     feishu_learn_person(w, stop, people, base, "t-tok", "fs_n", "ou_ada", data=data)
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
   })
   tcp_close(w, listener)
 
