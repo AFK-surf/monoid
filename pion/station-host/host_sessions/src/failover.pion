@@ -1124,7 +1124,10 @@ fn handle_turn_ended_failover_with(
         }
         Switched(_from, _to, _next_rt, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
         // (a subscription's session that may not be handed off now ends as rate-limited: never to another station's key)
-        SpentHere => false
+        SpentHere => {
+          log_handoff_refusal(w_opt, key, "rate_limit_spent_here", "subscription session cannot be handed off")
+          false
+        }
         Exhausted => {
           // Turn-end rate_limit exhaustion trigger: submit non-blocking cross-station handoff on `connect_pool`.
           // If submitted, suppress premature `rateLimit` notice until `CrossStationHandoffDone` settles.

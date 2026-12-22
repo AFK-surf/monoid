@@ -464,7 +464,7 @@ fn build_hub_fallback_described(
   existing_desc : Option[base_codec::Json],
 ) -> base_codec::Json {
   match existing_desc {
-    Some(d) if is_obj(d) && (field(d, "workspace") == "" || field(d, "workspace") == want_ws) => {
+    Some(d) if is_obj(d) && field(d, "kind") != "" && (field(d, "workspace") == "" || field(d, "workspace") == want_ws) => {
       if field(d, "workspace") == "" {
         return with_key(d, "workspace", base_codec::json_str(want_ws))
       }

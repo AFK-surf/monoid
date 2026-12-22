@@ -5,12 +5,14 @@
 // 4. `log_handoff_refusal` emits structured refusal lines without message bodies, secrets, or personal addresses.
 
 import "base_codec"
+import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
 import "station_mesh"
+import "station_store"
 import "station_sys"
 
 fn hbf_write_cloud(dir : String, station : String, ws : String) -> Unit {
@@ -310,8 +312,183 @@ test "handoff_bugs: Bug 3 Phase 1 unifies directory claim routing truth and Hub 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "handoff_bugs: Bug 3 directory-claim-only resolve feeds handoff_handle_prepare and hub fallback rejects kind-less desc" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("bug3-dir-only")
+  hbf_write_cloud(dir, "station-a", "ws-1")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "write empty config")
+  let fp = "fp-dir-only-2"
+  let claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("dir-only")), ("origin", base_codec::json_str("station-b"))])),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str(fp)),
+    ("name", base_codec::json_str("DirBot")),
+    ("botImage", base_codec::json_str("https://img.example.com/dir.png")),
+    ("team", base_codec::json_str("T_DIR")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("allowlist", base_codec::json_arr([base_codec::json_str("station-b"), base_codec::json_str("station-c")])),
+    ("holder", base_codec::json_str("station-b")),
+    ("epoch", base_codec::json_int64(2L)),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-1", "dir-only", "station-b", "station-b", 2L, fp, false))),
+  ])
+  debug_assert(host_upkeep::directory_merge(w, dir, [claim]).is_ok(), "merge directory-only claim")
+
+  let (host, hub_id, kid, korg, desc) = match resolve_handoff_connect_host(dir, "ws-1", "station-a", "dir-only@station-b", "slack") {
+    Ok(v) => v
+    Err(e) => panic("resolve_handoff_connect_host failed for dir-only claim: " + e)
+  }
+  debug_assert(host == "station-b" && hub_id == "", "expected holder station-b, got " + host)
+  debug_assert(kid == "dir-only" && korg == "station-b", "unexpected known connect")
+  debug_assert(field(desc, "workspace") == "ws-1", "desc workspace mismatch")
+  debug_assert(field(desc, "kind") == "slack", "desc kind must be slack, got: " + base_codec::json_stringify(desc))
+  debug_assert(field(desc, "mode") == "multi-session", "desc mode must be multi-session, got: " + base_codec::json_stringify(desc))
+  debug_assert(field(desc, "name") == "DirBot", "desc name mismatch")
+  debug_assert(field(desc, "team") == "T_DIR", "desc team mismatch")
+  debug_assert(field(desc, "botImage") == "https://img.example.com/dir.png", "desc botImage mismatch")
+  debug_assert(base_codec::json_stringify(prop(desc, "stations")) == "[\"station-b\",\"station-c\"]", "desc stations mismatch: " + base_codec::json_stringify(desc))
+
+  let dir_b = csh_test_dir("bug3-dir-only-target")
+  csh_write_config(dir_b, true)
+  let db_b = csh_test_db(dir_b)
+  let owner_b = wt_test_owner(dir_b)
+  let cloud_b = hbf_jp("{\"station\":\"station-b\",\"name\":\"Station B\",\"workspace\":\"ws-1\",\"origin\":\"https://app.example.test\"}")
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_PREPARE)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str("hid-bug3-dir-only")),
+    ("reason", base_codec::json_str("manual")),
+    ("origin", base_codec::json_obj([
+      ("station", base_codec::json_str("station-a")),
+      ("stationName", base_codec::json_str("Station A")),
+      ("session", base_codec::json_str("s-dir-only")),
+      ("link", base_codec::json_str("https://app.example.test/o/ws-1/station-a/s-dir-only")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("workspacePath", base_codec::json_str("/tmp/ws-a")),
+    ])),
+    ("session", base_codec::json_obj([
+      ("connect", base_codec::json_str("dir-only@station-b")),
+      ("knownConnect", base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])),
+      ("connectHost", base_codec::json_str(host)),
+      ("described", desc),
+      ("title", base_codec::json_str("Dir Claim Handoff")),
+      ("createdBy", base_codec::json_str("lin@example.com")),
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-sonnet-4-6")),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([
+        ("surface", base_codec::json_str("slack:T_DIR")),
+        ("channel", base_codec::json_str("C_1")),
+        ("threadTs", base_codec::json_str("1700.1")),
+        ("title", base_codec::json_str("Dir Claim Handoff")),
+        ("autoTitle", base_codec::json_str("")),
+      ]),
+    ])),
+  ])
+  match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", prep_req, 3000L) {
+    Ok(v) => debug_assert(field(v, "session") != "", "expected prepared target session")
+    Err(e) => panic("target handoff_handle_prepare must accept dir-only claim desc: " + e)
+  }
+
+  let hub_row = base_codec::json_obj([
+    ("connectId", base_codec::json_str("dir-only")),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("kind", base_codec::json_str("slack")),
+    ("mode", base_codec::json_str("multi-session")),
+    ("name", base_codec::json_str("DirBot")),
+    ("team", base_codec::json_str("T_DIR")),
+    ("has", base_codec::json_arr([])),
+  ])
+  let poisoned = base_codec::json_obj([("workspace", base_codec::json_str("ws-1"))])
+  let rebuilt = build_hub_fallback_described("ws-1", "slack", hub_row, Some(claim), Some(poisoned))
+  debug_assert(field(rebuilt, "kind") == "slack", "build_hub_fallback_described must rebuild kind-less existing_desc, got: " + base_codec::json_stringify(rebuilt))
+  debug_assert(field(rebuilt, "workspace") == "ws-1" && field(rebuilt, "mode") == "multi-session", "rebuilt workspace/mode mismatch")
+  let valid_existing = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])
+  let kept = build_hub_fallback_described("ws-1", "slack", hub_row, Some(claim), Some(valid_existing))
+  debug_assert(field(kept, "kind") == "feishu", "valid existing_desc with kind must be preserved")
+
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
 test "handoff_bugs: Bug 4 refusal log line format is structured and omits secrets or message text" {
   let line = handoff_refusal_log_line("sess-1", "rate_limit_subscription_only", "handoff already in progress for this session")
   debug_assert(line == "handoff: skipped session=sess-1 reason=rate_limit_subscription_only err=handoff already in progress for this session", "unexpected line: " + line)
   log_handoff_refusal(None, "sess-1", "pre_turn_profile_unavailable", "connect pool unavailable")
+}
+
+test "handoff_bugs: Bug 4 handoff_outcome_log_err sanitizes and truncates, and async fail and SpentHere paths run cleanly" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(handoff_outcome_log_err("") == "unknown", "empty error must log unknown")
+  debug_assert(handoff_outcome_log_err(" \r\n\t ") == "unknown", "whitespace-only error must log unknown")
+
+  let dirty = "line1\r\n\tlin@example.com sk-ant-api03-abcdefghijklmnopqrstuv \"secret body\"\nline2"
+  let cleaned = handoff_outcome_log_err(dirty)
+  debug_assert(!cleaned.contains("\r") && !cleaned.contains("\n") && !cleaned.contains("\t"), "control whitespace must be collapsed: " + cleaned)
+  debug_assert(!cleaned.contains("lin@example.com"), "email must be scrubbed: " + cleaned)
+  debug_assert(!cleaned.contains("sk-ant-api03-"), "secret token must be scrubbed: " + cleaned)
+  debug_assert(!cleaned.contains("secret body"), "quoted body must be scrubbed: " + cleaned)
+  debug_assert(cleaned.contains("line1") && cleaned.contains("<email>") && cleaned.contains("<secret>") && cleaned.contains("line2"), "expected sanitized placeholders: " + cleaned)
+
+  let long_ascii = StringBuilder::new()
+  for _ in 0..<300 { long_ascii.write_string("a") }
+  let cut_ascii = handoff_outcome_log_err(long_ascii.to_string())
+  debug_assert(cut_ascii.length() == 240, "ascii error must cap at 240 bytes, got " + cut_ascii.length().to_string())
+
+  let long_utf8 = StringBuilder::new()
+  for _ in 0..<300 { long_utf8.write_string("中") }
+  let cut_utf8 = handoff_outcome_log_err(long_utf8.to_string())
+  debug_assert(cut_utf8.length() == 720 && cut_utf8.ends_with("中"), "utf8 error must cap at 240 Unicode scalars without splitting bytes, got len=" + cut_utf8.length().to_string())
+
+  // Real actor paths: `handle_cross_station_handoff_done` None branch and `handle_turn_ended_failover_with` SpentHere branch.
+  let dir = csh_test_dir("bug4-paths")
+  hbf_write_cloud(dir, "station-a", "ws-1")
+  let cfg_text = "{\"profiles\":[{\"id\":\"sub-a\",\"name\":\"sub-a\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + dir + "/h-sub\",\"access\":{\"kind\":\"subscription\"},\"enabled\":true,\"models\":[\"claude-sonnet-4-6\"]}],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), 384), "write config")
+  let init_db = csh_test_db(dir)
+  init_db.close()
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic("attach: " + e) }
+  let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("missing db") }
+  fo_set_status(db, "sub-a", "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":0}],\"checkedAt\":100}")
+  let owner = wt_test_owner(dir)
+  owner.failover.handoff_pool = Some(WaitPool::new(1, 8))
+  owner.failover.handoff_plane = Some(host_mesh::PlaneInbox::new())
+  owner.failover.handoff_here = "station-a"
+
+  // 1) Async failure (`pending_reply: None`) sets cooldown/skip without altering control flow.
+  csh_seed_session(db, "s-async-fail", "feishu-1", "feishu:feishu-1", "oc_1", "om_af", 0, 1)
+  owner.failover.handoff_in_flight.set("s-async-fail", 7L)
+  scope(w, fn(s : Scope) -> Unit {
+    handle_cross_station_handoff_done(w, s, engine, db, owner, dir, None, CrossStationHandoffOutcome::{
+      deferred: false, resolved_runtime: "", choice: None, token: 7L, key: "s-async-fail", ws: "ws-1",
+      reason: "pre_turn_exhausted", ok: false, retain_in_flight: false,
+      to: "", to_name: "", target_session: "", target_link: "", handoff_id: "",
+      error: "connect host station-b\ndescribe failed for lin@example.com",
+      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+      turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+    })
+  })
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-async-fail"), "in-flight cleared on async failure")
+  debug_assert(owner.failover.handoff_failed_at.contains("s-async-fail"), "cooldown set on pre_turn_exhausted")
+  debug_assert(owner.failover.handoff_skip_preturn.get("s-async-fail") == Some("skip"), "skip mark set on pre_turn_exhausted")
+
+  // 2) SpentHere: pinned subscription session cannot be handed off, returns false and submits no job.
+  csh_seed_session(db, "s-spent", "feishu-1", "feishu:feishu-1", "oc_1", "om_sp", 1, 1)
+  debug_assert(db.run("UPDATE sessions SET profile='sub-a' WHERE key='s-spent'", []).is_ok(), "set sub-a profile")
+  let handled = handle_turn_ended_failover_with(
+    Some(w), None, engine, db, owner, "s-spent",
+    r2_make_run("sub-a", "t-spent", ["sub-a"]),
+    "rate_limit", 5000L, 6000L,
+    fail_kind=TurnFailKind::RateLimit,
+  )
+  debug_assert(!handled, "SpentHere must return false")
+  debug_assert(!owner.failover.handoff_in_flight.contains("s-spent"), "SpentHere must not submit handoff job")
+
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
