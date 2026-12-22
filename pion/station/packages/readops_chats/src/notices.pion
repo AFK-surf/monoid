@@ -1097,13 +1097,9 @@ pub fn turn_notices(
   if turn_is_null || !at_is_num || readops_core::num(at) < since || mb_json_eq(at, ended) {
     return Ok(base_codec::json_obj([("ended", ended), ("notices", base_codec::json_arr([]))]))
   }
-  match readops_core::one(
-    db,
-    "SELECT 1 AS x FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(_)) => return Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr([]))]))
-    Ok(None) => ()
+  match is_led(db, base_codec::json_str(key)) {
+    Ok(true) => return Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr([]))]))
+    Ok(false) => ()
     Err(e) => return Err(e)
   }
   let missing : Array[base_codec::Json] = []
@@ -1201,6 +1197,15 @@ pub fn turn_notices(
     }
   }
   Ok(base_codec::json_obj([("ended", at), ("notices", base_codec::json_arr(out))]))
+}
+
+/// Whether another chat's agent leads session `key`'s chat: how its turns end and what goes wrong in it is that agent's to
+/// hear (`opener_notice.pion`, opened.ts `settled`), never pushed to the person the chat is kept under.
+fn is_led(db : sql_db::Db, key : base_codec::Json) -> Result[Bool, readops_core::ReadError] {
+  match readops_core::one(db, "SELECT 1 AS x FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", [key]) {
+    Ok(row) => Ok(row.is_some())
+    Err(e) => Err(e)
+  }
 }
 
 /// `notices.ts` `saidNotices`.
@@ -1349,6 +1354,14 @@ pub fn said_notices(
       }
     }
     None => ()
+  }
+  let wrong = if no_wrong {
+    None
+  } else {
+    match is_led(db, session) {
+      Ok(led) => if led { None } else { wrong }
+      Err(e) => return Err(e)
+    }
   }
   match wrong {
     Some((n, what, pushed)) => {

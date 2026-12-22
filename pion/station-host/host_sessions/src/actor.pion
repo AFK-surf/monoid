@@ -2089,6 +2089,11 @@ fn actor_handle_ended_with(
     let _ = owner.clearing.remove(key)
   }
   let error = if afresh_said { None } else { error }
+  // (one stopped as its chat was archived that had said it was done ends as it said: opener_notice.pion)
+  let archived_done = !is_compact && owner.stopping.get(key) == Some(turn) && archived_after_done(db, key, turn)
+  if archived_done { let _ = owner.stopping.remove(key) }
+  let error = if archived_done { None } else { error }
+  let fail_kind = if archived_done { TurnFailKind::Other } else { fail_kind }
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
   // Trailing auth or silent-stall cleanup after a turn already declared its state (`actor_run_turn.pion`):
   // close the stale/hung process and preserve the declared state as `completed` instead of posting a false disconnect.
@@ -2146,7 +2151,12 @@ fn actor_handle_ended_with(
     let _ = owner.nudging.remove(key)
     clear_said_turn(owner, key)
     owner.failover.tools.reset_restarts(key)
+    // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
+    // chat's, told as it was archived)
+    let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
+    let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
     on_stopping(run)
+    match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
   }
   // A borrowed sign-in expired during a turn. Resume with fresh credentials.
