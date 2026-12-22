@@ -2677,8 +2677,8 @@ jobs:
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
-      # (not in the queue: its one-off gh-readonly-queue ref is never run again, and no other ref reads its caches)
-      - if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted' && github.event_name != 'merge_group' && steps.check-sc-cache-after.outputs.changed == 'true'
+      # (main only: PR and merge-queue refs are never run again, and no other ref reads caches saved there)
+      - if: steps.base-inputs.outputs.cache != 'false' && runner.environment != 'self-hosted' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.check-sc-cache-after.outputs.changed == 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/stillfail-check
@@ -2975,8 +2975,8 @@ jobs:
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
-      # (not in the queue: its one-off gh-readonly-queue ref is never run again, and no other ref reads its caches)
-      - if: needs.plan.outputs.check_linux_cache != 'false' && github.event_name != 'merge_group' && steps.check-cache-after.outputs.changed == 'true'
+      # (main only: PR and merge-queue refs are never run again, and no other ref reads caches saved there)
+      - if: needs.plan.outputs.check_linux_cache != 'false' && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.check-cache-after.outputs.changed == 'true'
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/stillfail-check
