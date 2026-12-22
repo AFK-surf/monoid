@@ -423,17 +423,20 @@ fn ClientCore::search_cached_hits(
   exclude : String,
   limit : Int,
   picker : Bool,
-  opened : Array[(String, String)], project : Option[String] = None,
+  opened : Array[(String, String)], project : Option[String] = None, mine_only~ : Bool = false,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  match self.chat_find_ranked(briefs, words, exclude, limit, picker, opened, project=project) {
-    Some(found) => return found
-    None => ()
-  }
-  if words.length() == 0 {
-    let leave_out = if picker { store::CHAT_FIND_PENDING + store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN } else { store::CHAT_FIND_PENDING }
-    match self.chat_find_recent(briefs, leave_out, limit, exclude=exclude, opened=opened, fallback_if_incomplete=true) {
+  // `chat_find` does not track `mine`; bypass it when `chats_mine_only` applies so others' chats cannot crowd out hits.
+  if !mine_only {
+    match self.chat_find_ranked(briefs, words, exclude, limit, picker, opened, project=project) {
       Some(found) => return found
       None => ()
+    }
+    if words.length() == 0 {
+      let leave_out = if picker { store::CHAT_FIND_PENDING + store::CHAT_FIND_LED + store::CHAT_FIND_HIDDEN } else { store::CHAT_FIND_PENDING }
+      match self.chat_find_recent(briefs, leave_out, limit, exclude=exclude, opened=opened, fallback_if_incomplete=true) {
+        Some(found) => return found
+        None => ()
+      }
     }
   }
   let stations : Array[String] = []
@@ -453,10 +456,10 @@ fn ClientCore::search_cached_hits(
     }
     views::listed_search_ranked_hits(
       self.db, briefs, stations, words, exclude, limit, self.lang,
-      eligible=eligible, opened=opened, filter_empty_eligible=true,
+      eligible=eligible, opened=opened, filter_empty_eligible=true, mine_only=mine_only,
     )
   } else {
-    views::listed_search_ranked_hits(self.db, briefs, stations, words, exclude, limit, self.lang, eligible=fn(doc) { search_in_project(doc, project) })
+    views::listed_search_ranked_hits(self.db, briefs, stations, words, exclude, limit, self.lang, eligible=fn(doc) { search_in_project(doc, project) }, mine_only=mine_only)
   }
   match res {
     sql::SqlResult::Ok((ranked, _)) => {
@@ -477,8 +480,9 @@ fn ClientCore::search_picker_chat_matches(
   exclude : String,
   limit : Int,
   opened : Array[(String, String)],
+  mine_only~ : Bool = false,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  self.search_cached_hits(briefs, words, exclude, limit, true, opened)
+  self.search_cached_hits(briefs, words, exclude, limit, true, opened, mine_only=mine_only)
 }
 
 // The index groups literal title matches together. Restore the same title tiers as the station merge
@@ -552,13 +556,13 @@ fn search_rank_candidate(score : Int, indexed : Bool) -> Option[Int] {
 }
 
 fn ClientCore::search_chat_matches(
-  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None, mine_only~ : Bool = false,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  let indexed = match self.search_indexed_matches(ws, briefs, words, limit, project=project) {
+  let indexed = match self.search_indexed_matches(ws, briefs, words, limit, project=project, mine_only=mine_only) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  if limit <= 0 || indexed.length() < limit || !self.chat_find_kept() ||
+  if mine_only || limit <= 0 || indexed.length() < limit || !self.chat_find_kept() ||
   (self.station_searches.find_partial && self.station_searches.find_defer) { return sql::SqlResult::Ok(indexed) }
   let frec = self.refs_frecency_in(ws)
   if frec.length() == 0 { return sql::SqlResult::Ok(indexed) }
@@ -590,13 +594,13 @@ fn ClientCore::search_chat_matches(
 }
 
 fn ClientCore::search_indexed_matches(
-  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None, mine_only~ : Bool = false,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  let indexed = match self.search_literal_chats(ws, briefs, words, limit, project=project) {
+  let indexed = match self.search_literal_chats(ws, briefs, words, limit, project=project, mine_only=mine_only) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  if limit <= 0 || briefs.is_empty() || !self.chat_find_kept() || !words::has_fallback_query(words) ||
+  if mine_only || limit <= 0 || briefs.is_empty() || !self.chat_find_kept() || !words::has_fallback_query(words) ||
   (self.station_searches.find_partial && self.station_searches.find_defer) { return sql::SqlResult::Ok(indexed) }
   let names : Map[String, String] = Map::new()
   let stations : Array[String] = []
@@ -669,13 +673,13 @@ fn ClientCore::search_indexed_matches(
 }
 
 fn ClientCore::search_literal_chats(
-  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None, mine_only~ : Bool = false,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, [], project=project) {
+  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, [], project=project, mine_only=mine_only) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(hits) => hits
   }
-  if words.length() == 0 || briefs.length() == 0 || limit <= 0 || self.rows_memo.cached_count() == 0 ||
+  if mine_only || words.length() == 0 || briefs.length() == 0 || limit <= 0 || self.rows_memo.cached_count() == 0 ||
   (self.station_searches.find_partial && self.station_searches.find_defer) || !self.chat_find_kept() || !self.chat_find_left() {
     return sql::SqlResult::Ok(indexed)
   }
@@ -770,7 +774,8 @@ fn ClientCore::with_local_search_messages(
   }
   self.ensure_search_chat_observer()
   let held = self.search_local_state(topic, ws)
-  let keys = stations.join("\n")
+  let mine_only = self.membership.chats_mine_only(ws)
+  let keys = stations.join("\n") + (if mine_only { "\n:mine" } else { "" })
   if keys != held.station_keys {
     held.station_keys = keys
     held.hits = None
@@ -799,6 +804,7 @@ fn ClientCore::with_local_search_messages(
         include_archived=include_archived, after_ms=after, before_ms=before, allow_empty_words=operators, force_post=force_post,
         post_filter=search_body_filter(unicode_terms_filter(words), filters),
         char_groups=views::unicode_search_char_groups(words),
+        mine_only=mine_only,
       )
       held.page_limit = walk_limit
       held.fallback = match words::cjk_fallback_terms(words) {
@@ -808,6 +814,7 @@ fn ClientCore::with_local_search_messages(
           include_archived=include_archived, after_ms=after, before_ms=before, force_post=force_post,
           post_filter=search_body_filter(Some(fn(text) { words::matches_all_with_cjk_fallback(text, words, folded=Some(vault_core::js_lower(text))) }), filters),
           char_groups=views::unicode_search_char_groups(terms),
+          mine_only=mine_only,
         ))
         None => None
       }
