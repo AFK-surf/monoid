@@ -719,7 +719,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
       .padding(.Is((sf::corner_inset, sf::corner_inset, sf::corner_inset, 12.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
+      let typed = sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
         match m().card {
           Option::Some(at) => match at.placeholder { placeholder => if utf16::trim(placeholder, chars=" \n\t") != "" {
             placeholder
@@ -728,17 +728,16 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
           }, _ => panic("unreachable") }
           _ => sf::t("web-main.decisions.replyPlaceholder")
         }
-      }, disabled=fn() { busy() || shut() }, solid=true, card_words=false)
-      // (⌘Enter, Ctrl+Enter elsewhere: sent from the field, as 回复 pressed)
-      .on_key(fn(k) {
-        if k.code == ui::key_code_enter && (k.mods & (ui::mod_cmd | ui::mod_ctrl)) != 0 && !shut() {
+      }, disabled=fn() { busy() || shut() }, solid=true, card_words=false, submitted=fn(_) {
+        if !shut() {
           send()
-          true
-        } else {
-          false
         }
       })
-      |> ignore
+      // Follow 快捷键's 发送 setting (prefs sendKey) just like composer_field_node.
+      ui::field_sends_by(typed, fn() {
+        let command = settings::sends_by_command(src.topic("prefs", collections::ordered_map_new()).get().value)
+        (sf::enter_sends(command=command), sf::command_sends(command))
+      })
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore
     // Bottom zone: hairline-separated action tray (`ask_tray_node`) with concentric `回复` button.
