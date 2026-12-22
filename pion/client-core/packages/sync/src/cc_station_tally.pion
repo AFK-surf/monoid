@@ -228,7 +228,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     s.now.push(("archive", fn(topic : protocol::Topic) -> Bool { topic_scope(self, topic) == at }))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
-  } else if kind == "history_catching" || kind == "counts_running" {
+  } else if kind == "history_catching" || kind == "counts_running" || kind == "chats_listed" {
     // In-memory counts can change placement without an overview write.
     if kind == "counts_running" { s.running_changed.push(at) }
     s.chats_head = true

@@ -1127,7 +1127,7 @@ pub fn StationEvents::apply_snapshot(
         }
         _ => ()
       }
-      self.publish_changed_rows(changed_chats, first[0])
+      self.publish_changed_rows(changed_chats, first[0], listed_now=first[0])
       if reconcile { self.read_committed(OverlayDomain::Shared, archive_epoch) }
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
