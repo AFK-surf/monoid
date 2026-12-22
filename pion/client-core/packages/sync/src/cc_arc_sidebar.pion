@@ -169,25 +169,32 @@ fn ClientCore::chats_project_arc(
         limit: window + 1,
       }
       let pin_f = views::ChatFilter::{ ..flat, unread: flat.unread || a.unread_only }.to_store()
-      let pin_ck = base_codec::json_stringify(base_codec::json_arr([
-        base_codec::json_str(stations.join("\u{1}")),
-        base_codec::json_bool(pin_q.mine),
-        base_codec::json_int(pin_q.hidden),
-        base_codec::json_bool(pin_q.watching),
-        base_codec::json_bool(pin_f.unread),
-        base_codec::json_int(pin_f.project_mode),
-        base_codec::json_str(pin_f.project),
-        match pin_f.tag { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null },
-        base_codec::json_str(threads.join("\u{2}")),
-        base_codec::json_str(sessions.join("\u{2}")),
-        base_codec::json_int(pin_q.limit),
-      ]))
       let pin_cache = self.chats_windows.arc_pinned
-      let pinned_rows = match pin_cache.hit(self.db, pin_ck) {
-        Some(rows) => rows
-        None => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+      let pinned_rows = match pin_f.tag {
+        Some(_) => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(rows) => { if pin_cache.is_current(self.db) { pin_cache.put(pin_ck, rows) }; rows }
+          sql::SqlResult::Ok(rows) => rows
+        }
+        None => {
+          let pin_ck = base_codec::json_stringify(base_codec::json_arr([
+            base_codec::json_str(stations.join("\u{1}")),
+            base_codec::json_bool(pin_q.mine),
+            base_codec::json_int(pin_q.hidden),
+            base_codec::json_bool(pin_q.watching),
+            base_codec::json_bool(pin_f.unread),
+            base_codec::json_int(pin_f.project_mode),
+            base_codec::json_str(pin_f.project),
+            base_codec::json_str(threads.join("\u{2}")),
+            base_codec::json_str(sessions.join("\u{2}")),
+            base_codec::json_int(pin_q.limit),
+          ]))
+          match pin_cache.hit(self.db, pin_ck) {
+            Some(rows) => rows
+            None => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(rows) => { if pin_cache.is_current(self.db) { pin_cache.put(pin_ck, rows) }; rows }
+            }
+          }
         }
       }
       let mut pins_ok = pinned_rows.length() <= window
@@ -846,7 +853,8 @@ fn ArcTopCached::affected(self : ArcTopCached, st : String, all : Bool, touched 
 fn ClientCore::advance_arc_over_chat_writes(self : ClientCore, st : String, rows : Array[RowTold], archived : ArchivedTold, touched : Map[String, Bool], span : (Int64, Int64)) -> Unit {
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
-  if st == "" { folders.clear(); tops.clear(); self.chats_windows.reset_arc_refs(-1); return }
+  let pinned = self.chats_windows.arc_pinned
+  if st == "" { folders.clear(); tops.clear(); pinned.clear(); self.chats_windows.reset_arc_refs(-1); return }
   if folders.length() > 0 && folders.advance(self.db, [span.0], [span.1]) {
     if archived.touched || !self.arc_folders_carried(st, rows) {
       arc_folder_drop_station(self.chats_windows, st)
@@ -857,6 +865,22 @@ fn ClientCore::advance_arc_over_chat_writes(self : ClientCore, st : String, rows
       if tops.get(key) is Some(top) && top.affected(st, archived.touched && archived.all, touched) { tops.remove(key) }
     }
   }
+  if pinned.length() > 0 {
+    let mut pin_dirty = archived.touched
+    if !pin_dirty {
+      for row in rows {
+        if row.before.is_none() || row.after.is_none() { pin_dirty = true; break }
+        match row.counts {
+          Some(d) => match (d.old, d.next) {
+            (Some(o), Some(n)) => if o.pinned_at.is_some() || n.pinned_at.is_some() { pin_dirty = true; break }
+            _ => { pin_dirty = true; break }
+          }
+          None => { pin_dirty = true; break }
+        }
+      }
+    }
+    if pin_dirty || !pinned.advance(self.db, [span.0], [span.1]) { pinned.clear() }
+  }
 }
 
 fn ClientCore::advance_arc_over_untracked(self : ClientCore, st : String, span : Option[(Int64, Int64)]) -> Unit {
@@ -866,6 +890,7 @@ fn ClientCore::advance_arc_over_untracked(self : ClientCore, st : String, span :
     self.chats_windows.reset_arc_refs(-1)
     self.chats_windows.arc_folders.clear()
     self.chats_windows.arc_tops.clear()
+    self.chats_windows.arc_pinned.clear()
   }
 }
 
@@ -873,6 +898,7 @@ fn ClientCore::advance_arc_over_undo_unread(self : ClientCore, stations : Array[
   if stations.length() == 0 { self.advance_arc_over_untracked("", None); return }
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
+  self.chats_windows.arc_pinned.clear()
   if folders.length() > 0 && folders.advance(self.db, [before], [after]) {
     for st in stations { arc_folder_drop_station(self.chats_windows, st) }
   }
@@ -891,10 +917,13 @@ fn ClientCore::advance_arc_over_undo_unread(self : ClientCore, stations : Array[
 fn ClientCore::advance_arc_over_unread(self : ClientCore, st : String, c : store::ChatUnreadCleared, thread : Option[Int]) -> Unit {
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
+  let pinned = self.chats_windows.arc_pinned
   if st != "" && c.changed == 0 && c.legacy == 0 {
     if folders.length() > 0 { let _ = folders.advance(self.db, [c.gen_before], [c.gen_after]) }
     if tops.length() > 0 { let _ = tops.advance(self.db, [c.gen_before], [c.gen_after]) }
+    if pinned.length() > 0 { let _ = pinned.advance(self.db, [c.gen_before], [c.gen_after]) }
   } else if thread is Some(th) && c.legacy == 0 && st != "" {
+    pinned.clear()
     let target = Some(th.to_int64())
     let carried_folders = folders.length() > 0 && folders.advance(self.db, [c.gen_before], [c.gen_after])
     let carried_tops = tops.length() > 0 && tops.advance(self.db, [c.gen_before], [c.gen_after])
@@ -908,8 +937,10 @@ fn ClientCore::advance_arc_over_archived_only(self : ClientCore, before : Int64,
   if before < 0L || after <= before { return }
   let folders = self.chats_windows.arc_folders
   let tops = self.chats_windows.arc_tops
+  let pinned = self.chats_windows.arc_pinned
   if folders.length() > 0 { let _ = folders.advance(self.db, [before], [after]) }
   if tops.length() > 0 { let _ = tops.advance(self.db, [before], [after]) }
+  if pinned.length() > 0 { let _ = pinned.advance(self.db, [before], [after]) }
 }
 
 /// A record's `pinFolder` as `chat_columns` reads it (any text, the empty too), none where it has none.

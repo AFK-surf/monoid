@@ -380,8 +380,40 @@ test "personal Arc: collapsed unclassified uses full-scope aggregates, loads old
   pa_collapse(core, 140, "\\\"unclassified\\\",\\\"folder:f0\\\"")
   rt.run_ready()
   let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
   let (fold_reads, _, _, _) = pa_reads(shell, from_fold)
   gp_must(fold_reads == 0, "folding folder while unclassified collapsed read " + fold_reads.to_string())
+  // Title-only (non-aggregate) live SSE update to a hidden unclassified chat (s0c31, g=93: mine=true, unread=false,
+  // running=false) while old unclassified openChat `s0c38` is retained must reuse list.body with 0 SQL reads.
+  let hidden_renamed = present::cj_with(personal_row(gp_chat("s0c31", 32, "", now - 93000L, running=false, mine=true, unread=false)), "title", base_codec::json_str("Hidden Renamed"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(hidden_renamed) }]) }
+    None => panic("no stream")
+  }
+  let from_hidden_sse = shell.ran.length()
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let (hidden_sse_reads, _, _, _) = pa_reads(shell, from_hidden_sse)
+  gp_must(hidden_sse_reads == 0, "title-only SSE on hidden unclassified chat must reuse list.body with 0 SQL reads, got " + hidden_sse_reads.to_string())
+  // Title-only live SSE update to the retained openChat `s0c38` itself must invalidate list.body and immediately update its title.
+  let open_renamed = present::cj_with(personal_row(gp_chat("s0c38", 39, "", now - 920000L, asking=true)), "title", base_codec::json_str("Open Renamed"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(open_renamed) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let mut saw_open_renamed = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":9") && ev.0.contains("Open Renamed") { saw_open_renamed = true }
+  }
+  gp_must(saw_open_renamed, "title-only SSE on retained openChat must invalidate list.body and emit updated title")
+  let after_rename = arc_groups_of(core, 145, 30)
+  let mut rn_u = base_codec::Json::Null
+  for g in present::cj_arr(after_rename, "groups") { if present::cj_string(g, "key") == Some("unclassified") { rn_u = g } }
+  let rn_items = present::cj_arr(rn_u, "items")
+  gp_must(rn_items.length() == 1 && present::cj_string(rn_items[0], "title") == Some("Open Renamed"), "retained openChat title updated: " + base_codec::json_stringify(rn_u))
   // Live SSE updating an old unclassified chat beyond window updates runningCount immediately.
   match core.station_events(st0) {
     Some(ev) => {

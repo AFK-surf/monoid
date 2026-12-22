@@ -1471,6 +1471,7 @@ pub fn project_chats(
   list.moves = moves
   list.group_by_project = filter.group_by_project
   list.personal_collapsed = personal_collapsed
+  if personal_collapsed { list.open_take(open_reader) }
   list.personal_loose = loose_sum
   emit_personal_loose(out_personal_loose, loose_sum)
   // (a row answered here is shown over its record as an unsent message is: made again each read till its record says so)
