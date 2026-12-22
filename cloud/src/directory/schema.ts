@@ -231,6 +231,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   for (const table of ["station_members", "enrollments"]) {
     if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "alone")) db.run(`ALTER TABLE ${table} ADD COLUMN alone INTEGER`);
   }
+  // The whole stations a person took out of a workspace: none comes back into it by itself (stations.ts `#alone`).
+  db.run("CREATE TABLE IF NOT EXISTS stations_taken_out (workspace TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (workspace, station))");
   // The first whole membership is the station's home. The index breaks enrollment ties by rowid.
   db.run("CREATE INDEX IF NOT EXISTS station_members_whole_by_station ON station_members (station, enrolled_at) WHERE rig IS NULL");
   migrateReferralHistory(db);

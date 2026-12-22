@@ -744,7 +744,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "members" && target && method === "DELETE") return directory(() => dir.removeMember(sub, ws, target));
   if (kind === "enrollments" && !target && method === "POST") {
     return directory(async () => {
-      const made = await dir.createEnrollment(sub, ws, text("name"), input.alone === true);
+      const made = await dir.createEnrollment(sub, ws, text("name"), input.alone === true, typeof input.computer === "string" ? input.computer : null);
       // Asked on the test channel (its host, or a beta app's x-stillfail-channel), the installer is the test channel's.
       const beta = betaOrigin(env);
       return withCommands(env, made, (beta !== null && url.origin === beta) || header(request, "channel") === "beta", enrollLang(input, request));

@@ -365,7 +365,7 @@ pub fn local_join(src : Source, due : LocalJoin) -> Unit {
   if station == "" { return }
   let sub = settings::text(due.account, "sub")
   let join = fn() {
-    (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub)), ("alone", codec::Json::True)]), fn(r) {
+    (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub)), ("alone", codec::Json::True), ("computer", settings::str(station))]), fn(r) {
       match r {
         Ok(v) => match settings::text(Some(v), "token") {
           "" => local_join_failed.v = true

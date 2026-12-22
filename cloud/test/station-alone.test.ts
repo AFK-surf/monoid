@@ -72,6 +72,22 @@ test("a computer added by itself: refused once anyone was let in, or a station i
     const theirs = (await (await dave("GET", `/v1/workspaces/${left}`)).json()) as any;
     assert.deepEqual([theirs.members.length, theirs.invitations.length, theirs.stations], [1, 0, []]);
 
+    // One its person took out never comes back by itself, by a token from before or a new asking; by their hand it does.
+    const { code: third } = (await (await admin("POST", "/v1/admin/invite-codes", {})).json()) as any;
+    const out = ((await (await bob("POST", "/v1/workspaces", { name: "Out", invite_code: third })).json()) as any).id as string;
+    const from = async (body: Record<string, unknown>) => bob("POST", `/v1/workspaces/${out}/enrollments`, { name: "Mac", ...body });
+    const tokenOf = async (body: Record<string, unknown>) => ((await (await from(body)).json()) as any).token as string;
+    const [one, two] = [await tokenOf({ alone: true }), await tokenOf({ alone: true })];
+    const pc = await station();
+    assert.deepEqual(await pc.enroll(one), [200, true]);
+    assert.equal((await bob("DELETE", `/v1/workspaces/${out}/stations/${pc.id}`)).status, 200);
+    assert.deepEqual(await pc.enroll(two), [409, "not_alone"]);
+    assert.deepEqual(await said(await from({ alone: true, computer: pc.id })), [409, "not_alone"]);
+    assert.deepEqual(await pc.enroll(await tokenOf({ alone: true })), [409, "not_alone"]);
+    assert.deepEqual(((await (await bob("GET", `/v1/workspaces/${out}`)).json()) as any).stations, []);
+    assert.deepEqual(await (await station()).enroll(await tokenOf({ alone: true })), [200, true], "another computer still comes");
+    assert.deepEqual(await pc.enroll(await tokenOf({})), [200, false]);
+
     // One a person adds by hand is held to neither: nobody else need be out, nor its adding said.
     assert.deepEqual(await (await station()).enroll(await token({})), [200, false]);
     assert.equal(await invite({ stations: [mac.id] }), 200);

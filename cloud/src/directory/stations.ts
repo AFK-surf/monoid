@@ -46,20 +46,26 @@ export class DirectoryStations {
   /**
    * `alone`: the desktop app adds its own computer by itself, with its person's chats on it. Good only while nobody else
    * is in the workspace or was let into it, and no station is there: looked at here and again as it is redeemed, since
-   * its person may invite someone on another device in between, who would read chats nobody asked them about.
+   * its person may invite someone on another device in between, who would read chats nobody asked them about. `station`:
+   * the one to be added, where the app says it (one from before does not: refused as it is redeemed).
    */
-  async createEnrollment(sub: string, workspace: string, name: string, alone = false): Promise<{ token: string; expires_at: number }> {
+  async createEnrollment(sub: string, workspace: string, name: string, alone = false, station: string | null = null): Promise<{ token: string; expires_at: number }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
-    if (alone && !this.#alone(workspace, sub)) fail(409, "not_alone");
+    if (alone && !this.#alone(workspace, sub, station)) fail(409, "not_alone");
     return this.enrollment(sub, workspace, name, false, alone);
   }
 
-  /** Whether `workspace` is `sub`'s alone, nobody else added or invited, with no whole station but `station`: they may have left it to another since they asked. */
+  /**
+   * Whether `workspace` is `sub`'s alone, nobody else added or invited, with no whole station but `station`: they may have
+   * left it to another since they asked. Never one a person took out of it, however late the asking or its token comes:
+   * what they said stands till they add it themselves.
+   */
   #alone(workspace: string, sub: string, station: string | null = null): boolean {
     return this.#db.onePersons(workspace)
       && Boolean(this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, sub))
-      && this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station)!.n === 0;
+      && this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL AND station IS NOT ?", workspace, station)!.n === 0
+      && !this.#db.one("SELECT 1 AS x FROM stations_taken_out WHERE workspace = ? AND station IS ?", workspace, station);
   }
 
   /**
@@ -443,6 +449,7 @@ export class DirectoryStations {
     if (!gone && row.rig !== 1 && this.#host.lockStations(workspace)?.has(station)) fail(409, "lock_station_required");
     const shared = was.length > 1;
     this.#db.run("DELETE FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
+    if (row.rig !== 1) this.#db.run("INSERT OR IGNORE INTO stations_taken_out (workspace, station) VALUES (?, ?)", workspace, station);
     const now = this.#db.memberships(station);
     if (now.length === 0) {
       // (an org's station stays in its inventory, in no workspace)

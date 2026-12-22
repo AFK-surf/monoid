@@ -216,6 +216,7 @@ test "who signs in new here gets a workspace of their own, this machine joined t
   t.frame()
   lf_expect(named("workspace.enroll").length() == 1, "asked again at once")
   lf_expect(settings::flag(Some(named("workspace.enroll")[0].params), "alone"), "not held to nobody else there")
+  lf_expect(settings::text(Some(named("workspace.enroll")[0].params), "computer") == "ab", "not said which: one its person took out would ask for good")
   sfbase::local_join_again(false, false)
   t.frame()
   lf_expect(named("workspace.enroll").length() == 1, "asked again behind")

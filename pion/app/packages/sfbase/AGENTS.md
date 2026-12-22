@@ -36,4 +36,5 @@
   here. Joined, the app runs it still as it opens (`local_own_joined`), or this computer reads offline.
   Joined so unasked, it is asked about before the first other person is let in, by every way in (`settings`
   `add_people_after_carried`): nobody joins, and no link is made, until its person said whether it goes, in a step
-  of its own that asks nothing else; the cloud holds them to it for one that came meanwhile (`stations_changed`).
+  of its own that asks nothing else; the cloud holds them to it for one that came meanwhile (`stations_changed`). One a person took out of a
+  workspace never joins it by itself again, however late the asking: the cloud keeps which (`stations_taken_out`).
