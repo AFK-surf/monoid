@@ -14,3 +14,20 @@ test "close a renamed chat by station and session, keeping the root and other ch
   if close_page(.Chat(r)) { panic("closed the root") }
   reset()
 }
+
+///|
+test "leave_chat_back pops to the previous route or replaces a root chat with Home" {
+  reset()
+  let a = ChatRef::{ station: "ws/a", session: "s1", title: "A", station_name: "A" }
+  let b = ChatRef::{ station: "ws/a", session: "s2", title: "B", station_name: "A" }
+  app.nav.push(.Chat(a))
+  app.nav.push(.Chat(b))
+  leave_chat_back(ChatRef::{ ..a, session: "other" })
+  if app.nav.pages() != [.Home, .Chat(a), .Chat(b)] { panic("left a different chat") }
+  leave_chat_back(ChatRef::{ ..b, title: "Renamed" })
+  if app.nav.pages() != [.Home, .Chat(a)] { panic("did not return to previous chat") }
+  app.nav.replace(.Chat(a))
+  leave_chat_back(a)
+  if app.nav.pages() != [.Home] { panic("root chat did not fall back to Home") }
+  reset()
+}

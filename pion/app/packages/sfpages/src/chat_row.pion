@@ -767,14 +767,17 @@ struct ArchivedHere {
 // moved to 00_init_order.pion: archived_n
 
 ///|
-/// Away from an archived chat's page if it is the one in view: to its neighbour in the list, else the list alone.
+/// Away from an archived chat's page if it is the one in view: on a phone stack, back to the route under it; on
+/// wide layouts, to its neighbour in the list, else the list alone.
 fn leave_archived(item : sfbase::ChatItem) -> Unit {
-  let open = match sfbase::app.nav.top() {
-    sfbase::Page::Chat(r) => sfbase::row_is(item, r)
-    _ => false
-  }
-  if !open {
-    return
+  match sfbase::app.nav.top() {
+    sfbase::Page::Chat(r) if sfbase::row_is(item, r) => {
+      if sfbase::shell.v.stacked {
+        sfbase::leave_chat_back(r)
+        return
+      }
+    }
+    _ => return
   }
   let rows = listed.v
   let mut at = None
