@@ -353,9 +353,16 @@ fn blocks_of(text : String, tree : Option[codec::Json]) -> Array[MdBlock] {
   // (the same words and nodes as read last, as each piece of a long reply asks them: what parsed holds for them,
   // found by their objects)
   if tree is Some(codec::Json::Array(nodes)) {
-    for let mut k = parsed_fast.length() - 1; k >= 0; k = k - 1 {
+    let n = parsed_fast.length()
+    for let mut k = n - 1; k >= 0; k = k - 1 {
       let f = parsed_fast[k]
-      if physical_equal(f.0, text) && physical_equal(f.1, nodes) { return f.2 }
+      if physical_equal(f.0, text) && physical_equal(f.1, nodes) {
+        if k != n - 1 {
+          collections::arr_remove(parsed_fast, k) |> ignore
+          parsed_fast.push(f)
+        }
+        return f.2
+      }
     }
     for let mut k = parsed_prefix.length() - 1; k >= 0; k = k - 1 {
       let p = parsed_prefix[k]
