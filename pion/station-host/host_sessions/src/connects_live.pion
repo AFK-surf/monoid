@@ -293,9 +293,20 @@ fn existing_entry_ts_in_tx(
 }
 
 // Who began a chat an inbound message opens, as its session and its thread both keep it (hub.ts `slack:<connect>:<user>`
-// for a Slack user, `openSlackThread`'s createdBy).
+// for external platforms: Slack, Feishu, group, Telegram, WeChat).
+fn person_of_platform_author(kind : String, connect_id : String, raw_author : String) -> String {
+  let author = raw_author.trim()
+  if author == "" || author.contains("@") || author.starts_with("slack:") || author.starts_with("plugin:") || connect_id == "" {
+    return raw_author
+  }
+  match kind {
+    "slack" | "feishu" | "group" | "telegram" | "weixin" => "slack:" + connect_id + ":" + author
+    _ => raw_author
+  }
+}
+
 fn person_of_inbound(ev : host_connects::ConnectInboundEvent) -> String {
-  if ev.kind == "slack" && !ev.author.starts_with("slack:") { "slack:" + ev.connect_id + ":" + ev.author } else { ev.author }
+  person_of_platform_author(ev.kind, ev.connect_id, ev.author)
 }
 
 fn is_active_card_origin_session_in_tx(
