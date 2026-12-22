@@ -1215,7 +1215,7 @@ join_station() {
     shift
     STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
     [ "$enrolled" = 0 ] && return 0
-    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || return 1
+    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
     set -- "$cli" "$token"
   done
 }
@@ -1226,7 +1226,17 @@ joining=""
 { [ -z "$token" ] && [ -z "$token_file" ]; } || joining=yes
 if [ -n "$joining" ] && [ -n "$pid" ]; then
   if [ -f "$cur/mesh/cloud.json" ] && ! grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
-    join_station "$tmp/stillfail/bin/stillfail" || exit 1
+    # (from beside the one installed where the temporary directory's mount runs no programs, noexec)
+    new="$tmp/stillfail"
+    printf '#!/bin/sh\\n' > "$tmp/can-run"
+    chmod 755 "$tmp/can-run"
+    if ! "$tmp/can-run" 2>/dev/null; then
+      new="$app.new"
+      rm -rf "$new"
+      cp -R "$tmp/stillfail" "$new"
+    fi
+    # (a code that is over, 3, is said on: a container's entrypoint does not try it again)
+    join_station "$new/bin/stillfail" || exit $?
     joining=""
   else
     pid=""

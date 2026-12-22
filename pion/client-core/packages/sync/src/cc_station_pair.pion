@@ -393,7 +393,8 @@ fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, 
           k(Ok(pair::station_code_shown(p.slot, p.secret)))
         }
         Err(e) => {
-          self.station_pair_failed(p, e.message)
+          // (a cloud from before codes: its "not found" says nothing to a person; the asker, told the code, has the words)
+          self.station_pair_failed(p, if e.code == "not_found" { "" } else { e.message })
           k(Err(e))
         }
       }

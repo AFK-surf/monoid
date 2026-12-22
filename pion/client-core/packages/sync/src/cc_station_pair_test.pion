@@ -123,6 +123,22 @@ fn SpWorld::granted(self : SpWorld) -> (String, String, String) {
   (token, lock, rig)
 }
 
+test "station pairing: a cloud from before codes ends it by its code, its own words not shown" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = rg_core(rt, "sp-old", lw_seed(247), LwStation::new(rt))
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(3))
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let mut at = 0
+  while at < cloud.asked.length() && !cloud.asked[at].contains("/pairings ") { at = at + 1 }
+  rg_must(at < cloud.asked.length(), "the cloud was asked")
+  cloud.answer(rt, at, Err(protocol::CoreError::{ code: "not_found", message: "not found" }))
+  let _ = rt.run_ready()
+  rg_must(rg_str(sp_pairing(core), "stage") == "failed", "over")
+  rg_must(rg_str(sp_pairing(core), "error") == "", "no words of the cloud's: " + rg_str(sp_pairing(core), "error"))
+}
+
 fn sp_asked(w : SpWorld, what : String) -> Bool {
   for a in w.cloud.asked {
     if a.contains(what) { return true }

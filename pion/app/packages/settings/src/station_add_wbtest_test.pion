@@ -293,7 +293,7 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
   let label = tr("web-pages.security.trustSecond")
   t.run_for(ui::move_most_ms)
   if t.find(label) is Some(_) { panic("full station") }
-  adding.tasks.set(true)
+  adding.tasks.set(pair_holder(), true)
   t.run_for(ui::move_most_ms)
   if t.find(label) is None { panic("one device") }
   count.set(2.0)
@@ -333,9 +333,13 @@ fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, cod
 
 ///|
 test "a cloud from before codes: the panel says so and offers the other ways at once" {
-  let t = pair_panel(signals::signal(codec::Json::Null), [], fn(name) {
+  let pairing = signals::signal(codec::Json::Null)
+  let t = pair_panel(pairing, [], fn(name) {
     if name == "station.pair" { Err(obj([("code", str("not_found")), ("message", str("not found"))])) } else { Ok(obj([])) }
   })
+  // (as the core says it then: over, with no words of its own)
+  pairing.set(obj([("stage", str("failed")), ("error", str(""))]))
+  t.run_for(ui::move_most_ms)
   if t.find(tr("android-settings.station.pairOldCloud")) is None { panic("why there is no code") }
   t.tap_text(tr("android-settings.station.otherWays"))
   t.run_for(ui::move_most_ms)
@@ -349,10 +353,13 @@ test "a machine is called what this window has typed, whatever another window's 
   let asking = obj([("stage", str("asking")), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))])
   let t = pair_panel(signals::signal(asking), calls, fn(_) { Ok(obj([])) })
   adding.pair_names.set("window-elsewhere", "theirs")
+  adding.tasks.set(pair_holder(), true)
+  adding.tasks.set("window-elsewhere", false)
   t.run_for(ui::move_most_ms)
   t.tap_text(tr("android-settings.station.pairConfirm"))
   let yes = collections::arr_filter(calls, fn(c) { c.0 == "station.pairConfirm" })
   if yes.length() != 1 || text(Some(yes[0].1), "name") != "studio" { panic("the name this window shows") }
+  if !flag(Some(yes[0].1), "tasks") { panic("what this window chose it for") }
   adding_reset([], false)
 }
 

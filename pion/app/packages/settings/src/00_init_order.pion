@@ -1011,7 +1011,7 @@ let adding : Adding = Adding::{
   pair_names: sf::LiveMap::new(),
   workspace: signals::signal("", same=fn(a, b) { a == b }),
   existing: signals::signal(false, same=fn(a, b) { a == b }),
-  tasks: signals::signal(false, same=fn(a, b) { a == b }),
+  tasks: sf::LiveMap::new(),
   made: signals::signal(Option::None),
   run_tab: signals::signal("", same=fn(a, b) { a == b }),
   error: signals::signal("", same=fn(a, b) { a == b }),

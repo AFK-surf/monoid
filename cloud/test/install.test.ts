@@ -110,12 +110,26 @@ test("a running station joins one more workspace before it is stopped for its up
     writeFileSync(join(data, "run", "station.json"), `{"pid": ${pid}, "startedAt": 1700000000000, "handoff": 1, "drain": 1, "channel": 1}`);
 
     // Refused in the app: the release's own command says so (its exit 4); nothing was stopped or put in place.
-    writeFileSync(join(m.home, "refuse"), "");
+    writeFileSync(join(m.home, "refuse"), "4");
     writeFileSync(join(m.home, "said"), "");
     const refused = m.run(["k7m-4x2"]);
     assert.notEqual(refused.status, 0, refused.out);
     assert.match(refused.said, /station enroll https:\/\/app\.still\.fail k7m-4x2 --stay/);
     assert.doesNotMatch(refused.said, /launchctl (bootout|bootstrap)|station drained/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
+    assert.doesNotThrow(() => process.kill(pid, 0), "runs on");
+
+    // A code that is over (its exit 3) is said on, for the container's entrypoint; and where the temporary directory
+    // runs no programs (a mount's noexec, here a chmod that gives no right to run), the release runs from the data's.
+    writeFileSync(join(m.home, "refuse"), "3");
+    writeFileSync(join(m.home, "ran"), "");
+    const chmod = join(m.root, "stub", "chmod");
+    writeFileSync(chmod, '#!/bin/sh\ncase "$*" in *can-run) exit 0 ;; esac\nexec /bin/chmod "$@"\n', { mode: 0o755 });
+    const over = m.run(["k7m-4x2"]);
+    rmSync(chmod);
+    assert.equal(over.status, 3, over.out);
+    assert.equal(readFileSync(join(m.home, "ran"), "utf8"), `${data}/app.new/bin/stillfail\n`);
+    assert.ok(!existsSync(join(data, "app.new")), "not left behind");
     assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
     assert.doesNotThrow(() => process.kill(pid, 0), "runs on");
 

@@ -5099,7 +5099,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         "wrong" => fixture_station_pair("waiting", case="wrong")
         "linux" => {
           fixture_station_pair("asking", case="linux")
-          adding.tasks.set(true)
+          adding.tasks.set(pair_holder(), true)
         }
         "" => fixture_station_pair("waiting")
         stage => fixture_station_pair(stage)

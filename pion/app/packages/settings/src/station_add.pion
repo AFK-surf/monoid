@@ -20,7 +20,7 @@ import "view"
 struct Adding {
   workspace : signals::Signal[String]
   existing : signals::Signal[Bool]
-  tasks : signals::Signal[Bool]
+  tasks : sf::LiveMap[String, Bool]
   made : signals::Signal[Option[(String, String, String, String)]]
   run_tab : signals::Signal[String]
   error : signals::Signal[String]
@@ -45,6 +45,13 @@ struct Adding {
 // moved to 00_init_order.pion: adding
 
 ///|
+/// Whether the one added only runs tasks, as this window (pair_holder) has it chosen: another's panel opened chooses
+/// nothing here.
+fn adding_tasks() -> Bool {
+  adding.tasks.get(pair_holder()) == Some(true)
+}
+
+///|
 /// As before anything was asked.
 fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool, workspace? : String) -> Unit {
   let tasks = match tasks { Some(v) => v, None => false }
@@ -52,7 +59,7 @@ fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool, workspace
 
   adding.workspace.set(workspace)
   adding.existing.set(existing)
-  adding.tasks.set(tasks)
+  adding.tasks.set(pair_holder(), tasks)
   adding.made.set(Option::None)
   adding.run_tab.set("")
   adding.error.set("")
@@ -184,7 +191,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, cl
   // Save the current height before step switches (0 -> 2 -> 1) so the sheet animates to its new height.
   // (`made` read first and always, not only where a step reads it: what is told of a change goes in the order it began
   // to be read, and this must be told before the way back under it goes)
-  v.reacts(at_start=false, fn() { (adding.made.get() is Some(_), add_step(core, here), pair_stage(core, here), adding.manual.get(), adding.tasks.get(), adding.existing.get(), adding.ways.get()) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
+  v.reacts(at_start=false, fn() { (adding.made.get() is Some(_), add_step(core, here), pair_stage(core, here), adding.manual.get(), adding_tasks(), adding.existing.get(), adding.ways.get()) }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
   // (pressed: as tall as it is seen before what it shows changes, which the press does at once)
   let step_back = fn() {
     sf::panel_reshaped_node(v)
@@ -200,7 +207,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, cl
       step_back()
       adding.manual.set(false)
       adding.existing.set(false)
-      if manager { adding.tasks.set(false) }
+      if manager { adding.tasks.set(pair_holder(), false) }
     }, icon="arrow-left", style=fn() { other_way_words }, ink=fn() { sf::theme().p.muted }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -209,7 +216,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, cl
       join_existing_node(b, core, here, manager, now.rows, close)
     } else {
       b.show(fn() {
-        if !adding.tasks.get() { return false }
+        if !adding_tasks() { return false }
         let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value
         text(rigs, "personal") == "member" && suggest_second_device(here.sub, number(rigs, "ownDeviceCount").to_int())
       }, fn(n) {
@@ -217,9 +224,9 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, cl
         second_device_node(n, core, fn() { here.sub }, close=close)
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
       // (what one that only runs tasks is, and the one-time command's steps)
-      b.show(fn() { adding.manual.get() || (adding.tasks.get() && !pair_met(core, here)) }, fn(n) {
+      b.show(fn() { adding.manual.get() || (adding_tasks() && !pair_met(core, here)) }, fn(n) {
         sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-        sf::words_node(n, fn() { if adding.tasks.get() { tr("web-pages.rigs.add.lead") } else { fill("android-settings.station.addNote", [("app", sf::product())]) } }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        sf::words_node(n, fn() { if adding_tasks() { tr("web-pages.rigs.add.lead") } else { fill("android-settings.station.addNote", [("app", sf::product())]) } }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
       b.box(fn(s) {
@@ -228,10 +235,10 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, cl
         if manager {
           s.show(fn() { adding.manual.get() && adding.made.get() is Option::None }, fn(m) {
             sf::style_node(m, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-            add_choice_node(m, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding.tasks.get() { 1 } else { 0 } }, fn(i) {
+            add_choice_node(m, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding_tasks() { 1 } else { 0 } }, fn(i) {
               adding.error.set("")
               adding.own_step.set(false)
-              adding.tasks.set(i == 1)
+              adding.tasks.set(pair_holder(), i == 1)
             })
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         }
@@ -382,7 +389,7 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, cl
 fn make_command_node(p : view::View, core : Core, here : Here, defaulted? : Bool) -> Unit {
   // (none typed: the first station's is the name its field offers, first_default_name; another's must be typed)
   let first = defaulted.unwrap_or(false)
-  let tasks = fn() { adding.tasks.get() }
+  let tasks = fn() { adding_tasks() }
   let name = fn() { utf16::trim(station_name_field().text(), chars=" \t\n") }
   sf::button_node(p, fn() { tr("android-settings.station.make") }, fn() {
     // (the keys and the keyboard let go of, as the field is done with)
@@ -600,7 +607,7 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
       Option::None => false
     }
   }
-  let join_as_tasks = fn() { !manager || adding.tasks.get() || !chosen_can_full() }
+  let join_as_tasks = fn() { !manager || adding_tasks() || !chosen_can_full() }
   sf::sheet_column_node(v, fn(col) {
     col.box(fn(l) {
       sf::style_node(l, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -651,13 +658,13 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
       col.show(chosen_can_full, fn(b) {
         sf::style_node(b, fn() { join_mode_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         sf::words_node(b, fn() { tr("web-pages.settings.stations.joinMode") }, fn() { join_mode_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-        add_choice_node(b, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding.tasks.get() { 1 } else { 0 } }, fn(i) {
-          if (i == 1) != adding.tasks.untracked() {
+        add_choice_node(b, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding_tasks() { 1 } else { 0 } }, fn(i) {
+          if (i == 1) != signals::untracked(adding_tasks) {
             adding.error.set("")
             adding.own_step.set(false)
             adding.here_error.set("")
           }
-          adding.tasks.set(i == 1)
+          adding.tasks.set(pair_holder(), i == 1)
         })
       }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
@@ -713,7 +720,7 @@ fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[codec:
   adding.own_step.set(false)
   adding.here_error.set("")
   let station = text(Some(s), "station")
-  let mode = if !manager || !joinable_can_full(s) || adding.tasks.untracked() { "tasks" } else { "full" }
+  let mode = if !manager || !joinable_can_full(s) || signals::untracked(adding_tasks) { "tasks" } else { "full" }
   (core.call)("station.join", obj([("station", str(station)), ("workspace", str(here.workspace)), ("mode", str(mode))]), fn(r) {
     match r {
       Ok(v) => {
@@ -835,7 +842,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         own_step_node(b, core, close)
       }
       1 => {
-        joined_line_node(b, fn() { text(station_joined(core, here), "name") }, bare=fn() { !adding.tasks.get() && flag(station_joined(core, here), "unprotected") })
+        joined_line_node(b, fn() { text(station_joined(core, here), "name") }, bare=fn() { !adding_tasks() && flag(station_joined(core, here), "unprotected") })
         joined_safe_node(b, core, here)
         b.show(fn() { joined_is_windows(station_joined(core, here)) }, fn(n) {
           sf::words_node(n, fn() { tr("android-settings.station.joinedWindowsGitNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
@@ -891,7 +898,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
 /// The station joined since 添加 station opened, where the workspace is in safe mode and does not name it (its row's
 /// `unprotected`; one too old for it is told to update on its own page), and not one that only runs tasks.
 fn joined_unprotected(core : Core, here : Here) -> Option[codec::Json] {
-  if adding.tasks.get() {
+  if adding_tasks() {
     return Option::None
   }
   let s = station_joined(core, here)
@@ -1084,7 +1091,7 @@ fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
     let p = pair_now(core, here)
     if text(p, "stage") != "joined" { return Option::None }
     let id = text(p, "station")
-    if adding.tasks.get() {
+    if adding_tasks() {
       return collections::arr_iter(rigs_listed(core, here)).find_first(fn(r) { text(Some(r), "id") == id })
     }
     return match stations_of(core, here).value {
@@ -1095,7 +1102,7 @@ fn station_joined(core : Core, here : Here) -> Option[codec::Json] {
   match adding.made.get() {
     // (one that only runs tasks joins the workspace's rigs, not its stations)
     // (one that only runs tasks joins the workspace's rigs, not its stations)
-    Some(_) if adding.tasks.get() => {
+    Some(_) if adding_tasks() => {
       let known = adding.known.get()
       let mut found : Option[codec::Json] = Option::None
       for r in rigs_listed(core, here) {

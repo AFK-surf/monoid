@@ -55,7 +55,7 @@ fn pair_begin(core : Core, here : Here) -> Unit {
   adding.error.set("")
   adding.own_step.set(false)
   let gen = adding.serial.untracked()
-  (core.call)("station.pair", obj([("workspace", str(here.workspace)), ("holder", str(holder)), ("tasks", if adding.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+  (core.call)("station.pair", obj([("workspace", str(here.workspace)), ("holder", str(holder)), ("tasks", if signals::untracked(adding_tasks) { codec::Json::True } else { codec::Json::False })]), fn(r) {
     if adding.serial.untracked() != gen { return }
     match r {
       Ok(_) => ()
@@ -263,11 +263,11 @@ fn pair_use_node(b : view::View, core : Core, here : Here) -> Unit {
       sf::style_node(w, fn() { pair_use_room() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
       w.shrink(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
       w.box(fn(slot) {
-        sf::segmented_node(slot, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding.tasks.get() { 1 } else { 0 } }, fn(i) {
+        sf::segmented_node(slot, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if adding_tasks() { 1 } else { 0 } }, fn(i) {
           sf::panel_reshaped_node(b)
           adding.error.set("")
           adding.own_step.set(false)
-          adding.tasks.set(i == 1)
+          adding.tasks.set(pair_holder(), i == 1)
         }, loc="src/sfapp/settings/station_pair.pion@stillfail")
       }, loc="src/sfapp/settings/station_pair.pion@stillfail")
       |> ignore
@@ -275,7 +275,7 @@ fn pair_use_node(b : view::View, core : Core, here : Here) -> Unit {
     |> ignore
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")
   |> ignore
-  b.show(fn() { adding.tasks.get() }, fn(n) {
+  b.show(fn() { adding_tasks() }, fn(n) {
     sf::words_node(n, fn() { tr("android-settings.station.wayTasksNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")
 }
@@ -311,7 +311,7 @@ fn pair_act_node(p : view::View, core : Core, here : Here) -> Unit {
     if signals::untracked(asking) {
       adding.error.set("")
       adding.own_step.set(false)
-      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(signals::untracked(fn() { match adding.pair_names.get(holder) { Some(n) => n, None => "" } }))), ("tasks", if adding.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(signals::untracked(fn() { match adding.pair_names.get(holder) { Some(n) => n, None => "" } }))), ("tasks", if signals::untracked(adding_tasks) { codec::Json::True } else { codec::Json::False })]), fn(r) {
         match r {
           Ok(_) => ()
           Err(e) => {
