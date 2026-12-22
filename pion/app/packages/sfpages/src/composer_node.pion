@@ -25,12 +25,21 @@ import "words"
 // (sfbase's chat_view_now: a message patched in place reads none of it again).
 
 ///|
+/// Target of a pending `composer_take_focus` request scoped to one window.
+enum WantedFocus {
+  Any
+  Exact(String)
+  NewChat
+}
+
+///|
 /// What a window's composers made as nodes keep of their own: which draft is shown in the main pane vs side pane,
-/// which composer key waits for focus once mounted, and cache-choice popovers open.
+/// which composer key waits for focus once mounted, which draft has a pending focus request, and cache-choice popovers open.
 struct ComposingNode {
   mut shown : String
   mut side_shown : String
   mut focus_waits : String
+  mut wanted : Option[WantedFocus]
   choosing_cache : sf::LiveMap[String, Bool]
 }
 
@@ -104,10 +113,10 @@ fn ComposerShapeState::cancel_let_go(self : ComposerShapeState) -> Unit {
 fn ComposerShapeState::quiet_focus(self : ComposerShapeState, focused : () -> Bool, bump : Bool, f : () -> Unit) -> Unit {
   self.quiet_depth += 1
   self.quiet_focus_pending = true
-  if bump {
+  f()
+  if bump && signals::untracked(focused) {
     self.quiet_n.set(self.quiet_n.untracked() + 1)
   }
-  f()
   self.quiet_depth -= 1
   signals::after_flush(fn() {
     if !signals::untracked(focused) {
@@ -152,6 +161,7 @@ fn composing_node_reset() -> Unit {
   cn.shown = ""
   cn.side_shown = ""
   cn.focus_waits = ""
+  cn.wanted = Option::None
   cn.choosing_cache.clear(loc="src/sfpages/composer_node.pion@stillfail")
   composer_recall_reset()
 }
@@ -401,7 +411,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     let became = made is Option::None &&
     signals::untracked(fn() { sfbase::fresh.became.get() }) == Some(r) &&
     ui::field_has_focus()
-    if composer_wanted_for(draft) || (come && became) || (come && !sf::soft_keyboard() && !ui::field_focused_here_node(v)) {
+    if composer_wanted_for(cn, draft) || (come && became) || (come && !sf::soft_keyboard() && !ui::field_focused_here_node(v)) {
       // (as its page comes: opened at once, as what the page is as it comes, no way of its own)
       shape_state.quiet_focus(fn() { w.field.focused() }, true, fn() {
         // (its field made by the room its foot is given, after this: taken as it is made, where it is not yet)
@@ -422,8 +432,8 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     if v.alive() {
       had_field_focus.v = on
     }
-    if on && composer_wanted_for(draft) {
-      composing.wanted = Option::None
+    if on && composer_wanted_for(cn, draft) {
+      cn.wanted = Option::None
     }
   })
   // (what comes into its draft from outside its field, taken as it is told)
@@ -1878,6 +1888,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         }, focus_rev=fn() { shape_state.focus_wait_rev.get() }, on_mounted=fn(m) {
           shape_state.field_mounted = m
         }, on_focus_wait_done=fn() {
+          guard foot.alive() else { return }
           if !w.field.focused() {
             shape_state.quiet_focus_pending = false
             // Invar clears pending_focus_field via a plain Ref without bumping hand.focus_id;
@@ -2136,7 +2147,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           shape_state.held.set(true)
         } else {
           let shut = signals::untracked(fn() {
-            w.text.get() == "" && w.files.get().length() == 0 && w.quotes.get().length() == 0
+            w.text.get() == "" && !w.field.composing() && w.files.get().length() == 0 && w.quotes.get().length() == 0
           })
           if shut || morph.target() < 0.5 {
             shape_state.set_intent(.User)
@@ -2465,6 +2476,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     cn.focus_waits = ""
     // (once what it is made in is held from the window's root, as the change that makes it is told)
     signals::after_flush(fn() {
+      guard typed.alive() else { return }
       // Validate pre-mount pending_focus_field against tree.can_focus: if an inert layer blocks focus,
       // w.field.focus() clears pending_focus_field so on_focus_wait_done resets morph instead of sticking open.
       if typed.tree.focused_now().0 != Some(typed.id()) {
@@ -2473,7 +2485,10 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
       on_focus_wait_done()
     })
   } else if cleared_pending_focus {
-    signals::after_flush(on_focus_wait_done)
+    signals::after_flush(fn() {
+      guard typed.alive() else { return }
+      on_focus_wait_done()
+    })
   }
   // (what the input method composes, its words as they were: `edit` is told of no such change, so its lines are
   // followed here. Words set from outside (the core's draft, Field::set and Field::follow) are laid out at once,

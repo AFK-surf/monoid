@@ -263,7 +263,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
       // words in the new chat's, its keyboard as it was; the chat's composer made as nodes is a field of its own,
       // its cursor let go with its page, so asked for there: composer_take_focus; `had_cursor`)
       if had_cursor {
-        composer_take_focus()
+        composer_take_focus(drafts=new_chat_drafts + sf_workspace_of(r))
       }
       back()
       // (the chat made kept as its page comes back, its words sent again there: sfdesk's page_switch_to)

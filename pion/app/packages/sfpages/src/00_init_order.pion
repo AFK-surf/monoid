@@ -1476,7 +1476,6 @@ let composing : Composing = Composing::{
   taking: signals::signal(false, same=fn(a, b) { a == b }),
   cc_open: false,
   cold_open: signals::signal("", same=fn(a, b) { a == b }),
-  wanted: Option::None,
   grounds: collections::ordered_map_new(),
   corners: sf::LiveMap::new(),
 }
@@ -1567,6 +1566,7 @@ let composing_node : ui::WindowSlot[ComposingNode] = ui::WindowSlot::new(fn() {
     shown: "",
     side_shown: "",
     focus_waits: "",
+    wanted: Option::None,
     choosing_cache: sf::LiveMap::new(),
   }
 })

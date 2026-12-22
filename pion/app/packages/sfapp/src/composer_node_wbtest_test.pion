@@ -874,9 +874,9 @@ test "made as nodes: failed focus_waits leaves no corner-radius and height desyn
   let src = sffixture::fixture("chat")
   sf::set_words(sfbase::fill)
   // Desktop (platform=0): capsule and expanded box differ in both height and corner radius.
-  // Mount under an inert layer (`in_use(false)`) while `composer_take_focus()` is pending so `focus_waits` cannot focus.
-  sfpages::composer_take_focus()
+  // Mount under an inert layer (`presses(false)`) while `composer_take_focus()` is pending in this window's slot so `focus_waits` cannot focus.
   let t = ui::Tester::tree(fn(root) {
+    sfpages::composer_take_focus()
     ui::set_tree_theme(sf::ui_theme_now)
     root.width(.Is(Some(640.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
@@ -974,31 +974,40 @@ test "made as nodes: quiet_focus on quote draft does not snap later quote-remove
 }
 
 ///|
-test "made as nodes: composer_take_focus(drafts) only matches its draft prefix and is not cleared by other chats" {
+test "made as nodes: composer_take_focus(drafts) isolates exact drafts without prefix collision" {
   new_run()
   let src = sffixture::fixture("chat")
   sf::set_words(sfbase::fill)
   let c1_shows = signals::signal(true)
+  let c10_shows = signals::signal(true)
   let c2_shows = signals::signal(false)
   let r1 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "对话一", station_name: "Willow" }
+  let r10 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c10", title: "对话十", station_name: "Willow" }
   let r2 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "对话二", station_name: "Willow" }
-  sfpages::composer_take_focus(drafts="ws1/st1:s-c2")
   let t = ui::Tester::tree(fn(root) {
+    // Call inside the tree builder because Tester::tree bumps the WindowSlot epoch and clears any pre-tree window entry.
+    sfpages::composer_take_focus(drafts="ws1/st1:s-c2")
     ui::set_tree_theme(sf::ui_theme_now)
     root.row(.Is(true), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.box(fn(a) {
-      a.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      a.width(.Is(Some(260.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       a.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       sfpages::chat_composer_node(a, src, r1, shows=fn() { c1_shows.get() }, tips=sf::window_tips())
     }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(a10) {
+      a10.width(.Is(Some(260.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      a10.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::chat_composer_node(a10, src, r10, shows=fn() { c10_shows.get() }, tips=sf::window_tips())
+    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
     root.box(fn(b) {
-      b.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      b.width(.Is(Some(260.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       b.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       sfpages::chat_composer_node(b, src, r2, shows=fn() { c2_shows.get() }, tips=sf::window_tips())
     }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
   }, w=780.0, h=400.0, platform=2, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
   t.run_for(ui::move_most_ms)
   let w1 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  let w10 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c10"))
   let w2 = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c2"))
   if w1.field.focused() {
     panic("composer_take_focus(drafts=s-c2) wrongly focused s-c1")
@@ -1014,23 +1023,42 @@ test "made as nodes: composer_take_focus(drafts) only matches its draft prefix a
   if !w2.field.focused() {
     panic("pending composer_take_focus(drafts=s-c2) was dropped before s-c2 showed")
   }
-  // After blur and re-showing on touch, s-c2 must stay unfocused.
+  // Exact matching: targeting s-c1 must NOT focus s-c10.
   t.ctx().blur()
   t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
-  c2_shows.set(false)
+  sfpages::composer_take_focus(drafts="ws1/st1:s-c1")
+  c10_shows.set(false)
   t.draw()
-  c2_shows.set(true)
+  c10_shows.set(true)
   t.run_for(ui::move_most_ms)
-  if w2.field.focused() {
-    panic("consumed composer_take_focus(drafts=s-c2) remained armed after blur")
+  if w10.field.focused() {
+    panic("composer_take_focus(drafts=s-c1) prefix-collided with s-c10")
+  }
+  // Consuming s-c1 leaves it unfocused on subsequent blur + re-show.
+  c1_shows.set(false)
+  t.draw()
+  c1_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  if !w1.field.focused() {
+    panic("pending composer_take_focus(drafts=s-c1) was wrongly consumed by s-c10")
+  }
+  t.ctx().blur()
+  t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+  c1_shows.set(false)
+  t.draw()
+  c1_shows.set(true)
+  t.run_for(ui::move_most_ms)
+  if w1.field.focused() {
+    panic("consumed composer_take_focus(drafts=s-c1) remained armed after blur")
   }
 }
 
 ///|
 test "made as nodes: composer.focus action and mounted shows toggle leave neither wanted nor focus_waits stale" {
-  // 1. Space (composer.focus) on desktop focuses the composer without leaving composing.wanted armed.
-  let t = fake_core([], platform=0)
+  // 1. Space (composer.focus) inside a single touch fake_core session focuses the composer without leaving wanted armed.
+  let t = fake_core([], platform=2)
   t.run_for(ui::move_most_ms)
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
   let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
   t.ctx().blur()
   t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
@@ -1044,18 +1072,17 @@ test "made as nodes: composer.focus action and mounted shows toggle leave neithe
   }
   t.ctx().blur()
   t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
-  let src = sffixture::fixture("chat")
-  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
-  // Mounting a fresh touch composer without new_run() reads composing.wanted directly.
-  let t_touch = ui::Tester::tree(fn(root) {
-    ui::set_tree_theme(sf::ui_theme_now)
-    root.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
-    root.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
-    sfpages::chat_composer_node(root, src, r, shows=fn() { true }, tips=sf::window_tips())
-  }, w=390.0, h=400.0, platform=2, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
-  t_touch.run_for(ui::move_most_ms)
-  if w.field.focused() {
-    panic("composer.focus left composing.wanted armed and wrongly focused touch composer")
+  // Switch away and back in the SAME Tester (no reset_globals): if wanted stayed armed, s-c1 would auto-focus on touch.
+  sfbase::open_page(.Settings)
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Chat(r))
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.composer.send")) is Option::None {
+    panic("expected chat composer visible again after returning from Settings")
+  }
+  let w_back = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
+  if w_back.field.focused() {
+    panic("composer.focus left wanted armed and wrongly focused touch composer on return")
   }
   // 2. Focusing an already-mounted composer via shows() toggle must not leave cn.focus_waits stale on remount.
   new_run()

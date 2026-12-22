@@ -323,8 +323,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
             let in_side = side_pane_is(o)
             let draft = r.station + ":" + r.session
             o.owns(fn() {
-              if had.v || w.field.focused() || composer_wanted_for(draft) {
-                composer_take_focus(drafts=draft)
+              if had.v || w.field.focused() || composer_wanted_for(cn, draft) {
+                if cn.wanted is Option::None || composer_wanted_for(cn, draft) {
+                  composer_take_focus(drafts=draft)
+                }
                 if in_side {
                   if cn.side_shown == draft { cn.side_shown = "" }
                 } else if cn.shown == draft {
