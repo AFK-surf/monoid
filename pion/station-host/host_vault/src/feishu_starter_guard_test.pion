@@ -1,0 +1,79 @@
+import "base_codec"
+import "lock"
+import "sql_db"
+import "station_store"
+
+fn fb226_req_count(db : sql_db::Db, ws : String, session : String) -> Int {
+  match db.first("SELECT COUNT(*) AS c FROM vault_requests WHERE ws=?1 AND session=?2", [text(ws), text(session)]) {
+    Ok(Some(r)) => integer(base_codec::json_obj([("c", sql_db::row_val(r, "c"))]), "c").unwrap_or(0L).to_int()
+    _ => -1
+  }
+}
+
+test "vault(fb226): rejects bare ou_... and unresolved slack:... starters in unlocked and locked workspaces across save/use/list/browse, never creating cards" {
+  let w = vm_world("fb226_guard")
+  let personal = pa_personal(w) // genesis == "" (unlocked workspace)
+  let locked = w.lock_st // genesis != "" (locked workspace)
+  // Seed legacy bare ou_... Feishu session and prefixed slack:<connect>:ou_... Feishu session
+  let _ = w.db.exec("ALTER TABLE sessions ADD COLUMN connect TEXT;")
+  let _ = w.db.exec("ALTER TABLE thread_sessions ADD COLUMN connect TEXT;")
+  p3_ok_sql(w.db.exec(
+    "INSERT INTO sessions(key,ws,token,created_by,archived_at,connect) VALUES " +
+    "('s_bare','" + VM_WS + "','s_bare-tok','ou_test_unknown',NULL,'cf_guard')," +
+    "('s_pref','" + VM_WS + "','s_pref-tok','slack:cf_guard:ou_test_unknown',NULL,'cf_guard');" +
+    "INSERT INTO threads(id,surface) VALUES (901,'feishu:tenant_test'),(902,'feishu:tenant_test');" +
+    "INSERT INTO thread_sessions(thread,session,connect) VALUES (901,'s_bare','cf_guard'),(902,'s_pref','cf_guard');",
+  ), "seed feishu sessions")
+
+  let save_args = pa_save_args("Feishu Key", "secret-val")
+  let use_args = base_codec::json_obj([("item", text("GitHub")), ("reason", text("test use"))])
+  let browse_args = base_codec::json_obj([("reason", text("test browse"))])
+
+  for sess in ["s_bare", "s_pref"] {
+    let caller = vm_caller(sess)
+    // 1. save_lock_owner defense-in-depth directly rejects non-email even when genesis == ""
+    let bare_owner = if sess == "s_bare" { "ou_test_unknown" } else { "slack:cf_guard:ou_test_unknown" }
+    debug_assert(match save_lock_owner(Some(personal), VM_WS, bare_owner) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "save_lock_owner unlocked must reject " + bare_owner)
+    debug_assert(match save_lock_owner(Some(locked), VM_WS, bare_owner) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "save_lock_owner locked must reject " + bare_owner)
+
+    // 2. secret_save refused in unlocked (genesis == "") AND locked (genesis != "")
+    debug_assert(match pa_save(w, sess, save_args, Locked(personal)) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "secret_save unlocked refused for " + sess)
+    debug_assert(match pa_save(w, sess, save_args, Locked(locked)) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "secret_save locked refused for " + sess)
+
+    // 3. secret_use refused in unlocked AND locked
+    let use_unlocked = w.door.ask_with(caller, VM_WS, use_args, w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(personal) })
+    debug_assert(match use_unlocked { Err(msg) => msg == PLATFORM_STARTER_UNKNOWN; Ok(_) => false }, "secret_use unlocked refused for " + sess)
+    let use_locked = w.door.ask_with(caller, VM_WS, use_args, w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(locked) })
+    debug_assert(match use_locked { Err(msg) => msg == PLATFORM_STARTER_UNKNOWN; Ok(_) => false }, "secret_use locked refused for " + sess)
+
+    // 4. secret_list reports PLATFORM_STARTER_UNKNOWN in unlocked AND locked (never VAULT_OFF)
+    let list_u = pa_list(w, sess, Locked(personal))
+    debug_assert(list_u.contains(PLATFORM_STARTER_UNKNOWN) && !list_u.contains(VAULT_OFF), "secret_list unlocked unknown for " + sess + ": " + list_u)
+    let list_l = pa_list(w, sess, Locked(locked))
+    debug_assert(list_l.contains(PLATFORM_STARTER_UNKNOWN) && !list_l.contains(VAULT_OFF), "secret_list locked unknown for " + sess + ": " + list_l)
+
+    // 5. browse refused
+    debug_assert(match browse_request_in_db(w.db, caller, VM_WS, browse_args, w.now * 1000L) { Err(Refused(403, msg)) => msg == PLATFORM_STARTER_UNKNOWN; _ => false }, "browse refused for " + sess)
+
+    // Zero requests persisted for unresolved starter
+    debug_assert(fb226_req_count(w.db, VM_WS, sess) == 0, "no vault_requests row created for " + sess)
+  }
+
+  // 6. Once platform_email_put resolves (cf_guard, ou_test_unknown) -> alice@x.com, BOTH legacy bare AND prefixed resolve!
+  station_store::platform_email_put("cf_guard", "ou_test_unknown", "Alice@X.com")
+  for sess in ["s_bare", "s_pref"] {
+    match listing_owner(w.db, sess, "") {
+      Ok(owner) => debug_assert(owner == "alice@x.com", "resolved owner for " + sess + ": " + owner)
+      Err(e) => panic("expected resolved owner for " + sess + ": " + grant_error(e))
+    }
+    let list_ok = pa_list(w, sess, Locked(personal))
+    debug_assert(list_ok.contains("\"name\":\"GitHub\""), "resolved secret_list for " + sess + ": " + list_ok)
+    let save_ok = pa_save(w, sess, save_args, Locked(personal))
+    match save_ok {
+      Ok(card) => debug_assert(card.owner == "alice@x.com" && card.card_json.contains("\"assignee\":\"alice@x.com\""), "resolved card assignee for " + sess)
+      Err(e) => panic("expected save ok for " + sess + ": " + grant_error(e))
+    }
+  }
+  station_store::platform_emails_drop("cf_guard")
+  vm_close(w)
+}

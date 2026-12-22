@@ -11,7 +11,8 @@ let PLAIN_LISTINGS_SQL : String = "SELECT id,json_extract(body,'$.listing') AS l
 let PLATFORM_STARTER_UNKNOWN : String = "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app."
 
 fn is_platform_starter(owner : String) -> Bool {
-  owner.starts_with("slack:")
+  let o = owner.trim()
+  o != "" && (!o.contains("@") || o.contains(":"))
 }
 
 // What secret_list says of the vault of whoever a chat is for (tool.ts `VAULT_WORDS`, secrets.ts `status`).
@@ -44,7 +45,8 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
   let members = " FROM entries e JOIN thread_sessions ts ON ts.thread=e.thread JOIN threads t ON t.id=e.thread WHERE ts.session=?1 AND t.surface='chat' AND e.kind='message' AND e.author_kind='person' AND e.author IS NOT NULL AND e.author<>''"
   let args = [text(session)]
   let row = match db.first("SELECT created_by FROM sessions WHERE key=?1",args) { Ok(Some(r)) => r; _ => return Err(Storage) }
-  let mut starter = jscase::lower(row_text(row,"created_by").trim())
+  let raw_created_by = row_text(row,"created_by")
+  let mut starter = jscase::lower(raw_created_by.trim())
   if starter == "" {
     match db.first("SELECT e.author" + members + " ORDER BY e.at,e.n LIMIT 1",args) {
       Ok(Some(r)) => starter = jscase::lower(row_text(r,"author").trim())
@@ -56,20 +58,23 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
   if starter.starts_with("plugin:") || station_store::external_plugin_session(db, session) {
     return Err(Refused(403, EXTERNAL_REFUSED))
   }
-  if starter.starts_with("slack:") {
-    // (an account's by the app first; else the email its platform said of them, as host_sessions asked it, never a
-    // word of the agent's or the request's: sessions/starter.ts `starterOf`)
-    match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
-      Ok(Some(r)) => {
-        let known = jscase::lower(row_text(r, "email_lower").trim())
-        if known != "" { starter = known }
+  match station_store::session_platform_starter(db, session, raw_created_by) {
+    Some((cid, raw_user)) => {
+      // (an account's by the app first; else the email its platform said of them, as host_sessions asked it, never a
+      // word of the agent's or the request's: sessions/starter.ts `starterOf`)
+      match db.first("SELECT email_lower FROM session_creators WHERE session_key=?1 LIMIT 1", args) {
+        Ok(Some(r)) => {
+          let known = jscase::lower(row_text(r, "email_lower").trim())
+          if known != "" { starter = known }
+        }
+        _ => ()
       }
-      _ => ()
+      if is_platform_starter(starter) {
+        // (the platform's user id as it was kept: ids are told apart by case)
+        match station_store::platform_email_get(cid, raw_user) { Some(e) => starter = e; None => () }
+      }
     }
-    if starter.starts_with("slack:") {
-      // (the platform's user id as it was kept: ids are told apart by case)
-      match station_store::platform_starter_email(row_text(row,"created_by")) { Some(e) => starter = e; None => () }
-    }
+    None => ()
   }
   let person = jscase::lower(named.trim())
   if person == "" || person == starter { return Ok(starter) }

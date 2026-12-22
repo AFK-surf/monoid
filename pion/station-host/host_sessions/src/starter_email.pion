@@ -28,11 +28,7 @@ let STARTER_EMAIL_WAITS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 // `slack:<connect>:<user>`'s connect and user.
 fn platform_starter(created_by : String) -> Option[(String, String)] {
-  if !created_by.starts_with("slack:") { return None }
-  let rest = created_by.slice(6, created_by.length())
-  let sep = rest.index_of(":")
-  if sep <= 0 || sep + 1 >= rest.length() { return None }
-  Some((rest.slice(0, sep), rest.slice(sep + 1, rest.length())))
+  station_store::parse_platform_starter(created_by)
 }
 
 // The email the platform said of session `created_by`'s starter, as kept here (never asked from here).
@@ -123,11 +119,11 @@ fn comma_learn_author(connect : String, user : String, author : base_codec::Json
 
 // The platform a session's chat is on (`slack`, `feishu`, …: its thread's surface), "" for none.
 fn session_platform_kind(db : sql_db::Db, key : String) -> String {
-  match db.first("SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND t.surface LIKE '%:%' ORDER BY m.rowid LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND (t.surface LIKE '%:%' OR t.surface IN ('slack', 'feishu', 'group', 'telegram', 'weixin')) ORDER BY m.rowid LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => {
       let s = text_column(r, "surface")
       let at = s.index_of(":")
-      if at > 0 { s.slice(0, at) } else { "" }
+      if at > 0 { s.slice(0, at) } else { s }
     }
     _ => ""
   }
@@ -137,7 +133,7 @@ fn session_platform_kind(db : sql_db::Db, key : String) -> String {
 // answer is coming and `STARTER_EMAIL_MS` has not run out since it was first waited for.
 fn starter_email_waits(owner : TurnOwner, db : sql_db::Db, row : Map[String, base_codec::Json], now_wall : Int64) -> Bool {
   let key = text_column(row, "key")
-  let (connect, user) = match platform_starter(text_column(row, "created_by").trim()) { Some(p) => p; None => return false }
+  let (connect, user) = match station_store::session_platform_starter(db, key, text_column(row, "created_by")) { Some(p) => p; None => return false }
   if remote_meta_cache_get(connect, "userEmail", user).is_some() { starter_email_wait_done(key); return false }
   let now = owner.mono_ms()
   let until = STARTER_EMAIL_WAITS.with_lock(fn(w) {

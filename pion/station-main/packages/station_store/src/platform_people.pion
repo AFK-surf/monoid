@@ -43,12 +43,66 @@ pub fn platform_emails_drop(connect : String) -> Unit {
   })
 }
 
-// The email a platform said of a chat's starter (`created_by` `slack:<connect>:<user>`), None where none is known here.
-pub fn platform_starter_email(created_by : String) -> Option[String] {
+// Parses `slack:<connect>:<user>` into `(connect, user)`.
+pub fn parse_platform_starter(created_by : String) -> Option[(String, String)] {
   let by = created_by.trim()
   if !by.starts_with("slack:") { return None }
   let rest = by.slice(6, by.length())
   let sep = rest.index_of(":")
   if sep <= 0 || sep + 1 >= rest.length() { return None }
-  platform_email_get(rest.slice(0, sep), rest.slice(sep + 1, rest.length()))
+  Some((rest.slice(0, sep), rest.slice(sep + 1, rest.length())))
+}
+
+fn is_external_platform_surface(surface : String) -> Bool {
+  let s = surface.trim()
+  s == "feishu" || s.starts_with("feishu:") ||
+  s == "slack" || s.starts_with("slack:") ||
+  s == "group" || s.starts_with("group:") ||
+  s == "telegram" || s.starts_with("telegram:") ||
+  s == "weixin" || s.starts_with("weixin:")
+}
+
+let EXT_SURFACE_FILTER : String = "(t.surface LIKE 'feishu:%' OR t.surface = 'feishu' OR t.surface LIKE 'slack:%' OR t.surface = 'slack' OR t.surface LIKE 'group:%' OR t.surface = 'group' OR t.surface LIKE 'telegram:%' OR t.surface = 'telegram' OR t.surface LIKE 'weixin:%' OR t.surface = 'weixin')"
+
+// Resolves `(connect_id, raw_user)` for a session's `created_by`: standard `slack:<connect>:<user>`, or a legacy bare
+// external-platform user id (no `@`, no `:`) whose session belongs to an external platform thread (`feishu`, `slack`,
+// `group`, `telegram`, `weixin`).
+pub fn session_platform_starter(db : sql_db::Db, session : String, created_by : String) -> Option[(String, String)] {
+  match parse_platform_starter(created_by) {
+    Some(pair) => return Some(pair)
+    None => ()
+  }
+  let raw = created_by.trim()
+  if raw == "" || raw.contains("@") || raw.contains(":") || session == "" { return None }
+  let surf = match db.first(
+    "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND " + EXT_SURFACE_FILTER + " ORDER BY m.rowid LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(r)) => match sql_db::row_val(r, "surface") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  if !is_external_platform_surface(surf) { return None }
+  let mut cid = match db.first("SELECT connect FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(s) => s.trim(); _ => "" }
+    _ => ""
+  }
+  if cid == "" || cid == "chat" || cid == "ember" {
+    cid = match db.first(
+      "SELECT m.connect FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND " + EXT_SURFACE_FILTER + " ORDER BY m.rowid LIMIT 1",
+      [base_codec::json_str(session)],
+    ) {
+      Ok(Some(r)) => match sql_db::row_val(r, "connect") { Str(s) => s.trim(); _ => "" }
+      _ => ""
+    }
+  }
+  if cid == "" || cid == "chat" || cid == "ember" { return None }
+  Some((cid, raw))
+}
+
+// The email a platform said of a chat's starter (`created_by` `slack:<connect>:<user>`), None where none is known here.
+pub fn platform_starter_email(created_by : String) -> Option[String] {
+  match parse_platform_starter(created_by) {
+    Some((connect, user)) => platform_email_get(connect, user)
+    None => None
+  }
 }

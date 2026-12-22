@@ -487,7 +487,8 @@ fn handle_group_inbound_message(
       let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(target_key) + "/workspace"
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
       // P2-1: normal thread sessions use scope='thread'; single-session uses scope='all' (hub.ts:1758).
-      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, author, run, wd, token, now, ws_json)?
+      let created_by = person_of_platform_author("group", connect_id, author)
+      inbound_session_made(t, target_key, connect_id, if single { "all" } else { "thread" }, created_by, run, wd, token, now, ws_json)?
       made.push(target_key)
       if single {
         let _ = t.run(
@@ -504,7 +505,7 @@ fn handle_group_inbound_message(
     let mut tid = existing_tid
     if tid == 0L {
       // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
-      tid = station_store::open_thread(t, create_surf, channel, thread_ts, Some(author), now)?
+      tid = station_store::open_thread(t, create_surf, channel, thread_ts, Some(person_of_platform_author("group", connect_id, author)), now)?
     }
     if wanted && (left || !has_member_for_key) {
       let _ = station_store::join_thread(t, tid, target_key, connect_id, now)?
