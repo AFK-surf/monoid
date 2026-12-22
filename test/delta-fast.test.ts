@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -554,12 +555,26 @@ function zip(entries: [string, Buffer, boolean][]): Buffer {
   return Buffer.concat([...locals, cd, end]);
 }
 
-test("delta-fast.c built with -DDELTA_DLOPEN_ZLIB (libz loaded at run time) makes and checks the chunks -lz's does, byte for byte", { skip }, (t) => {
+const execFileAsync = promisify(execFile);
+let variantBins: Promise<{ dl: string; raw: string }> | undefined;
+function ensureVariantBins() {
+  if (variantBins) return variantBins;
+  const dir = mkdtempSync(join(tmpdir(), "delta-fast-variants-"));
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+  const source = fileURLToPath(new URL("../scripts/delta-fast.c", import.meta.url));
+  const dl = join(dir, "delta-fast-dl");
+  const raw = join(dir, "stillfail-delta-fast-test-raw");
+  variantBins = Promise.all([
+    execFileAsync("cc", ["-O3", "-std=c11", "-DDELTA_DLOPEN_ZLIB", "-o", dl, source, "-ldl"]),
+    execFileAsync("cc", ["-O3", "-std=c11", "-DDELTA_NO_ZLIB", "-o", raw, source]),
+  ]).then(() => ({ dl, raw }));
+  return variantBins;
+}
+
+test("delta-fast.c built with -DDELTA_DLOPEN_ZLIB (libz loaded at run time) makes and checks the chunks -lz's does, byte for byte", { skip }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "delta-fast-dlopen-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dl = join(dir, "delta-fast-dl");
-  const source = fileURLToPath(new URL("../scripts/delta-fast.c", import.meta.url));
-  execFileSync("cc", ["-O3", "-std=c11", "-DDELTA_DLOPEN_ZLIB", "-o", dl, source, "-ldl"], { stdio: ["ignore", "ignore", "pipe"] });
+  const { dl } = await ensureVariantBins();
   const lz = native!;
 
   const rand = prng(271828);
@@ -592,12 +607,10 @@ test("delta-fast.c built with -DDELTA_DLOPEN_ZLIB (libz loaded at run time) make
   assert.equal(existsSync(badPath), true, "--check-only keeps the chunks it refused");
 });
 
-test("delta-fast.c built with -DDELTA_NO_ZLIB (Windows') writes the records alone, which delta.ts deflates into its own delta byte for byte", { skip }, (t) => {
+test("delta-fast.c built with -DDELTA_NO_ZLIB (Windows') writes the records alone, which delta.ts deflates into its own delta byte for byte", { skip }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "delta-fast-raw-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const raw = join(dir, "stillfail-delta-fast-test-raw");
-  const source = fileURLToPath(new URL("../scripts/delta-fast.c", import.meta.url));
-  execFileSync("cc", ["-O3", "-std=c11", "-DDELTA_NO_ZLIB", "-o", raw, source], { stdio: ["ignore", "ignore", "pipe"] });
+  const { raw } = await ensureVariantBins();
   assert.equal(delta.rawOut(raw), true);
   assert.equal(delta.rawOut(native!), false);
   assert.equal(delta.rawOut(`${raw}.exe`), true);
