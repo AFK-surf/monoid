@@ -1,6 +1,7 @@
 // What one changed file plans (scripts/plan.sh), for the paths the pure-Pion app is built and tested from.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { planMatrix } from "./plan-matrix.ts";
 
@@ -362,4 +363,20 @@ test("new base shortcuts require exact endpoints, a Linux job and no selected ba
       assert.equal(plan("web/public/privacy.html\n" + path, env).check_base, "true", path);
     }
   }
+});
+
+test("enterprise deploy bridge files stay standalone without triggering unrelated suites", () => {
+  for (const file of [".github/workflows/deploy-enterprise.yml", ".github/deploy-enterprise.sh"]) {
+    const flags = plan(file, { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" });
+    for (const flag of ["station_tests", "launcher_windows", "check_mac"]) {
+      assert.equal(flags[flag], "false", `${file} ${flag}`);
+    }
+  }
+  const checkSh = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
+  const rule = checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+step "[^"]+" node --test test\/deploy-enterprise-sh\.test\.ts\s+fi/);
+  assert.ok(rule, "scripts/check.sh triggers test/deploy-enterprise-sh.test.ts");
+  const re = new RegExp(rule[1]!);
+  assert.equal(re.test(".github/deploy-enterprise.sh"), true);
+  assert.equal(re.test("test/deploy-enterprise-sh.test.ts"), true);
+  assert.equal(re.test(".github/deploy.sh"), false);
 });

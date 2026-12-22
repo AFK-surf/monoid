@@ -662,6 +662,9 @@ if part ts; then
   if touches '^\.github/(ensure-win-unzip\.sh|test_ensure_win_unzip\.sh)$'; then
     step "CI: Windows unzip shim extracts archives and fails closed" sh .github/test_ensure_win_unzip.sh
   fi
+  if [ $tests_ran = 0 ] && touches '^\.github/deploy-enterprise\.sh$|^test/deploy-enterprise-sh\.test\.ts$'; then
+    step "CI: enterprise deploy bridge fails closed and keeps public logs clean" node --test test/deploy-enterprise-sh.test.ts
+  fi
   # Include new workflow checks by default. Only the planners and shared actions need the plan simulations.
   native_full_re='^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'
   native_plan_wf_re='^\.github/(workflows/(pipeline|pion-station-main)\.yml$|actions/)'
