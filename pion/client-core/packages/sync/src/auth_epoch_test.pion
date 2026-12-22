@@ -98,3 +98,55 @@ test "tx auth_epoch allocates only on permission changes and skips callback on r
     panic("rollback invoked on_committed or mutated db_epoch/role")
   }
 }
+
+test "drop_workspace_locked persists auth_epoch only when bumper is unset and skips callback on rollback" {
+  let rt = effect::Runtime::new()
+  let (sim, db) = make_sim_db(rt)
+  let core = ClientCore::new(ULID_WS1, ULID_WS1 + "/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let allocated = [200L]
+  let alloc_calls = [0]
+  let committed : Array[Int64] = []
+  core.auth.set_auth_epoch_tx(
+    Some(fn() { alloc_calls[0] += 1; allocated[0] += 1L; allocated[0] }),
+    Some(fn(ep) { committed.push(ep) }),
+  )
+  let db_epoch = fn() {
+    match store::get_account_doc(db, "auth_epoch") {
+      sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+      _ => 0L
+    }
+  }
+  let _ = store::put_account_doc(db, "auth_epoch", "200")
+  if core.auth.has_auth_epoch_bumper() { panic("expected bumper unset") }
+  let _ = core.membership.latch_purge(ULID_WS1, [])
+  match core.retry_pending_purges() {
+    Ok(1) => ()
+    _ => panic("startup retry_pending_purges failed")
+  }
+  if alloc_calls[0] != 1 || committed != [201L] || db_epoch() != 201L {
+    panic("startup purge without bumper did not commit auth_epoch 201")
+  }
+  // Rollback on account_doc write skips on_committed and keeps db_epoch unchanged.
+  let _ = core.membership.latch_purge(ULID_WS2, [])
+  sim.fail_sql_contains = store::sql_account_doc_put()
+  match core.retry_pending_purges() {
+    Err(_) => ()
+    _ => panic("expected injected sqlite failure")
+  }
+  sim.fail_sql_contains = ""
+  if committed != [201L] || db_epoch() != 201L {
+    panic("rollback invoked on_committed or mutated db_epoch")
+  }
+  // With a runtime bumper wired, drop_workspace_locked must not double-allocate tx auth_epoch.
+  core.auth.set_auth_epoch_bumper(Some(fn() { 0L }))
+  if !core.auth.has_auth_epoch_bumper() { panic("expected bumper set") }
+  let prev_alloc = alloc_calls[0]
+  match core.retry_pending_purges() {
+    Ok(1) => ()
+    _ => panic("runtime retry_pending_purges failed")
+  }
+  if alloc_calls[0] != prev_alloc || committed != [201L] || db_epoch() != 201L {
+    panic("drop_workspace_locked allocated tx_auth_epoch while bumper was wired")
+  }
+}

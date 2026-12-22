@@ -553,7 +553,6 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   stop_other_slots(sess)
   sess.stopped = true
   sess.core.auth.set_auth_epoch_bumper(None)
-  sess.core.auth.set_auth_epoch_tx(None, None)
   sess.device_writes.on_conn_seq_floor_done = None
   sess.chat_emit_cache.clear()
   sess.router_typed.forget(None)
@@ -588,6 +587,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
     Some(sub) if !sess.core.db.temporary && !sess.core.db.is_read_only() => { let _ = sess.core.replay_pending_me(sub, session_now(sess, sub).unwrap_or("")) }
     _ => ()
   }
+  sess.core.auth.set_auth_epoch_tx(None, None)
   sess.core.clear_all_md_stores()
   sess.core.stop()
   for err in runtime_flush_device(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) }) {

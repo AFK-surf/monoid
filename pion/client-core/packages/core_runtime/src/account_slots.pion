@@ -757,7 +757,13 @@ fn strs_remove(xs : Array[String], x : String) -> Unit {
 /// `<dir>/accounts` left as it is (its place in the sign-in order is what owns its workspaces). `Err` where its database
 /// could not be installed (its staging let go of).
 fn mount_staged_slot_account(slot : RuntimeSession, a : AccountInfo, staged : StagedAccountDb) -> Result[Unit, String] {
+  let dev = slot_dev(slot)
+  let prev_dev_ep = dev.device_auth_epoch
+  let pre_db_ep = db_auth_epoch(staged.new_db)
   install_staged_account_db(slot, staged, a.sub, a.session)?
+  if pre_db_ep > prev_dev_ep {
+    let _ = dev.core.auth.bump_all()
+  }
   slot.login_gen += 1L
   slot.active_account_gen += 1L
   let _ = bump_runtime_session_gen(slot)

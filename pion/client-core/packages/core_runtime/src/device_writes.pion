@@ -2,6 +2,7 @@
 import "base_codec"
 import "effect"
 import "shell"
+import "sql"
 import "store"
 
 struct DeviceWrites {
@@ -160,6 +161,13 @@ fn invalidate_unmounted_account(sess : RuntimeSession) -> Unit {
   let dev = slot_dev(sess)
   dev.core.auth.set_account_key(runtime_account_key(dev))
   let _ = dev.core.auth.bump_all()
+}
+
+fn db_auth_epoch(db : sql::Sql) -> Int64 {
+  match store::get_account_doc(db, "auth_epoch") {
+    sql::SqlResult::Ok(Some(raw)) => store::parse_conn_seq_raw(raw)
+    _ => 0L
+  }
 }
 
 fn mark_auth_epoch_persist_failed(sess : RuntimeSession, reason : String) -> Unit {

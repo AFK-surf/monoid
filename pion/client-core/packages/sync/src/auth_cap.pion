@@ -368,6 +368,8 @@ pub fn AuthGenTracker::account_key(self : AuthGenTracker) -> String { self.accou
 
 pub fn AuthGenTracker::set_auth_epoch_bumper(self : AuthGenTracker, f : Option[() -> Int64]) -> Unit { self.auth_epoch_bumper = f }
 
+pub fn AuthGenTracker::has_auth_epoch_bumper(self : AuthGenTracker) -> Bool { self.auth_epoch_bumper.is_some() }
+
 pub fn AuthGenTracker::set_auth_epoch_tx(
   self : AuthGenTracker,
   allocator : Option[() -> Int64],
