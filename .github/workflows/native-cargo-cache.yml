@@ -1,5 +1,5 @@
-# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v3,
-# native-mesh-cargo-v3 and native-rescue-cargo-v3) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
+# Pre-warms and keeps alive main's per-target Rust Cargo target caches (native-shell-cargo-v4,
+# native-mesh-cargo-v4 and native-rescue-cargo-v4) plus Zig caches used by pipeline.yml's natives-build-linux and natives-build. Cold -O3 builds of
 # shell-station or mesh on 4-core ubuntu-24.04 runners take 205-270 s; keeping main's caches warm
 # cuts Cargo.lock bump rebuilds (such as noq-proto / iroh updates) to ~35-55 s inside the 5-minute cap.
 name: native-cargo-cache
@@ -95,38 +95,44 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: |
+            native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-shell-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-mesh-cargo
         if: matrix.slot == 'mesh'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: |
+            native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-mesh-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: native-rescue-cargo
         if: matrix.slot == 'rescue'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
           restore-keys: |
+            native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
-            native-rescue-cargo-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
       - id: warm
         if: (matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true')
         run: echo "warm=true" >> "$GITHUB_OUTPUT"
-      # (a prefix-restored target: only what changed since it rebuilds, .github/cargo_mtime.py)
+      # (a prefix-restored target: unpack v4 archive if present, then restore source mtimes, .github/cargo_mtime.py)
       - if: steps.warm.outputs.warm == 'true' && (steps.native-shell-cargo.outputs.cache-matched-key != '' || steps.native-mesh-cargo.outputs.cache-matched-key != '' || steps.native-rescue-cargo.outputs.cache-matched-key != '')
         env:
           SLOT: ${{ matrix.slot }}
           TARGET: ${{ matrix.target }}
         run: |
-          if [ "$SLOT" = shell ]; then python3 .github/cargo_mtime.py restore shell-station shell; else python3 .github/cargo_mtime.py restore "$SLOT-$TARGET"; fi
+          if [ "$SLOT" = shell ]; then
+            python3 .github/cargo_cache.py unpack shell-station shell
+            python3 .github/cargo_mtime.py restore shell-station shell
+          else
+            python3 .github/cargo_cache.py unpack "$SLOT-$TARGET"
+            python3 .github/cargo_mtime.py restore "$SLOT-$TARGET"
+          fi
       - name: Warm Cargo target cache
         if: steps.warm.outputs.warm == 'true'
         env:
@@ -143,6 +149,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           done
+          python3 .github/cargo_cache.py pack shell-station shell
       - if: matrix.slot == 'shell' && steps.native-shell-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
@@ -150,7 +157,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-target/native/shell-station
             ${{ runner.temp }}/native-target/native/shell
-          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
         run: |
           python3 .github/cargo_mtime.py record mesh-${{ matrix.target }}
@@ -160,12 +167,13 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
+          python3 .github/cargo_cache.py pack mesh-${{ matrix.target }}
       - if: matrix.slot == 'mesh' && steps.native-mesh-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/mesh-${{ matrix.target }}
-          key: native-mesh-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-mesh-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/mesh/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
       - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
         run: |
           python3 .github/cargo_mtime.py record rescue-${{ matrix.target }}
@@ -175,12 +183,13 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
+          python3 .github/cargo_cache.py pack rescue-${{ matrix.target }}
       - if: matrix.slot == 'rescue' && steps.native-rescue-cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/native-target/native/rescue-${{ matrix.target }}
-          key: native-rescue-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
+          key: native-rescue-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('station/native/rescue/Cargo.lock', 'vendor/**') }}
 
   # Saves pipeline.yml's launcher-windows Cargo cache on main: that job runs on branches and in the merge queue only,
   # and the queue only restores, so without this no launcher-windows-* key is ever on main and every queue run
@@ -311,12 +320,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
-          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
           restore-keys: |
+            native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-
             native-mac-cargo-v1-${{ env.CACHE_PART }}-
       - if: steps.apple-shell.outputs.cache-hit != 'true' && steps.apple-shell.outputs.cache-matched-key != ''
-        run: python3 .github/cargo_mtime.py restore "${{ env.CACHE_PART }}"
+        run: |
+          python3 .github/cargo_cache.py unpack "${{ env.CACHE_PART }}"
+          python3 .github/cargo_mtime.py restore "${{ env.CACHE_PART }}"
       - if: steps.apple-shell.outputs.cache-hit != 'true'
         uses: ./.github/actions/node
       - if: steps.apple-shell.outputs.cache-hit != 'true'
@@ -338,9 +350,10 @@ jobs:
           python3 .github/cargo_cache.py "$CACHE_PART"
           find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete
           find "$d" -type d -name incremental -prune -exec rm -rf {} +
+          python3 .github/cargo_cache.py pack "$CACHE_PART"
       - if: steps.apple-shell.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/target/native/${{ env.CACHE_PART }}
-          key: native-shell-cargo-v3-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}
+          key: native-shell-cargo-v4-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('client/Cargo.lock', 'vendor/**', 'libs/mesh-transport/**') }}

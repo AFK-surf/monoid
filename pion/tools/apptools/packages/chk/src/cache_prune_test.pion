@@ -858,6 +858,24 @@ test "a variant of a family only moved forward goes 1 hour after a newer one was
   roll(shell_old, "native-shell-cargo-v2-win32-x64-1.96.0-" + lock, "native-shell-cargo-win32-x64", true)
   roll(shell_old, "native-shell-cargo-v3-win32-x64-1.95.0-" + lock, "native-shell-cargo-win32-x64", true)
   roll(
+    "native-shell-cargo-v3-win32-x64-1.95.0-" + lock,
+    "native-shell-cargo-v4-win32-x64-1.95.0-" + lock,
+    "native-shell-cargo-win32-x64",
+    true,
+  )
+  roll(
+    "native-mesh-cargo-v3-linux-x64-1.95.0-" + lock,
+    "native-mesh-cargo-v4-linux-x64-1.95.0-" + lock,
+    "native-mesh-cargo-linux-x64",
+    true,
+  )
+  roll(
+    "native-rescue-cargo-v3-win32-arm64-1.95.0-" + lock,
+    "native-rescue-cargo-v4-win32-arm64-1.95.0-" + lock,
+    "native-rescue-cargo-win32-arm64",
+    true,
+  )
+  roll(
     "native-mesh-cargo-v2-linux-arm64-1.95.0-" + lock,
     "native-mesh-cargo-v2-linux-arm64-1.96.0-" + lock,
     "native-mesh-cargo-linux-arm64",
