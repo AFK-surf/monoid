@@ -187,6 +187,21 @@ fn report_hang_summary(s : ui::HangSummary) -> Unit {
 }
 
 ///|
+fn put_drag_fx_ms(attrs : collections::OrderedMap[String, codec::Json], key : String, ms : Double) -> Unit {
+  if ms > 0.0 && ms <= hang_outlier_ms {
+    let r = bar_round2(ms)
+    if r > 0.0 {
+      attrs.set(key, codec::Json::Number(r, Option::None))
+    }
+  }
+}
+
+///|
+fn drag_fx_max_kind_valid(k : String) -> Bool {
+  k == "watch_dirty" || k == "watch_body" || k == "effect_dirty" || k == "effect_body" || k == "after"
+}
+
+///|
 fn hang_summary_drag_fx_params(attrs : collections::OrderedMap[String, codec::Json], drag_fx : Option[core::DragFxWorst]) -> Unit {
   guard drag_fx is Some(w) && w.wall_ms >= 4.0 && w.wall_ms <= hang_outlier_ms else { return }
   attrs.set("drag_fx_ms", codec::Json::Number(bar_round2(w.wall_ms), Option::None))
@@ -200,6 +215,19 @@ fn hang_summary_drag_fx_params(attrs : collections::OrderedMap[String, codec::Js
   if w.subs > 0 { attrs.set("drag_fx_subs", codec::Json::Number(w.subs.to_double(), Option::None)) }
   if w.items > 0 { attrs.set("drag_fx_items", codec::Json::Number(w.items.to_double(), Option::None)) }
   if w.topic != "" { attrs.set("drag_fx_topic", codec::Json::String(w.topic)) }
+  put_drag_fx_ms(attrs, "drag_fx_wd_ms", w.wd_ms)
+  put_drag_fx_ms(attrs, "drag_fx_wb_ms", w.wb_ms)
+  put_drag_fx_ms(attrs, "drag_fx_ed_ms", w.ed_ms)
+  put_drag_fx_ms(attrs, "drag_fx_eb_ms", w.eb_ms)
+  put_drag_fx_ms(attrs, "drag_fx_af_ms", w.af_ms)
+  put_drag_fx_ms(attrs, "drag_fx_ts_ms", w.ts_ms)
+  put_drag_fx_ms(attrs, "drag_fx_max_ms", w.max_ms)
+  if w.wn > 0 { attrs.set("drag_fx_wn", codec::Json::Number(w.wn.to_double(), Option::None)) }
+  if w.wcn > 0 { attrs.set("drag_fx_wcn", codec::Json::Number(w.wcn.to_double(), Option::None)) }
+  if w.en > 0 { attrs.set("drag_fx_en", codec::Json::Number(w.en.to_double(), Option::None)) }
+  if w.an > 0 { attrs.set("drag_fx_an", codec::Json::Number(w.an.to_double(), Option::None)) }
+  if w.ts_n > 0 { attrs.set("drag_fx_ts_n", codec::Json::Number(w.ts_n.to_double(), Option::None)) }
+  if drag_fx_max_kind_valid(w.max_kind) { attrs.set("drag_fx_max_kind", codec::Json::String(w.max_kind)) }
 }
 
 ///|
@@ -358,7 +386,7 @@ fn hang_summary_moved_laid_dominant_params(attrs : collections::OrderedMap[Strin
 }
 
 ///|
-/// Counts of frames of at least 8 ms that laid out while dragging with decidable CPU time and CPU time of at least 8 ms.
+/// Counts of frames of at least 8 ms that laid out while dragging: (CPU time of at least 8 ms, decidable CPU time).
 fn hang_summary_moved_laid_cpu_params(attrs : collections::OrderedMap[String, codec::Json], counts : (Int, Int)) -> Unit {
   let (over_8, measured) = counts
   if over_8 > 0 {

@@ -70,13 +70,20 @@ test "a chat open's stage timings pass among a metric's attributes and an unknow
 }
 
 ///|
-test "all nine drag effect attributes pass through client metrics" {
+test "all 22 drag effect attributes pass through client metrics" {
   let attrs = base_codec::json_obj([
     ("drag_fx_ms", base_codec::json_int(9)), ("drag_fx_cpu_ms", base_codec::json_int(4)),
     ("drag_fx_vcsw", base_codec::json_int(1)), ("drag_fx_icsw", base_codec::json_int(2)),
     ("drag_fx_majf", base_codec::json_int(0)), ("drag_fx_kind", base_codec::json_str("slice")),
     ("drag_fx_subs", base_codec::json_int(2)), ("drag_fx_items", base_codec::json_int(5)),
     ("drag_fx_topic", base_codec::json_str("chats")),
+    ("drag_fx_wd_ms", base_codec::json_int(1)), ("drag_fx_wb_ms", base_codec::json_int(2)),
+    ("drag_fx_ed_ms", base_codec::json_int(3)), ("drag_fx_eb_ms", base_codec::json_int(4)),
+    ("drag_fx_af_ms", base_codec::json_int(5)), ("drag_fx_ts_ms", base_codec::json_int(6)),
+    ("drag_fx_max_ms", base_codec::json_int(4)), ("drag_fx_wn", base_codec::json_int(2)),
+    ("drag_fx_wcn", base_codec::json_int(1)), ("drag_fx_en", base_codec::json_int(3)),
+    ("drag_fx_an", base_codec::json_int(1)), ("drag_fx_ts_n", base_codec::json_int(2)),
+    ("drag_fx_max_kind", base_codec::json_str("effect_body")),
   ])
   uft_must(base_codec::json_stringify(client_metric_attrs(attrs)) == base_codec::json_stringify(attrs), "lost drag effects")
 }
