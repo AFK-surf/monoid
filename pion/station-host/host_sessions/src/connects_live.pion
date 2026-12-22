@@ -915,9 +915,21 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
     text_result("station stopping", true)
   } else {
     let pjson = match base_codec::json_parse(job.params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+    let want_kind = if job.is_slack { "slack" } else { "feishu" }
     let res = match job.plane {
       Some(plane) if job.remote_station == station_mesh::HUB_PEER => hub_connect_api(job,plane,pjson)
-      Some(plane) if job.remote_station != "" => peer_connect_api(job,plane,pjson)
+      Some(plane) if job.remote_station != "" => match peer_connect_api(job,plane,pjson) {
+        Ok(ans) => Ok(ans)
+        Err(e) if is_missing_connect_peer_err(e) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=true) {
+          Some(_) => hub_connect_api(job, plane, pjson)
+          None => Err(format_missing_connect_user_error(job.connect_id, e))
+        }
+        Err(e) => Err(e)
+      }
+      Some(plane) => match try_fallback_connect_to_hub_live(Some(plane), job.data, job.home_ws, job.want_ws, want_kind, job.connect_id, allow_replace_peer=false) {
+        Some(_) => hub_connect_api(job, plane, pjson)
+        None => Err(format_missing_connect_user_error(job.connect_id, "no matching enabled " + want_kind + " connect in this workspace"))
+      }
       _ if job.remote_station != "" => Err("station mesh unavailable")
       _ if job.is_slack => host_connects::slack_api_call(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.method_arg, pjson)
       _ if job.file_path != "" => host_connects::feishu_api_call_or_save_multipart(w, job.stop, job.data, job.connect_id, job.want_ws, job.home_ws, job.workspace_dir, job.method_arg, pjson, job.file_path, job.file_field, job.file_name, job.mime)
