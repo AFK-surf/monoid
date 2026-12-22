@@ -33,18 +33,20 @@ int32_t sfc_dir_stamp(const char *path, int64_t *out);
 // and the mtime in ms (`sec * 1e3 + nsec / 1e6`). When it does not stat: 0 when nothing is there (`ENOENT`, `ENOTDIR`),
 // -1 when that cannot be told (`EACCES` on a directory above it, an I/O error). -2 where the shell must answer (Windows).
 int32_t sfc_lstat(const char *path, double *out);
+// Same result with mtime rounded down to whole milliseconds before conversion to double.
+int32_t sfc_lstat_floor(const char *path, double *out);
 // A directory's entries as the shell's `fs.readdir` with `types` says them, unsorted: a buffer (free with `sfc_free`)
 // of `*out_len` bytes holding, for each, its kind ('f' file, 'd' dir, 'l' link, 'o' other), name and a NUL. NULL with
 // `*out_len` -1 when it cannot be read (the shell says null), -2 where the shell must answer (Windows, a name not UTF-8).
 uint8_t *sfc_listing(const char *path, int64_t *out_len);
-// `sfc_listing` with each regular file's `sfc_lstat` where one call can say it (Linux readdir + fstatat by name, macOS
+// `sfc_listing` with each regular file's `sfc_lstat_floor` where one call can say it (Linux readdir + fstatat by name, macOS
 // getattrlistbulk): for each entry its kind ('f', 'd', 'l', 'o'), 1 when a regular file's size, whole mode and mtime
 // in ms follow as three native doubles (24 bytes) else 0 (its lstat tells why), its name's byte length (u32
 // little-endian) and name. NULL with `*out_len` -1 when it cannot be read, -2 where the caller lists another way
 // (Windows, a name not UTF-8, a listing past INT32_MAX bytes).
 uint8_t *sfc_listing_stat(const char *path, int64_t *out_len);
 // `path` opened to read as the regular file it is, a link at its last component never followed (O_NOFOLLOW, then
-// fstat): its fd (close with `sfc_close`), `out` taking its size, whole mode and mtime in ms as `sfc_lstat` says them.
+// fstat): its fd (close with `sfc_close`), `out` taking its size, whole mode and mtime in ms as `sfc_lstat_floor` says them.
 // -1 when it is no regular file there (a link, a directory, a FIFO, nothing, unreadable), -2 where the caller reads
 // another way (Windows).
 int32_t sfc_open_read_reg(const char *path, double *out);

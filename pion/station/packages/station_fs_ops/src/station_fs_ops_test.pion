@@ -809,3 +809,17 @@ test "a value is stringified as base_codec writes it" {
   }
   check(envelope(Ok(jstr("a\"b"))) == "{\"value\":\"a\\\"b\"}", "envelope")
 }
+
+test "lstat keeps whole milliseconds when Node time rounds up" (w : World) {
+  let dir = tmp(w)
+  let path = p(dir, "edge")
+  put_file(w, path, Bytes::new(0))
+  match fs::set_times_ns(w, path, 1797952595L, 0, 1797952595L, 110999900) {
+    Ok(_) => ()
+    Err(_) => panic("set_times_ns")
+  }
+  let st = ok(w, "fs.lstat", args([("path", jstr(path))]))
+  let _ = fs::remove_all(w, dir)
+  check(js(field(st, "mtimeMs")) == "1797952595111", "Node mtime")
+  check(js(field(st, "mtimeFloorMs")) == "1797952595110", "whole milliseconds")
+}
