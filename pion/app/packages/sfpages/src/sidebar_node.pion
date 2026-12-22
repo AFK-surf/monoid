@@ -947,9 +947,10 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
     let open = open_chat()
     let collapsed_flags : Array[Bool] = []
     if cur && grp {
-      for d in signals::untracked(days) {
+      let ds = signals::untracked(days)
+      for d in ds {
         if d.group_kind != "pin" {
-          collapsed_flags.push(sfbase::group_collapsed(src, id, d.key))
+          collapsed_flags.push(group_is_collapsed(ds, d.key))
         }
       }
     }
@@ -959,8 +960,9 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let grp = signals::untracked(fn() { is_grouped.get() })
       let cur_open = signals::untracked(open_chat)
       let vis : Array[sfbase::ChatItem] = []
-      for d in signals::untracked(days) {
-        if !grp || !signals::untracked(fn() { sfbase::group_collapsed(src, id, d.key) }) {
+      let ds = signals::untracked(days)
+      for d in ds {
+        if !grp || !signals::untracked(fn() { group_is_collapsed(ds, d.key) }) {
           vis.extend(d.items)
 
         } else {
@@ -1045,8 +1047,9 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       let grp = is_grouped.get()
       let cur_open = open_chat()
       let rows_in : Array[(String, sfbase::ChatItem)] = []
-      for d in days() {
-        if !grp || !sfbase::group_collapsed(src, id, d.key) {
+      let ds = days()
+      for d in ds {
+        if !grp || !group_is_collapsed(ds, d.key) {
           for item in d.items {
             rows_in.push((d.label, item))
           }

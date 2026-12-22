@@ -198,10 +198,9 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         let fade_in = fn(mark : view::View) {
           mark.alpha(.By(fn() { 1.0 - open_t.shown(mark) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
         }
-        let quiet_end = fn() { collapsed() }
         // Collapsed status marks matching chat_mark_node: busy = yellow spokes (a breathing yellow ring while every one at
         // work waits: sfbase's day_waits), alert = red dot, wait = blue dot, only unread = blue ring.
-        let add_marks = fn(target : view::View, instant : Bool, own_fade : Bool) {
+        let add_marks = fn(target : view::View, instant : Bool, own_fade : Bool, quiet_end : () -> Bool) {
           target.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, at_once=instant, along_row=!instant, fn(dot) {
             if own_fade && instant { fade_in(dot) }
             dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
@@ -269,7 +268,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
             mid.grow(.Is(1.0), loc="src/sfpages/folder_heading_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail").row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").gap(.Is(compact_mark_gap(touch)), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
             if inline_rule {
               mid.height(.By(fn() { Some(if finger() { folder_head_touch_least } else { sf::dmax(folder_acts_h, sf::node_sp(mid, ui::style_words(folder_loose_words).line)) }) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
-              mid.show(at_once=true, fn() { !loose_lit() && !collapsed() }, fn(hl) {
+              mid.show(at_once=true, fn() { !loose_lit() && (!collapsed() || open_t.shown(mid) > 0.0) }, fn(hl) {
                 hl
                 .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
                 .row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
@@ -284,7 +283,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
                 }, loc="src/sfpages/folder_heading_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/folder_heading_node.pion@stillfail")
-              mid.show(at_once=true, fn() { loose_lit() || collapsed() }, fn(cl) {
+              mid.show(at_once=true, fn() { loose_lit() || collapsed() || open_t.shown(mid) < 1.0 }, fn(cl) {
                 cl
                 .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/folder_heading_node.pion@stillfail")
                 .row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail")
@@ -296,19 +295,19 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
                 |> ignore
                 make_words(cl)
                 if touch { add_spacer(cl) }
-                add_marks(cl, true, false)
+                add_marks(cl, true, false, fn() { collapsed() || (!loose_lit() && open_t.shown(cl) < 1.0) })
               }, loc="src/sfpages/folder_heading_node.pion@stillfail")
             } else {
               make_words(mid)
               if touch { add_spacer(mid) }
-              add_marks(mid, touch, true)
+              add_marks(mid, touch, true, collapsed)
               if !touch { add_spacer(mid) }
             }
           }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         } else {
           make_words(row)
           if touch { add_spacer(row) }
-          add_marks(row, touch, true)
+          add_marks(row, touch, true, collapsed)
           if !touch { add_spacer(row) }
         }
         row.show(at_once=true, fn() { actions() && !offers() }, fn(space) {

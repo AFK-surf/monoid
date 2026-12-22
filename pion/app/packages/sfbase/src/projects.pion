@@ -564,17 +564,18 @@ pub fn project_rows_remaining(src : Source, ws : String, ordered : Array[ChatDay
     return (extra, 0)
   }
   let st = collapse_state_of(src, ws)
-  let lone_bare = raw.days.length() == 1 && raw.days[0].key == "unclassified" && raw.days[0].label == ""
-  let expanded = fn(k : String) { k.starts_with("pin:") || (lone_bare && k == "unclassified") || st.def == collapse_state_has_exc(st, k) }
+  let raw_lone_bare = raw.days.length() == 1 && raw.days[0].key == "unclassified" && raw.days[0].label == ""
+  let ordered_lone_bare = ordered.length() == 1 && ordered[0].key == "unclassified" && ordered[0].label == ""
+  let expanded = fn(lone_bare : Bool, k : String) { k.starts_with("pin:") || (lone_bare && k == "unclassified") || st.def == collapse_state_has_exc(st, k) }
   let mut loaded = 0
   for group in raw.days {
-    if expanded(group.key) {
+    if expanded(raw_lone_bare, group.key) {
       loaded = loaded + group.items.length()
     }
   }
   let mut listed = 0
   for d in ordered {
-    if expanded(d.key) {
+    if expanded(ordered_lone_bare, d.key) {
       listed = listed + d.items.length()
     }
   }

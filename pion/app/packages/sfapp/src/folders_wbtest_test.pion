@@ -2322,3 +2322,63 @@ test "folders: collapsing unclassified keeps the active open chat visible while 
   t.run_for(ui::move_most_ms * 2.0)
   if t.query(.Link, label=sibling) is None { panic("inactive unclassified sibling did not return on expand") }
 }
+
+///|
+test "folders: bare unclassified crossfades inline hairline and collapsed title+count without flashing blank" {
+  new_run()
+  let src = fixture_app("projects-arc-bare-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let head = t.get(.Button, has="未归类").rect
+  let tap_x = head.0 + 36.0
+  let tap_y = head.1 + head.3 / 2.0
+  let has_hairline = fn(frame : ui::Tester) -> Bool {
+    collections::arr_iter(frame.drawn_rects()).any(fn(r) {
+      r.0 >= head.0 && r.0 + r.2 <= head.0 + head.2 && r.1 >= head.1 && r.1 + r.3 <= head.1 + head.3 &&
+      r.2 > 40.0 && (r.3 - 1.0).abs() < 0.2 && (r.4 & 0xFFL) > 0L
+    })
+  }
+  let has_title = fn(frame : ui::Tester) -> Bool {
+    collections::arr_iter(frame.words()).any(fn(w) {
+      w.0 == "未归类" && w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+    })
+  }
+  let has_count = fn(frame : ui::Tester) -> Bool {
+    collections::arr_iter(frame.words()).any(fn(w) {
+      w.0 != "未归类" && w.0.length() > 0 && w.0.length() <= 3 && w.1 >= head.0 && w.1 <= head.0 + head.2 &&
+      w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+    })
+  }
+  // At rest expanded: hairline visible, collapsed title unmounted.
+  if !has_hairline(t) || has_title(t) { panic("at rest expanded: expected hairline only") }
+  // Collapse: sample 60fps frames; mid-transition must show BOTH hairline and collapsed title+count simultaneously, never blank.
+  let mut collapse_overlap = false
+  let mut collapse_blank = false
+  let tap_str = "tapxy " + tap_x.to_int().to_string() + " " + tap_y.to_int().to_string()
+  ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+    let hl = has_hairline(f)
+    let tl = has_title(f)
+    let cn = has_count(f)
+    if !hl && !tl { collapse_blank = true }
+    if hl && tl && cn { collapse_overlap = true }
+  }))
+  if collapse_blank { panic("collapse flashed blank with neither hairline nor 未归类") }
+  if !collapse_overlap { panic("collapse never overlapped hairline and 未归类+count mid-transition") }
+  if has_hairline(t) || !has_title(t) || !has_count(t) { panic("at rest collapsed: expected 未归类+count only") }
+  // Expand: sample 60fps frames; mid-transition must show BOTH 未归类+count and hairline simultaneously, never blank.
+  let mut expand_overlap = false
+  let mut expand_blank = false
+  ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+    let hl = has_hairline(f)
+    let tl = has_title(f)
+    let cn = has_count(f)
+    if !hl && !tl { expand_blank = true }
+    if hl && tl && cn { expand_overlap = true }
+  }))
+  if expand_blank { panic("expand flashed blank with neither hairline nor 未归类") }
+  if !expand_overlap { panic("expand never overlapped 未归类+count and hairline mid-transition") }
+  if !has_hairline(t) || has_title(t) { panic("at rest re-expanded: expected hairline only") }
+  sf::set_comma_look(false)
+  t.dispose()
+}

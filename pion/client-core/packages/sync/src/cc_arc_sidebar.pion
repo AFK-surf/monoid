@@ -53,6 +53,8 @@ fn ClientCore::chats_project(
   arc_pins : Option[Array[base_codec::Json]],
   arc_apart~ : (Array[String], Array[String]) = ([], []),
   arc_pre~ : Array[store::ArcApartRow] = [],
+  personal_collapsed~ : Bool = false,
+  out_personal_loose~ : Option[Array[views::PersonalLooseSummary]] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   views::project_chats(
     self.db,
@@ -96,6 +98,8 @@ fn ClientCore::chats_project(
     arc_prefetched=arc_pre,
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
+    personal_collapsed~,
+    out_personal_loose~,
   )
 }
 
@@ -150,6 +154,69 @@ fn ClientCore::chats_project_arc(
           }
           pre.push(row)
         } }
+      }
+    }
+    if pg.collapsed("unclassified") && window > 0 &&
+    (self.db.verified_tables.contains("chat_visible") || self.db.verified_tables.contains("chat_counts") || self.db.verified_tables.contains("station_part")) {
+      let empty = !a.mine_only && !filter.unread && filter.tag.is_none() && filter.project.is_none()
+      let pin_q = store::ChatWindowQuery::{
+        stations,
+        mine: a.mine_only,
+        hidden: a.hidden_mode,
+        watching: a.watching_only,
+        apart_threads: threads,
+        apart_sessions: sessions,
+        limit: window + 1,
+      }
+      let pin_f = views::ChatFilter::{ ..flat, unread: flat.unread || a.unread_only }.to_store()
+      let pin_ck = base_codec::json_stringify(base_codec::json_arr([
+        base_codec::json_str(stations.join("\u{1}")),
+        base_codec::json_bool(pin_q.mine),
+        base_codec::json_int(pin_q.hidden),
+        base_codec::json_bool(pin_q.watching),
+        base_codec::json_bool(pin_f.unread),
+        base_codec::json_int(pin_f.project_mode),
+        base_codec::json_str(pin_f.project),
+        match pin_f.tag { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null },
+        base_codec::json_str(threads.join("\u{2}")),
+        base_codec::json_str(sessions.join("\u{2}")),
+        base_codec::json_int(pin_q.limit),
+      ]))
+      let pin_cache = self.chats_windows.arc_pinned
+      let pinned_rows = match pin_cache.hit(self.db, pin_ck) {
+        Some(rows) => rows
+        None => match store::query_chat_window_pinned(self.db, pin_q, pin_f) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) => { if pin_cache.is_current(self.db) { pin_cache.put(pin_ck, rows) }; rows }
+        }
+      }
+      let mut pins_ok = pinned_rows.length() <= window
+      let c_threads = threads.copy()
+      let c_sessions = sessions.copy()
+      if pins_ok {
+        for pair in pinned_rows {
+          let (wr, th, sess) = pair
+          match th {
+            Some(t) => c_threads.push(wr.station + "\u{1}" + t.to_string())
+            None => match sess {
+              Some(s) if s.length() > 0 => c_sessions.push(wr.station + "\u{1}" + s)
+              _ => { pins_ok = false; break }
+            }
+          }
+        }
+      }
+      if pins_ok {
+        let loose_out : Array[views::PersonalLooseSummary] = []
+        match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(c_threads,c_sessions),arc_pre=pre,personal_collapsed=true,out_personal_loose=Some(loose_out)) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(body) => {
+            let loose_sum = if loose_out.length() > 0 { Some(loose_out[0]) } else { None }
+            let made = views::personal_arc_kept(self.chats_windows.arc_made,body,doc,pg,a.host.lang,empty,window,created,read,loose_summary=loose_sum)
+            if views::personal_arc_has_top(made) || !views::personal_loose_has_rest(loose_sum) {
+              return sql::SqlResult::Ok(made)
+            }
+          }
+        }
       }
     }
     return match self.chats_project(a,flat,window,paging,changed_keys,header_only,working,unknown,None,arc_apart=(threads,sessions),arc_pre=pre) {
