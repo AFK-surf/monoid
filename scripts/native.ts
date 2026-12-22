@@ -1283,8 +1283,14 @@ let checkout: Tree | null = null;
 let useTree = false;
 /// A process asking the keys of many parts and targets that does not come through main (a test): their inputs, and
 /// those of the parts their recipes name, read off that one listing too.
-export function readInputsOffListing(): void {
+export function readInputsOffListing(t?: Tree): void {
   useTree = true;
+  if (t) checkout = t;
+}
+function dirtyFiles(args: string[], root: string): string[] {
+  const tracked = git(["diff-files", "--name-only", "-z", ...args], undefined, root).split("\0").filter(Boolean);
+  const untracked = git(["ls-files", "-o", "--exclude-standard", "-z", ...args], undefined, root).split("\0").filter(Boolean);
+  return [...new Set([...tracked, ...untracked])];
 }
 export function tree(root: string): Tree {
   const staged: [string, string][] = [];
@@ -1293,7 +1299,7 @@ export function tree(root: string): Tree {
     const [meta, path] = line.split("\t");
     staged.push([path!, meta!.split(" ")[1]!]);
   }
-  const dirty = git(["ls-files", "-m", "-o", "--exclude-standard", "-z"], undefined, root).split("\0").filter(Boolean);
+  const dirty = dirtyFiles([], root);
   return { root, staged, dirty, hashes: new Map() };
 }
 /// inputs() from a listing; null where a pathspec is not one `pathspec` answers as git does.
@@ -1323,8 +1329,8 @@ export function inputsByGit(paths: string[], root = ROOT): [string, string][] {
     const [meta, path] = line.split("\t");
     files.set(path!, meta!.split(" ")[1]!);
   }
-  const dirty = git(["ls-files", "-m", "-o", "--exclude-standard", "-z", "--", ...paths], undefined, root).split("\0").filter(Boolean);
-  const present = [...new Set(dirty)].filter((p) => existsSync(join(root, p)) && statSync(join(root, p)).isFile());
+  const dirty = dirtyFiles(["--", ...paths], root);
+  const present = dirty.filter((p) => existsSync(join(root, p)) && statSync(join(root, p)).isFile());
   for (const p of dirty) if (!present.includes(p)) files.delete(p);
   if (present.length > 0) {
     const hashes = git(["hash-object", "--stdin-paths"], present.join("\n") + "\n", root).trim().split("\n");
