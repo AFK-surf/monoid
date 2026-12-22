@@ -10,25 +10,53 @@ pub let default_prefix : String = "stillfail-backup"
 pub let default_region : String = "auto"
 pub let default_upload_mbps : Double = 8.0
 /// Days an archived conversation stays on the disk once a cloud archive holds it (`DEFAULT_EVICT_ARCHIVED_AFTER_DAYS`).
-pub let default_evict_archived_after_days : Int = 15
+pub let default_evict_archived_after_days : Int = 7
 /// The most `evictArchivedAfterDays` may be (`MAX_EVICT_ARCHIVED_AFTER_DAYS`).
 pub let max_evict_archived_after_days : Int = 3650
 
 pub struct NormalizedS3Target {
   pub id : String
   pub name : String
+  pub kind : String // "s3" (default) | "broker"
   pub endpoint : String
   pub region : String
   pub bucket : String
+  pub broker_domain : String
+  pub broker_token : String
   pub prefix : String
   pub force_path_style : Bool
   pub access_key_id : String
   pub secret_access_key : String
   pub encryption_key : String
+  pub include_attachments : Bool
   pub include_transcripts : Bool
 }
 
+/// Logical namespace used for fence domain/binding hashing:
+/// `broker_domain` for `"broker"` targets (matching `BrokerClient::to_sink().bucket`),
+/// `bucket` for BYO `"s3"` targets.
+pub fn target_namespace(t : NormalizedS3Target) -> String {
+  if t.kind == "broker" { t.broker_domain } else { t.bucket }
+}
+
+/// Only inherit a saved `brokerToken` when the target stays a broker at the exact same
+/// normalized endpoint and `brokerDomain`.
+pub fn can_inherit_broker_token(prev : NormalizedS3Target, kind : String, raw_endpoint : String, broker_domain : String) -> Bool {
+  if prev.kind != "broker" || station_common::trim_ascii(kind) != "broker" {
+    return false
+  }
+  if station_common::trim_ascii(broker_domain) != prev.broker_domain {
+    return false
+  }
+  match validate_endpoint(raw_endpoint) {
+    Ok(norm_ep) => norm_ep == prev.endpoint
+    Err(_) => false
+  }
+}
+
 pub struct NormalizedBackupConfig {
+  pub include_attachments : Bool
+  pub include_transcripts : Bool
   pub mode : String // "auto" | "manual"
   pub stations : Array[String]
   pub accept_others : Bool
@@ -54,13 +82,17 @@ pub struct BackupPeerView {
 pub struct S3TargetView {
   pub id : String
   pub name : String
+  pub kind : String
   pub endpoint : String
   pub region : String
   pub bucket : String
+  pub broker_domain : String
+  pub broker_token_mask : String
   pub prefix : String
   pub force_path_style : Bool
   pub access_key_mask : String
   pub key_fingerprint : String
+  pub include_attachments : Bool
   pub include_transcripts : Bool
   pub to : Int64
   pub at : Option[Int64]
@@ -69,6 +101,8 @@ pub struct S3TargetView {
 }
 
 pub struct BackupView {
+  pub include_attachments : Bool
+  pub include_transcripts : Bool
   pub mode : String
   pub stations : Array[String]
   pub accept_others : Bool
@@ -290,6 +324,17 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
   if name == "" {
     return Err("backup.s3[" + index.to_string() + "].name is required")
   }
+  let kind = match base_codec::json_get(raw, "kind") {
+    None => "s3"
+    Some(base_codec::Json::Null) => "s3"
+    Some(base_codec::Json::Str(s)) => {
+      let k = station_common::trim_ascii(s)
+      if k == "" || k == "s3" { "s3" }
+      else if k == "broker" { "broker" }
+      else { return Err("backup.s3[" + index.to_string() + "].kind must be \"s3\" or \"broker\"") }
+    }
+    _ => return Err("backup.s3[" + index.to_string() + "].kind must be a string")
+  }
   let endpoint_raw = station_common::json_str_field(raw, "endpoint").unwrap_or("")
   let endpoint = validate_endpoint(endpoint_raw)?
   let region = match base_codec::json_get(raw, "region") {
@@ -299,7 +344,11 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
     _ => return Err("backup.s3[" + index.to_string() + "].region must be a string")
   }
   let bucket_raw = station_common::json_str_field(raw, "bucket").unwrap_or("")
-  let bucket = validate_bucket(bucket_raw)?
+  let bucket = if kind == "broker" {
+    if bucket_raw == "" { "" } else { validate_bucket(bucket_raw)? }
+  } else {
+    validate_bucket(bucket_raw)?
+  }
   let prefix = match base_codec::json_get(raw, "prefix") {
     None => default_prefix
     Some(base_codec::Json::Null) => default_prefix
@@ -315,16 +364,43 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
     Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
     _ => ""
   }
-  if access_key_id == "" {
-    return Err("backup.s3[" + index.to_string() + "].accessKeyId is required")
-  }
   let secret_access_key = station_common::json_str_field(raw, "secretAccessKey").unwrap_or("")
-  if secret_access_key == "" {
-    return Err("backup.s3[" + index.to_string() + "].secretAccessKey is required")
+  let mut broker_domain = ""
+  let mut broker_token = ""
+  if kind == "broker" {
+    broker_domain = match base_codec::json_get(raw, "brokerDomain") {
+      Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
+      _ => ""
+    }
+    if !is_valid_broker_domain(broker_domain) {
+      return Err("backup.s3[" + index.to_string() + "].brokerDomain must be a valid domain identifier")
+    }
+    broker_token = station_common::json_str_field(raw, "brokerToken").unwrap_or("")
+    if station_common::trim_ascii(broker_token) == "" {
+      return Err("backup.s3[" + index.to_string() + "].brokerToken is required")
+    }
+    for j in 0..<broker_token.length() {
+      let c = broker_token.code_unit_at(j)
+      if c < 32 || c == 127 {
+        return Err("backup.s3[" + index.to_string() + "].brokerToken must not contain control characters")
+      }
+    }
+  } else {
+    if access_key_id == "" {
+      return Err("backup.s3[" + index.to_string() + "].accessKeyId is required")
+    }
+    if secret_access_key == "" {
+      return Err("backup.s3[" + index.to_string() + "].secretAccessKey is required")
+    }
   }
   let encryption_key = station_common::json_str_field(raw, "encryptionKey").unwrap_or("")
   if !is_hex64(encryption_key) {
     return Err("backup.s3[" + index.to_string() + "].encryptionKey must be a 64-character lowercase hex string")
+  }
+  let include_attachments = match base_codec::json_get(raw, "includeAttachments") {
+    None => true
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return Err("backup.s3[" + index.to_string() + "].includeAttachments must be a boolean")
   }
   let include_transcripts = match base_codec::json_get(raw, "includeTranscripts") {
     None => true
@@ -335,14 +411,18 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
     NormalizedS3Target::{
       id: id,
       name: name,
+      kind: kind,
       endpoint: endpoint,
       region: region,
       bucket: bucket,
+      broker_domain: broker_domain,
+      broker_token: broker_token,
       prefix: prefix,
       force_path_style: force_path_style,
       access_key_id: access_key_id,
       secret_access_key: secret_access_key,
       encryption_key: encryption_key,
+      include_attachments: include_attachments,
       include_transcripts: include_transcripts,
     },
   )
@@ -353,6 +433,7 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ =>
     return NormalizedBackupConfig::{
+      include_attachments: true, include_transcripts: false,
       mode: "auto",
       stations: [],
       accept_others: true,
@@ -416,6 +497,8 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
     _ => default_evict_archived_after_days
   }
   NormalizedBackupConfig::{
+    include_attachments: station_common::json_bool_field(b,"includeAttachments").unwrap_or(true),
+    include_transcripts: station_common::json_bool_field(b,"includeTranscripts").unwrap_or(false),
     mode: if is_manual { "manual" } else { "auto" },
     stations: stations,
     accept_others: accept_others,
@@ -490,6 +573,15 @@ pub fn apply_backup_update(
     }
     _ => return Err("stations must be an array of station ids")
   }
+  let content = fn(key : String, old : Bool) -> Result[Bool,String] {
+    match base_codec::json_get(input,key) {
+      None => Ok(old)
+      Some(base_codec::Json::Bool(b)) => Ok(b)
+      _ => Err(key + " must be a boolean")
+    }
+  }
+  let attachments = content("includeAttachments",cur.include_attachments)?
+  let transcripts = content("includeTranscripts",cur.include_transcripts)?
   let mut accept_others = cur.accept_others
   match base_codec::json_get(input, "acceptOthers") {
     None => ()
@@ -603,18 +695,65 @@ pub fn apply_backup_update(
             Some(_) => ()
           }
         }
+        let raw_kind = match base_codec::json_get(item, "kind") {
+          Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
+          Some(base_codec::Json::Null) | None => ""
+          _ => return Err("s3[" + i.to_string() + "].kind must be a string")
+        }
+        let kind = if raw_kind != "" {
+          raw_kind
+        } else {
+          match prev {
+            Some(p) => if p.kind == "" { "s3" } else { p.kind }
+            None => "s3"
+          }
+        }
+        let raw_bd = match base_codec::json_get(item, "brokerDomain") {
+          Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
+          Some(base_codec::Json::Null) | None => ""
+          _ => return Err("s3[" + i.to_string() + "].brokerDomain must be a string")
+        }
+        let broker_domain = if raw_bd != "" {
+          raw_bd
+        } else {
+          match prev {
+            Some(p) => p.broker_domain
+            None => ""
+          }
+        }
+        let raw_bt = match base_codec::json_get(item, "brokerToken") {
+          Some(base_codec::Json::Str(s)) => s
+          Some(base_codec::Json::Null) | None => ""
+          _ => return Err("s3[" + i.to_string() + "].brokerToken must be a string")
+        }
+        let raw_endpoint = station_common::json_str_field(item, "endpoint").unwrap_or("")
+        let broker_token = if raw_bt != "" {
+          raw_bt
+        } else {
+          match prev {
+            Some(p) if can_inherit_broker_token(p, kind, raw_endpoint, broker_domain) => p.broker_token
+            _ => ""
+          }
+        }
         let merged_fields : Array[(String, base_codec::Json)] = [
           ("id", base_codec::json_str(id)),
+          ("kind", base_codec::json_str(kind)),
+          ("brokerDomain", base_codec::json_str(broker_domain)),
+          ("brokerToken", base_codec::json_str(broker_token)),
           ("accessKeyId", base_codec::json_str(access_key_id)),
           ("secretAccessKey", base_codec::json_str(secret_access_key)),
           ("encryptionKey", base_codec::json_str(encryption_key)),
         ]
-        let copy_keys = ["name", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeTranscripts"]
+        let copy_keys = ["name", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeTranscripts", "includeAttachments"]
         for k in 0..<copy_keys.length() {
           let ck = copy_keys[k]
           match base_codec::json_get(item, ck) {
             Some(v) => merged_fields.push((ck, v))
-            None => ()
+            None => match prev {
+              Some(t) if ck == "includeAttachments" => merged_fields.push((ck,base_codec::json_bool(t.include_attachments)))
+              Some(t) if ck == "includeTranscripts" => merged_fields.push((ck,base_codec::json_bool(t.include_transcripts)))
+              _ => ()
+            }
           }
         }
         let norm = normalize_s3_target(base_codec::json_obj(merged_fields), i)?
@@ -627,6 +766,7 @@ pub fn apply_backup_update(
   Ok(
     BackupUpdateResult::{
       backup: NormalizedBackupConfig::{
+        include_attachments: attachments, include_transcripts: transcripts,
         mode: mode,
         stations: if mode == "manual" { stations } else { [] },
         accept_others: accept_others,
@@ -654,13 +794,17 @@ pub fn build_backup_view(
       S3TargetView::{
         id: t.id,
         name: t.name,
+        kind: if t.kind == "" { "s3" } else { t.kind },
         endpoint: t.endpoint,
         region: t.region,
         bucket: t.bucket,
+        broker_domain: t.broker_domain,
+        broker_token_mask: mask_value(t.broker_token),
         prefix: t.prefix,
         force_path_style: t.force_path_style,
         access_key_mask: mask_value(t.access_key_id),
         key_fingerprint: key_fingerprint(t.encryption_key),
+        include_attachments: t.include_attachments,
         include_transcripts: t.include_transcripts,
         to: st.to,
         at: st.at,
@@ -676,6 +820,7 @@ pub fn build_backup_view(
     }
   }
   BackupView::{
+    include_attachments: config.include_attachments, include_transcripts: config.include_transcripts,
     mode: config.mode,
     stations: stations,
     accept_others: config.accept_others,
@@ -720,28 +865,35 @@ pub fn backup_view_to_json(v : BackupView) -> base_codec::Json {
       Some(s) => base_codec::json_str(s)
       None => base_codec::json_null()
     }
-    s3_arr.push(
-      base_codec::json_obj([
-        ("id", base_codec::json_str(t.id)),
-        ("name", base_codec::json_str(t.name)),
-        ("endpoint", base_codec::json_str(t.endpoint)),
-        ("region", base_codec::json_str(t.region)),
-        ("bucket", base_codec::json_str(t.bucket)),
-        ("prefix", base_codec::json_str(t.prefix)),
-        ("forcePathStyle", base_codec::json_bool(t.force_path_style)),
-        ("accessKeyMask", base_codec::json_str(t.access_key_mask)),
-        ("keyFingerprint", base_codec::json_str(t.key_fingerprint)),
-        ("includeTranscripts", base_codec::json_bool(t.include_transcripts)),
-        ("to", base_codec::json_num(t.to.to_double())),
-        ("at", at_j),
-        ("error", err_j),
-        ("reason", reason_j),
-      ]),
-    )
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(t.id)),
+      ("name", base_codec::json_str(t.name)),
+      ("endpoint", base_codec::json_str(t.endpoint)),
+      ("region", base_codec::json_str(t.region)),
+      ("bucket", base_codec::json_str(t.bucket)),
+      ("prefix", base_codec::json_str(t.prefix)),
+      ("forcePathStyle", base_codec::json_bool(t.force_path_style)),
+      ("accessKeyMask", base_codec::json_str(t.access_key_mask)),
+      ("keyFingerprint", base_codec::json_str(t.key_fingerprint)),
+      ("includeAttachments", base_codec::json_bool(t.include_attachments)),
+      ("includeTranscripts", base_codec::json_bool(t.include_transcripts)),
+      ("to", base_codec::json_num(t.to.to_double())),
+      ("at", at_j),
+      ("error", err_j),
+      ("reason", reason_j),
+    ]
+    if t.kind == "broker" {
+      fields.push(("kind", base_codec::json_str(t.kind)))
+      fields.push(("brokerDomain", base_codec::json_str(t.broker_domain)))
+      fields.push(("brokerTokenMask", base_codec::json_str(t.broker_token_mask)))
+    }
+    s3_arr.push(base_codec::json_obj(fields))
   }
   base_codec::json_obj([
     ("mode", base_codec::json_str(v.mode)),
     ("stations", base_codec::json_arr(st_arr)),
+    ("includeAttachments",base_codec::json_bool(v.include_attachments)),
+    ("includeTranscripts",base_codec::json_bool(v.include_transcripts)),
     ("acceptOthers", base_codec::json_bool(v.accept_others)),
     ("peers", base_codec::json_arr(peer_arr)),
     ("s3", base_codec::json_arr(s3_arr)),
@@ -757,7 +909,8 @@ pub fn targets_moved(before : NormalizedBackupConfig, after : NormalizedBackupCo
   for t in before.s3 {
     let mut kept = false
     for n in after.s3 {
-      if n.id == t.id && n.endpoint == t.endpoint && n.bucket == t.bucket && n.prefix == t.prefix && n.encryption_key == t.encryption_key {
+      if n.id == t.id && n.kind == t.kind && n.endpoint == t.endpoint && n.bucket == t.bucket &&
+      n.broker_domain == t.broker_domain && n.prefix == t.prefix && n.encryption_key == t.encryption_key {
         kept = true
       }
     }

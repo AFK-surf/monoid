@@ -1,3 +1,4 @@
+import "words"
 // What was said in a chat besides words (the `chatThings` view), 1:1 with `client/core-ts/src/things.ts` (`thingsOf`,
 // `linksOf`, `wordsOf`, `thingsHaving`, `mediaDays`, `inDays`, `pullOf`, `siteOf`), the images a chat's preview steps
 // between (the `imageNear` view), 1:1 with `client/core-ts/src/placed.ts` (`near`, `placeFiles`, `nameOf`,
@@ -14,19 +15,19 @@ pub let THING_KINDS : Array[String] = ["media", "files", "links", "pulls"]
 
 /// A text's code points (`[...s]`), each with its UTF-8 bytes' start and end.
 fn tg_points(s : String) -> Array[(Int, Int, Int)] {
-  let bs = s.to_bytes()
+  let len = s.length()
   let out : Array[(Int, Int, Int)] = []
   let mut i = 0
-  while i < bs.length() {
-    let b = bs[i].to_int()
+  while i < len {
+    let b = s.code_unit_at(i)
     let (n, first) = if b < 0x80 { (1, b) } else if b < 0xE0 { (2, b & 0x1F) } else if b < 0xF0 { (3, b & 0x0F) } else { (4, b & 0x07) }
     let mut cp = first
     for k in 1..<n {
-      if i + k < bs.length() {
-        cp = cp * 64 + (bs[i + k].to_int() & 0x3F)
+      if i + k < len {
+        cp = cp * 64 + (s.code_unit_at(i + k) & 0x3F)
       }
     }
-    out.push((cp, i, if i + n > bs.length() { bs.length() } else { i + n }))
+    out.push((cp, i, if i + n > len { len } else { i + n }))
     i += n
   }
   out
@@ -40,16 +41,6 @@ fn tg_points_slice(s : String, pts : Array[(Int, Int, Int)], from : Int, to : In
   let (_, a, _) = pts[from]
   let (_, _, b) = pts[if to > pts.length() { pts.length() - 1 } else { to - 1 }]
   s.slice(a, b)
-}
-
-/// How many UTF-16 units code points `from..to` of `pts` are.
-fn tg_units(pts : Array[(Int, Int, Int)], from : Int, to : Int) -> Int {
-  let mut n = 0
-  for i in from..<to {
-    let (cp, _, _) = pts[i]
-    n += if cp >= 0x10000 { 2 } else { 1 }
-  }
-  n
 }
 
 /// The code point at which UTF-16 unit `u` falls (`pts.length()` past the end).
@@ -298,44 +289,89 @@ fn tg_obj(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// The thing of a link or pull request said before, by its key, and where it is in the order (`Map` order kept).
-fn tg_take(keys : Array[String], vals : Map[String, base_codec::Json], key : String) -> Option[base_codec::Json] {
-  let was = vals.get(key)
-  match was {
-    Some(_) => {
-      let mut at = -1
-      for i in 0..<keys.length() {
-        if keys[i] == key {
-          at = i
-        }
-      }
-      if at >= 0 {
-        let rest : Array[String] = []
-        for i in 0..<keys.length() {
-          if i != at {
-            rest.push(keys[i])
-          }
-        }
-        keys.clear()
-        for k in rest {
-          keys.push(k)
-        }
-      }
-      vals.remove(key)
-    }
-    None => ()
+/// Latest mention first, one slot per distinct link. Repeating a link
+/// moves its slot to the front without copying keys or keeping tombstones.
+struct Mention {
+  mut newer : Int
+  mut older : Int
+  mut value : base_codec::Json
+}
+
+struct Mentions {
+  by_key : Map[String, Int]
+  slots : Array[Mention]
+  mut latest : Int
+}
+
+fn Mentions::new() -> Mentions {
+  Mentions::{ by_key: Map::new(), slots: [], latest: -1 }
+}
+
+fn Mentions::get(self : Mentions, key : String) -> Option[base_codec::Json] {
+  match self.by_key.get(key) {
+    Some(i) => Some(self.slots[i].value)
+    None => None
   }
-  was
+}
+
+fn Mentions::put(self : Mentions, key : String, value : base_codec::Json) -> Unit {
+  let i = match self.by_key.get(key) {
+    Some(i) => {
+      let slot = self.slots[i]
+      slot.value = value
+      if self.latest == i { return }
+      self.slots[slot.newer].older = slot.older
+      if slot.older >= 0 { self.slots[slot.older].newer = slot.newer }
+      slot.newer = -1
+      slot.older = self.latest
+      i
+    }
+    None => {
+      let i = self.slots.length()
+      self.by_key.set(key, i)
+      self.slots.push(Mention::{ newer: -1, older: self.latest, value })
+      i
+    }
+  }
+  if self.latest >= 0 { self.slots[self.latest].newer = i }
+  self.latest = i
+}
+
+fn Mentions::values(self : Mentions) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let mut i = self.latest
+  while i >= 0 {
+    out.push(self.slots[i].value)
+    i = self.slots[i].older
+  }
+  out
 }
 
 /// A chat's things from its messages (oldest first, as its page draws them), each kind the latest first (`thingsOf`).
 pub fn things_of(messages : Array[base_codec::Json]) -> (Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]) {
-  let media : Array[base_codec::Json] = []
-  let files : Array[base_codec::Json] = []
-  let link_keys : Array[String] = []
-  let links : Map[String, base_codec::Json] = Map::new()
-  let pull_keys : Array[String] = []
-  let pulls : Map[String, base_codec::Json] = Map::new()
+  let all = Things::new()
+  all.append(messages)
+  all.values()
+}
+
+/// Only the owning chat appends. Values contain new arrays and immutable items,
+/// so a repeated link and a card update cannot change earlier pages.
+pub struct Things {
+  media : Array[base_codec::Json]
+  files : Array[base_codec::Json]
+  links : Mentions
+  pulls : Mentions
+}
+
+pub fn Things::new() -> Things {
+  Things::{ media: [], files: [], links: Mentions::new(), pulls: Mentions::new() }
+}
+
+pub fn Things::append(self : Things, messages : Array[base_codec::Json]) -> Unit {
+  let media = self.media
+  let files = self.files
+  let links = self.links
+  let pulls = self.pulls
   for m in messages {
     let seq = match cj_get(m, "seq") {
       Some(base_codec::Json::Num(n, _)) => n
@@ -368,7 +404,7 @@ pub fn things_of(messages : Array[base_codec::Json]) -> (Array[base_codec::Json]
       match pull_of(url) {
         Some((repo, number)) => {
           let key = mn_lower(repo) + "#" + number.to_string()
-          let count = match tg_take(pull_keys, pulls, key) {
+          let count = match pulls.get(key) {
             Some(was) => match cj_num(was, "count") { Some(c) => c; None => 0.0 }
             None => 0.0
           }
@@ -379,14 +415,13 @@ pub fn things_of(messages : Array[base_codec::Json]) -> (Array[base_codec::Json]
           fields.push(("number", base_codec::json_int64(number)))
           fields.push(("peek", base_codec::json_str("pull")))
           fields.push(("count", base_codec::json_num(count + 1.0)))
-          pull_keys.push(key)
-          pulls.set(key, tg_obj(fields))
+          pulls.put(key, tg_obj(fields))
           continue
         }
         None => ()
       }
       let key = link_key(url)
-      let was = tg_take(link_keys, links, key)
+      let was = links.get(key)
       let title = if lwords.length() > 0 && link_key(lwords) != key && lwords != url {
         lwords
       } else {
@@ -416,10 +451,16 @@ pub fn things_of(messages : Array[base_codec::Json]) -> (Array[base_codec::Json]
         None => ()
       }
       fields.push(("count", base_codec::json_num(count + 1.0)))
-      link_keys.push(key)
-      links.set(key, tg_obj(fields))
+      links.put(key, tg_obj(fields))
     }
   }
+}
+
+pub fn Things::values(self : Things) -> (Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json], Array[base_codec::Json]) {
+  let media = self.media
+  let files = self.files
+  let links = self.links
+  let pulls = self.pulls
   let rev = fn(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
     let out : Array[base_codec::Json] = []
     let mut i = xs.length() - 1
@@ -429,19 +470,7 @@ pub fn things_of(messages : Array[base_codec::Json]) -> (Array[base_codec::Json]
     }
     out
   }
-  let in_order = fn(keys : Array[String], vals : Map[String, base_codec::Json]) -> Array[base_codec::Json] {
-    let out : Array[base_codec::Json] = []
-    let mut i = keys.length() - 1
-    while i >= 0 {
-      match vals.get(keys[i]) {
-        Some(v) => out.push(v)
-        None => ()
-      }
-      i -= 1
-    }
-    out
-  }
-  (rev(media), rev(files), in_order(link_keys, links), in_order(pull_keys, pulls))
+  (rev(media), rev(files), links.values(), pulls.values())
 }
 
 /// Those of `things` that have every one of `words` (lower case) in what the page says of them (`thingsHaving`).
@@ -641,7 +670,7 @@ fn pl_prose(text : String) -> String {
 /// (`placeFiles`' `placed`).
 pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
-  if files.length() == 0 || text.length() == 0 {
+  if files.length() == 0 || text.length() == 0 || !text.contains("](") {
     return out
   }
   for c in g_pl_link.captures_iter(pl_prose(text)) {
@@ -664,113 +693,239 @@ pub fn placed_names(text : String, files : Array[base_codec::Json]) -> Array[Str
   out
 }
 
-/// A chat's page (its files' `owner`, its messages' `placed`): the images before and after the one at `path`, in the
-/// order the page shows them; `at` the occurrence where the same file is shown more than once (`near`).
-pub fn image_near(chat : base_codec::Json, path : String, at : Option[String]) -> base_codec::Json {
-  let images : Array[(base_codec::Json, String)] = []
-  let add = fn(f : base_codec::Json, place : String) -> Unit {
+/// Sent messages are indexed independently of their current outbox identity.
+/// Keep only files, their positions and the first match, never the page itself.
+pub struct ImageOrder {
+  files : Array[(base_codec::Json, String, String, Int)]
+  first : Map[String, Int]
+  places : Map[String, Array[Int]]
+  sent : Map[String, Int]
+}
+
+pub fn ImageOrder::new() -> ImageOrder {
+  ImageOrder::{ files: [], first: Map::new(), places: Map::new(), sent: Map::new() }
+}
+
+fn image_key(path : String, place : String) -> String {
+  path.length().to_string() + ":" + path + place
+}
+
+fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, seq : Int) -> Unit {
+  let add = fn(f : base_codec::Json, suffix : String) -> Unit {
     match (cj_get(f, "name"), cj_get(f, "owner")) {
       (Some(base_codec::Json::Str(name)), Some(base_codec::Json::Str(_))) => if is_image_name(name) {
-        images.push((f, place))
+        let i = self.files.length()
+        self.files.push((f, row, suffix, seq))
+        match cj_text(f, "path") {
+          Some(path) => {
+            if !self.first.contains(path) { self.first.set(path, i) }
+            let key = image_key(path, row + suffix)
+            match self.places.get(key) {
+              Some(indices) => indices.push(i)
+              None => self.places.set(key, [i])
+            }
+            if seq >= 0 {
+              let k = image_key(path, seq.to_string() + suffix)
+              if !self.sent.contains(k) { self.sent.set(k, i) }
+            }
+          }
+          None => ()
+        }
       }
       _ => ()
     }
   }
-  let message = fn(m : base_codec::Json, row : String) -> Unit {
-    let files = cj_arr(m, "attachments")
-    let quotes = cj_arr(m, "quotes")
-    let quoted : Array[String] = []
-    for i in 0..<quotes.length() {
-      let qf = match cj_get(quotes[i], "file") {
-        Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { continue }
-        _ => continue
-      }
-      quoted.push(qf)
-      for f in files {
-        if cj_text(f, "name") == Some(qf) {
-          add(f, row + "/q:" + i.to_string())
-          break
-        }
-      }
+  let files = cj_arr(m, "attachments")
+  let quotes = cj_arr(m, "quotes")
+  let quoted : Array[String] = []
+  for i in 0..<quotes.length() {
+    let qf = match cj_get(quotes[i], "file") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { continue }
+      _ => continue
     }
-    let beside : Array[base_codec::Json] = []
+    quoted.push(qf)
     for f in files {
-      let name = match cj_text(f, "name") { Some(n) => n; None => "" }
-      if cj_text(f, "name").is_none() || !tg_in(quoted, name) {
-        beside.push(f)
+      if cj_text(f, "name") == Some(qf) {
+        add(f, "/q:" + i.to_string())
+        break
       }
     }
-    let first : Array[Int] = []
-    for p in cj_arr(m, "placed") {
-      let pn = match p {
-        base_codec::Json::Str(s) => s
-        _ => continue
-      }
-      for i in 0..<beside.length() {
-        if cj_text(beside[i], "name") == Some(pn) {
-          first.push(i)
-          break
-        }
-      }
+  }
+  let beside : Array[base_codec::Json] = []
+  for f in files {
+    let name = match cj_text(f, "name") { Some(n) => n; None => "" }
+    if cj_text(f, "name").is_none() || !tg_in(quoted, name) {
+      beside.push(f)
     }
-    for i in first {
-      add(beside[i], row + "/f")
+  }
+  let first : Array[Int] = []
+  for p in cj_arr(m, "placed") {
+    let pn = match p {
+      base_codec::Json::Str(s) => s
+      _ => continue
     }
     for i in 0..<beside.length() {
-      let mut placed = false
-      for j in first {
-        if j == i {
-          placed = true
+      if cj_text(beside[i], "name") == Some(pn) {
+        first.push(i)
+        break
+      }
+    }
+  }
+  for i in first {
+    add(beside[i], "/f")
+  }
+  for i in 0..<beside.length() {
+    let mut placed = false
+    for j in first {
+      if j == i {
+        placed = true
+      }
+    }
+    if !placed {
+      add(beside[i], "/f")
+    }
+  }
+}
+
+/// Files in source order, before quote and inline placement.
+pub fn image_files(m : base_codec::Json) -> Array[base_codec::Json] {
+  let files : Array[base_codec::Json] = []
+  for f in cj_arr(m, "attachments") {
+    if is_image_name(cj_text(f, "name").unwrap_or("")) { files.push(f) }
+  }
+  files
+}
+
+pub fn image_placed(text : String, files : Array[base_codec::Json]) -> base_codec::Json {
+  let names : Array[base_codec::Json] = []
+  for name in placed_names(text, files) { names.push(base_codec::json_str(name)) }
+  base_codec::json_arr(names)
+}
+
+/// The parts of page_shown and page_drawn consumed by ImageOrder. Owner and
+/// mention resolution depend on the current chat and never go into storage.
+pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_codec::Json], agents : Array[base_codec::Json], members : views::Members) -> Unit {
+  let owner = attachment_owner(agents)
+  for m in messages {
+    let files = image_files(m)
+    if files.length() == 0 { continue }
+    let agent = cj_text(m, "authorKind") == Some("agent")
+    let author = if agent { cj_text(m, "author") } else { None }
+    for i in 0..<files.length() {
+      let f = files[i]
+      if owner(cj_text(f, "path"), author) is Some(k) { files[i] = cj_with(f, "owner", base_codec::json_str(k)) }
+    }
+    let fields = [("attachments", base_codec::json_arr(files)), ("quotes", cj_at(m, "quotes"))]
+    if agent {
+      match cj_get(m, "placed") {
+        Some(names) => fields.push(("placed", names))
+        None => {
+          let mut text = cj_text(m, "text").unwrap_or("")
+          if text.contains("](") {
+            if cp_agent(agents, author.unwrap_or("")).is_none() {
+              if sent_head(text) is Some((_, _, rest, _)) { text = rest }
+            }
+            if text.contains("<@") { text = mentions(text, [], members) }
+            fields.push(("placed", image_placed(text, files)))
+          }
         }
       }
-      if !placed {
-        add(beside[i], row + "/f")
+    }
+    let row = match cj_text(m, "outgoing") { Some(o) if o != "" => "o:" + o; _ => "m:" + tg_ts(m) }
+    self.message(base_codec::json_obj(fields), row, cj_num(m, "seq").unwrap_or(-1.0).to_int())
+  }
+}
+
+pub fn ImageOrder::append(self : ImageOrder, m : base_codec::Json) -> Unit {
+  let seq = match cj_num(m, "seq") { Some(n) => n.to_int(); None => -1 }
+  let row = match cj_text(m, "outgoing") {
+    Some(o) if o != "" => "o:" + o
+    _ => "m:" + tg_ts(m)
+  }
+  self.message(m, row, seq)
+}
+
+fn ImageOrder::find(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String]) -> Int {
+  let place = match at { Some(a) => a; None => return self.first.get(path).unwrap_or(-1) }
+  let mut index = -1
+  match self.places.get(image_key(path, place)) {
+    Some(indices) => { for i in indices {
+      if outgoing.get(self.files[i].3).unwrap_or("") == "" {
+        index = i
+        break
+      }
+    } }
+    None => ()
+  }
+  // Only the chat page's (bounded) set of outgoing IDs can replace a row.
+  if place.starts_with("o:") {
+    for seq in outgoing.keys() {
+      let prefix = "o:" + outgoing.get(seq).unwrap_or("")
+      if prefix.length() > 2 && place.starts_with(prefix + "/") {
+        let key = image_key(path, seq.to_string() + place.slice(prefix.length(), place.length()))
+        match self.sent.get(key) {
+          Some(i) if index < 0 || i < index => index = i
+          _ => ()
+        }
       }
     }
   }
-  for m in cj_arr(chat, "messages") {
-    let row = match cj_get(m, "outgoing") {
-      Some(base_codec::Json::Str(o)) => if o.length() > 0 { "o:" + o } else { "m:" + tg_ts(m) }
-      _ => "m:" + tg_ts(m)
-    }
-    message(m, row)
+  index
+}
+
+/// The outbox is a separately drawn tail. Resolve the two neighbors' current
+/// delivery identities and upload tokens only after looking up the occurrence.
+pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String], outbox : Array[base_codec::Json], upload : (String) -> Option[String]) -> base_codec::Json {
+  let tail = ImageOrder::new()
+  for o in outbox {
+    tail.message(o, "o:" + (match cj_get(o, "id") { Some(base_codec::Json::Str(s)) => s; Some(base_codec::Json::Num(n, _)) => ch_num_text(n); _ => "" }), -1)
   }
-  for o in cj_arr(chat, "outbox") {
-    message(o, "o:" + (match cj_get(o, "id") { Some(base_codec::Json::Str(s)) => s; Some(base_codec::Json::Num(n, _)) => ch_num_text(n); _ => "" }))
+  let n = self.files.length()
+  let count = n + tail.files.length()
+  let mut index = self.find(path, at, outgoing)
+  if index < 0 && count > n {
+    let j = tail.find(path, at, Map::new())
+    if j >= 0 { index = n + j }
   }
-  let mut index = -1
-  for i in 0..<images.length() {
-    let (f, place) = images[i]
-    let same_at = match at {
-      Some(a) => a == place
-      None => true
+  let item = fn(i : Int) -> (base_codec::Json, String) {
+    let (file, row, suffix, seq) = if i < n { self.files[i] } else { tail.files[i - n] }
+    let now = match outgoing.get(seq) { Some(id) if id != "" => "o:" + id; _ => row }
+    let f = if i >= n { file } else {
+      match upload(cj_text(file, "path").unwrap_or("")) {
+        Some(id) => cj_with(file, "upload", base_codec::json_str(id))
+        None => file
+      }
     }
-    if cj_text(f, "path") == Some(path) && same_at {
-      index = i
-      break
-    }
+    (f, now + suffix)
   }
   if index < 0 {
-    return base_codec::json_obj([("count", base_codec::json_int(images.length()))])
+    return base_codec::json_obj([("count", base_codec::json_int(count))])
   }
   let out : Array[(String, base_codec::Json)] = []
   if index > 0 {
-    let (bf, bat) = images[index - 1]
+    let (bf, bat) = item(index - 1)
     out.push(("before", bf))
     if at.is_some() {
       out.push(("beforeAt", base_codec::json_str(bat)))
     }
   }
-  if index + 1 < images.length() {
-    let (af, aat) = images[index + 1]
+  if index + 1 < count {
+    let (af, aat) = item(index + 1)
     out.push(("after", af))
     if at.is_some() {
       out.push(("afterAt", base_codec::json_str(aat)))
     }
   }
   out.push(("index", base_codec::json_int(index)))
-  out.push(("count", base_codec::json_int(images.length())))
+  out.push(("count", base_codec::json_int(count)))
   base_codec::json_obj(out)
+}
+
+/// The same order for a one-off page without a retained thread.
+pub fn image_near(chat : base_codec::Json, path : String, at : Option[String]) -> base_codec::Json {
+  let order = ImageOrder::new()
+  for m in cj_arr(chat, "messages") { order.append(m) }
+  order.near(path, at, Map::new(), cj_arr(chat, "outbox"), fn(_) { None })
 }
 
 /// A message's `ts` as a row key reads it (`${m?.ts ?? ""}`).
@@ -851,6 +1006,11 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       }
     }
   }
+  if !found {
+    for l in lines {
+      if !words::cjk_fallback_ranges(l, words, folded=Some(views::js_lower(l))).is_empty() { line = l; found = true; break }
+    }
+  }
   if !found && lines.length() > 0 {
     line = lines[0]
   }
@@ -861,6 +1021,10 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
     if i >= 0 && (first < 0 || i < first) {
       first = i
     }
+  }
+  if first < 0 {
+    let ranges = words::cjk_fallback_ranges(line, words, folded=Some(views::js_lower(line)))
+    if !ranges.is_empty() { first = ranges[0].0 }
   }
   let mut start = 0
   if first >= 0 && first > lead {
@@ -920,6 +1084,9 @@ pub fn excerpt(text : String, words : Array[String], lead : Int = EXCERPT_LEAD, 
       }
     }
     marks.push((from, to))
+  }
+  if marks.is_empty() || words::cjk_fallback_terms(words).is_some() {
+    return (shown, words::cjk_fallback_ranges(shown, words, folded=Some(views::js_lower(shown))))
   }
   (shown, marks)
 }

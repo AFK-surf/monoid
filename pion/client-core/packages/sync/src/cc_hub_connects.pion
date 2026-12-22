@@ -8,7 +8,14 @@ struct HubConnectState {
   mut refresh : () -> Unit
   snapshots : Map[String, HubConnectSnapshot]
   reading : Map[String, Bool]
+  read_seq : Map[String, Int64]
+  mut next_read_seq : Int64
+  list_seen : Map[String, Bool]
   moving : Map[String, Bool]
+  retry_attempts : Map[String, Int]
+  retry_timers : Map[String, effect::Fiber[Unit]]
+  list_errors : Map[String, String]
+  waiting_shown : Map[String, Bool]
   // the Hub's own row (`hub` topic, `cc_topics_hub.pion`): each workspace's sampler's turn while shown, what was
   // last sampled, the last reading and when, and the samples kept
   hub_samplers : Map[String, Int64]
@@ -21,22 +28,92 @@ struct HubConnectState {
 }
 
 struct HubConnectSnapshot {
+  url : String
   generation : Int
   rows : Array[base_codec::Json]
+  // True when the snapshot is kept across a transient Hub disconnect or sibling-route rebuild
+  // until a fresh connect.list.ok replaces it; live availability and mutations stay gated on !stale.
+  stale : Bool
 }
 
 fn HubConnectState::new() -> HubConnectState {
   HubConnectState::{
-    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), moving: Map::new(),
+    pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), read_seq: Map::new(), next_read_seq: 0L, list_seen: Map::new(), moving: Map::new(),
+    retry_attempts: Map::new(), retry_timers: Map::new(), list_errors: Map::new(), waiting_shown: Map::new(),
     hub_samplers: Map::new(), hub_turn: 0L, hub_values: Map::new(), hub_last: Map::new(), hub_samples: Map::new(),
     hub_paused: Map::new(),
   }
+}
+
+fn ClientCore::cancel_hub_connect_retry(self : ClientCore, ws : String) -> Unit {
+  let held = self.hub_connects
+  match held.retry_timers.get(ws) {
+    Some(f) => {
+      held.retry_timers.remove(ws)
+      f.interrupt()
+    }
+    None => ()
+  }
+  held.retry_attempts.remove(ws)
+}
+
+fn ClientCore::hub_connects_let_go(self : ClientCore) -> Unit {
+  let held = self.hub_connects
+  for ws in held.retry_timers.keys() {
+    match held.retry_timers.get(ws) {
+      Some(f) => f.interrupt()
+      None => ()
+    }
+  }
+  held.retry_timers.clear()
+  held.retry_attempts.clear()
+  held.read_seq.clear()
+  held.list_seen.clear()
+  held.list_errors.clear()
+  held.waiting_shown.clear()
+}
+
+fn ClientCore::schedule_hub_connect_retry(self : ClientCore, ws : String, epoch : Int64, gen : Int) -> Unit {
+  let held = self.hub_connects
+  if held.retry_timers.get(ws).is_some() {
+    return
+  }
+  let attempt = held.retry_attempts.get(ws).unwrap_or(0)
+  let delays = [2000, 5000, 15000, 30000]
+  let idx = if attempt < delays.length() { attempt } else { delays.length() - 1 }
+  let delay = delays[idx]
+  let next_attempt = if attempt + 1 < delays.length() { attempt + 1 } else { delays.length() - 1 }
+  held.retry_attempts.set(ws, next_attempt)
+  // timer: retry failed Hub connect.list with backoff
+  let timer = self.rt.fork_quiet_named("hub-connect-retry", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          held.retry_timers.remove(ws)
+          if self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.hub_workspace_allowed(ws) {
+            match held.pool {
+              Some(pool) if pool.connectors_available(ws) => self.hub_connector_changed(ws, true, from_retry=true)
+              _ => ()
+            }
+          } else {
+            held.retry_attempts.remove(ws)
+            held.list_errors.remove(ws)
+            held.waiting_shown.remove(ws)
+          }
+        }
+        _ => ()
+      }
+      done(ex)
+    })
+  })
+  held.retry_timers.set(ws, timer)
 }
 
 pub fn ClientCore::set_hub_connector_pool(self : ClientCore, pool : Option[HubClientPool], refresh : () -> Unit) -> Unit {
   self.hub_connects.pool = pool
   self.hub_connects.refresh = refresh
   if pool.is_none() {
+    self.hub_connects_let_go()
     self.hub_connects.snapshots.clear()
     self.hub_connects.reading.clear()
     self.hub_connects.moving.clear()
@@ -55,47 +132,128 @@ fn ClientCore::hub_can_manage(self : ClientCore, ws : String) -> Bool {
   self.hub_workspace_allowed(ws) && (role == Some("owner") || role == Some("admin"))
 }
 
-pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, available : Bool) -> Unit {
+pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, available : Bool, from_retry : Bool = false) -> Unit {
   let held = self.hub_connects
   // (the Hub's own row says whether it runs connects, and how many)
   self.station_cards.touch("hub")
   self.station_cards.touch("hubNet")
   if !available || !self.hub_workspace_allowed(ws) {
-    if held.snapshots.get(ws).is_some() {
+    let had_state = held.snapshots.get(ws).is_some()
+    || held.reading.get(ws).is_some()
+    || held.retry_timers.get(ws).is_some()
+    || held.list_errors.get(ws).is_some()
+    || held.waiting_shown.get(ws).is_some()
+    held.next_read_seq += 1L
+    held.read_seq.set(ws, held.next_read_seq)
+    held.reading.remove(ws)
+    self.cancel_hub_connect_retry(ws)
+    held.list_errors.remove(ws)
+    let retain = !available && self.hub_snapshot_retains(ws)
+    if retain {
+      if let Some(s) = held.snapshots.get(ws) {
+        if !s.stale {
+          held.snapshots.set(ws, HubConnectSnapshot::{ url: s.url, generation: s.generation, rows: s.rows, stale: true })
+        }
+      }
+    } else {
       held.snapshots.remove(ws)
+      held.waiting_shown.remove(ws)
+    }
+    let now_pending = match held.pool {
+      Some(pool) => self.hub_workspace_allowed(ws) && pool.connectors_pending(ws)
+      None => false
+    }
+    if had_state || now_pending {
       (held.refresh)()
     }
     return
+  }
+  if !from_retry {
+    self.cancel_hub_connect_retry(ws)
+  } else {
+    held.retry_timers.remove(ws)
   }
   if held.reading.get(ws).is_some() {
     held.reading.set(ws, true)
     return
   }
   let pool = match held.pool { Some(p) => p; None => return }
+  let req_url = match pool.route_url(ws) { Some(u) => u; None => return }
   let epoch = self.account_epoch
   let gen = self.auth.workspace_auth_gen(ws)
   let may = fn() -> Bool {
     self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.hub_workspace_allowed(ws)
   }
+  held.next_read_seq += 1L
+  let seq = held.next_read_seq
+  held.read_seq.set(ws, seq)
   held.reading.set(ws, false)
   let _ = self.rt.fork_quiet_named("hub-connect-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     pool.connector_request_k(ws, "connect.list", [], may, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
-      if self.account_epoch != epoch {
+      if self.account_epoch != epoch || held.read_seq.get(ws) != Some(seq) {
         done(effect::Exit::Succeeded(()))
         return
       }
       let again = held.reading.get(ws) == Some(true)
       held.reading.remove(ws)
       if may() && pool.connectors_available(ws) {
+        let mut ok_rows : Option[Array[base_codec::Json]] = None
+        let mut err_msg = ""
+        let mut forbidden = false
         match ex {
-          effect::Exit::Succeeded(frame) => match base_codec::json_get(frame, "connects") {
-            Some(base_codec::Json::Arr(rows)) => {
-              held.snapshots.set(ws, HubConnectSnapshot::{ generation: gen, rows: rows })
-              (held.refresh)()
+          effect::Exit::Succeeded(frame) => {
+            if j_str(frame, "type") != "error" {
+              match base_codec::json_get(frame, "connects") {
+                Some(base_codec::Json::Arr(rows)) => ok_rows = Some(rows)
+                _ => ()
+              }
+            } else if j_str(frame, "code") == "forbidden" {
+              forbidden = true
             }
-            _ => ()
+            if ok_rows.is_none() {
+              match j_opt_str(frame, "error") {
+                Some(m) if m != "" => err_msg = m
+                _ => ()
+              }
+            }
           }
           _ => ()
+        }
+        match ok_rows {
+          Some(rows) => {
+            held.list_seen.set(ws, true)
+            held.retry_attempts.remove(ws)
+            held.list_errors.remove(ws)
+            held.waiting_shown.remove(ws)
+            if pool.route_url(ws) == Some(req_url) {
+              held.snapshots.set(ws, HubConnectSnapshot::{ url: req_url, generation: gen, rows: rows, stale: false })
+            } else {
+              held.snapshots.remove(ws)
+            }
+            (held.refresh)()
+          }
+          None => {
+            if err_msg == "" {
+              err_msg = hub_connect_fault(self.lang, "hub_connectors_unavailable").error.message
+            }
+            if forbidden {
+              held.list_seen.set(ws, true)
+              self.cancel_hub_connect_retry(ws)
+              held.snapshots.remove(ws)
+              held.waiting_shown.remove(ws)
+              held.list_errors.set(ws, err_msg)
+              (held.refresh)()
+            } else {
+              let prev_err = held.list_errors.get(ws)
+              held.list_errors.set(ws, err_msg)
+              if !again {
+                self.schedule_hub_connect_retry(ws, epoch, gen)
+              }
+              if self.hub_connector_snapshot(ws).is_none() || prev_err != Some(err_msg) {
+                (held.refresh)()
+              }
+            }
+          }
         }
       }
       if again { self.hub_connector_changed(ws, pool.connectors_available(ws)) }
@@ -104,15 +262,93 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
   })
 }
 
-fn ClientCore::hub_connector_snapshot(self : ClientCore, ws : String) -> Option[HubConnectSnapshot] {
+fn ClientCore::hub_connects_wait_state(self : ClientCore, ws : String) -> (Bool, Option[String]) {
+  let held = self.hub_connects
+  if !self.hub_workspace_allowed(ws) || self.hub_connector_snapshot(ws).is_some() {
+    held.waiting_shown.remove(ws)
+    return (false, None)
+  }
+  match held.pool {
+    None => {
+      held.waiting_shown.remove(ws)
+      (false, None)
+    }
+    Some(pool) => {
+      let retained = self.hub_snapshot_retains(ws)
+      let waiting = retained || pool.connectors_pending(ws) || held.reading.get(ws).is_some() || held.retry_timers.get(ws).is_some()
+      let failing = if pool.connectors_available(ws) { held.list_errors.get(ws) } else { None }
+      if waiting || failing.is_some() {
+        held.waiting_shown.set(ws, true)
+      } else {
+        held.waiting_shown.remove(ws)
+      }
+      (waiting, failing)
+    }
+  }
+}
+
+fn ClientCore::hub_connect_has_rows(self : ClientCore, ws : String) -> Bool {
+  match self.hub_connector_display_snapshot(ws) {
+    Some((s, _)) => {
+      for row in s.rows {
+        if hub_connection_kind(row) {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+fn ClientCore::hub_retain_url(self : ClientCore, ws : String) -> Option[String] {
   if !self.hub_workspace_allowed(ws) { return None }
   match self.hub_connects.pool {
-    Some(pool) if pool.connectors_available(ws) => ()
+    Some(pool) => {
+      let url = match pool.route_url(ws) { Some(u) => u; None => return None }
+      if pool.connectors_refused(ws) || pool.connectors_unsupported(ws) {
+        return None
+      }
+      Some(url)
+    }
+    None => None
+  }
+}
+
+fn ClientCore::hub_retained_snapshot(self : ClientCore, ws : String) -> Option[HubConnectSnapshot] {
+  match (self.hub_retain_url(ws), self.hub_connects.snapshots.get(ws)) {
+    (Some(url), Some(s)) if s.url == url && s.generation == self.auth.workspace_auth_gen(ws) => Some(s)
+    _ => None
+  }
+}
+
+fn ClientCore::hub_snapshot_retains(self : ClientCore, ws : String) -> Bool {
+  self.hub_retained_snapshot(ws).is_some()
+}
+
+fn ClientCore::hub_connector_snapshot(self : ClientCore, ws : String) -> Option[HubConnectSnapshot] {
+  if !self.hub_workspace_allowed(ws) { return None }
+  let url = match self.hub_connects.pool {
+    Some(pool) if pool.connectors_available(ws) => match pool.route_url(ws) {
+      Some(u) => u
+      None => return None
+    }
     _ => return None
   }
   match self.hub_connects.snapshots.get(ws) {
-    Some(s) if s.generation == self.auth.workspace_auth_gen(ws) => Some(s)
+    Some(s) if !s.stale && s.url == url && s.generation == self.auth.workspace_auth_gen(ws) => Some(s)
     _ => None
+  }
+}
+
+fn ClientCore::hub_connector_display_snapshot(self : ClientCore, ws : String) -> Option[(HubConnectSnapshot, Bool)] {
+  match self.hub_connector_snapshot(ws) {
+    Some(s) => return Some((s, false))
+    None => ()
+  }
+  match self.hub_retained_snapshot(ws) {
+    Some(s) => Some((s, true))
+    None => None
   }
 }
 
@@ -129,10 +365,17 @@ fn hub_connection_kind(row : base_codec::Json) -> Bool {
   j_str(row, "connectId") != "" && (kind == "slack" || kind == "feishu" || kind == "lark")
 }
 
-fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json {
+fn hub_connect_shown(row : base_codec::Json, lang : String, reconnecting : Bool = false) -> base_codec::Json {
   let id = j_str(row, "connectId")
   let kind = j_str(row, "kind")
-  let state = j_opt_str(row, "state").unwrap_or("offline")
+  let raw_state = j_opt_str(row, "state").unwrap_or("offline")
+  let is_enabled = match base_codec::json_get(row, "enabled") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => raw_state != "disabled"
+  }
+  let synthetic_reconnecting = reconnecting && is_enabled && raw_state != "disabled" && raw_state != "error" && raw_state != "reconnecting"
+  let state = if synthetic_reconnecting { "reconnecting" } else { raw_state }
+  let last_error = if synthetic_reconnecting { base_codec::Json::Null } else { hub_field(row, "lastError") }
   let settings = hub_field(row, "settings")
   let team = hub_field(hub_field(settings, "team"), "name")
   let bind = hub_field(row, "bind")
@@ -148,13 +391,13 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
     ("kind", base_codec::json_str(if kind == "slack" { kind } else { "feishu" })),
     ("team", team),
     ("botImage", hub_field(settings, "botImage")),
-    ("enabled", j_bool_value(row, "enabled", state != "disabled")),
+    ("enabled", base_codec::json_bool(is_enabled)),
     ("mode", base_codec::json_str(j_opt_str(row, "mode").unwrap_or("multi-session"))),
     ("requireMention", j_bool_value(row, "requireMention", true)),
     ("bind", if have_runtime { bind } else { base_codec::json_obj([("runtime", base_codec::json_str("claude"))]) }),
     ("slack", base_codec::json_obj([("appToken", base_codec::json_str("")), ("botToken", base_codec::json_str(""))])),
     ("connection", base_codec::json_obj([
-      ("state", base_codec::json_str(state)), ("lastError", hub_field(row, "lastError")), ("error", hub_field(row, "lastError")),
+      ("state", base_codec::json_str(state)), ("lastError", last_error), ("error", last_error),
     ])),
     ("sessions", base_codec::json_int(0)),
   ]
@@ -172,6 +415,7 @@ fn hub_connect_shown(row : base_codec::Json, lang : String) -> base_codec::Json 
   }
   if j_opt_str(row, "mode").is_none() {
     shown = j_set_field(j_set_field(shown, "modeText", empty), "modeShort", empty)
+    shown = j_set_field(j_set_field(shown, "modeLabel", empty), "modeSentence", empty)
   }
   shown
 }
@@ -184,14 +428,17 @@ fn j_bool_value(row : base_codec::Json, key : String, fallback : Bool) -> base_c
 }
 
 fn ClientCore::with_hub_connects(self : ClientCore, ws : String, held : base_codec::Json, mine : Bool) -> base_codec::Json {
-  let rows = match self.hub_connector_snapshot(ws) { Some(s) => s.rows; None => return held }
+  let (rows, reconnecting) = match self.hub_connector_display_snapshot(ws) {
+    Some((s, r)) => (s.rows, r)
+    None => return held
+  }
   let items = present::cj_arr(held, "items")
   if !mine {
     for row in rows {
       if hub_connection_kind(row) {
         items.push(base_codec::json_obj([
           ("station", base_codec::json_str("hub")), ("stationName", base_codec::json_str("Monoid Hub")),
-          ("hubHosted", base_codec::json_bool(true)), ("connect", hub_connect_shown(row, self.lang)),
+          ("hubHosted", base_codec::json_bool(true)), ("connect", hub_connect_shown(row, self.lang, reconnecting=reconnecting)),
         ]))
       }
     }
@@ -202,15 +449,27 @@ fn ClientCore::with_hub_connects(self : ClientCore, ws : String, held : base_cod
 }
 
 fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> base_codec::Json {
-  let rows = match self.hub_connector_snapshot(ws) { Some(s) => s.rows; None => return base_codec::Json::Null }
+  let (rows, reconnecting) = match self.hub_connector_display_snapshot(ws) {
+    Some((s, r)) => (s.rows, r)
+    None => return base_codec::Json::Null
+  }
   for row in rows {
     if hub_connection_kind(row) && j_str(row, "connectId") == id {
+      // (its runtime may change: the Hub's `connect.upsert` takes a new one for its new conversations)
+      let shown = hub_connect_shown(row, self.lang, reconnecting=reconnecting)
       let fields = [
         ("station", base_codec::json_str("hub")), ("stationName", base_codec::json_str("Monoid Hub")),
-        ("hubHosted", base_codec::json_bool(true)), ("connect", hub_connect_shown(row, self.lang)),
-        ("sessions", base_codec::json_arr([])), ("changes", base_codec::json_arr([])),
-        ("running", base_codec::json_int(0)), ("runtimeChanges", base_codec::json_bool(false)),
+        ("hubHosted", base_codec::json_bool(true)), ("connect", shown),
+        ("sessions", base_codec::json_arr([])), ("changes", present::mode_changes(shown, 0, self.lang)),
+        ("running", base_codec::json_int(0)), ("runtimeChanges", base_codec::json_bool(true)),
       ]
+      let auto_models = self.hub_decision_models(ws, id, row)
+      let auto_input = base_codec::json_obj([
+        ("kind", base_codec::json_str(j_str(row, "kind"))),
+        ("bind", hub_field(row, "bind")),
+        ("autoModels", base_codec::json_arr(auto_models)),
+      ])
+      match present::connect_auto(auto_input, lang=self.lang) { Some(a) => fields.push(("auto", a)); None => () }
       for f in self.hub_connect_flags(ws) { fields.push(f) }
       for key in ["revision", "leaseHeld", "fingerprint", "autoStation", "allowlist"] {
         match base_codec::json_get(row, key) { Some(v) => fields.push((key, v)); None => () }
@@ -219,4 +478,399 @@ fn ClientCore::hub_connect_page(self : ClientCore, ws : String, id : String) -> 
     }
   }
   base_codec::Json::Null
+}
+
+/// What a Hub connect may be bound to while an administrator chooses (a new one too, `id` ""), `#hubCandidates`: the
+/// runtimes the online full stations of its route run (`route`: "auto" the workspace's allowlist, else bare station ids
+/// comma-separated; None: the connect's own route, a new one's the allowlist), in `RUNTIMES`' order, and the models of
+/// the runtime chosen (`runtime`; None or "": the connect's own, a new one's first). Only the routed stations' account
+/// slices are read, never sent; the connect's own accounts restrict its own runtime alone.
+fn ClientCore::hub_model_candidates(self : ClientCore, ws : String, id : String, infos : Array[present::StationInfo], runtime : Option[String], route : Option[String]) -> base_codec::Json {
+  let empty = base_codec::json_obj([])
+  if !self.hub_can_manage(ws) { return empty }
+  guard self.hub_connector_snapshot(ws) is Some(snapshot) else { return empty }
+  let made = id != ""
+  let mut row = base_codec::Json::Null
+  if made {
+    for r in snapshot.rows {
+      if hub_connection_kind(r) && j_str(r, "connectId") == id { row = r }
+    }
+    if !present::cj_is_obj(row) { return empty }
+  }
+  let (offered, targets) = match self.hub_offered(ws, id, row, infos, route) {
+    Some(x) => x
+    None => return empty
+  }
+  let counts : Map[String, Int] = Map::new()
+  for options in offered {
+    let runs : Array[String] = []
+    for option in options {
+      for r in json_strs(option, "runtimes") {
+        if !runs.contains(r) { runs.push(r) }
+      }
+    }
+    for r in runs { counts.set(r, counts.get(r).unwrap_or(0) + 1) }
+  }
+  let runtimes : Array[base_codec::Json] = []
+  for r in present::runtime_kinds() {
+    match counts.get(r) {
+      Some(n) => {
+        let fields = [("id", base_codec::json_str(r)), ("name", base_codec::json_str(present::runtime_label(r)))]
+        if n < targets { fields.push(("partial", base_codec::json_bool(true))) }
+        runtimes.push(base_codec::json_obj(fields))
+      }
+      None => ()
+    }
+  }
+  let bind = hub_field(row, "bind")
+  let own = j_str(bind, "runtime")
+  let chosen = match runtime {
+    Some(r) if r != "" => r
+    _ => if made { own } else if runtimes.length() > 0 { j_str(runtimes[0], "id") } else { "" }
+  }
+  let same = made && chosen == own
+  let models = if chosen == "" { [] } else { hub_models(offered, targets, chosen, if same { bind } else { base_codec::Json::Null }) }
+  base_codec::json_obj([("hubRuntimes", base_codec::json_arr(runtimes)), ("hubModels", base_codec::json_arr(models))])
+}
+
+/// Each online full station a Hub connect routes to whose profiled overview is readable (`#hubOffered` & decision
+/// models), paired with its raw overview, and the total count of routed online full stations (`targets`).
+fn ClientCore::hub_routed_profiled(self : ClientCore, ws : String, id : String, row : base_codec::Json, infos : Array[present::StationInfo], route : Option[String]) -> Option[(Array[(present::StationInfo, base_codec::Json)], Int)] {
+  let made = id != ""
+  let automatic = match route {
+    Some(r) => r == "auto"
+    None => if made { j_bool(row, "autoStation") } else { true }
+  }
+  let allowlist : Array[String] = []
+  match route {
+    Some(r) if r != "auto" => {
+      for part in r.split(",") {
+        let station = part.trim()
+        if station != "" { allowlist.push(station) }
+      }
+    }
+    Some(_) => ()
+    None => {
+      if made {
+        for s in json_strs(row, "allowlist") { allowlist.push(s) }
+      }
+    }
+  }
+  guard self.choose_workspace(ws) is Some(workspace) else { return None }
+  let listed : Array[(String, String, String, Bool)] = []
+  for s in infos { listed.push((s.address, s.id, s.name, s.online)) }
+  let hosts = present::directory_stations(listed, present::cj_arr(workspace, "stations"))
+  let picked : Array[present::StationInfo] = []
+  for i in 0..<infos.length() {
+    let s = infos[i]
+    if !s.online || !hosts[i].full || !self.can_read_station(s.address) { continue }
+    if automatic {
+      guard self.overview_part(s.address, "row") is Some(part) else { continue }
+      if !j_bool(hub_field(part, "autoChats"), "enabled") { continue }
+    } else if !allowlist.contains(s.id) { continue }
+    picked.push(s)
+  }
+  // (each one's fit, then the profiles of those that fit, read at once)
+  let addrs : Array[String] = []
+  for s in picked { addrs.push(s.address) }
+  self.preload_profiled_overviews(addrs, fit=true)
+  let routed : Array[(present::StationInfo, base_codec::Json)] = []
+  for s in picked {
+    if self.overview_readable_cached(s.address) == Some(false) { continue }
+    guard self.overview_profiled(s.address) is Some(raw) else { continue }
+    routed.push((s, raw))
+  }
+  Some((routed, picked.length()))
+}
+
+fn hub_decision_priority(model : String) -> Int {
+  let low = present::mn_lower(model)
+  if low.contains("jev") { return 0 }
+  if low.contains("qwen") && low.contains("flash") { return 1 }
+  if low.contains("deepseek") && low.contains("flash") { return 2 }
+  if low.contains("flash") || low.contains("nano") || low.contains("mini") || low.contains("lite") { return 3 }
+  if low.contains("glm") || low.contains("thinking") || low.contains("reasoner") { return 5 }
+  4
+}
+
+/// Verified decision models available across the online full stations a Hub connect routes to (matching Station
+/// `decision_models.pion`), formatted as `{ id, name }` without any extra RPC. Ordered by routed-station coverage
+/// descending, then `hub_decision_priority` ascending, then model id ascending.
+fn ClientCore::hub_decision_models(self : ClientCore, ws : String, id : String, row : base_codec::Json) -> Array[base_codec::Json] {
+  guard self.station_infos(ws) is Some(infos) else { return [] }
+  guard self.hub_routed_profiled(ws, id, row, infos, None) is Some((routed, _)) else { return [] }
+  let now_ms = self.choose_now().to_double()
+  let ids : Array[String] = []
+  let counts : Map[String, Int] = Map::new()
+  for pair in routed {
+    let (s, raw) = pair
+    let served = present::serving_in(raw, ws, s.joined)
+    let station_models : Map[String, Bool] = Map::new()
+    for p in present::cj_arr(served, "profiles") {
+      if json_strs(p, "withheld").contains(ws) { continue }
+      let check = hub_field(p, "check")
+      let check_state = j_str(check, "state")
+      if check_state == "login" || check_state == "failed" { continue }
+      let quota = hub_field(p, "quota")
+      let q_state = j_str(quota, "state")
+      if q_state == "login" || q_state == "unavailable" { continue }
+      let mut spent = false
+      for win in present::cj_arr(quota, "windows") {
+        match present::cj_num(win, "usedPercent") {
+          Some(u) if u >= 100.0 => match present::cj_num(win, "resetsAt") {
+            Some(at) if at <= now_ms => ()
+            _ => spent = true
+          }
+          _ => ()
+        }
+      }
+      if spent { continue }
+      let dec = hub_field(check, "decision")
+      if j_str(dec, "state") != "ready" { continue }
+      let models = json_strs(dec, "models")
+      if models.length() == 0 {
+        let one = j_str(dec, "model")
+        if one != "" { models.push(one) }
+      }
+      let allowlist = j_str(p, "modelPolicy") == "allowlist"
+      let allowed_keys : Map[String, Bool] = Map::new()
+      if allowlist {
+        let allow_src = match base_codec::json_get(p, "allowedModels") {
+          Some(base_codec::Json::Arr(_)) => json_strs(p, "allowedModels")
+          _ => json_strs(p, "models")
+        }
+        for a in allow_src {
+          if a != "" { allowed_keys.set(present::exact_model_key(a), true) }
+        }
+      }
+      let disabled = json_strs(p, "disabledModels")
+      let disabled_keys : Map[String, Bool] = Map::new()
+      if !allowlist {
+        for d in disabled {
+          if d != "" { disabled_keys.set(present::model_key(d), true) }
+        }
+      }
+      for m in models {
+        if m == "" { continue }
+        if allowlist {
+          if !allowed_keys.contains(present::exact_model_key(m)) { continue }
+        } else if disabled.contains(m) || disabled_keys.contains(present::model_key(m)) {
+          continue
+        }
+        if !station_models.contains(m) {
+          station_models.set(m, true)
+          if !counts.contains(m) { ids.push(m) }
+          counts.set(m, counts.get(m).unwrap_or(0) + 1)
+        }
+      }
+    }
+  }
+  let rank_before = fn(a : String, b : String) -> Bool {
+    let ca = counts.get(a).unwrap_or(0)
+    let cb = counts.get(b).unwrap_or(0)
+    if ca != cb { return ca > cb }
+    let pa = hub_decision_priority(a)
+    let pb = hub_decision_priority(b)
+    if pa != pb { return pa < pb }
+    a < b
+  }
+  for i in 1..<ids.length() {
+    let x = ids[i]
+    let mut j = i
+    while j > 0 && rank_before(x, ids[j - 1]) {
+      ids[j] = ids[j - 1]
+      j -= 1
+    }
+    ids[j] = x
+  }
+  let out : Array[base_codec::Json] = []
+  for m in ids {
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(m)),
+      ("name", base_codec::json_str(present::model_name(m, self.lang))),
+    ]))
+  }
+  out
+}
+
+/// The model options of each online full station a Hub connect routes to (`#hubOffered`; `route`: "auto" the
+/// workspace's allowlist, else bare station ids comma-separated; None: the connect's own, a new one's the allowlist),
+/// none where its accounts are not read, and how many stations it routes to; None where the workspace is not read.
+fn ClientCore::hub_offered(self : ClientCore, ws : String, id : String, row : base_codec::Json, infos : Array[present::StationInfo], route : Option[String]) -> Option[(Array[Array[base_codec::Json]], Int)] {
+  guard self.hub_routed_profiled(ws, id, row, infos, route) is Some((routed, targets)) else { return None }
+  let offered : Array[Array[base_codec::Json]] = []
+  for pair in routed {
+    let (s, raw) = pair
+    offered.push(self.choose_models_of(s.address, raw, ws, Some(s.joined)))
+  }
+  Some((offered, targets))
+}
+
+/// A Hub connect's model control's options, binding and revision (`views.ts` `hubPickPool`).
+struct HubPickPool {
+  options : Array[base_codec::Json]
+  bind : base_codec::Json
+  revision : Int64
+}
+
+/// `hubPickPool`: a Hub connect's model control's options (choose `pick` of `<ws>/hub`): its route's models, a new
+/// one's (`id` "", `route` as asked) or its own's, each model with every runtime a routed station runs it on
+/// (`RUNTIMES`' order) and the efforts all those stations share on each, how many stations run it on each
+/// (`stationsOn`) of how many it routes to (`targets`), never an account (the connect's own restrict its own runtime
+/// alone). None while its stations are not known; Some(None) where the viewer may not set it, or no such connect.
+fn ClientCore::hub_pick_pool(self : ClientCore, ws : String, id : String, route : Option[String], tier : Option[String] = None) -> Option[Option[HubPickPool]] {
+  guard self.station_infos(ws) is Some(infos) else { return None }
+  if !self.hub_can_manage(ws) { return Some(None) }
+  guard self.hub_connector_snapshot(ws) is Some(snapshot) else { return Some(None) }
+  let mut row = base_codec::Json::Null
+  if id != "" {
+    for r in snapshot.rows {
+      if hub_connection_kind(r) && j_str(r, "connectId") == id { row = r }
+    }
+    if !present::cj_is_obj(row) || j_int64(row, "revision") <= 0L { return Some(None) }
+  }
+  let (offered, targets) = match self.hub_offered(ws, id, row, infos, route) {
+    Some(x) => x
+    None => return None
+  }
+  let raw_bind = if id != "" { hub_field(row, "bind") } else { base_codec::Json::Null }
+  let bind = match tier {
+    Some(t) => {
+      let tiered = present::cj_at(present::cj_at(present::cj_at(raw_bind, "auto"), "tiers"), t)
+      if present::cj_none(tiered) { raw_bind } else { tiered }
+    }
+    None => raw_bind
+  }
+  let own = j_str(bind, "runtime")
+  let allowed = json_strs(bind, "profiles")
+  if allowed.length() == 0 && j_str(bind, "profile") != "" { allowed.push(j_str(bind, "profile")) }
+  let bound = j_str(bind, "model")
+  let keys : Array[String] = []
+  let entries : Map[String, base_codec::Json] = Map::new()
+  let efforts_of : Map[String, Map[String, Array[String]]] = Map::new()
+  let on_of : Map[String, Map[String, Int]] = Map::new()
+  for station_options in offered {
+    // (a station counted once a model and runtime, however many of its options say it)
+    let seen : Map[String, Bool] = Map::new()
+    for option in station_options {
+      let mid = j_str(option, "model")
+      if mid == "" { continue }
+      for rt in json_strs(option, "runtimes") {
+        if tier.is_some() && rt == "acp" { continue }
+        // (an ACP model by its own id: two agents' `foo` are two models; the others by their key, as `hub_models`)
+        let key = if rt == "acp" { "acp\u{1}" + mid } else { present::model_key(mid) }
+        if seen.get(key + "\u{1}" + rt).is_some() { continue }
+        seen.set(key + "\u{1}" + rt, true)
+        let mut efforts = json_strs(hub_field(option, "efforts"), rt)
+        if rt == own && allowed.length() > 0 {
+          let accounts : Array[base_codec::Json] = []
+          for account in present::cj_arr(hub_field(option, "accounts"), rt) {
+            if allowed.contains(j_str(account, "id")) { accounts.push(account) }
+          }
+          if accounts.length() == 0 { continue }
+          efforts = present::subset_efforts(accounts, rt)
+        }
+        if entries.get(key).is_none() {
+          keys.push(key)
+          entries.set(key, j_set_field(option, "model", base_codec::json_str(if rt != "acp" && own != "acp" && bound != "" && present::model_key(bound) == key { bound } else { mid })))
+          efforts_of.set(key, Map::new())
+          on_of.set(key, Map::new())
+        }
+        guard efforts_of.get(key) is Some(es) else { continue }
+        match es.get(rt) {
+          Some(before) => {
+            let common : Array[String] = []
+            for e in before { if efforts.contains(e) { common.push(e) } }
+            es.set(rt, common)
+          }
+          None => es.set(rt, efforts)
+        }
+        guard on_of.get(key) is Some(on) else { continue }
+        on.set(rt, on.get(rt).unwrap_or(0) + 1)
+      }
+    }
+  }
+  let options : Array[base_codec::Json] = []
+  for key in keys {
+    guard efforts_of.get(key) is Some(es) else { continue }
+    guard on_of.get(key) is Some(on) else { continue }
+    guard entries.get(key) is Some(first) else { continue }
+    let runtimes : Array[String] = []
+    let efforts : Array[(String, base_codec::Json)] = []
+    let counts : Array[(String, base_codec::Json)] = []
+    for r in present::runtime_kinds() {
+      match on.get(r) {
+        Some(count) => {
+          runtimes.push(r)
+          efforts.push((r, present::ch_str_arr(es.get(r).unwrap_or([]))))
+          counts.push((r, base_codec::json_int(count)))
+        }
+        None => ()
+      }
+    }
+    if runtimes.length() == 0 { continue }
+    let mut entry = first
+    entry = j_set_field(entry, "runtimes", present::ch_str_arr(runtimes))
+    entry = j_set_field(entry, "efforts", base_codec::json_obj(efforts))
+    // (never an account nor how much context: neither is the Hub's to keep)
+    entry = j_set_field(entry, "accounts", base_codec::json_obj([]))
+    entry = j_set_field(entry, "contexts", base_codec::json_obj([]))
+    entry = j_set_field(entry, "stationsOn", base_codec::json_obj(counts))
+    entry = j_set_field(entry, "targets", base_codec::json_int(targets))
+    options.push(entry)
+  }
+  Some(Some(HubPickPool::{ options, bind, revision: if id != "" { j_int64(row, "revision") } else { 0L } }))
+}
+
+/// The models `runtime` runs among the routed stations' options (`offered`, of `targets` stations), `#hubModels`: each
+/// with the efforts all its stations share, `partial` where only some offer it; `bind` (the connect's own on this
+/// runtime) restricts them to its accounts and keeps its model's spelling.
+fn hub_models(offered : Array[Array[base_codec::Json]], targets : Int, runtime : String, bind : base_codec::Json) -> Array[base_codec::Json] {
+  let key_of = fn(id : String) { if runtime == "acp" { id } else { present::model_key(id) } }
+  let bound = j_str(bind, "model")
+  let allowed = json_strs(bind, "profiles")
+  if allowed.length() == 0 && j_str(bind, "profile") != "" { allowed.push(j_str(bind, "profile")) }
+  let positions : Map[String, Int] = Map::new()
+  let models : Array[base_codec::Json] = []
+  let counts : Array[Int] = []
+  for options in offered {
+    for option in options {
+      let id = j_str(option, "model")
+      if id == "" || !present::runs_on(Some(option), Some(runtime)) { continue }
+      let mut efforts = json_strs(hub_field(option, "efforts"), runtime)
+      if allowed.length() > 0 {
+        let accounts : Array[base_codec::Json] = []
+        for account in present::cj_arr(hub_field(option, "accounts"), runtime) {
+          if allowed.contains(j_str(account, "id")) { accounts.push(account) }
+        }
+        if accounts.length() == 0 { continue }
+        efforts = present::subset_efforts(accounts, runtime)
+      }
+      // Whichever station receives the next chat must support the selected effort.
+      // choose_models_of already groups each station by this key. Preserve the bound spelling.
+      let key = key_of(id)
+      match positions.get(key) {
+        Some(index) => {
+          counts[index] += 1
+          let common : Array[String] = []
+          for level in json_strs(models[index], "efforts") {
+            if efforts.contains(level) { common.push(level) }
+          }
+          models[index] = j_set_field(models[index], "efforts", present::ch_str_arr(common))
+        }
+        None => {
+          positions.set(key, models.length())
+          counts.push(1)
+          let writable = if bound != "" && key_of(bound) == key { bound } else { id }
+          models.push(base_codec::json_obj([
+            ("id", base_codec::json_str(writable)), ("name", hub_field(option, "name")), ("efforts", present::ch_str_arr(efforts)),
+          ]))
+        }
+      }
+    }
+  }
+  for i in 0..<models.length() {
+    if counts[i] < targets { models[i] = j_set_field(models[i], "partial", base_codec::json_bool(true)) }
+  }
+  models
 }

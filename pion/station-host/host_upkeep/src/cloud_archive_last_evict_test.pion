@@ -1,0 +1,179 @@
+import "station_sys"
+// A station started again keeps the time between rounds letting conversations go (station_store
+// `cloud_last_evict_at`, `cloud_evict` `cooldown_at`, `CloudArchive::upkeep` `last_evict_loaded`): one row the round
+// alone writes, in the transaction of each eviction, so a new process seals as before and lets none go until
+// `evict_every_ms` passed since, though the one let go came back whole, `evict_now` starting no wait, a clock set back
+// or `evict_every_ms` 0 holding back nothing (cloud-archive.test.ts and cloud-archive-bounded.test.ts, the same cases).
+
+fn ca_le_last(rig : CaRig) -> Option[Int64] {
+  match station_store::cloud_last_evict_at(rig.db) { Ok(v) => v; Err(e) => panic(e.message) }
+}
+
+fn ca_le_exec(rig : CaRig, sql : String) -> Unit {
+  match rig.db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+test "cloud archive: when a round last let conversations go is one row, read and written by its key" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  ca_ev_must(ca_le_last(rig).is_none(), "none yet")
+  match station_store::set_cloud_last_evict_at(rig.db, 5000L) { Ok(_) => (); Err(e) => panic(e.message) }
+  ca_ev_must(ca_le_last(rig) == Some(5000L), "written")
+  match station_store::set_cloud_last_evict_at(rig.db, 9000L) { Ok(_) => (); Err(e) => panic(e.message) }
+  ca_ev_must(ca_le_last(rig) == Some(9000L), "written over")
+  ca_ev_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_evict_cooldown") == 1, "one row")
+  let rows = match rig.db.all("EXPLAIN QUERY PLAN " + station_store::CLOUD_LAST_EVICT_AT_SQL, []) { Ok(v) => v; Err(e) => panic(e.message) }
+  let steps : Array[String] = []
+  for r in rows {
+    match r.get("detail") { Some(base_codec::Json::Str(s)) => steps.push(s); _ => () }
+  }
+  let plan = steps.join("; ")
+  ca_ev_must(steps.length() > 0, "a plan")
+  for s in steps {
+    ca_ev_must(s.contains("USING PRIMARY KEY"), "by its key: " + plan)
+    ca_ev_must(!s.starts_with("SCAN ") && !s.contains("TEMP B-TREE"), "a seek, never a scan or a sort: " + plan)
+  }
+  ca_le_exec(rig, "DROP TABLE cloud_evict_cooldown")
+  ca_ev_must(ca_le_last(rig).is_none(), "no table: none")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+/// Two conversations archived, one let go at `t` by a first process (`t` returned, as the store kept it).
+fn ca_le_first(rig : CaRig) -> Int64 {
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let first = rig.cloud(seal_most=1, evict_most=1)
+  let t = 1000L + 16L * CLOUD_DAY_MS
+  let r1 = ca_ev_upkeep(first, rig, t)
+  ca_ev_must(r1.sealed == 1 && r1.evicted == 1, "the first round lets go at once")
+  ca_ev_must(ca_le_last(rig) == Some(t), "kept")
+  first.stop()
+  t
+}
+
+test "cloud archive: a station started again seals as before and lets none go until the time between rounds passed" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = ca_le_first(rig)
+  let next = rig.cloud(seal_most=1, evict_most=1)
+  let r2 = ca_ev_upkeep(next, rig, t + 300000L)
+  ca_ev_must(r2.sealed == 1 && r2.evicted == 0, "five minutes after: the other sealed, none let go")
+  ca_ev_must(!(ca_ev_gone(rig, 1L) && ca_ev_gone(rig, 2L)), "one kept")
+  ca_ev_must(ca_ev_upkeep(next, rig, t + CLOUD_EVICT_EVERY_MS - 1L).evicted == 0, "not yet")
+  ca_ev_must(ca_ev_upkeep(next, rig, t + CLOUD_EVICT_EVERY_MS).evicted == 1, "let go once the time passed")
+  ca_ev_must(ca_ev_gone(rig, 1L) && ca_ev_gone(rig, 2L), "both let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a station started again with its clock set back, or no time between rounds, holds back nothing" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = ca_le_first(rig)
+  let back = ca_ev_upkeep(rig.cloud(seal_most=1, evict_most=1), rig, t - 1000L)
+  ca_ev_must(back.sealed == 1 && back.evicted == 1, "a clock set back: not held back")
+  ca_ev_must(ca_ev_gone(rig, 1L) && ca_ev_gone(rig, 2L), "both let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  let rig2 = CaRig::new()
+  let t2 = ca_le_first(rig2)
+  let every0 = ca_ev_upkeep(rig2.cloud(seal_most=1, evict_most=1, evict_every_ms=0L), rig2, t2 + 300000L)
+  ca_ev_must(every0.sealed == 1 && every0.evicted == 1, "evict_every_ms 0: not held back")
+  ca_ev_must(ca_ev_gone(rig2, 1L) && ca_ev_gone(rig2, 2L), "both let go")
+  rig2.db.close()
+  ca_cleanup(rig2.root)
+}
+
+test "cloud archive: a station started again keeps the time between rounds though the one let go came back whole since" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let first = rig.cloud(seal_most=1, evict_most=1)
+  let t = 1000L + 16L * CLOUD_DAY_MS
+  let r1 = ca_ev_upkeep(first, rig, t)
+  ca_ev_must(r1.sealed == 1 && r1.evicted == 1, "the first round lets go at once")
+  let (gone, gone_tid, kept_tid) = if ca_ev_gone(rig, 1L) { ("s1", 1L, 2L) } else { ("s2", 2L, 1L) }
+  rig.now_ref[0] = t + 60000L
+  live_ok(cloud_bring_back(rig.root, CA_ORIGIN, rig.db, first.targets(false), rig.bucket.send("kept"), t + 60000L, gone, true, true))
+  ca_ev_must(!ca_ev_gone(rig, gone_tid), "back on the disk")
+  ca_ev_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL") == 0, "no receipt says any was let go")
+  ca_ev_must(ca_le_last(rig) == Some(t), "the round's time kept")
+  first.stop()
+  let next = rig.cloud(seal_most=1, evict_most=1)
+  let r2 = ca_ev_upkeep(next, rig, t + 300000L)
+  ca_ev_must(r2.sealed == 1 && r2.evicted == 0, "five minutes after: the other sealed, none let go")
+  ca_ev_must(!ca_ev_gone(rig, kept_tid), "the other kept")
+  ca_ev_must(ca_ev_upkeep(next, rig, t + CLOUD_EVICT_EVERY_MS).evicted == 1, "let go once the time passed")
+  ca_ev_must(ca_ev_gone(rig, kept_tid), "the other let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: evict_now keeps no time between rounds, a station started again lets the rest go at once" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let first = rig.cloud(evict_most=0)
+  let t = 1000L + 16L * CLOUD_DAY_MS
+  let r1 = ca_ev_upkeep(first, rig, t)
+  ca_ev_must(r1.sealed == 2 && r1.evicted == 0, "sealed, none let go by the round")
+  ca_ev_must(match first.evict_now(rig.db, "s1") { Ok(v) => v; Err(e) => panic(e) }, "asked by hand")
+  ca_ev_must(ca_le_last(rig).is_none(), "no round let any go")
+  first.stop()
+  let next = rig.cloud(evict_most=1)
+  let r2 = ca_ev_upkeep(next, rig, t + 300000L)
+  ca_ev_must(r2.sealed == 0 && r2.evicted == 1, "not held back")
+  ca_ev_must(ca_ev_gone(rig, 2L), "the rest let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a station started again whose first read of the time between rounds fails reads it again in the next round" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = ca_le_first(rig)
+  ca_le_exec(rig, "DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY)")
+  let next = rig.cloud(seal_most=1, evict_most=1)
+  rig.now_ref[0] = t + 300000L
+  ca_ev_must(next.upkeep(rig.db, t + 300000L).is_err(), "the round ends")
+  ca_le_exec(rig, "DROP TABLE cloud_evict_cooldown; CREATE TABLE cloud_evict_cooldown (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL) WITHOUT ROWID")
+  match station_store::set_cloud_last_evict_at(rig.db, t) { Ok(_) => (); Err(e) => panic(e.message) }
+  let r2 = ca_ev_upkeep(next, rig, t + 360000L)
+  ca_ev_must(r2.sealed == 1 && r2.evicted == 0, "read again: none let go")
+  ca_ev_must(!(ca_ev_gone(rig, 1L) && ca_ev_gone(rig, 2L)), "one kept")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "cloud archive: a round's time is kept with its eviction in one transaction, refused the conversation stays, evict_now keeps none" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let _ = rig.add_archived("s2", 2L, 1000L, "rt-2")
+  let _ = rig.add_archived("s3", 3L, 1000L, "rt-3")
+  let first = rig.cloud(evict_most=1)
+  let t = 1000L + 16L * CLOUD_DAY_MS
+  ca_le_exec(rig, "CREATE TRIGGER no_cooldown_in BEFORE INSERT ON cloud_evict_cooldown BEGIN SELECT RAISE(ABORT, 'no cooldown'); END; CREATE TRIGGER no_cooldown_up BEFORE UPDATE ON cloud_evict_cooldown BEGIN SELECT RAISE(ABORT, 'no cooldown'); END;")
+  let r1 = ca_ev_upkeep(first, rig, t)
+  ca_ev_must(r1.sealed == 3 && r1.evicted == 0, "its time refused: none let go")
+  ca_ev_must(!ca_ev_gone(rig, 1L) && !ca_ev_gone(rig, 2L) && !ca_ev_gone(rig, 3L), "each still on the disk")
+  ca_ev_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL") == 0, "no receipt says any was let go")
+  ca_ev_must(match first.evict_now(rig.db, "s1") { Ok(v) => v; Err(e) => panic(e) }, "by hand: no time written, so not refused")
+  ca_ev_must(ca_le_last(rig).is_none(), "none kept")
+  ca_le_exec(rig, "DROP TRIGGER no_cooldown_in; DROP TRIGGER no_cooldown_up")
+  let r2 = ca_ev_upkeep(first, rig, t + 60000L)
+  ca_ev_must(r2.sealed == 0 && r2.evicted == 1, "let go once it may be kept")
+  ca_ev_must(ca_le_last(rig) == Some(t + 60000L), "kept with it")
+  first.stop()
+  let next = rig.cloud(evict_most=1)
+  ca_ev_must(ca_ev_upkeep(next, rig, t + 360000L).evicted == 0, "started again within the time: held")
+  ca_ev_must(!(ca_ev_gone(rig, 2L) && ca_ev_gone(rig, 3L)), "one still on the disk")
+  ca_ev_must(ca_ev_upkeep(next, rig, t + 60000L + CLOUD_EVICT_EVERY_MS).evicted == 1, "let go once the time passed")
+  ca_ev_must(ca_ev_gone(rig, 2L) && ca_ev_gone(rig, 3L), "both let go")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

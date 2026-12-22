@@ -1,7 +1,6 @@
 import "collections"
 import "headless"
 import "motion"
-import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -15,10 +14,17 @@ import "view"
 /// Node `v`'s ground as nav_ground_by has it: the pointer's ground in and out (lit_in_node: over it or over what it holds,
 /// a chip with a tip in its foot among them, so that going across those parts never lets it go out and in again), the
 /// selected one's (`lit`, the selected grey by default) while `on()`, each over nav_fade from the moment it changes.
-pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64) -> Unit {
+pub fn nav_ground_node(v : view::View, on : () -> Bool, lit? : Int64, hover_ok? : () -> Bool) -> Unit {
   let hover = motion::NodeWay::new(0.0)
   let chosen = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
-  v.reacts(fn() { lit_in_node(v) }, fn(h) { hover.go_ms(v, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
+  let hoverable = hover_ok.unwrap_or(fn() { true })
+  v.reacts(fn() { (hoverable(), lit_in_node(v)) }, fn(state) {
+    if !state.0 {
+      hover.put(0.0, loc="src/controls/side_rows_node.pion@ui")
+    } else {
+      hover.go_ms(v, if state.1 { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui")
+    }
+  })
   v.reacts(on, fn(o) { chosen.go_ms(v, if o { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/side_rows_node.pion@ui") })
   v
   .focus_ring_theme(loc="src/controls/side_rows_node.pion@ui")
@@ -49,14 +55,21 @@ pub fn band_row_node(parent : view::View, on : () -> Bool, label : () -> String,
     .grow(.Is(1.0), loc="src/controls/side_rows_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/side_rows_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
-    .radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="src/controls/side_rows_node.pion@ui")
     .min_height(.By(fn() { Some(theme().chat_list.band_h) }), loc="src/controls/side_rows_node.pion@ui")
     .padding(.By(fn() {
       let x = band_pad_in(at)
       (x, 0.0, x, 0.0)
     }), loc="src/controls/side_rows_node.pion@ui")
     |> ignore
-    nav_ground_node(r, on)
+    if comma_look_set.untracked() {
+      // (in Comma's look a control's corner, rounded-md: its row is a control's height (band_h), beside the band's
+      // 32-high icon keys, not a two-line list row's; its hover and selected grounds the theme's, which stand apart
+      // from the sidebar's and the page's ground in the dark: lit_grounds)
+      comma_ui::sidebar_row_decorate(r, active=on, radius=comma_control_corner, hover_ground=fn() { theme().p.hover }, active_ground=fn() { theme().p.selected }).focus_ring_theme(loc="src/controls/side_rows_node.pion@ui") |> ignore
+    } else {
+      r.radius(.By(fn() { ui::tree_theme().corner(side_row_radius) }), loc="src/controls/side_rows_node.pion@ui") |> ignore
+      nav_ground_node(r, on)
+    }
     body(r)
   }, loc="src/controls/side_rows_node.pion@ui")
   |> ignore
@@ -110,7 +123,8 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
       // (round as its ground is while there is one, as an old view's key's hovered{} look; round at rest too, its
       // ground none: in a sidebar's corner (the settings', where it is last on its band) concentric with it, as the
       // corner rule takes it whatever it shows)
-      .radius(.Is(side / 2.0), loc="src/controls/side_rows_node.pion@ui")
+      // (in Comma's look its icon-only key's corner, radius-sm, as icon_button_node's)
+      .radius(icon_button_corner(k, side), loc="src/controls/side_rows_node.pion@ui")
       // (its mark in its middle both ways, as update_key_box's: a box lays what it holds down from its top)
       .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/side_rows_node.pion@ui")
@@ -119,7 +133,7 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
       hover_ground_node(k, on=fn() { !b.disabled() })
       // (pressed while it is not busy: a press's ripple on it, its press then; read out unable to be pressed while busy)
       // (a pointer's press lights its ground: press_ripple's)
-      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
+      let rippled = press_look(k, icon_button_corner(k, side), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
       let on_it = fn(d : view::Drag) { k.finger_target(d.wx, d.wy) }
       k.gesture(ui::touch_slop(), press=fn(d) { if !b.disabled() { (rippled.down)(d) } }, tap=fn(d) {
         (rippled.tapped)(d)
@@ -184,9 +198,7 @@ fn coming_node(parent : view::View, coming : () -> Option[Double], size : Double
       r.width(.Is(Some(size)), loc="src/controls/side_rows_node.pion@ui").height(.Is(Some(size)), loc="src/controls/side_rows_node.pion@ui").padding(.Is(((size - ring) / 2.0, (size - ring) / 2.0, 0.0, 0.0)), loc="src/controls/side_rows_node.pion@ui") |> ignore
       r.pick(fn() { coming() is Some(_) }, fn(p, known) {
         if known {
-          let pi = 3.141592653589793
-          let mid = ring / 2.0
-          let rad = mid - stroke / 2.0
+          let progress = SpinRing::new(ring, stroke)
           let at = motion::NodeWay::new(signals::untracked(coming).unwrap_or(0.0))
           p.reacts(fn() { coming().unwrap_or(0.0) }, fn(k) { at.go_ms(p, if k < 0.0 { 0.0 } else if k > 1.0 { 1.0 } else { k }, motion::progress_ms, loc="src/controls/side_rows_node.pion@ui") })
           p.box(fn(l) {
@@ -194,13 +206,7 @@ fn coming_node(parent : view::View, coming : () -> Option[Double], size : Double
             .width(.Is(Some(ring)), loc="src/controls/side_rows_node.pion@ui")
             .height(.Is(Some(ring)), loc="src/controls/side_rows_node.pion@ui")
             .lines(.By(fn() {
-              let t = theme()
-              let shown = at.shown(l)
-              let lines = [paint::line(paint::arc(mid, mid, rad, from=0.0, sweep=2.0 * pi), width=stroke, color=t.p.line_strong)]
-              if shown > 0.0 {
-                lines.push(paint::line(paint::arc(mid, mid, rad, from=-0.5 * pi, sweep=shown * 2.0 * pi), width=stroke, color=t.p.accent))
-              }
-              lines
+              progress.come_lines(at.shown(l), theme().p)
             }), loc="src/controls/side_rows_node.pion@ui")
             |> ignore
           }, loc="src/controls/side_rows_node.pion@ui")
@@ -221,7 +227,7 @@ fn coming_node(parent : view::View, coming : () -> Option[Double], size : Double
 }
 
 ///|
-/// A key of what comes (progress_key's) as a node in `parent`, over mbui's headless button: `side` across, round, the
+/// A key of what comes (progress_key's) as a node in `parent`, over Invar's headless button: `side` across, round, the
 /// pointer's ground on it; its mark `mark` across: `glyph` while nothing comes, else how far it has come (`coming()`:
 /// Some of a part 0 to 1; coming_node's ring in its place, faded between the two over a control's ease without moving
 /// the key), red's dot hung on its corner while `failed()`. Read out a button named `label()`, its tip in `tips`;
@@ -237,14 +243,15 @@ pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, ma
       k
       .width(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
-      .radius(.Is(side / 2.0), loc="src/controls/side_rows_node.pion@ui")
+      // (in Comma's look its icon-only key's corner, radius-sm, as icon_button_node's)
+      .radius(icon_button_corner(k, side), loc="src/controls/side_rows_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/side_rows_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/side_rows_node.pion@ui")
       .focus_ring_theme(loc="src/controls/side_rows_node.pion@ui")
       |> ignore
       hover_ground_node(k, on=fn() { !b.disabled() })
       // (a finger's press ripples on it; a pointer's lights its ground)
-      let rippled = press_look(k, .Is(side / 2.0), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
+      let rippled = press_look(k, icon_button_corner(k, side), fn() { false }, pointer=false, loc="src/controls/side_rows_node.pion@ui")
       let on_it = fn(d : view::Drag) { k.finger_target(d.wx, d.wy) }
       k.gesture(ui::touch_slop(), press=rippled.down, tap=fn(d) {
         (rippled.tapped)(d)
@@ -264,18 +271,20 @@ pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, ma
           c.over(.Is(true), loc="src/controls/side_rows_node.pion@ui").alpha(.By(fn() { progress.shown(c) }), loc="src/controls/side_rows_node.pion@ui") |> ignore
           coming_node(c, fn() { Some(coming().unwrap_or(1.0)) }, mark, fn() { theme().p.text }, loc="src/controls/side_rows_node.pion@ui")
         }, loc="src/controls/side_rows_node.pion@ui")
+        // Hang the badge on the mark, past its corner by the space between mark and key.
+        m.show(failed, at_once=true, fn(d) {
+          d.over(.Is(true), loc="src/controls/side_rows_node.pion@ui").presses(.Is(false)) |> ignore
+          style_node(d, fn() { update_dot_at() }, loc="src/controls/side_rows_node.pion@ui")
+          d.box(fn(ring) {
+            style_node(ring, fn() { update_dot_ring() }, loc="src/controls/side_rows_node.pion@ui")
+            let reach = (side - mark) / 2.0
+            ring.offset(.Is((reach, -reach)), loc="src/controls/side_rows_node.pion@ui") |> ignore
+            ring.box(fn(bad) { style_node(bad, fn() { update_dot_bad() }, loc="src/controls/side_rows_node.pion@ui") }, loc="src/controls/side_rows_node.pion@ui") |> ignore
+          }, loc="src/controls/side_rows_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/side_rows_node.pion@ui")
       }, loc="src/controls/side_rows_node.pion@ui")
       |> ignore
-      // (one failed: red's dot hung on its corner, ringed in the ground it stands on)
-      k.show(failed, at_once=true, fn(d) {
-        d.over(.Is(true), loc="src/controls/side_rows_node.pion@ui").presses(.Is(false)) |> ignore
-        style_node(d, fn() { update_dot_at() }, loc="src/controls/side_rows_node.pion@ui")
-        d.box(fn(ring) {
-          style_node(ring, fn() { update_dot_ring() }, loc="src/controls/side_rows_node.pion@ui")
-          ring.box(fn(bad) { style_node(bad, fn() { update_dot_bad() }, loc="src/controls/side_rows_node.pion@ui") }, loc="src/controls/side_rows_node.pion@ui") |> ignore
-        }, loc="src/controls/side_rows_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/side_rows_node.pion@ui")
     }, loc="src/controls/side_rows_node.pion@ui")
     |> ignore
     ignore(tip_node(tips, o, label, within=true))

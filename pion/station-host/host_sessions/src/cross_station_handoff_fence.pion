@@ -1,0 +1,226 @@
+// Cross-Station Session Handoff — Fence 2 (`connect.route` CAS/read) & Fence 3 (`connect.call` thread ownership).
+// Extracted from `connect_peer.pion` to keep both files well within the 800-line ceiling.
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_common"
+
+/// Fence 2 helper for `handle_connect_route_db`: handles `read: true` and `expectedStation` atomic CAS.
+fn handle_connect_route_cas_or_read_db(
+  db : sql_db::Db,
+  here : String,
+  local : String,
+  channel : String,
+  thread_ts : String,
+  request : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  if prop(request, "read") is Bool(true) {
+    let cur = match db.first(
+      "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+      [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+    ) {
+      Ok(Some(r)) => {
+        let st = text_column(r, "station")
+        if st == "" { here } else { st }
+      }
+      Ok(None) => here
+      Err(e) => return Err(e.message)
+    }
+    return Ok(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("found", base_codec::json_bool(true)),
+      ("station", base_codec::json_str(cur)),
+    ]))
+  }
+  let expected_opt = match base_codec::json_get(request, "expectedStation") {
+    Some(Str(s)) if s != "" => Some(s)
+    _ => None
+  }
+  let station_opt = match base_codec::json_get(request, "station") {
+    Some(Str(s)) => Some(s)
+    _ => None
+  }
+  match expected_opt {
+    Some(expected) => {
+      let cas_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+        let cur = match t.first(
+          "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+          [base_codec::json_str(local), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+        ) {
+          Ok(Some(r)) => {
+            let st = text_column(r, "station")
+            if st == "" { here } else { st }
+          }
+          Ok(None) => here
+          Err(e) => return Err(e.message)
+        }
+        if cur != expected {
+          return Err("thread route conflict: expected " + expected + ", owned by " + cur)
+        }
+        route_connect_thread_db(t, here, local, channel, thread_ts, station_opt)
+      }, fn(e : sql_db::SqlError) -> String { e.message })
+      cas_res?
+    }
+    None => route_connect_thread_db(db, here, local, channel, thread_ts, station_opt)?
+  }
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+fn feishu_api_is_write_verb(api_method : String, params : base_codec::Json) -> Bool {
+  let low_m = station_common::ascii_lower(api_method.trim())
+  if low_m.starts_with("post ") || low_m.starts_with("put ") || low_m.starts_with("patch ") || low_m.starts_with("delete ") {
+    return true
+  }
+  let p_verb = station_common::ascii_lower(field(params, "method").trim())
+  p_verb == "post" || p_verb == "put" || p_verb == "patch" || p_verb == "delete"
+}
+
+fn feishu_api_extract_thread_ids(api_method : String, params : base_codec::Json) -> Array[String] {
+  let ids : Array[String] = []
+  let push_id = fn(raw : String) -> Unit {
+    let s = raw.trim().split("?")[0]
+    if s != "" && !ids.contains(s) { ids.push(s) }
+  }
+  // Extract `<msg_id>` from `/open-apis/im/v1/messages/<msg_id>` (e.g. `POST /open-apis/im/v1/messages/om_xxx/reply`).
+  let parts = api_method.trim().split(" ")
+  let path = if parts.length() >= 2 { parts[1] } else { parts[0] }
+  let segs = path.split("?")[0].split("/")
+  for i in 0..<segs.length() {
+    if segs[i] == "messages" && i + 1 < segs.length() {
+      let cand = segs[i + 1]
+      if cand != "" && cand != "batch_send" {
+        push_id(cand)
+      }
+    }
+  }
+  push_id(field(params, "root_id"))
+  push_id(field(params, "thread_ts"))
+  push_id(field(params, "message_id"))
+  ids
+}
+
+/// Checks whether a thread `(local, check_ch, check_ts)` (or by `thread_ts` alone when `check_ch == ""`)
+/// is owned by another station on the connect host.
+fn check_thread_owner_ro(
+  db : sql_db::Db,
+  data : String,
+  here : String,
+  local : String,
+  peer : String,
+  check_ch : String,
+  check_ts : String,
+) -> Result[Unit, String] {
+  let ct_row = if check_ch != "" {
+    db.first(
+      "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+      [base_codec::json_str(local), base_codec::json_str(check_ch), base_codec::json_str(check_ts)],
+    )
+  } else {
+    db.first(
+      "SELECT station FROM connect_threads WHERE connect=?1 AND thread_ts=?2 LIMIT 1",
+      [base_codec::json_str(local), base_codec::json_str(check_ts)],
+    )
+  }
+  match ct_row {
+    Ok(Some(r)) => {
+      let owner = text_column(r, "station")
+      if owner != "" && owner != peer {
+        return Err("thread routed to another station (" + owner + ")")
+      }
+      Ok(())
+    }
+    Ok(None) => {
+      let local_rows = if check_ch != "" {
+        db.all(
+          "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect=?3 AND m.left_at IS NULL LIMIT 16",
+          [base_codec::json_str(check_ch), base_codec::json_str(check_ts), base_codec::json_str(local)],
+        )
+      } else {
+        db.all(
+          "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE t.thread_ts=?1 AND m.connect=?2 AND m.left_at IS NULL LIMIT 16",
+          [base_codec::json_str(check_ts), base_codec::json_str(local)],
+        )
+      }
+      match local_rows {
+        Ok(rows) => {
+          for r in rows {
+            let sk = text_column(r, "session")
+            if sk == "" { continue }
+            match handoff_read_json(handoff_in_path(data, sk)) {
+              Some(doc) if field(doc, "state") == "active" => return Err("thread routed to another station (" + here + ")")
+              _ => ()
+            }
+          }
+          Ok(())
+        }
+        Err(_) => Ok(())
+      }
+    }
+    Err(_) => Ok(())
+  }
+}
+
+/// Fence 3: Connect host verifies thread routing ownership before executing write ops on existing threads.
+/// Covers `post`/`edit`/`working`/`standsAt`/`cardEnded`, Slack write `api`, and Feishu write `api` (`POST`/`PUT`/`PATCH`/`DELETE`).
+/// Boundary: Feishu `api` checks match against root `thread_ts` stored in `connect_threads`; Hub-hosted connects
+/// do not pass through a Station connect host and rely on Fences 1 + 2 (Hub revision CAS) + 4 + 5.
+fn check_connect_call_thread_owner(
+  data : String,
+  here : String,
+  local : String,
+  entry : host_connects::LiveConnectConfig,
+  peer : String,
+  op : String,
+  args : Array[base_codec::Json],
+) -> Result[Unit, String] {
+  if peer == "self" || peer == here || !connect_is_routed(entry) {
+    return Ok(())
+  }
+  let checks : Array[(String, String)] = []
+  if op == "post" || op == "edit" || op == "working" || op == "standsAt" || op == "cardEnded" {
+    if args.length() > 0 {
+      let ch = field(args[0], "channel")
+      let tts = field(args[0], "threadTs")
+      if ch != "" && tts != "" { checks.push((ch, tts)) }
+    }
+  } else if op == "api" && entry.kind == "slack" {
+    if args.length() >= 2 {
+      let method = field_or_str(args[0])
+      let params = args[1]
+      let tts = field(params, "thread_ts")
+      if host_connects::is_slack_write_method(method) && tts != "" {
+        let ch = field(params, "channel")
+        let eff_ch = if ch != "" { ch } else { field(params, "channel_id") }
+        if eff_ch != "" { checks.push((eff_ch, tts)) }
+      }
+    }
+  } else if op == "api" && entry.kind == "feishu" {
+    if args.length() >= 1 {
+      let api_method = field_or_str(args[0])
+      let params = if args.length() >= 2 && args[1] is Obj(_) { args[1] } else { base_codec::json_obj([]) }
+      if feishu_api_is_write_verb(api_method, params) {
+        let ch = field(params, "chat_id")
+        for tid in feishu_api_extract_thread_ids(api_method, params) {
+          checks.push((ch, tid))
+        }
+      }
+    }
+  }
+  if checks.length() == 0 {
+    return Ok(())
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(_) => return Ok(())
+  }
+  let _ = db.set_query_only(true)
+  let mut res : Result[Unit, String] = Ok(())
+  for pair in checks {
+    match check_thread_owner_ro(db, data, here, local, peer, pair.0, pair.1) {
+      Ok(_) => ()
+      Err(e) => { res = Err(e); break }
+    }
+  }
+  db.close()
+  res
+}

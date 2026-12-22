@@ -1,0 +1,178 @@
+// Mistral Vibe (`vibe-acp`) launch builder and protocol helpers, 1:1 with `station/src/agents/vibe.ts`:
+// one `vibe-acp` per session in the profile's `VIBE_HOME` (`<home>/vibe/home`), its transcripts kept by the station
+// beside it (`<home>/vibe/sessions`), on a Mistral account OIDC sign-in or `MISTRAL_API_KEY`.
+
+import "base_codec"
+import "nodepath"
+import "station_common"
+
+/// The oldest Mistral Vibe the station runs.
+pub let VIBE_MIN_VERSION : String = "3.2.4"
+
+/// Where Vibe keeps a profile's settings, OIDC sign-ins and logs (`VIBE_HOME`), and the transcripts the station keeps.
+pub fn vibe_home(profile_home : String, sep : String) -> String {
+  nodepath::join(sep, [profile_home, "vibe", "home"])
+}
+
+pub fn vibe_sessions(profile_home : String, sep : String) -> String {
+  nodepath::join(sep, [profile_home, "vibe", "sessions"])
+}
+
+/// Where the hash of the instructions a session was last given is kept, beside its transcript (vibe.ts
+/// `vibeInstructionsFile`).
+pub fn vibe_instructions_file(profile_home : String, sid : String, sep : String) -> String {
+  nodepath::join(sep, [vibe_sessions(profile_home, sep), sid + ".instructions"])
+}
+
+/// The keys Vibe reads besides its own `VIBE_*` (vibe.ts `SCRUBBED_KEYS`).
+fn vibe_scrubbed_keys() -> Array[String] {
+  ["MISTRAL_API_KEY"]
+}
+
+/// The station's environment less what would run Vibe as another account, home or setting (vibe.ts `vibeScrubbed`).
+pub fn vibe_scrubbed(env : Array[(String, String)]) -> Array[(String, String)] {
+  let keys = vibe_scrubbed_keys()
+  let out : Array[(String, String)] = []
+  for pair in env {
+    let k = ascii_upper(pair.0)
+    if !k.starts_with("VIBE_") && !keys.contains(k) { out.push(pair) }
+  }
+  out
+}
+
+/// Whether `name` is an environment variable scrubbed for Vibe logins (`profile_logins.pion`).
+pub fn vibe_is_scrubbed_var(name : String) -> Bool {
+  let k = ascii_upper(name)
+  k.starts_with("VIBE_") || k == "MISTRAL_API_KEY"
+}
+
+/// A profile's Vibe environment (vibe.ts `vibeEnv`).
+pub fn vibe_env(opts : OpenOptions) -> Array[(String, String)] {
+  let mut env = keep_local(env_merge(vibe_scrubbed(clean_env(opts.station_env, opts.agent_env, [])), expand_route(profile_env(opts.profile, RuntimeKind::Vibe, opts.sep), opts.route)))
+  if opts.profile.access_kind is AccessKind::Subscription {
+    for name in vibe_scrubbed_keys() { env = env_delete(env, name) }
+    env = env_delete(env, "VIBE_AUTH_MECHANISM")
+  }
+  env = env_set(env, "VIBE_HOME", vibe_home(opts.profile.home, opts.sep))
+  env = env_set(env, "VIBE_TOKEN_STORE", "file")
+  env = env_set(env, "VIBE_ENABLE_TELEMETRY", "false")
+  env = env_set(env, "VIBE_ENABLE_UPDATE_CHECKS", "false")
+  env = env_set(env, "VIBE_ENABLE_AUTO_APPROVE", "true")
+  env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  apply_git_identity_env(env, opts.git_identity)
+}
+
+pub fn build_vibe_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
+  if !is_local_mcp_url(opts.mcp_url) { return Err("vibe: mcp_url must be a local loopback address") }
+  let env = vibe_env(opts)
+  Ok(DriverLaunchSpec::{
+    runtime: RuntimeKind::Vibe,
+    program: "vibe-acp",
+    args: [].to_imm(),
+    env: env.to_imm(),
+    cwd: opts.cwd,
+    bridge_script: None,
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    opening_meta_json: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+    no_local_tools: false,
+    codex_turn_tier: None,
+  })
+}
+
+/// Whether Vibe `initialize` said a version the station runs (vibe.ts `vibeVersionOk`).
+pub fn vibe_version_ok(result : base_codec::Json) -> Bool {
+  let info = match base_codec::json_get(result, "agentInfo") { Some(i) => i; None => return false }
+  let raw = station_common::json_str_field(info, "version").unwrap_or("")
+  let v = if raw.starts_with("v") { raw.slice(1, raw.length()) } else { raw }
+  let core = match v.index_of("-") { i if i >= 0 => v.slice(0, i); _ => v }
+  let core2 = match core.index_of("+") { i if i >= 0 => core.slice(0, i); _ => core }
+  let parts = core2.split(".")
+  if parts.length() != 3 { return false }
+  let want = VIBE_MIN_VERSION.split(".")
+  for i in 0..<3 {
+    let n = match parse_digits(parts[i]) { Some(n) => n; None => return false }
+    let m = parse_digits(want[i]).unwrap_or(0)
+    if n != m { return n > m }
+  }
+  true
+}
+
+/// A turn's usage from its prompt's answer (vibe.ts `vibeTurnUsage`).
+pub fn vibe_turn_usage(answer : base_codec::Json) -> Option[base_codec::Json] {
+  let result = base_codec::json_get(answer, "result").unwrap_or(base_codec::json_null())
+  let u = match base_codec::json_get(result, "usage") { Some(v) => v; None => return None }
+  match u { Obj(_) => (); _ => return None }
+  let n = fn(name : String) -> Double {
+    match base_codec::json_get(u, name) { Some(Num(v, _)) if v > 0.0 => v; _ => 0.0 }
+  }
+  let read = {
+    let r = n("cachedReadTokens")
+    if r > 0.0 { r } else { n("cacheReadTokens") }
+  }
+  let written = {
+    let w = n("cachedWriteTokens")
+    if w > 0.0 { w } else { n("cacheWriteTokens") }
+  }
+  let input = n("inputTokens") - read - written
+  let output = n("outputTokens")
+  let inp = if input > 0.0 { input } else { 0.0 }
+  if inp + read + written + output <= 0.0 { return None }
+  Some(base_codec::json_obj([("inputTokens", base_codec::json_num(inp)), ("cacheReadTokens", base_codec::json_num(read)), ("cacheWriteTokens", base_codec::json_num(written)), ("outputTokens", base_codec::json_num(output))]))
+}
+
+/// What the station sets on `vibe-acp` when probing version or signing in apart from a session (vibe.ts `vibeProbeEnv`):
+/// sign-in always the device flow, never the loopback browser one Vibe's `auto` picks on macOS or a Linux with a display.
+pub fn vibe_probe_env() -> Array[(String, String)] {
+  [("VIBE_TOKEN_STORE", "file"), ("VIBE_ENABLE_TELEMETRY", "false"), ("VIBE_ENABLE_UPDATE_CHECKS", "false"), ("VIBE_ENABLE_AUTO_APPROVE", "true"), ("VIBE_CLI_OIDC_FLOW", "device")]
+}
+
+/// The models Vibe's `model` option offers (current first), and each model's thinking levels (from
+/// `option._meta.thinking_levels` when present, plus the current model's `thought_level` option).
+pub fn vibe_option_catalog(config_options : base_codec::Json) -> Option[(Array[String], Array[(String, Array[String])])] {
+  let picker = match kiro_option(config_options, "model") { Some(p) => p; None => return None }
+  let models : Array[String] = []
+  let current = station_common::json_str_field(picker, "currentValue").unwrap_or("")
+  if current != "" { models.push(current) }
+  for m in kiro_choices(picker) { if !models.contains(m) { models.push(m) } }
+  let efforts : Array[(String, Array[String])] = []
+  let seen : Array[String] = []
+  match base_codec::json_get(picker, "options") {
+    Some(Arr(items)) => {
+      for item in items {
+        let value = station_common::json_str_field(item, "value").unwrap_or("")
+        if value == "" || seen.contains(value) { continue }
+        match base_codec::json_get(item, "_meta") {
+          Some(meta) => match base_codec::json_get(meta, "thinking_levels") {
+            Some(Arr(lvls)) => {
+              let said : Array[String] = []
+              for x in lvls { match x { Str(s) => said.push(s); _ => () } }
+              let levels : Array[String] = []
+              for l in agy_levels() { if said.contains(l) { levels.push(l) } }
+              efforts.push((value, levels))
+              seen.push(value)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  if current != "" && !seen.contains(current) {
+    let said = match kiro_option(config_options, "thought_level") { Some(t) => kiro_choices(t); None => [] }
+    let levels : Array[String] = []
+    for l in agy_levels() { if said.contains(l) { levels.push(l) } }
+    efforts.push((current, levels))
+  }
+  Some((models, efforts))
+}
+
+/// How many models an account's probe sets in turn to read each one's levels (vibe.ts `VIBE_WALK_MOST`).
+pub let VIBE_WALK_MOST : Int = 8

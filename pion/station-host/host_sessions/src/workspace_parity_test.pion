@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "sql_db"
@@ -19,7 +20,8 @@ fn ws_assert_eqp_all(details : Array[String], required : Array[String], label : 
   }
 }
 
-test "workspace-settings parity: full role/LWW/isolation/validation/413 contract" {
+test "workspace-settings parity: full role/LWW/isolation/validation/413 contract" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("ws-settings-parity")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
@@ -29,8 +31,8 @@ test "workspace-settings parity: full role/LWW/isolation/validation/413 contract
   let admin = viewer_of("w1", true, "admin")
   let member = viewer_of("w1", true, "member")
   let viewer = viewer_of("w1", true, "viewer")
-  let no_ws = host_mesh::Viewer::{ sub: "u1", email: "o@x", name: "O", role: "owner", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let no_sub = host_mesh::Viewer::{ sub: "", email: "o@x", name: "O", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let no_ws = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "o@x", name: "O", role: "owner", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let no_sub = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "", email: "o@x", name: "O", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
 
   // Default null for member & viewer; empty workspace or sub rejected with 403.
   debug_assert(workspace_settings(db, ev, sask(member, "GET", "")).body == "{\"workspaceSettings\":null}", "member default null")
@@ -119,8 +121,9 @@ test "pending-delivery EQP: HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL b
   db.close()
 }
 
-test "accounts-models host catalog parity: catalog_sees_images_for feeds Pi and DSH Pi-route launches" {
-  let dir = "/tmp/sf-cat-vis-" + station_sys::random_hex(6).unwrap_or("t")
+test "accounts-models host catalog parity: catalog_sees_images_for feeds Pi and DSH Pi-route launches" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-cat-vis-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let cat_path = dir + "/model-catalog.json"
 

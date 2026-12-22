@@ -1,0 +1,241 @@
+// Whether a station's chat list (`chats`) or archive (`archived`) was read whole, as its `list` row says, held of the
+// account's handle beside its row caches (`db.row_caches`, `chats` in `store::chats_listed`'s own): a page made of
+// every station's reads them of one statement (`prefetch_list_marks`) and each after of memory, never a statement a
+// station. Held only as `list` stands since they were read (`table_generation`): any write of it, a rollback, DDL or
+// an outside write lets all go, but the writes of `list` here that say a station's list was read, after each of which
+// what is held is kept and that station's mark put in (`list_mark_written`), and those of the lists not held
+// (`jobs`, `threads`), after which it is kept as it is (`list_marks_kept`): each one statement, so
+// anything else written of `list` meanwhile lets all go. A rollback moves every table's
+// generation, so what a rolled-back write put in is let go of with it.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// At most this many stations' marks of a list held (more are read as before, one at a time).
+pub let LIST_MARKS_MOST : Int = 512
+
+let LIST_MARKS_SESSIONS : String = "list_sessions"
+let LIST_MARKS_CHATS : String = "list_chats"
+let LIST_MARKS_ARCHIVED : String = "list_archived"
+// (a table name no write targets: its generation is what moves every table's alone, `any_table_gen`)
+let LIST_MARKS_ANY : String = "\u{1}"
+
+fn list_marks_cache(kind : String) -> Option[String] {
+  match kind {
+    "chats" => Some(LIST_MARKS_CHATS)
+    "archived" => Some(LIST_MARKS_ARCHIVED)
+    _ => None
+  }
+}
+
+fn list_marks_trusted(db : sql::Sql) -> Bool {
+  store::row_cache_trusted(db) && !db.is_closed()
+}
+
+// (as `store` keeps a row present: the deferred batch open as it was read, else 0)
+fn list_mark_value(db : sql::Sql, listed : Bool) -> (Option[Int64], String) {
+  if listed { (Some(if db.has_soon_open() { db.soon_batch() } else { 0L }), "") } else { (None, "") }
+}
+
+/// What is held of station `st`'s mark of list `kind`, none where it is not held.
+fn list_mark_held(db : sql::Sql, kind : String, st : String) -> Option[Bool] {
+  if !list_marks_trusted(db) {
+    return None
+  }
+  let cache = match list_marks_cache(kind) {
+    Some(c) => c
+    None => return None
+  }
+  match db.row_caches.get(cache) {
+    Some((gen, map)) if gen == db.table_generation("list") => match map.get(st) {
+      Some((Some(_), _)) => Some(true)
+      Some((None, _)) => Some(false)
+      None => None
+    }
+    _ => None
+  }
+}
+
+/// Station `st`'s mark of list `kind` (`chats`, `archived`): of memory where held, else read (and held); a read that
+/// fails is no.
+pub fn list_marked(db : sql::Sql, kind : String, st : String) -> Bool {
+  if kind == "chats" {
+    return store::chats_listed(db, st)
+  }
+  match list_mark_held(db, kind, st) {
+    Some(v) => return v
+    None => ()
+  }
+  let gen = db.table_generation("list")
+  // (`archived` the one list held here but `chats`, read as `archive_listed` read it before)
+  match store::row_typed(db, "SELECT 1 FROM list WHERE station = ? AND list = 'archived'", [sql::SqlParam::Text(st)], fn(_ : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(found) => {
+      let listed = found.is_some()
+      list_marks_put(db, kind, gen, [(st, listed)])
+      listed
+    }
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+// (what was read at `gen` put in, where `list` stands as it was read)
+fn list_marks_put(db : sql::Sql, kind : String, gen : Int64, marks : Array[(String, Bool)]) -> Unit {
+  if !list_marks_trusted(db) || db.table_generation("list") != gen {
+    return
+  }
+  let cache = match list_marks_cache(kind) {
+    Some(c) => c
+    None => return
+  }
+  let map = match db.row_caches.get(cache) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  for m in marks {
+    if map.length() >= LIST_MARKS_MOST && !map.contains(m.0) {
+      continue
+    }
+    map.set(m.0, list_mark_value(db, m.1))
+  }
+  db.row_caches.set(cache, (gen, map))
+}
+
+/// The marks of list `kind` of every station of `stations` not held, read of one statement (`list`'s primary key a
+/// station) and held, a station not found held as not read: none read where all are held, one alone by its key.
+pub fn prefetch_list_marks(db : sql::Sql, kind : String, stations : Array[String]) -> Unit {
+  if !list_marks_trusted(db) || list_marks_cache(kind).is_none() {
+    return
+  }
+  let gen = db.table_generation("list")
+  let seen : Map[String, Bool] = Map::new()
+  let missing : Array[String] = []
+  for st in stations {
+    if seen.contains(st) {
+      continue
+    }
+    seen.set(st, true)
+    if list_mark_held(db, kind, st).is_none() {
+      missing.push(st)
+    }
+  }
+  if missing.length() == 0 {
+    return
+  }
+  if missing.length() == 1 {
+    let _ = list_marked(db, kind, missing[0])
+    return
+  }
+  let names : Array[base_codec::Json] = []
+  for st in missing {
+    names.push(base_codec::json_str(st))
+  }
+  let found : Map[String, Bool] = Map::new()
+  match db.query_each(
+    "SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names))), sql::SqlParam::Text(kind)],
+    fn(r : sql::SqlRow) -> Bool {
+      found.set(r.col_text(0), true)
+      true
+    },
+  ) {
+    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Ok(_) => ()
+  }
+  let marks : Array[(String, Bool)] = []
+  for st in missing {
+    marks.push((st, found.contains(st)))
+  }
+  list_marks_put(db, kind, gen, marks)
+}
+
+/// Where `list` stands before a write of it here (`list_mark_written`, `list_marks_kept`).
+pub fn list_marks_before(db : sql::Sql) -> (Int64, Int64) {
+  (db.table_generation("list"), db.table_generation(LIST_MARKS_ANY))
+}
+
+/// Only a present sessions mark depends on list alone. Its absence also asks for a listed session.
+fn list_sessions_held(db : sql::Sql, st : String) -> Bool {
+  if !list_marks_trusted(db) { return false }
+  match db.row_caches.get(LIST_MARKS_SESSIONS) {
+    Some((g, map)) if g == list_marks_before(db).0 => map.get(st) is Some((Some(_), _))
+    _ => false
+  }
+}
+
+fn list_sessions_put(db : sql::Sql, st : String, gen : Int64) -> Unit {
+  let map = match db.row_caches.get(LIST_MARKS_SESSIONS) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  if map.length() < LIST_MARKS_MOST || map.contains(st) {
+    map.set(st, list_mark_value(db, true))
+    db.row_caches.set(LIST_MARKS_SESSIONS, (gen, map))
+  }
+}
+
+/// A positive read either found the mark or inserted it for a legacy listed row.
+fn list_sessions_after_read(db : sql::Sql, st : String, before : (Int64, Int64)) -> Unit {
+  let (gen, any1) = list_marks_before(db)
+  if !list_marks_trusted(db) || any1 != before.1 { return }
+  if gen == before.0 + 1L {
+    list_mark_written(db, "sessions", st, before)
+  } else if gen == before.0 {
+    list_sessions_put(db, st, gen)
+  }
+}
+
+// (what is held kept over the writes of `list` alone since `before`, `mark` put in; else let go of as it lapses)
+fn list_marks_over(db : sql::Sql, before : (Int64, Int64), mark : Option[(String, String)]) -> Unit {
+  if !list_marks_trusted(db) {
+    return
+  }
+  let (list0, any0) = before
+  let list1 = db.table_generation("list")
+  // (one statement of `list` since, and nothing that moves every table: else what is held lapses)
+  if db.table_generation(LIST_MARKS_ANY) != any0 || list1 != list0 + 1L {
+    return
+  }
+  match db.row_caches.get(LIST_MARKS_SESSIONS) {
+    Some((g, map)) if g == list0 => db.row_caches.set(LIST_MARKS_SESSIONS, (list1, map))
+    _ => ()
+  }
+  match mark {
+    Some((kind, st)) if kind == "sessions" => list_sessions_put(db, st, list1)
+    _ => ()
+  }
+  for cache in [LIST_MARKS_CHATS, LIST_MARKS_ARCHIVED] {
+    match db.row_caches.get(cache) {
+      Some((g, map)) if g == list0 => {
+        match mark {
+          Some((kind, st)) if list_marks_cache(kind) == Some(cache) => if map.length() < LIST_MARKS_MOST || map.contains(st) {
+            map.set(st, list_mark_value(db, true))
+          }
+          _ => ()
+        }
+        db.row_caches.set(cache, (list1, map))
+      }
+      _ => ()
+    }
+  }
+}
+
+/// After the one write of `list` here since `before` (`list_marks_before`), which said station `st`'s list `kind` was
+/// read whole: what is held kept, that mark put in.
+pub fn list_mark_written(db : sql::Sql, kind : String, st : String, before : (Int64, Int64)) -> Unit {
+  list_marks_over(db, before, Some((kind, st)))
+}
+
+/// After the one write of `list` here since `before`, of lists no mark is held of (`jobs`, `threads`,
+/// `attachmentRevisions`): what is held kept as it is. None written since: nothing to keep.
+pub fn list_marks_kept(db : sql::Sql, before : (Int64, Int64)) -> Unit {
+  list_marks_over(db, before, None)
+}
+
+fn ClientCore::list_marked(self : ClientCore, kind : String, st : String) -> Bool {
+  list_marked(self.db, kind, st)
+}
+
+fn ClientCore::prefetch_list_marks(self : ClientCore, kind : String, stations : Array[String]) -> Unit {
+  prefetch_list_marks(self.db, kind, stations)
+}

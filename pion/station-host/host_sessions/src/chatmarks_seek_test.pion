@@ -1,0 +1,519 @@
+// chatMarks' statements driven from json_each (readops_views chatmarks.pion, readops_chats `threads_of_sessions`):
+// the rows and order the `IN (SELECT value FROM json_each(?))` statements they replaced gave, by index with no list
+// subquery or temp B-tree; `hidden_of` looking up `shown_chats` only where a chat is hidden by default.
+import "base_codec"
+import "readops_chats"
+import "readops_core"
+import "readops_views"
+import "sql_db"
+import "station_store"
+
+let CMK_OLD_THREADS_OF_SESSIONS_SQL : String = "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT value FROM json_each(?1))"
+
+let CMK_OLD_MARKS_THREADS_SQL : String = "SELECT t.id AS t_id, t.surface AS t_surface, t.hidden_at AS t_hidden_at, ts.* FROM threads t LEFT JOIN thread_sessions ts ON ts.thread = t.id WHERE t.id IN (SELECT value FROM json_each(?1)) ORDER BY t.id, ts.joined_at, ts.rowid"
+
+let CMK_OLD_HIDDEN_SQL : String = "SELECT t.id AS thread FROM threads t WHERE t.id IN (SELECT value FROM json_each(?2)) AND (EXISTS (SELECT 1 FROM hidden_chats h WHERE h.viewer = ?1 AND h.thread = t.id) OR (t.default_hidden = 1 AND NOT EXISTS (SELECT 1 FROM shown_chats s WHERE s.viewer = ?1 AND s.thread = t.id)))"
+
+let CMK_OLD_MUTED_SQL : String = "SELECT thread FROM muted_chats WHERE viewer = ?1 AND thread IN (SELECT value FROM json_each(?2))"
+
+let CMK_VIEWER : String = "lin@example.com"
+
+fn cmk_db(w : World, tag : String) -> sql_db::Db {
+  let dir = lw_temp_dir(w, tag)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  db
+}
+
+fn cmk_ok(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, params) {
+    Ok(_) => ()
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+fn cmk_thread(db : sql_db::Db, id : Int, default_hidden : Int = 0) -> Unit {
+  cmk_ok(
+    db,
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at,default_hidden) VALUES(?1,'chat','c',?2,1000,?3)",
+    [base_codec::json_int(id), base_codec::json_str("t" + id.to_string()), base_codec::json_int(default_hidden)],
+  )
+}
+
+fn cmk_member(db : sql_db::Db, thread : Int, session : String, joined_at : Int) -> Unit {
+  cmk_ok(
+    db,
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',?3)",
+    [base_codec::json_int(thread), base_codec::json_str(session), base_codec::json_int(joined_at)],
+  )
+}
+
+fn cmk_viewer_row(db : sql_db::Db, table : String, thread : Int) -> Unit {
+  cmk_ok(db, "INSERT INTO " + table + "(viewer,thread) VALUES(?1,?2)", [base_codec::json_str(CMK_VIEWER), base_codec::json_int(thread)])
+}
+
+fn cmk_ints(xs : Array[Int]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(base_codec::json_int(x)) }
+  out
+}
+
+fn cmk_texts(xs : Array[base_codec::Json]) -> String {
+  let out : Array[String] = []
+  for x in xs { out.push(sql_db::stringify_json(x)) }
+  out.join(",")
+}
+
+fn cmk_col(rows : Array[Map[String, base_codec::Json]], c : String) -> String {
+  let out : Array[base_codec::Json] = []
+  for r in rows { out.push(sql_db::row_val(r, c)) }
+  cmk_texts(out)
+}
+
+fn cmk_all(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Array[Map[String, base_codec::Json]] {
+  match db.all(sql, params) {
+    Ok(rs) => rs
+    Err(e) => panic(sql + ": " + e.message)
+  }
+}
+
+fn cmk_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = cmk_all(db, "EXPLAIN QUERY PLAN " + sql, params)
+  let out : Array[String] = []
+  for r in rows { out.push(text_column(r, "detail")) }
+  out.join(" | ")
+}
+
+/// `probe`: a table `g` asks only whether it has a row (one step, never read whole).
+fn cmk_seeks(db : sql_db::Db, sql : String, params : Array[base_codec::Json], probe : String = "") -> Unit {
+  let plan = cmk_plan(db, sql, params)
+  debug_assert(plan.contains("SCAN j VIRTUAL TABLE") && plan.contains("SEARCH "), "json_each drives a seek: " + plan)
+  debug_assert(!plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE"), "no list subquery or temp B-tree: " + plan)
+  for line in plan.split(" | ") {
+    if line.starts_with("SCAN ") {
+      let probed = probe != "" && (
+        ((line == "SCAN " + probe || line.starts_with("SCAN " + probe + " USING COVERING INDEX ")) && plan.contains("SCALAR SUBQUERY")) ||
+        line == "SCAN " + probe + " EXISTS" ||
+        line.starts_with("SCAN " + probe + " EXISTS USING COVERING INDEX ")
+      )
+      debug_assert(line.starts_with("SCAN j VIRTUAL TABLE") || line == "SCAN g" || line == "SCAN CONSTANT ROW" || probed, "no table read whole: " + plan)
+    }
+  }
+}
+
+/// The VM steps a statement takes.
+fn cmk_steps(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Int {
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { steps += vm }))
+  let _ = cmk_all(db, sql, params)
+  db.set_query_observer(None)
+  steps
+}
+
+/// What the statements run while `f` runs.
+fn cmk_ran(db : sql_db::Db, f : () -> Unit) -> Array[String] {
+  let ran : Array[String] = []
+  db.set_query_observer(Some(fn(s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { ran.push(s) }))
+  f()
+  db.set_query_observer(None)
+  ran
+}
+
+test "chatmarks: threads_of_sessions gives each thread once in the order SELECT DISTINCT ... IN gave" (w : World) {
+  let db = cmk_db(w, "cmk-tos")
+  for t in [5, 9, 2, 7] { cmk_thread(db, t) }
+  // Index order within a key is rowid order: 9 before 2 for s-b, so the old order is not ascending.
+  cmk_member(db, 9, "s-b", 10)
+  cmk_member(db, 2, "s-b", 11)
+  cmk_member(db, 5, "s-a", 12)
+  cmk_member(db, 2, "s-a", 13)
+  cmk_member(db, 7, "s-c", 14)
+  cmk_member(db, 5, "s-z", 15)
+  let asked = ["s-c", "s-b", "s-missing", "s-a", "s-b"]
+  let raw : Array[base_codec::Json] = []
+  for k in asked { raw.push(base_codec::json_str(k)) }
+  let old = cmk_col(cmk_all(db, CMK_OLD_THREADS_OF_SESSIONS_SQL, [readops_core::ids_json(raw)]), "thread")
+  let got = match readops_chats::threads_of_sessions(db, asked) { Ok(ts) => ts; Err(_) => panic("threads_of_sessions") }
+  debug_assert(cmk_texts(got) == old, "same threads in the same order: " + cmk_texts(got) + " vs " + old)
+  debug_assert(cmk_texts(got) == "5,2,9,7", "keys in order, each key's rows in index order, each thread once: " + cmk_texts(got))
+  let none = cmk_ran(db, fn() -> Unit {
+    match readops_chats::threads_of_sessions(db, []) {
+      Ok(ts) => debug_assert(ts.length() == 0, "no keys, no threads")
+      Err(_) => panic("threads_of_sessions []")
+    }
+  })
+  debug_assert(none.length() == 0, "no keys, no statement: " + none.join(";"))
+  cmk_seeks(db, readops_chats::THREADS_OF_SESSIONS_SQL, [readops_core::key_set_json(asked)])
+  db.close()
+}
+
+test "chatmarks: marks_threads keeps each thread's sessions in (joined_at, rowid) order, each once" (w : World) {
+  let db = cmk_db(w, "cmk-marks")
+  for t in [3, 1, 8] { cmk_thread(db, t) }
+  cmk_ok(db, "UPDATE threads SET hidden_at = 5, default_hidden = 1 WHERE id = 8", [])
+  // Primary-key order (thread, session) is s-a, s-b, s-c, s-d; joined order is s-c, s-d (tie: rowid), s-a, s-b.
+  cmk_member(db, 3, "s-d", 20)
+  cmk_member(db, 3, "s-a", 30)
+  cmk_member(db, 3, "s-c", 10)
+  cmk_member(db, 3, "s-b", 40)
+  cmk_member(db, 3, "s-e", 20)
+  cmk_member(db, 8, "s-a", 1)
+  // Asked twice over (as a number and as text) and out of order; 1 has no sessions, 99 no thread.
+  let asked = [base_codec::json_int(8), base_codec::json_int(3), base_codec::json_str("3"), base_codec::json_int(99), base_codec::json_int(1), base_codec::json_int(3)]
+  let old = cmk_all(db, CMK_OLD_MARKS_THREADS_SQL, [readops_core::ids_json(asked)])
+  let (meta, ts) = match readops_views::marks_threads(db, asked) { Ok(m) => m; Err(_) => panic("marks_threads") }
+  debug_assert(meta.length() == 3, "three threads: " + meta.length().to_string())
+  for tk in ["1", "3", "8"] {
+    let want : Array[String] = []
+    for r in old {
+      if readops_core::id_key(sql_db::row_val(r, "t_id")) != tk { continue }
+      match sql_db::row_val(r, "thread") {
+        base_codec::Json::Null => ()
+        _ => {
+          let keys = r.keys()
+          keys.sort()
+          let sb = StringBuilder()
+          for k in keys {
+            if k == "t_id" || k == "t_surface" || k == "t_hidden_at" { continue }
+            sb.write_string(k + "=" + sql_db::stringify_json(sql_db::row_val(r, k)) + ";")
+          }
+          want.push(sb.to_string())
+        }
+      }
+    }
+    let have : Array[String] = []
+    match ts.get(tk) {
+      Some(arr) => {
+        for m in arr {
+          let keys = m.keys()
+          keys.sort()
+          let sb = StringBuilder()
+          for k in keys { sb.write_string(k + "=" + sql_db::stringify_json(sql_db::row_val(m, k)) + ";") }
+          have.push(sb.to_string())
+        }
+      }
+      None => ()
+    }
+    debug_assert(have.join("\n") == want.join("\n"), "thread " + tk + " sessions as ORDER BY gave:\n" + have.join("\n") + "\nvs\n" + want.join("\n"))
+  }
+  match ts.get("3") {
+    Some(arr) => {
+      let order : Array[String] = []
+      for m in arr { order.push(readops_core::js_text(sql_db::row_val(m, "session"))) }
+      debug_assert(order.join(",") == "s-c,s-d,s-e,s-a,s-b", "joined order, rowid on a tie: " + order.join(","))
+    }
+    None => panic("thread 3 has sessions")
+  }
+  match meta.get("8") {
+    Some(m) => {
+      debug_assert(sql_db::stringify_json(sql_db::row_val(m, "default_hidden")) == "1", "default_hidden read with the thread")
+      debug_assert(sql_db::stringify_json(sql_db::row_val(m, "hidden_at")) == "5", "hidden_at read with the thread")
+    }
+    None => panic("thread 8 read")
+  }
+  cmk_seeks(db, readops_views::MARKS_THREADS_SQL, [readops_core::ids_json(readops_core::id_set(asked))])
+  db.close()
+}
+
+test "chatmarks: hidden_of gives what the EXISTS statement gave, reading shown_chats only for chats hidden by default" (w : World) {
+  let db = cmk_db(w, "cmk-hidden")
+  for t in [11, 4, 6, 15, 2, 9] { cmk_thread(db, t) }
+  cmk_viewer_row(db, "hidden_chats", 15)
+  cmk_viewer_row(db, "hidden_chats", 4)
+  cmk_viewer_row(db, "shown_chats", 6)
+  // Not hidden by default: shown_chats is never looked at.
+  let plain = cmk_ints([15, 2, 4, 11, 4])
+  let old_plain = cmk_col(cmk_all(db, CMK_OLD_HIDDEN_SQL, [base_codec::json_str(CMK_VIEWER), readops_core::ids_json(plain)]), "thread")
+  let mut got_plain = ""
+  let ran = cmk_ran(db, fn() -> Unit {
+    match readops_views::hidden_of(db, CMK_VIEWER, plain, Map::new()) {
+      Ok(hs) => got_plain = cmk_texts(hs)
+      Err(_) => panic("hidden_of")
+    }
+  })
+  debug_assert(got_plain == old_plain && got_plain == "4,15", "own hiding, ascending: " + got_plain + " vs " + old_plain)
+  debug_assert(ran.length() == 1 && ran[0] == readops_views::HIDDEN_CHATS_OF_SQL, "hidden_chats alone: " + ran.join(" ; "))
+
+  // Hidden by default: 6 shown again (not hidden), 9 not shown (hidden), 15 also hidden by the viewer.
+  cmk_ok(db, "UPDATE threads SET default_hidden = 1 WHERE id IN (6, 9, 15)", [])
+  let dh : Map[String, Bool] = Map::new()
+  for k in ["6", "9", "15"] { dh.set(k, true) }
+  let asked = cmk_ints([9, 15, 2, 6, 4, 11, 9])
+  let old_dh = cmk_col(cmk_all(db, CMK_OLD_HIDDEN_SQL, [base_codec::json_str(CMK_VIEWER), readops_core::ids_json(asked)]), "thread")
+  let mut got_dh = ""
+  let ran_dh = cmk_ran(db, fn() -> Unit {
+    match readops_views::hidden_of(db, CMK_VIEWER, asked, dh) {
+      Ok(hs) => got_dh = cmk_texts(hs)
+      Err(_) => panic("hidden_of")
+    }
+  })
+  debug_assert(got_dh == old_dh && got_dh == "4,9,15", "hidden by default unless shown, ascending: " + got_dh + " vs " + old_dh)
+  debug_assert(ran_dh.length() == 2 && ran_dh[1] == readops_views::SHOWN_CHATS_OF_SQL, "shown_chats looked up: " + ran_dh.join(" ; "))
+  let none = cmk_ran(db, fn() -> Unit {
+    match readops_views::hidden_of(db, CMK_VIEWER, [], dh) {
+      Ok(hs) => debug_assert(hs.length() == 0, "none asked, none hidden")
+      Err(_) => panic("hidden_of []")
+    }
+  })
+  debug_assert(none.length() == 0, "none asked, no statement")
+  let args = [base_codec::json_str(CMK_VIEWER), readops_core::ids_json(readops_core::id_set(asked))]
+  cmk_seeks(db, readops_views::HIDDEN_CHATS_OF_SQL, args)
+  cmk_seeks(db, readops_views::SHOWN_CHATS_OF_SQL, args)
+  db.close()
+}
+
+test "chatmarks: pending cards, reads, muting, sessions and pins seek by key with no list subquery" (w : World) {
+  let db = cmk_db(w, "cmk-seeks")
+  for t in [21, 5, 13] { cmk_thread(db, t) }
+  for t in [21, 5] { cmk_ok(db, "INSERT INTO pending_cards(thread,n) VALUES(?1,3)", [base_codec::json_int(t)]) }
+  for t in [21, 13, 5] { cmk_viewer_row(db, "muted_chats", t) }
+  for t in [21, 13, 5] { cmk_ok(db, "INSERT INTO thread_mentions(viewer,thread,n,at) VALUES(?1,?2,4,1000)", [base_codec::json_str(CMK_VIEWER), base_codec::json_int(t)]) }
+  let none = cmk_ran(db, fn() -> Unit {
+    match readops_views::pending_cards(db, [], 0.0, Map::new()) {
+      Ok((at, before)) => debug_assert(at.length() == 0 && before.length() == 0, "no chats, no cards")
+      Err(_) => panic("pending_cards []")
+    }
+  })
+  debug_assert(none.length() == 0, "no chats, no statement: " + none.join(";"))
+  match readops_views::pending_cards(db, cmk_ints([13, 21, 5, 21]), 0.0, Map::new()) {
+    Ok((at, _)) => debug_assert(at.length() == 2 && at.contains("21") && at.contains("5"), "the pending cards kept")
+    Err(_) => panic("pending_cards")
+  }
+  let asked = cmk_ints([21, 13, 5, 13])
+  let old_muted = cmk_col(cmk_all(db, CMK_OLD_MUTED_SQL, [base_codec::json_str(CMK_VIEWER), readops_core::ids_json(asked)]), "thread")
+  let ids_j = readops_core::ids_json(readops_core::id_set(asked))
+  let new_muted = cmk_col(cmk_all(db, readops_views::MUTED_OF_SQL, [base_codec::json_str(CMK_VIEWER), ids_j]), "thread")
+  debug_assert(new_muted == old_muted && new_muted == "5,13,21", "muted once each, ascending as the primary key gave: " + new_muted + " vs " + old_muted)
+  // A viewer with none of a table's rows reads nothing a chat: 200 chats asked, a handful of steps.
+  let many : Array[Int] = []
+  for i in 0..<200 { many.push(1000 + i) }
+  let many_j = readops_core::ids_json(readops_core::id_set(cmk_ints(many)))
+  let nobody = [base_codec::json_str("nobody@example.com"), many_j]
+  for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL, readops_views::MENTIONED_OF_SQL, readops_views::HIDDEN_CHATS_OF_SQL, readops_views::SHOWN_CHATS_OF_SQL] {
+    let n = cmk_steps(db, sql, nobody)
+    debug_assert(n < 60, "a viewer with none reads nothing a chat: " + n.to_string() + " steps: " + sql)
+  }
+  let mine = cmk_steps(db, readops_views::MUTED_OF_SQL, [base_codec::json_str(CMK_VIEWER), many_j])
+  debug_assert(mine > 200, "a viewer with some seeks each chat: " + mine.to_string())
+  let viewer_ids = [base_codec::json_str(CMK_VIEWER), ids_j]
+  for sql in [readops_views::READS_OF_SQL, readops_views::MUTED_OF_SQL, readops_views::MENTIONED_OF_SQL] { cmk_seeks(db, sql, viewer_ids) }
+  // B3: 1,001 thread_mentions rows for one viewer; querying only the 1,001st tail thread still finds it (no premature LIMIT).
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 100..<1101 {
+      let _ = t.run("INSERT OR REPLACE INTO thread_mentions(viewer,thread,n,at) VALUES(?1,?2,1,1000)", [base_codec::json_str(CMK_VIEWER), base_codec::json_int(i)])?
+    }
+    Ok(())
+  })
+  let tail_j = readops_core::ids_json(readops_core::id_set(cmk_ints([1100])))
+  let tail_got = cmk_col(cmk_all(db, readops_views::MENTIONED_OF_SQL, [base_codec::json_str(CMK_VIEWER), tail_j]), "thread")
+  debug_assert(tail_got == "1100", "MENTIONED_OF_SQL must find 1001st tail thread without LIMIT truncation, got: " + tail_got)
+  cmk_seeks(db, readops_views::PENDING_CARDS_OF_SQL, [ids_j], probe="pending_cards")
+  let keys = readops_core::key_set_json(["s-b", "s-a"])
+  cmk_seeks(db, readops_views::SESSION_KEYS_OF_SQL, [keys])
+  cmk_seeks(db, readops_views::SESSION_BRIEFS_OF_SQL, [keys])
+  cmk_seeks(db, readops_views::CONV_GROUPED_OF_SQL, [keys])
+  cmk_seeks(db, readops_views::PINS_OF_SQL, [base_codec::json_str(CMK_VIEWER), keys])
+  db.close()
+}
+
+let CMK_OLD_DISMISSED_KEPT_SQL : String = "SELECT j.value AS thread, k.thread IS NOT NULL AS kept, d.n AS n FROM json_each(?2) j LEFT JOIN kept_chats k ON k.viewer = ?1 AND k.thread = j.value LEFT JOIN dismissed d ON d.viewer = ?1 AND d.thread = j.value WHERE k.thread IS NOT NULL OR d.n IS NOT NULL ORDER BY j.key, d.n"
+
+/// What chat_marks made of CMK_OLD_DISMISSED_KEPT_SQL's rows: the chats kept, and "thread:n" of each dismissed.
+fn cmk_old_dismissed_kept(db : sql_db::Db, viewer : String, ids : Array[base_codec::Json]) -> (String, String) {
+  let kept : Array[base_codec::Json] = []
+  let dismissed : Array[base_codec::Json] = []
+  let kept_seen : Map[String, Bool] = Map::new()
+  let dismissed_seen : Map[String, Bool] = Map::new()
+  for r in cmk_all(db, CMK_OLD_DISMISSED_KEPT_SQL, [base_codec::json_str(viewer), readops_core::ids_json(ids)]) {
+    let tval = readops_core::field(r, "thread")
+    let tk = readops_core::js_text(tval)
+    match readops_core::field(r, "kept") {
+      base_codec::Json::Num(k, _) if k != 0.0 => if !kept_seen.contains(tk) { kept_seen.set(tk, true); kept.push(tval) }
+      _ => ()
+    }
+    match readops_core::field(r, "n") {
+      base_codec::Json::Null => ()
+      n => {
+        let k = tk + ":" + readops_core::js_text(n)
+        if !dismissed_seen.contains(k) { dismissed_seen.set(k, true); dismissed.push(base_codec::json_str(k)) }
+      }
+    }
+  }
+  (cmk_texts(kept), cmk_texts(dismissed))
+}
+
+fn cmk_dismissed(db : sql_db::Db, viewer : String, thread : Int, n : Int) -> Unit {
+  cmk_ok(db, "INSERT INTO dismissed(viewer,thread,n,at) VALUES(?1,?2,?3,1)", [base_codec::json_str(viewer), base_codec::json_int(thread), base_codec::json_int(n)])
+}
+
+fn cmk_kept(db : sql_db::Db, viewer : String, thread : Int) -> Unit {
+  cmk_ok(db, "INSERT INTO kept_chats(viewer,thread) VALUES(?1,?2)", [base_codec::json_str(viewer), base_codec::json_int(thread)])
+}
+
+/// dismissed_kept of `viewer`, checked against the statement it replaced, and the statements it ran.
+fn cmk_dk_same(db : sql_db::Db, viewer : String, ids : Array[base_codec::Json], label : String) -> Array[String] {
+  let (old_kept, old_dismissed) = cmk_old_dismissed_kept(db, viewer, ids)
+  let mut got = ("", "", 0)
+  let ran = cmk_ran(db, fn() -> Unit {
+    match readops_views::dismissed_kept(db, viewer, ids) {
+      Ok((k, d, seen)) => got = (cmk_texts(k), cmk_texts(d), seen.length())
+      Err(_) => panic("dismissed_kept " + label)
+    }
+  })
+  let (kept, dismissed, seen) = got
+  debug_assert(kept == old_kept, label + ": kept as ORDER BY j.key gave: " + kept + " vs " + old_kept)
+  debug_assert(dismissed == old_dismissed, label + ": dismissed as ORDER BY j.key, d.n gave: " + dismissed + " vs " + old_dismissed)
+  debug_assert(seen == (if dismissed == "" { 0 } else { dismissed.split(",").length() }), label + ": each dismissed looked up by its key")
+  ran
+}
+
+test "chatmarks: dismissed_kept reads only the tables the viewer has rows in, in the order ORDER BY j.key, d.n gave" (w : World) {
+  let db = cmk_db(w, "cmk-dk")
+  let both = "both@example.com"
+  let keeper = "keeper@example.com"
+  let dismisser = "dismisser@example.com"
+  // Dismissals written out of order, two at once in a chat, and one of a chat not asked.
+  for v in [both, dismisser] {
+    cmk_dismissed(db, v, 7, 30)
+    cmk_dismissed(db, v, 7, 4)
+    cmk_dismissed(db, v, 2, 9)
+    cmk_dismissed(db, v, 7, 12)
+    cmk_dismissed(db, v, 50, 1)
+  }
+  for v in [both, keeper] {
+    for t in [9, 2, 40] { cmk_kept(db, v, t) }
+  }
+  // Asked out of order, twice over (as a number and as text), one no one keeps or dismissed.
+  let asked = [base_codec::json_int(9), base_codec::json_int(7), base_codec::json_int(3), base_codec::json_int(2), base_codec::json_str("7"), base_codec::json_int(9)]
+  let none_ran = cmk_dk_same(db, CMK_VIEWER, asked, "none")
+  debug_assert(none_ran.length() == 1 && none_ran[0] == readops_views::DISMISSED_KEPT_EXISTS_SQL, "neither: the probe alone: " + none_ran.join(" ; "))
+  let kept_ran = cmk_dk_same(db, keeper, asked, "kept")
+  debug_assert(kept_ran.length() == 2 && kept_ran[1] == readops_views::KEPT_OF_SQL, "kept only: kept_chats alone: " + kept_ran.join(" ; "))
+  let dismissed_ran = cmk_dk_same(db, dismisser, asked, "dismissed")
+  debug_assert(dismissed_ran.length() == 2 && dismissed_ran[1] == readops_views::DISMISSED_OF_SQL, "dismissed only: dismissed alone: " + dismissed_ran.join(" ; "))
+  let both_ran = cmk_dk_same(db, both, asked, "both")
+  debug_assert(both_ran.length() == 2 && both_ran[1] == readops_views::DISMISSED_KEPT_SQL, "both: the two at once: " + both_ran.join(" ; "))
+  match readops_views::dismissed_kept(db, both, asked) {
+    Ok((k, d, _)) => {
+      debug_assert(cmk_texts(k) == "9,2", "kept in the order asked: " + cmk_texts(k))
+      debug_assert(cmk_texts(d) == "\"7:4\",\"7:12\",\"7:30\",\"2:9\"", "dismissed by chat as asked, then by n: " + cmk_texts(d))
+    }
+    Err(_) => panic("dismissed_kept")
+  }
+  let none_asked = cmk_ran(db, fn() -> Unit {
+    match readops_views::dismissed_kept(db, both, []) {
+      Ok((k, d, _)) => debug_assert(k.length() == 0 && d.length() == 0, "none asked, none kept or dismissed")
+      Err(_) => panic("dismissed_kept []")
+    }
+  })
+  debug_assert(none_asked.length() == 0, "none asked, no statement")
+  // A viewer with neither: 200 chats asked, a handful of steps.
+  let many : Array[Int] = []
+  for i in 0..<200 { many.push(1000 + i) }
+  let many_ids = cmk_ints(many)
+  let probe = cmk_steps(db, readops_views::DISMISSED_KEPT_EXISTS_SQL, [base_codec::json_str(CMK_VIEWER)])
+  let old = cmk_steps(db, CMK_OLD_DISMISSED_KEPT_SQL, [base_codec::json_str(CMK_VIEWER), readops_core::ids_json(many_ids)])
+  debug_assert(probe < 60 && old > 200 * 5, "a viewer with neither reads nothing a chat: " + probe.to_string() + " steps, was " + old.to_string())
+  let args = [base_codec::json_str(both), readops_core::ids_json(asked)]
+  for sql in [readops_views::DISMISSED_KEPT_SQL, readops_views::KEPT_OF_SQL, readops_views::DISMISSED_OF_SQL] { cmk_seeks(db, sql, args) }
+  db.close()
+}
+
+fn cmk_entry(db : sql_db::Db, thread : Int, n : Int, card : Bool, options : Bool) -> Unit {
+  cmk_ok(
+    db,
+    "INSERT INTO entries(thread,n,kind,author_kind,author,at,card,options) VALUES(?1,?2,'message','agent','a',1000,?3,?4)",
+    [
+      base_codec::json_int(thread),
+      base_codec::json_int(n),
+      if card { base_codec::json_str("{\"kind\":\"options\"}") } else { base_codec::json_null() },
+      if options { base_codec::json_str("[\"a\"]") } else { base_codec::json_null() },
+    ],
+  )
+}
+
+/// cards_at_once of `ids`, checked against CARDS_AT_ONCE_SQL's rows, and the statements it ran.
+fn cmk_cards_same(db : sql_db::Db, ids : Array[base_codec::Json], system : Bool, label : String) -> Array[String] {
+  let want : Map[String, String] = Map::new()
+  for r in cmk_all(db, readops_views::CARDS_AT_ONCE_SQL, [readops_core::ids_json(ids)]) {
+    let sys = if system { sql_db::stringify_json(readops_core::field(r, "sys")) } else { "null" }
+    want.set(readops_core::js_text(readops_core::field(r, "thread")), sys + "|" + sql_db::stringify_json(readops_core::field(r, "card")) + "|" + sql_db::stringify_json(readops_core::field(r, "opts")))
+  }
+  let mut held : Map[String, Map[String, base_codec::Json]] = Map::new()
+  let ran = cmk_ran(db, fn() -> Unit {
+    match readops_views::cards_at_once(db, ids, system) {
+      Ok(h) => held = h
+      Err(_) => panic("cards_at_once " + label)
+    }
+  })
+  debug_assert(held.length() == want.length(), label + ": a row a chat")
+  for tk in want.keys() {
+    let have = match held.get(tk) {
+      Some(r) => sql_db::stringify_json(readops_core::field(r, "sys")) + "|" + sql_db::stringify_json(readops_core::field(r, "card")) + "|" + sql_db::stringify_json(readops_core::field(r, "opts"))
+      None => "missing"
+    }
+    debug_assert(Some(have) == want.get(tk), label + ": chat " + tk + " as CARDS_AT_ONCE_SQL read it: " + have)
+  }
+  ran
+}
+
+test "chatmarks: cards_at_once looks up no chat's system card where the store keeps none" (w : World) {
+  let db = cmk_db(w, "cmk-cards")
+  for t in [31, 32, 33, 34, 35] { cmk_thread(db, t) }
+  cmk_entry(db, 31, 1, true, false)
+  cmk_entry(db, 32, 2, false, true)
+  cmk_entry(db, 31, 3, false, true)
+  cmk_entry(db, 33, 1, false, false)
+  let asked = cmk_ints([35, 31, 33, 32, 34, 31])
+  let only = cmk_cards_same(db, asked, true, "no system card")
+  debug_assert(only.length() == 2 && only[0] == readops_views::CARDS_EXISTS_WITH_SYS_SQL && only[1] == readops_views::CARDS_ONLY_AT_ONCE_SQL, "none kept: no chat's looked up: " + only.join(" ; "))
+  let unasked = cmk_cards_same(db, asked, false, "no pending cards")
+  debug_assert(unasked.length() == 2 && unasked[0] == readops_views::CARDS_EXISTS_SQL && unasked[1] == readops_views::CARDS_ONLY_AT_ONCE_SQL, "no pending cards: no system card asked: " + unasked.join(" ; "))
+  // A system card waiting (34) and one closed (35).
+  cmk_ok(db, "INSERT INTO pending_system_cards(thread,n) VALUES(34,5),(35,6)", [])
+  cmk_ok(db, "INSERT INTO closed_cards(thread,n,viewer,at) VALUES(35,6,'x',1)", [])
+  let sys = cmk_cards_same(db, asked, true, "system cards")
+  debug_assert(sys.length() == 2 && sys[1] == readops_views::CARDS_AT_ONCE_SQL, "kept: each chat's looked up: " + sys.join(" ; "))
+  match readops_views::cards_at_once(db, asked, true) {
+    Ok(h) => {
+      let s34 = match h.get("34") { Some(r) => sql_db::stringify_json(readops_core::field(r, "sys")); None => "" }
+      let s35 = match h.get("35") { Some(r) => sql_db::stringify_json(readops_core::field(r, "sys")); None => "" }
+      debug_assert(s34 == "\"5\"" && s35 == "null", "the waiting card, not the closed one: " + s34 + " " + s35)
+      // (a card posted at or before `from` is one before the store kept them, as pendingCards reads it, of a chat
+      // with no pending card kept: the posts' own were kept by the store's trigger)
+      cmk_ok(db, "DELETE FROM pending_cards", [])
+      let card_31 = readops_core::num(readops_core::field(cmk_all(db, "SELECT rowid AS r FROM entries WHERE thread = 31 AND n = 1", [])[0], "r"))
+      match readops_views::pending_cards(db, asked, card_31, h) {
+        Ok((_, before)) => debug_assert(before.contains("31") && !before.contains("32") && !before.contains("34"), "31's card before `from`")
+        Err(_) => panic("pending_cards")
+      }
+      match readops_views::pending_cards(db, asked, 0.0, h) {
+        Ok((_, before)) => debug_assert(before.length() == 0, "none before entry 0")
+        Err(_) => panic("pending_cards 0")
+      }
+    }
+    Err(_) => panic("cards_at_once")
+  }
+  let empty = cmk_ran(db, fn() -> Unit { let _ = readops_views::cards_at_once(db, [], true) })
+  debug_assert(empty.length() == 0, "none asked, no statement")
+  let ids_j = [readops_core::ids_json(asked)]
+  cmk_seeks(db, readops_views::CARDS_ONLY_AT_ONCE_SQL, ids_j)
+  db.close()
+}
+
+test "chatmarks: pending_cards looks up no chat where the store keeps no pending card" (w : World) {
+  let db = cmk_db(w, "cmk-pending-none")
+  let many : Array[Int] = []
+  for i in 0..<200 { many.push(1000 + i) }
+  let many_j = [readops_core::ids_json(readops_core::id_set(cmk_ints(many)))]
+  let empty = cmk_steps(db, readops_views::PENDING_CARDS_OF_SQL, many_j)
+  debug_assert(empty < 60, "none kept, no chat looked up: " + empty.to_string() + " steps")
+  cmk_ok(db, "INSERT INTO pending_cards(thread,n) VALUES(1005,3)", [])
+  let some = cmk_steps(db, readops_views::PENDING_CARDS_OF_SQL, many_j)
+  debug_assert(some > 200, "some kept, each chat looked up: " + some.to_string())
+  match readops_views::pending_cards(db, cmk_ints([1005, 7, 1005]), 0.0, Map::new()) {
+    Ok((at, _)) => debug_assert(at.length() == 1 && at.contains("1005"), "the pending card kept")
+    Err(_) => panic("pending_cards")
+  }
+  db.close()
+}

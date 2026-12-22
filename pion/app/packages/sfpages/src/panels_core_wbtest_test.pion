@@ -45,7 +45,7 @@ fn core_run(src : sfbase::Source) -> ui::Tester {
   }, tree=fn(root) {
     sf::set_words(sfbase::fill)
     sf::presented_nodes(root, loc="src/sfpages/panels_core_wbtest.mbt:51:7-51:32@stillfail")
-  }, w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", "zh")], loc="src/sfpages/panels_core_wbtest.mbt:42:11-57:4@stillfail")
+  }, w=390.0, h=844.0, platform=2, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfpages/panels_core_wbtest.mbt:42:11-57:4@stillfail")
   sf::presenters_reset()
   settings::open_station_peek("ws1/st1", from=.Unanchored)
   t.run_for(ui::move_most_ms)

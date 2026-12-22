@@ -1,3 +1,4 @@
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -7,14 +8,25 @@ import "view"
 
 // 通用 (Route::General), one page in every frame: how this device behaves whatever it looks like: its language, what a
 // file dragged in from outside is sent as (where files can be), whether a finger's swipe left archives a chat's row
-// (on every platform as 震动 is), and clearing its built-in browser's data (where the app has a browser of its own). 外观
+// (on every platform as 震动 is), whether it starts as the person signs in (a computer's: macOS, Windows, Linux), and clearing its built-in browser's data (where the app has a browser of its own). 外观
 // keeps what is about how it looks alone. Its rows on one card (wide, a list card; narrow, a group), each as 外观's are
 // (appearance_setting), so the two pages read alike.
+
+///|
+/// Whether this device's app can start as the person signs in to it: a computer's (macOS, Windows, Linux), whose host
+/// registers it with the system (hostapi::auto_launch / set_auto_launch); never a phone's or a browser's.
+fn desktop_auto_launch_here() -> Bool {
+  let p = ui::platform()
+  p == 0 || p == 3 || p == 5
+}
 
 ///|
 /// What 通用 has on this device, in its order.
 fn general_keys() -> Array[String] {
   let k = ["language"]
+  if desktop_auto_launch_here() {
+    k.push("autoLaunch")
+  }
   if ui::takes_drops() {
     k.push("drop")
   }
@@ -48,15 +60,48 @@ pub fn general_node(
     }
     lang_presented.v = 0
   }
+  // (whether it starts at sign-in, as the system says: read again each time the page shows, as it may have been changed
+  // in the system's own settings meanwhile; macOS's host answers from what it last read and reads the system again
+  // apart, asking for a frame as that changes, so while the page shows it is followed frame by frame there alone:
+  // Windows's and Linux's read the registry or a file as asked, never each frame)
+  let auto_launch_on = signals::signal(if desktop_auto_launch_here() { hostapi::auto_launch() } else { false })
+  let auto_launch_follow : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let auto_launch_unfollow = fn() {
+    match auto_launch_follow.v {
+      Some(id) => {
+        auto_launch_follow.v = Option::None
+        ui::remove_before_frame(id)
+      }
+      Option::None => ()
+    }
+  }
+  // A covered Tape page needs the initial value before it wakes. Only a synchronous entry can reuse that read.
+  let auto_launch_just_built = signals::ref_new(true)
   v.when_active(while_covered=true, fn() {
     page_active.v = true
+    if desktop_auto_launch_here() {
+      if !auto_launch_just_built.v {
+        auto_launch_on.set(hostapi::auto_launch())
+      }
+      if ui::platform() == 0 && auto_launch_follow.v is Option::None {
+        auto_launch_follow.v = Some(ui::on_before_frame(fn() {
+          let now = hostapi::auto_launch()
+          if now != auto_launch_on.untracked() {
+            auto_launch_on.set(now)
+          }
+        }))
+      }
+    }
     fn() {
       page_active.v = false
+      auto_launch_unfollow()
       close_popups()
     }
   })
   |> ignore
+  auto_launch_just_built.v = false
   v.owns(close_popups) |> ignore
+  v.owns(auto_launch_unfollow) |> ignore
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.general") }, on_back=on_back, frame=frame, said?=said, width?=width, fn() { [if wide() { "general:wide" } else { "general" }] }, fn(b, block) {
     let keys = general_keys()
     let rows = fn(g : view::View) {
@@ -66,6 +111,17 @@ pub fn general_node(
           r.show(fn() { keys[0] != key }, fn(l) { sf::card_rule_node(l) })
         }
         match key {
+          // starting as the person signs in (a computer's alone): what the system says once set, or as it was with a
+          // word of why where the system refused it
+          "autoLaunch" =>
+          sf::card_switch_node(r, fn() { sf::t("web-pages.general.autoLaunch.title") }, fn() { auto_launch_on.get() }, fn(on) {
+            if hostapi::set_auto_launch(on) {
+              auto_launch_on.set(on)
+            } else {
+              auto_launch_on.set(hostapi::auto_launch())
+              sfbase::toast_later(sf::t("web-pages.general.autoLaunch.failed"))
+            }
+          }, note=fn() { sf::t("web-pages.general.autoLaunch.description") }, loc="src/sfpages/general.pion@stillfail")
           // a finger's swipe left on a chat's row archiving it (on unless turned off: chat_row_node's swipe_archive_on)
           "swipeArchive" =>
           sf::card_switch_node(r, fn() { sf::t("web-pages.general.swipeArchive.title") }, fn() { settings::pref(core, "swipeArchive") != "off" }, fn(on) { settings::set_pref(core, "swipeArchive", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.general.swipeArchive.description") }, loc="src/sfpages/general.pion@stillfail")

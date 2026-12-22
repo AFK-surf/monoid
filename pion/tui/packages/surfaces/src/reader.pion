@@ -1,6 +1,7 @@
 import "codec"
 import "cellbuf"
 import "input"
+import "tui_words"
 
 let read_page_size : Int64 = 262144L
 
@@ -16,7 +17,7 @@ pub struct DriveReader {
 }
 
 pub fn DriveReader::new(place : DrivePlace, size : Int64, mtime : codec::Json) -> DriveReader {
-  let doc = Document::new("Read file")
+  let doc = Document::new("")
   doc.path = place.path
   DriveReader::{ place, doc, size, mtime, offset: 0L, length: 0, request: 0, error: "" }
 }
@@ -74,6 +75,13 @@ pub fn DriveReader::handle(self : DriveReader, event : input::Event, rows : Int)
 }
 
 pub fn DriveReader::render(self : DriveReader, buf : cellbuf::ScreenBuf, rect : cellbuf::Rect, light : Bool = false) -> Unit {
-  let window = if self.offset > 0L { "  bytes " + self.offset.to_string() + "–" + (self.offset + self.length.to_int64()).to_string() } else { "" }
-  self.doc.render(buf, rect, false, if self.error == "" { "↑↓ scroll   / search   [ ] file sections   y path" + window } else { self.error }, light=light)
+  self.doc.title = tui_words::tr("tui.ui.reader.title")
+  let atoms = [tui_words::tr("tui.ui.hint.readerScroll"), tui_words::tr("tui.ui.hint.search")]
+  if self.offset > 0L {
+    atoms.push(tui_words::fill("tui.ui.reader.window", [("from", self.offset.to_string()), ("to", (self.offset + self.length.to_int64()).to_string())]))
+  }
+  atoms.push(tui_words::tr("tui.ui.hint.readerSections"))
+  atoms.push(tui_words::tr("tui.ui.hint.readerPath"))
+  atoms.push(tui_words::tr("tui.ui.hint.back"))
+  self.doc.render(buf, rect, false, if self.error == "" { footer(atoms, rect.w) } else { self.error }, light=light)
 }

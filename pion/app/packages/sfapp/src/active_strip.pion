@@ -1,0 +1,305 @@
+import "motion"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// 远程's tabs on a phone (sfbase's remote_space: a station's screen, a terminal, kept going as its page is gone back
+// from) but the one on top of the stack: a small tag floating over the pages at the window's side, never a bar across
+// their top (it pushed every page down and read as another bar of × to close): its mark (a sign-in's key in the
+// accent) with a dot saying it runs, and a word or two (等待登录, the one's name, 远程 N); pressed, the one back on
+// top, or their list from it, where each is closed (no × on the tag). A finger carries it up and down and across;
+// let go, it springs to the side it was going to (`active_float_throw`), `active_float_side` in from it (clear of the system's swipe back at the edge),
+// between the pages' bar and the bars at the foot. Made only while one is, not on 远程's page (which lists them first)
+// nor over a station's screen or terminal (a page of 远程's own), nor while ⌘K's search or the safe mode's wait is over
+// all; a sheet risen over the pages fades it.
+
+///|
+/// Where the tag rests now in a shell: the side it keeps to and how far down (none: where it stands first).
+struct ActiveFloatAt {
+  right : signals::Signal[Bool]
+  down : signals::Signal[Option[Double]]
+}
+
+///|
+/// The tag over `v` (narrow_shell's, over its pages).
+fn active_float_node(v : view::View, src : sfbase::Source) -> Unit {
+  let up = fn() {
+    match sfbase::workspace_in_view(src).0 {
+      // (the new 远程's alone: 实验性功能's remoteWorkspace)
+      Some(w) => {
+        let top = sfbase::app.nav.top()
+        sfbase::remote_workspace_on(src) &&
+        !sfpages::remote_strip_rows(src).is_empty() &&
+        !sfpages::search_over_on() &&
+        narrow_gate_kind(src, w, top) == .None &&
+        top != .Place("remote") &&
+        !(top is sfbase::Page::Screen(_)) &&
+        !(top is sfbase::Page::Terminal(_))
+      }
+      Option::None => false
+    }
+  }
+  v.reacts(up, fn(on) { sfbase::active_strip_said(on) })
+  v.owns(fn() { sfbase::active_strip_said(false) }) |> ignore
+  sfpages::watch_remote_screens_gone(v, src)
+  let rows = fn() { sfpages::remote_strip_rows(src) }
+  // (kept by the shell's node while it lives: where it was let go stays as it comes and goes)
+  let at = ActiveFloatAt::{ right: signals::signal(true), down: signals::signal(Option::None) }
+  v.show(up, fn(stand) {
+    let shown : signals::Ref[Int] = signals::ref_new(0)
+    let t = fn() { sf::theme() }
+    // (how far down it stands, between the pages' bar and the bars at the foot)
+    let least = fn() { status_top_bare(stand.window_w()) + active_float_top_clear }
+    let most = fn() { sf::dmax(least(), stand.window_h() - nav_foot() - active_float_foot_clear - active_float_reach) }
+    let down = fn() {
+      let want = match at.down.get() {
+        Some(y) => y
+        Option::None => stand.window_h() - active_float_first_up - active_float_h
+      }
+      sf::dclamp(want, least(), most())
+    }
+    // (a line as wide as the window and no higher, on which it stands at its side: nothing of the pages under it taken)
+    stand
+    .over(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+    .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+    .width(.By(fn() { Some(stand.window_w()) }), loc="src/sfapp/active_strip.pion@stillfail")
+    .height(.Is(Some(0.0)), loc="src/sfapp/active_strip.pion@stillfail")
+    .lies_along(.By(fn() { if at.right.get() { .End } else { .Start } }), loc="src/sfapp/active_strip.pion@stillfail")
+    .lines_up(.Is(Some(.Start)), loc="src/sfapp/active_strip.pion@stillfail")
+    .padding(.Is((active_float_side, 0.0, active_float_side, 0.0)), loc="src/sfapp/active_strip.pion@stillfail")
+    .offset(.By(fn() { (0.0, down()) }), loc="src/sfapp/active_strip.pion@stillfail")
+    .alpha(.By(fn() { sf::sheet_foot_alpha(stand) }), loc="src/sfapp/active_strip.pion@stillfail")
+    |> ignore
+    let opener : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    // (how far it is off where it rests, across and down: a finger's 1:1 as it carries it, a spring's as it is let go)
+    let off_x = motion::NodeWay::new(0.0)
+    let off_y = motion::NodeWay::new(0.0)
+    let open_list = fn() {
+      let from : sf::Anchor = match opener.v {
+        Some(k) if k.alive() => .Node(k)
+        _ => .Unanchored
+      }
+      sf::panel_nodes(sf::t("web-pages.remote.live.heading"), fn(body, close) {
+        let tips = match sf::panel_tips_of(body) {
+          Some(x) => x
+          Option::None => sf::TipLayer::new(fn() { Option::None })
+        }
+        sfpages::remote_live_list_node(body, src, rows, tips, close)
+        body.reacts(fn() { rows().is_empty() }, at_start=false, fn(none) {
+          if none && shown.v > 0 {
+            sf::close_presented_of(shown.v)
+          }
+        })
+      }, from=from, w=active_float_list_w, side=.Bottom, hugs=true, gone=fn() { shown.v = 0 })
+      shown.v = sf::last_presented()
+    }
+    let open_tap = fn() {
+      if signals::untracked(fn() { rows().length() }) == 1 {
+        sfpages::remote_live_open_one(src, rows)
+        return
+      }
+      open_list()
+    }
+    let open_menu = fn(x : Double, y : Double) {
+      if signals::untracked(fn() { rows().length() }) == 1 {
+        let closable = signals::untracked(fn() { sfpages::remote_live_closable_screen(src, rows) })
+        let items : Array[Option[sf::MenuItem]] = if closable {
+          [
+            Some(sf::menu_item_of(sf::t("web-pages.screen.closeTabFull"), icon="close", danger=true, fn() { sfpages::remote_live_close_tab(src, rows) })),
+            Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", fn() { sfpages::remote_live_end_one(src, rows) })),
+          ]
+        } else {
+          [Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", danger=true, fn() { sfpages::remote_live_end_one(src, rows) }))]
+        }
+        sf::menu(items, from=sf::at_point(x, y))
+      } else {
+        open_list()
+      }
+    }
+    let tag = sf::action_box_node(stand, fn() { sfpages::remote_float_label(rows) }, fn(_) { open_tap() }, fn(hold) {
+      // (what a finger takes: active_float_reach high, the tag as drawn in its middle; moved as a whole layer, nothing
+      // of it laid out again as it goes)
+      hold
+      .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfapp/active_strip.pion@stillfail")
+      .height(.Is(Some(active_float_reach)), loc="src/sfapp/active_strip.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfapp/active_strip.pion@stillfail")
+      .offset(.By(fn() { (off_x.shown(hold), off_y.shown(hold)) }), loc="src/sfapp/active_strip.pion@stillfail")
+      |> ignore
+      let k = hold.box(fn(_) { }, loc="src/sfapp/active_strip.pion@stillfail")
+      k
+      .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfapp/active_strip.pion@stillfail")
+      .height(.Is(Some(active_float_h)), loc="src/sfapp/active_strip.pion@stillfail")
+      .max_width(.Is(Some(active_float_most_w)), loc="src/sfapp/active_strip.pion@stillfail")
+      .padding(.Is((active_float_pad, 0.0, active_float_pad, 0.0)), loc="src/sfapp/active_strip.pion@stillfail")
+      .gap(.Is(active_float_gap), loc="src/sfapp/active_strip.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfapp/active_strip.pion@stillfail")
+      |> ignore
+      // (Comma's look: a raised ground, a surface's line, a small shadow, a float's corner; else the floating capsules'
+      // glass, as the chat's float over its composer)
+      if sf::comma_look_now() {
+        k
+        .radius(.Is(sf::comma_float_corner), loc="src/sfapp/active_strip.pion@stillfail")
+        .ground(.By(fn() { t().p.raised }), loc="src/sfapp/active_strip.pion@stillfail")
+        .edge(.By(fn() { (sf::surface_edge_w(), t().p.line) }), loc="src/sfapp/active_strip.pion@stillfail")
+        .shadow(.By(sf::comma_shadow_sm), loc="src/sfapp/active_strip.pion@stillfail")
+        |> ignore
+      } else {
+        sf::glass_capsule_node(k, radius=Some(active_float_h / 2.0), sharing=false, panel=false) |> ignore
+      }
+      // (it runs: a dot in the online ink, the accent's for a sign-in's or one an agent drives)
+      k.box(fn(d) {
+        d
+        .width(.Is(Some(active_float_dot)), loc="src/sfapp/active_strip.pion@stillfail")
+        .height(.Is(Some(active_float_dot)), loc="src/sfapp/active_strip.pion@stillfail")
+        .radius(.Is(active_float_dot / 2.0), loc="src/sfapp/active_strip.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfapp/active_strip.pion@stillfail")
+        .ground(.By(fn() { if sfpages::remote_live_lit(rows) { t().p.accent } else { t().p.online } }), loc="src/sfapp/active_strip.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/active_strip.pion@stillfail")
+      |> ignore
+      sf::icon_node(k, "monitor", active_float_icon, .By(fn() { if sfpages::remote_live_lit(rows) { t().p.primary } else { t().p.text } }), name_now=fn() { sfpages::remote_live_icon(rows) }, loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+      k.box(fn(n) {
+        n.shrink(.Is(1.0), loc="src/sfapp/active_strip.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+        sf::words_node(n, fn() { sfpages::remote_float_words(rows) }, fn() { ui::text_style(size=.Meta, weight=.Medium, color=.Fg, w=.Cut, wrap=false) }, loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+      }, loc="src/sfapp/active_strip.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/active_strip.pion@stillfail")
+    opener.v = Some(tag)
+    // (carried by a finger past the slop, 1:1 as it moves, caught again where it is wherever it goes; let go, to the
+    // side and the height it was going to (where it was let go, carried on as far as it was flung), a spring from
+    // where it was and as fast as it went, its rest moved there at once and its way off it what is left to go, so
+    // nothing jumps: only the way moves the tag, a layer's offset each frame; with motion reduced, there at once)
+    let from : signals::Ref[(Double, Double, Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0, 0.0, 0.0))
+    let hold_moved : signals::Ref[Bool] = signals::ref_new(false)
+    let carried = fn(d : view::Drag) {
+      let (x0, y0, ox, oy, _) = from.v
+      (ox + (d.wx - x0), oy + (d.wy - y0))
+    }
+    tag
+    .on_menu(fn(m) { open_menu(m.wx, m.wy) })
+    .on_drag(fn(d) {
+      match d.kind {
+        view::DragIs::Down => {
+          let ox = signals::untracked(fn() { off_x.shown(tag) })
+          let oy = signals::untracked(fn() { off_y.shown(tag) })
+          off_x.put(ox, loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.put(oy, loc="src/sfapp/active_strip.pion@stillfail")
+          from.v = (d.wx, d.wy, ox, oy, d.at)
+          hold_moved.v = false
+        }
+        view::DragIs::Moved => {
+          let (x0, y0, _, _, _) = from.v
+          let dx = d.wx - x0
+          let dy = d.wy - y0
+          if !hold_moved.v && dx * dx + dy * dy > ui::touch_slop() * ui::touch_slop() {
+            hold_moved.v = true
+          }
+          if hold_moved.v {
+            let (cx, cy) = carried(d)
+            off_x.put(cx, loc="src/sfapp/active_strip.pion@stillfail")
+            off_y.put(cy, loc="src/sfapp/active_strip.pion@stillfail")
+          }
+        }
+        view::DragIs::Up => {
+          if !hold_moved.v {
+            if tag.finger_target(d.wx, d.wy) {
+              let (_, _, _, _, down_at) = from.v
+              if d.at - down_at >= ui::long_press_ms {
+                open_menu(d.wx, d.wy)
+              } else {
+                open_tap()
+              }
+            }
+            return
+          }
+          let (cx, cy) = carried(d)
+          let ww = stand.window_w()
+          let (_, _, w, _) = tag.placed_window_now()
+          let rest_x = fn(right : Bool) { if right { ww - active_float_side - w } else { active_float_side } }
+          let was_right = signals::untracked(fn() { at.right.get() })
+          let was_down = signals::untracked(down)
+          let x = rest_x(was_right) + cx
+          let y = was_down + cy
+          let vx = sf::dclamp(d.vx() * 1000.0, -active_float_fling_most, active_float_fling_most)
+          let vy = sf::dclamp(d.vy() * 1000.0, -active_float_fling_most, active_float_fling_most)
+          let right = x + w / 2.0 + vx * active_float_throw > ww / 2.0
+          let to_down = sf::dclamp(y + vy * active_float_throw, signals::untracked(least), signals::untracked(most))
+          at.right.set(right)
+          at.down.set(Some(to_down))
+          off_x.put(x - rest_x(right), loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.put(y - to_down, loc="src/sfapp/active_strip.pion@stillfail")
+          off_x.go(tag, 0.0, motion::move_damped, velocity=vx, loc="src/sfapp/active_strip.pion@stillfail")
+          off_y.go(tag, 0.0, motion::move_damped, velocity=vy, loc="src/sfapp/active_strip.pion@stillfail")
+        }
+        view::DragIs::Off => {
+          if hold_moved.v {
+            off_x.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
+            off_y.go(tag, 0.0, motion::move_damped, loc="src/sfapp/active_strip.pion@stillfail")
+          }
+        }
+      }
+    })
+    |> ignore
+    stand.owns(fn() {
+      if shown.v > 0 {
+        sf::close_presented_of(shown.v)
+      }
+    })
+    |> ignore
+  }, loc="src/sfapp/active_strip.pion@stillfail")
+}
+
+///|
+/// The tag's height, its ends' room, the room between what it holds, its dot's and mark's sizes, how wide it may be,
+/// and its list's width (a sheet on a phone).
+let active_float_h : Double = 40.0
+
+///|
+/// The room a finger takes of it (44: Apple's HIG's least), the tag as drawn in its middle.
+let active_float_reach : Double = 44.0
+
+///|
+/// How far a fling carries it on as it is let go: its speed then (points a second) times this (seconds), as a
+/// picture-in-picture is thrown to a corner.
+let active_float_throw : Double = 0.12
+
+///|
+/// The fastest a fling is taken as (points a second): one faster carried no further, its spring no faster.
+let active_float_fling_most : Double = 3000.0
+
+///|
+let active_float_pad : Double = 12.0
+
+///|
+let active_float_gap : Double = 6.0
+
+///|
+let active_float_dot : Double = 6.0
+
+///|
+let active_float_icon : Double = 16.0
+
+///|
+let active_float_most_w : Double = 160.0
+
+///|
+let active_float_list_w : Double = 352.0
+
+///|
+/// How far in from the window's side it stands (clear of the system's swipe back at the edge), how far under the
+/// status bar and over the bars at the foot it may go, and how far up from the foot it stands first.
+let active_float_side : Double = 12.0
+
+///|
+let active_float_top_clear : Double = 64.0
+
+///|
+let active_float_foot_clear : Double = 72.0
+
+///|
+let active_float_first_up : Double = 156.0

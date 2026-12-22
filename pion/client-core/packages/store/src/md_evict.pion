@@ -1,0 +1,157 @@
+// Bounded cooperative `md_kept` LRU eviction: on the normal paged path (`use_paged == true`),
+// each flush turn caps eviction by both row count (`md_evict_page() = 32`) and serialized byte
+// budget (`md_evict_turn_bytes() = 512 KiB`, roughly 128 SQLite 4 KiB pages) to bound per-turn
+// `DELETE FROM md_kept` work on the core actor. When the oldest row itself exceeds the byte
+// budget, that single row is still evicted to guarantee forward progress. The legacy non-paged
+// fallback (`use_paged == false`) retains its original full-page drain semantics.
+// The cross-turn continuation pipeline (`self.budget.evicting` + `core.md_evicting()`)
+// resumes remaining pages on subsequent host wakes.
+
+import "sql"
+
+/// Maximum rows evicted from `md_kept` per cooperative flush turn.
+pub fn md_evict_page() -> Int { 32 }
+
+/// Maximum bytes evicted from `md_kept` per cooperative flush turn (512 KiB ≈ 128 4 KiB pages).
+pub fn md_evict_turn_bytes() -> Int { 512 * 1024 }
+
+/// Perform at most one cooperative eviction turn inside `b`'s transaction using the given
+/// per-turn row cap (`page_limit`) and byte cap (`byte_limit`; `<= 0` disables the byte cap).
+/// Returns `Some(next_size)` for the updated cached byte estimate, or `None` when an unexpected
+/// negative row size forces a fresh total read on the next flush. Clears `self.budget.evicting`
+/// when at or below target, when no rows are left, when a paged read finishes without hitting
+/// the turn byte budget, or on the non-paged fallback path.
+fn MdStore::evict_turn(
+  self : MdStore,
+  b : sql::Burst,
+  size_in : Int,
+  page_limit : Int,
+  byte_limit : Int,
+) -> sql::SqlResult[Option[Int]] {
+  let effective_page = if page_limit > 0 { page_limit } else { md_evict_page() }
+  let has_byte_budget = byte_limit > 0
+  let turn_budget = if has_byte_budget { byte_limit.to_int64() } else { 0L }
+  let mut size_acc = if size_in > 0 { size_in.to_int64() } else { 0L }
+  let target = md_kept_most().to_int64() * md_kept_to_percent().to_int64()
+  if size_acc * 100L <= target {
+    self.budget.evicting = false
+    return sql::SqlResult::Ok(Some(size_acc.to_int()))
+  }
+  let mut use_paged = true
+  let ev_row = fn(r : sql::SqlRow) -> (String, String, Int) {
+    (r.col_text(0), r.col_text(1), r.col_int(2))
+  }
+  let page_rows = match rows_typed(
+    b.db,
+    sql_md_by_use_limit(),
+    [sql::SqlParam::Int64(-9007199254740991L), sql::SqlParam::Int(effective_page)],
+    ev_row,
+  ) {
+    sql::SqlResult::Ok(r) if r.length() > 0 => r
+    _ => {
+      use_paged = false
+      match rows_typed(b.db, sql_md_by_use(), [], ev_row) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(r) => r
+      }
+    }
+  }
+  if page_rows.length() == 0 {
+    self.budget.evicting = false
+    return sql::SqlResult::Ok(Some(size_acc.to_int()))
+  }
+  let evict_by_st : Map[String, Array[String]] = Map::new()
+  let evict_sts : Array[String] = []
+  let mut evicted_count = 0
+  let mut evicted_bytes = 0L
+  let mut hit_turn_budget = false
+  let mut saw_neg_size = false
+  for i in 0..<page_rows.length() {
+    if size_acc * 100L <= target {
+      break
+    }
+    let (ev_st, ev_key, ev_size) = page_rows[i]
+    let row_bytes = if ev_size < 0 {
+      saw_neg_size = true
+      0L
+    } else {
+      ev_size.to_int64()
+    }
+    if use_paged && has_byte_budget && evicted_count > 0 && evicted_bytes + row_bytes > turn_budget {
+      hit_turn_budget = true
+      break
+    }
+    if size_acc > row_bytes {
+      size_acc -= row_bytes
+    } else {
+      size_acc = 0L
+    }
+    evicted_count += 1
+    evicted_bytes += row_bytes
+    match evict_by_st.get(ev_st) {
+      Some(xs) => xs.push(ev_key)
+      None => {
+        evict_sts.push(ev_st)
+        evict_by_st.set(ev_st, [ev_key])
+      }
+    }
+    if ev_st == self.station {
+      self.read.remove(ev_key)
+    } else {
+      match self.budget.evicted.get(ev_st) {
+        Some(xs) => xs.push(ev_key)
+        None => self.budget.evicted.set(ev_st, [ev_key])
+      }
+    }
+  }
+  if evicted_count > 0 {
+    if use_paged {
+      for si in 0..<evict_sts.length() {
+        let ev_st = evict_sts[si]
+        let keys = evict_by_st.get(ev_st).unwrap_or([])
+        let mut off = 0
+        while off < keys.length() {
+          let end = if off + 200 < keys.length() { off + 200 } else { keys.length() }
+          let n = end - off
+          let params : Array[sql::SqlParam] = [sql::SqlParam::Text(ev_st)]
+          for ki in off..<end {
+            params.push(sql::SqlParam::Text(keys[ki]))
+          }
+          let del_sql = "DELETE FROM md_kept WHERE station = ? AND key IN (" + sql::placeholders(n) + ")"
+          match b.run_typed(del_sql, params=params) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+          off = end
+        }
+      }
+    } else {
+      for si in 0..<evict_sts.length() {
+        let ev_st = evict_sts[si]
+        let keys = evict_by_st.get(ev_st).unwrap_or([])
+        for ki in 0..<keys.length() {
+          match b.run_typed(sql_md_drop(), [sql::SqlParam::Text(ev_st), sql::SqlParam::Text(keys[ki])]) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
+        }
+      }
+    }
+  }
+  let exhausted = use_paged && !hit_turn_budget && page_rows.length() < effective_page
+  if size_acc * 100L <= target || evicted_count == 0 || exhausted || !use_paged {
+    self.budget.evicting = false
+  }
+  if saw_neg_size {
+    self.budget.size = None
+    return sql::SqlResult::Ok(None)
+  }
+  let clamped = if size_acc < 0L {
+    0
+  } else if size_acc > 2147483647L {
+    2147483647
+  } else {
+    size_acc.to_int()
+  }
+  sql::SqlResult::Ok(Some(clamped))
+}

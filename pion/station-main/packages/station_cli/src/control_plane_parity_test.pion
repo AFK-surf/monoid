@@ -89,6 +89,8 @@ test "parity(control-plane): CLI enroll --provider stillfail vs comma persists p
   assert_true(cm.telemetry.is_none())
   assert_eq(cm.credential.types[0], "comma-member+jwt")
   assert_true(cm.tools && cm.control_plane && !sf.control_plane)
+  // Only still.fail cloud takes a notice's `noticeCode`; Comma is sent none (Node `ProviderSpec.noticeCodes`).
+  assert_true(sf.notice_codes && !cm.notice_codes)
 
   assert_eq(station_cloud::release_base_for(sf, "https://app.still.fail"), "https://app.still.fail")
   assert_eq(station_cloud::release_base_for(cm, "https://comma.example"), "https://comma.example/stations")

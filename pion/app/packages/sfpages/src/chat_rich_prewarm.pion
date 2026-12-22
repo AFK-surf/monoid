@@ -1,0 +1,274 @@
+import "collections"
+import "hostapi"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// A chat's agents' and people's messages laid out ahead of their rows (ui::RichPrewarmer: their words shaped off the
+// frames' thread where the host can, then laid out between frames into rich_kept): as the list tells what it has in
+// sight (ListPlace::on_sight), the slices just over it (the history it is scrolled into, a long answer's own slices over
+// the one in sight first) and just under it not given yet, each slice's paragraphs as its row will draw them
+// (sf::md_piece_prewarm_specs of its piece: the column's width of an agent's words, a list's and a quote's narrower, a
+// table's cells on one line as its columns are measured by them; a person's words at their row or bubble width: chat_slice_prewarm_specs),
+// so a row coming into view finds them laid out and shapes nothing. Each slice given once a layout (the list's width, the
+// size of words, the typography, the theme, the input); another layout drops what waits (cancel_pending) and gives them
+// anew. Nothing is given while the page shows not, nor where the host shapes nothing off its frames' thread (wasm32):
+// no paragraph worked out there. Made per list, let go of with it (close).
+
+///|
+/// How many rows over (history) and under what the list has in sight are laid out ahead.
+let chat_prewarm_over : Int = 8
+
+///|
+let chat_prewarm_under : Int = 4
+
+///|
+/// How many paragraphs one look at the list gives the prewarmer at most (a batch).
+let chat_prewarm_batch : Int = 32
+
+///|
+/// How many slices of rows are remembered as given in one layout: past it the oldest let go (given again, as kept
+/// already, at little cost: RichPrewarmer::submit finds them in rich_kept).
+let chat_prewarm_rows_most : Int = 1024
+
+///|
+/// What a chat's list lays out ahead: its prewarmer (made as it first gives anything), the layout it gave in, and the
+/// rows given in it.
+struct ChatPrewarm {
+  make : () -> ui::RichPrewarmer
+  // (a prewarmer told: shaped as it is asked, wherever the host is: a test's new_inline)
+  told : Bool
+  owner : view::View
+  mut p : Option[ui::RichPrewarmer]
+  mut shape_layout : String
+  mut phase_x : Option[Double]
+  given : collections::OrderedMap[String, Bool]
+}
+
+///|
+/// What chat list `v` lays out ahead, its prewarmer `make`'s (none: ui::RichPrewarmer::new, on the host's own prewarm
+/// thread), closed as `v` goes.
+fn ChatPrewarm::new(v : view::View, make : Option[() -> ui::RichPrewarmer]) -> ChatPrewarm {
+  let me = ChatPrewarm::{
+    make: make.unwrap_or(fn() { ui::RichPrewarmer::new() }),
+    told: make is Some(_),
+    owner: v,
+    p: Option::None,
+    shape_layout: "",
+    phase_x: None,
+    given: collections::ordered_map_new(),
+  }
+  v.owns(fn() { me.close() }) |> ignore
+  me
+}
+
+///|
+/// Its prewarmer, made and drained before each frame while the list shows (4 paragraphs, 2 ms a frame at most) as it is
+/// first asked for.
+fn ChatPrewarm::prewarmer(self : ChatPrewarm) -> ui::RichPrewarmer {
+  match self.p {
+    Some(p) => p
+    Option::None => {
+      let p = (self.make)()
+      p.bind_in(self.owner, max_items=4, budget_ms=2.0)
+      self.p = Some(p)
+      p
+    }
+  }
+}
+
+///|
+/// What waits dropped and every row forgotten as given (another layout, another chat's rows).
+fn ChatPrewarm::forget(self : ChatPrewarm) -> Unit {
+  match self.p {
+    Some(p) => p.cancel_pending()
+    Option::None => ()
+  }
+  self.given.clear()
+}
+
+///|
+/// Let go of: its prewarmer closed (its hook before frames, its batches, the host's handle).
+fn ChatPrewarm::close(self : ChatPrewarm) -> Unit {
+  match self.p {
+    Some(p) => p.close()
+    Option::None => ()
+  }
+  self.p = Option::None
+  self.given.clear()
+}
+
+///|
+/// What it did, where it made a prewarmer.
+fn ChatPrewarm::stats(self : ChatPrewarm) -> Option[ui::RichPrewarmStats] {
+  collections::opt_map(self.p, fn(p) { p.stats() })
+}
+
+///|
+/// The width an agent's words are laid out in, in a list `w` wide: its row less its sides (message_row_frame_node's
+/// padding; its picture over it, out in the margin or over its head, taking none).
+fn chat_agent_words_w(w : Double) -> Double {
+  let side = row_side(w)
+  w - side - (if sf::native_side() { native_row_inset() } else { side })
+}
+
+///|
+/// What tells one layout of a list `w` wide from another: its width, the size of words, the typography, the theme and
+/// the input its blocks of code are set for.
+fn chat_prewarm_layout(w : Double, scale : Double) -> String {
+  "\{w}|\{scale}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::comma_look()}|\{sf::native_side()}|\{sf::native_input() is .Mouse}"
+}
+
+///|
+/// Agent message `m`'s paragraphs as its row draws them in a list `w` wide (agent_prose_node's markdown_node): of its
+/// piece `piece` alone where its row draws one (chat_body_pieces').
+fn chat_agent_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, m : sfbase::Message, w : Double, scale : Double, piece? : Option[sf::MdPiece], origin_x? : Double) -> Array[ui::RichPrewarmSpec] {
+  let piece = match piece { Some(v) => v, None => Option::None }
+  guard !m.mine && !m.system && m.author_kind != "person" && agent_card_kind(m) == "" else { return [] }
+  sf::md_piece_prewarm_specs(
+    m.text,
+    m.md,
+    max_w=chat_agent_words_w(w),
+    origin_x?=origin_x,
+    size=body_size,
+    typography=sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() },
+    scale~,
+    paths=m.by.agent != "",
+    chat_title=chat_title_of(m),
+    chat_agents=linked_agents_of(m),
+    station_mark=fn(st) { sfbase::station_mark_for(src, st) },
+    from=collections::opt_map_or(piece, 0, fn(p) { p.from }),
+    upto=collections::opt_map_or(piece, 1 << 30, fn(p) { p.upto }),
+    rows=collections::opt_bind(piece, fn(p) { p.rows }),
+    code_drawn=fn(lang) { chat_code_block(src, here, lang) is Some(_) },
+  )
+}
+
+///|
+/// A person's message `m` (the viewer's own or another's) as person_words_node sets its words: their pieces
+/// (sfbase's person_runs), look and available width. A right-aligned bubble's left edge depends on its measured width.
+fn chat_person_prewarm_specs(src : sfbase::Source, m : sfbase::Message, w : Double, scale : Double, list_x : Option[Double]) -> Array[ui::RichPrewarmSpec] {
+  guard (m.mine || m.author_kind == "person") && !m.system else { return [] }
+  let m = if m.mine { comma_lifted_message(m) } else { m }
+  guard m.text != "" else { return [] }
+  let on_primary = m.mine && sf::comma_look()
+  let ref_ink = if on_primary { sf::theme().p.on_primary } else { sf::theme().p.accent }
+  let column = chat_agent_words_w(w)
+  let max_w = if m.mine {
+    // The row can be narrower than the composer limit on a phone.
+    let bubble = sf::dmin(column, mine_most_of(w))
+    if on_primary { sf::dmin(500.0, bubble) - 26.0 } else { bubble - 2.0 * bubble_side }
+  } else { column }
+  guard max_w > 0.0 else { return [] }
+  let origin_x = if m.mine { Option::None } else { collections::opt_map(list_x, fn(lx) { lx + row_side(w) }) }
+  let runs = sfbase::person_runs(m.text, m.words, ref_ink, on_primary~, chat_title=chat_title_of(m), chat_agents=linked_agents_of(m), station_mark=fn(st) { sfbase::station_mark_for(src, st) }, service_inline=fn(to) { sfbase::service_inline_of(src, to) })
+  guard !runs.is_empty() else { return [] }
+  let base = ui::style_words(sf::theme().t.words)
+  let ps = sfbase::prose_text_scale()
+  let ls = sfbase::prose_line_scale()
+  let look = if ps == 1.0 && ls == 1.0 { base } else { view::WordsLook::{ ..base, size: base.size * ps, line: base.line * ps * ls } }
+  [ui::RichPrewarmSpec::of_words(runs, max_w~, origin_x?=origin_x, look~, set=view::RunsLook::{ ..view::runs_plain, words: true }, scale~)]
+}
+
+///|
+/// Row `r`'s slice `slice`'s paragraphs as its row draws them in a list `w` wide: of its piece (ChatBodyRow::piece, a
+/// list's items, a quote's blocks or a table's rows the piece is of), or of the whole message where it is not cut in
+/// pieces; a person's words (chat_person_prewarm_specs).
+fn chat_slice_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, r : ChatBodyRow, slice : Int, w : Double, scale : Double, list_x : Option[Double]) -> Array[ui::RichPrewarmSpec] {
+  match r.entry {
+    sfbase::Entry::Said(m) if m.mine || m.author_kind == "person" => chat_person_prewarm_specs(src, m, w, scale, list_x)
+    sfbase::Entry::Said(m) => chat_agent_prewarm_specs(src, here, m, w, scale, piece=r.piece(slice), origin_x?=collections::opt_map(list_x, fn(lx) { lx + row_side(w) }))
+    _ => []
+  }
+}
+
+///|
+/// The list told what it has in sight (from slice `first_slice` of row `first` to slice `last_slice` of row `last`, by
+/// their keys among `keys`, `index` of them): the slices over and under it not given in this layout given the
+/// prewarmer, nearest first: the history over it first (the slices of `first` over the one in sight, then the
+/// chat_prewarm_over rows over it, each from its last slice up), then what is under it (the slices of `last` under
+/// the one in sight, then the chat_prewarm_under rows under it, each from its first slice down), a batch of
+/// chat_prewarm_batch paragraphs at most. A long answer cut in slices is so laid out ahead as it is scrolled through,
+/// not only as a whole row comes. `w`: the list's width; `scale`: its words' size. Nothing where the page shows not,
+/// or the host shapes nothing off its frames' thread and no prewarmer was told.
+fn ChatPrewarm::sight(self : ChatPrewarm, src : sfbase::Source, here : MessageNodeHere, list : ChatBodyList, first : String, first_slice : Int, last : String, last_slice : Int, shows : Bool, w : Double, scale : Double, list_x? : Double) -> Unit {
+  guard shows && w > 0.0 && (self.told || hostapi::shape_detached_able()) else { return }
+  signals::untracked(fn() {
+    let layout = chat_prewarm_layout(w, scale)
+    if layout != self.shape_layout {
+      self.forget()
+      self.shape_layout = layout
+    } else if list_x != self.phase_x {
+      self.given.clear()
+    }
+    self.phase_x = list_x
+    let ks = (list.keys)()
+    let (index, _) = (list.keys_index)(ks)
+    guard collections::ordered_map_get_mapkey(index, first) is Some(a) && collections::ordered_map_get_mapkey(index, last) is Some(b) else { return }
+    // (nearest first, each a row's index and its slice: the history over it, then what is under it)
+    let order : Array[(Int, Int)] = []
+    for let mut sl = first_slice - 1; sl >= 0; sl = sl - 1 {
+      order.push((a, sl))
+    }
+    for i in 1..=chat_prewarm_over {
+      if a - i >= 0 {
+        let n = (list.slices)(ks[a - i])
+        for let mut sl = n - 1; sl >= 0; sl = sl - 1 {
+          order.push((a - i, sl))
+        }
+      }
+    }
+    let n_last = (list.slices)(last)
+    for sl in (last_slice + 1)..<n_last {
+      order.push((b, sl))
+    }
+    for i in 1..=chat_prewarm_under {
+      if b + i < ks.length() {
+        for sl in 0..<(list.slices)(ks[b + i]) {
+          order.push((b + i, sl))
+        }
+      }
+    }
+    let specs : Array[ui::RichPrewarmSpec] = []
+    let keys : Array[String] = []
+    for o in order {
+      let (i, sl) = o
+      let k = "\{ks[i]}#\{sl}"
+      if self.given.contains(k) {
+        continue
+      }
+      let mine = match (list.row)(ks[i]) {
+        Some(r) => chat_slice_prewarm_specs(src, here, r, sl, w, scale, list_x)
+        Option::None => []
+      }
+      // (a slice given whole or not at all: one that would pass the batch left for the next look, none given twice)
+      if !specs.is_empty() && specs.length() + mine.length() > chat_prewarm_batch {
+        break
+      }
+      for s in mine {
+        specs.push(s)
+      }
+      while self.given.length() >= chat_prewarm_rows_most {
+        let it = collections::ordered_map_iter_lazy(self.given)
+        match (it.next)() {
+          Some((oldest, _)) => self.given.remove(oldest)
+          Option::None => break
+        }
+      }
+      self.given.set(k, true)
+      keys.push(k)
+    }
+    if !specs.is_empty() {
+      let p = self.prewarmer()
+      let unable = p.stats().unable
+      // (refused (no glyphs read yet, the host's thread full): not given, looked at again the next time)
+      if p.submit(specs) == 0 && p.stats().unable > unable {
+        for k in keys {
+          self.given.remove(k)
+        }
+      }
+    }
+  })
+}

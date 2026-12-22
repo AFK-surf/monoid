@@ -1,0 +1,16 @@
+// `begin_oauth`'s `select_account`: the identity provider asked which account, the address otherwise as it was.
+
+fn sa_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+test "auth wire: select_account asks the identity provider which account, last, and nothing else changes" {
+  let m = LoginFlowMachine::new()
+  let first = m.begin_oauth("https://cloud.example", "st-1", "ver-1", "stillfail://auth/callback", "/", "Mac")
+  sa_must(!first.contains("prompt="), "a first sign-in asks nothing: " + first)
+  let m2 = LoginFlowMachine::new()
+  let picked = m2.begin_oauth("https://cloud.example", "st-1", "ver-1", "stillfail://auth/callback", "/", "Mac", select_account=true)
+  sa_must(picked == first + "&prompt=select_account", "the same address, asking which account last: " + picked)
+}

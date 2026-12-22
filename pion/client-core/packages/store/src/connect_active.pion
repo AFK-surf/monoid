@@ -1,0 +1,58 @@
+// Keep the same order as the former index. The primary key breaks ties at the page boundary.
+import "sql"
+
+pub let CONNECT_LATEST_ROW : String = "SELECT s.summary FROM session_connect_active_row AS a JOIN session AS s ON s.station = a.station AND s.key = a.key WHERE a.station = ? AND a.connect_id = ? ORDER BY a.active_at DESC, a.ord, a.key LIMIT 12"
+
+fn active_summary(r : String) -> String {
+  // An update can repair or corrupt a summary. Either side can enter the trigger.
+  "CASE WHEN json_valid(" + r + ".summary) THEN " + r + ".summary END"
+}
+
+fn active_owner(r : String) -> String {
+  "json_extract(" + active_summary(r) + ", '$.connect')"
+}
+
+fn active_time(r : String) -> String {
+  let s = active_summary(r)
+  "CASE WHEN json_type(" + s + ", '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(" + s + ", '$.lastActiveAt') AS REAL) ELSE 0.0 END"
+}
+
+fn active_listed(r : String) -> String {
+  r + ".listed = 1 AND json_type(" + active_summary(r) + ", '$.connect') = 'text'"
+}
+
+fn active_values(r : String) -> String {
+  r + ".station, " + active_owner(r) + ", " + active_time(r) + ", " + r + ".ord, " + r + ".key"
+}
+
+fn connect_active_defs(filling : Bool) -> Array[(String, String)] {
+  let name = if filling { "session_connect_active_fill" } else { "session_connect_active" }
+  let included = fn(r : String) -> String {
+    if filling {
+      "(" + r + ".station, " + r + ".key) <= (SELECT station, key FROM session_connect_active_fill WHERE k = 1) AND " + active_listed(r)
+    } else { active_listed(r) }
+  }
+  let was = included("old")
+  let now = included("new")
+  let drop = "DELETE FROM session_connect_active_row WHERE " + was + " AND (station, connect_id, active_at, ord, key) = (" + active_values("old") + ");"
+  let add = "INSERT OR REPLACE INTO session_connect_active_row SELECT " + active_values("new") + " WHERE " + now + ";"
+  let table = if filling {
+    (name, "CREATE TABLE IF NOT EXISTS session_connect_active_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, key TEXT) WITHOUT ROWID")
+  } else {
+    ("session_connect_active_row", "CREATE TABLE IF NOT EXISTS session_connect_active_row (station TEXT NOT NULL, connect_id TEXT NOT NULL, active_at REAL NOT NULL, ord REAL NOT NULL, key TEXT NOT NULL, PRIMARY KEY (station, connect_id, active_at DESC, ord, key)) WITHOUT ROWID")
+  }
+  [
+    table,
+    (name + "_put", "CREATE TRIGGER IF NOT EXISTS " + name + "_put AFTER INSERT ON session WHEN " + now + " BEGIN " + add + " END"),
+    (name + "_drop", "CREATE TRIGGER IF NOT EXISTS " + name + "_drop AFTER DELETE ON session WHEN " + was + " BEGIN " + drop + " END"),
+    (name + "_set", "CREATE TRIGGER IF NOT EXISTS " + name + "_set AFTER UPDATE OF station, key, listed, ord, summary ON session WHEN (" + was + ") OR (" + now + ") BEGIN " + drop + add + " END"),
+  ]
+}
+
+fn connect_active_page(page : String) -> String {
+  "INSERT INTO session_connect_active_row SELECT " + active_values("s") + " FROM (SELECT station, key, listed, ord, summary" + page + ") AS s WHERE " + active_listed("s")
+}
+
+pub fn maint_connect_active(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
+  maint_counts(db, b, n, CountSource::ConnectActive)
+}

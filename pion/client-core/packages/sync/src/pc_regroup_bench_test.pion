@@ -1,0 +1,154 @@
+// What a large workspace's kept accounts cost to make (`cc_pc_accounts.pion` `pc_settle`), turn by turn, on real
+// in-memory SQLite, printed only where `PC_REGROUP_BENCH=1` (the wall clock moves between runs, so nothing here is held
+// to it): 30 stations, 80 shares each lent by one station and copied on 24 others. Made whole; a host's link going
+// down; and one station's every share's quota moving. Each its turns, its slowest turn and all of them in µs, its
+// statements and how many accounts were counted again.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let PRB_STATIONS : Int = 30
+let PRB_SHARES : Int = 80
+let PRB_SPAN : Int = 25
+
+fn prb_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("PC_REGROUP_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// Share `j`'s host station (1-based) and whether station `i` holds a copy of it (the host and the 24 after it).
+fn prb_host(j : Int) -> Int {
+  j % PRB_STATIONS + 1
+}
+
+fn prb_holds(i : Int, j : Int) -> Bool {
+  let d = (i - 1 - j % PRB_STATIONS + PRB_STATIONS) % PRB_STATIONS
+  d < PRB_SPAN
+}
+
+/// Station `i`'s overview: its own subscription and its copy of every share it holds, each share's quota at `used`.
+fn prb_overview(i : Int, used : Int) -> String {
+  let ps : Array[base_codec::Json] = [pcs_own(i)]
+  for j in 0..<PRB_SHARES {
+    if !prb_holds(i, j) {
+      continue
+    }
+    let id = "team-" + j.to_string()
+    let host = prb_host(j)
+    let share : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(id)), ("role", base_codec::json_str(if host == i { "host" } else { "user" })),
+      ("host", base_codec::json_str("st" + host.to_string())),
+    ]
+    if host == i {
+      share.push(("allow", base_codec::json_arr([base_codec::json_str("st2"), base_codec::json_str("st3"), base_codec::json_str("st4")])))
+    }
+    let p = j_set_field(pcs_sub(id, "Team " + j.to_string(), id + "@example.com", true), "share", base_codec::json_obj(share))
+    ps.push(j_set_field(p, "quota", base_codec::json_obj([("used", base_codec::json_int(used)), ("limit", base_codec::json_int(100))])))
+  }
+  pcs_overview(ps, 0)
+}
+
+/// A core on real SQLite over the 30 stations up, each its overview written; its accounts not made yet.
+fn prb_core(rt : effect::Runtime) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(PRB_STATIONS + 1) {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<(PRB_STATIONS + 1) {
+    let a = pcs_address(i)
+    if a != DL_ST {
+      core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+    }
+    core.note_station_link(a, ConnectionState::Connected)
+    match core.db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", params=[base_codec::json_str(a), base_codec::json_str(prb_overview(i, 1))]) {
+      sql::SqlResult::Err(e) => panic("pc regroup bench: overview: " + e.message)
+      _ => ()
+    }
+  }
+  (core, s)
+}
+
+/// What the turns up to the workspace settled cost: turns, all their µs, the slowest's, statements, accounts counted.
+struct PrbCost {
+  turns : Int
+  us : Int64
+  slowest : Int64
+  statements : Int
+  counted : Int
+}
+
+/// The workspace's makings, a turn each, till nothing of it is marked and its view is whole of its roster, each timed;
+/// then what they asked run.
+fn prb_drain(core : ClientCore, rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> PrbCost {
+  let from = s.ran.length()
+  let counted = core.pc.counted
+  let sig = match core.pc_roster(OPS_WS) {
+    Some(r) => r.sig
+    None => panic("pc regroup bench: no roster")
+  }
+  let mut turns = 0
+  let mut us = 0L
+  let mut slowest = 0L
+  while turns < 2000 && (pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 || pcs_int(core, "SELECT count(*) FROM pc_view_gen WHERE roster = '" + sig + "'") == 0) {
+    let t0 = clock_monotonic_us()
+    core.pc_settle(OPS_WS)
+    let dt = clock_monotonic_us() - t0
+    us += dt
+    if dt > slowest { slowest = dt }
+    turns += 1
+  }
+  let statements = s.ran.length() - from
+  rt.advance(10)
+  let _ = rt.run_ready()
+  PrbCost::{ turns, us, slowest, statements, counted: core.pc.counted - counted }
+}
+
+fn prb_line(round : Int, what : String, c : PrbCost) -> Unit {
+  cw_say("pc-regroup-bench round=" + round.to_string() + " case=" + what + " turns=" + c.turns.to_string() + " total-us=" + c.us.to_string() +
+    " slowest-us=" + c.slowest.to_string() + " statements=" + c.statements.to_string() + " counted=" + c.counted.to_string())
+}
+
+test "pc regroup bench: 30 stations of 80 shares, each copied on 25: made whole, a host down, a station's quotas moved" {
+  if !prb_on() {
+    return
+  }
+  for round in 1..<4 {
+    let rt = effect::Runtime::new()
+    let (core, s) = prb_core(rt)
+    prb_line(round, "whole", prb_drain(core, rt, s))
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE rep_pid LIKE 'team-%'") == PRB_SHARES, "every share an account")
+    pcs_must(pcs_int(core, "SELECT count(*) FROM pc_view_gen") == 1, "its view written")
+    let _ = core.db.flush_soon()
+    core.note_station_link(pcs_address(1), ConnectionState::Disconnected("gone"))
+    prb_line(round, "host-down", prb_drain(core, rt, s))
+    let _ = core.db.flush_soon()
+    core.note_station_link(pcs_address(1), ConnectionState::Connected)
+    prb_line(round, "host-up", prb_drain(core, rt, s))
+    let _ = core.db.flush_soon()
+    match core.db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(prb_overview(2, 2)), base_codec::json_str(pcs_address(2))]) {
+      sql::SqlResult::Err(e) => panic("pc regroup bench: write: " + e.message)
+      _ => ()
+    }
+    core.pc_station_written(OPS_WS)
+    prb_line(round, "quota", prb_drain(core, rt, s))
+    let _ = core.db.flush_soon()
+    if round == 1 {
+      pcs_same_as_whole(core, rt, "pc regroup bench")
+    }
+    core.stop()
+  }
+}

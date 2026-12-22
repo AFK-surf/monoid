@@ -1,0 +1,126 @@
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "sync"
+import "wire"
+
+fn visit_call(ws : String, station : String, session : String, th : Int) -> String {
+  "{\"id\":90,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws +
+  "\",\"chat\":{\"station\":\"" + station + "\",\"thread\":" + th.to_string() + ",\"session\":\"" + session + "\"}}}"
+}
+
+test "focus reuse: a peer merge updates the primary, peer and shared marks once, including summary" {
+  for summary in ["", ",\"summary\":true"] {
+    let h = Harness::new()
+    let (dev, peer, _, _) = ag_signed_in(h)
+    send(h, dev, "{\"id\":201,\"subscribe\":{\"topic\":\"workspaceMarks\"" + summary + "}}")
+    sl_must(ag_shadowed(peer, "workspaceMarks"), "peer shadow")
+    for pair in [(SL_WP, SL_STP), (SL_WC, SL_STC), (SL_WS, SL_STS)] {
+      let (ws, station) = pair
+      let focus = visit_call(ws, ws + "/" + station, "k1", 1)
+      pion_rt_test_emitted_clear()
+      send(h, dev, focus)
+      let lines = fus_lines(201L)
+      sl_must(lines.length() == 1 && lines[0].contains(ws) && lines[0].contains("k1"), "open " + ws + summary + emitted_text())
+      pion_rt_test_emitted_clear()
+      send(h, dev, focus)
+      sl_must(fus_lines(201L).length() == 0, "same place")
+      send(h, dev, "{\"id\":91,\"call\":\"client.focus\",\"params\":{\"chat\":null,\"newChat\":\"" + ws + "\"}}")
+      sl_must(fus_lines(201L).length() == 1 && emitted_text().contains(ws), "clear " + ws + emitted_text())
+      pion_rt_test_emitted_clear()
+      emit_topic_refresh(dev, "workspaceMarks")
+      sl_must(fus_lines(201L).length() == 0, "nothing missed")
+    }
+  }
+}
+
+test "focus reuse: a rejected preference write and a device with no reader" {
+  let h = Harness::new()
+  let (dev, peer, _, _) = ag_signed_in(h)
+  let focus = visit_call(SL_WP, SL_WP + "/" + SL_STP, "open", 1)
+  send(h, dev, focus)
+  sl_must(!ag_shadowed(peer, "workspaceMarks"), "no shadow")
+  pion_rt_test_emitted_clear()
+  send(h, dev, "{\"id\":201,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  sl_must(sl_value(201).contains("\"key\":\"open\""), "first subscription sees the place")
+  wire_places_and_prefs(dev.core, h.sh, dev.prefs, dev.device_writes, StorageRead::Absent, prefs_unread=dev.prefs_unread)
+  dev.prefs_unread[0] = true
+  pion_rt_test_emitted_clear()
+  send(h, dev, visit_call(SL_WP, SL_WP + "/" + SL_STP, "refused", 2))
+  emit_topic_refresh(dev, "workspaceMarks")
+  sl_must(fus_lines(201L).length() == 0, "no change on refusal " + emitted_text())
+}
+
+fn visit_agent(process : String, turn : String) -> String {
+  if process == "idle" { return "{\"key\":\"chat:c-42\",\"runtime\":\"claude\",\"process\":\"cold\"}" }
+  "{\"key\":\"chat:c-42\",\"runtime\":\"claude\",\"process\":\"" + process + "\",\"lastTurn\":{\"id\":\"" + turn + "\",\"startedAt\":" + (if turn == "a" { "1000" } else { "2000" }) + "}}"
+}
+
+fn visit_row(agent : String) -> String {
+  "{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"T\",\"agents\":[" + agent + "]}"
+}
+
+test "focus reuse: a newly focused page receives the next live session and chat-shared events" {
+  for mode in ["idle", "running", "thread"] {
+    let initial = if mode == "thread" { "idle" } else { mode }
+    let base = Harness::new()
+    let sqlite = sqlite_shell::SqliteShell::new(base.rt)
+    sqlite.seed_empty_account("account-u-a")
+    let h = Harness::{ ..base, sh: sqlite.sh, ran: sqlite.ran }
+    let db = match open_checked_account_db(h.sh, "account-u-a") {
+      Ok((db, false)) => db
+      _ => panic("writable account")
+    }
+    let sess = signed_in_db(h, db, false)
+    set_current_session(Some(sess))
+    sess.live_sync_enabled = true
+    let core = sess.core
+    let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) { Ok(v) => v; Err(e) => panic(e) }
+    let ws = match sync::parse_cloud_workspace_strict(rh_json(workspace_json(IT_WS1, [IT_ST1])), IT_WS1) { Ok(v) => v; Err(e) => panic(e) }
+    rctt_must(core.commit_cloud_me(me, req_seq=core.membership.next_cloud_seq()) is Ok(true), "account")
+    rctt_must(core.commit_cloud_workspace(ws, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+    let st = IT_WS1 + "/" + IT_ST1
+    let mock = rlh_station()
+    core.attach_station_transport(st, mock.transport(), workspace=IT_WS1)
+    sess.station_online.set(st, true)
+    let ev = match core.station_events(st) { Some(e) => e; None => panic("station") }
+    let row = rh_json(visit_row(visit_agent(initial, "a")))
+    rctt_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+    rctt_must(ev.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"title\":\"T\",\"home\":\"chat:c-42\",\"last\":1,\"read\":1,\"sessions\":[{\"session\":\"chat:c-42\"}]}")), "thread")
+    let entries = rh_json("{\"last\":1,\"entries\":[{\"n\":1,\"kind\":\"message\",\"thread\":42,\"ts\":\"1\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"one\",\"at\":1790000000000}]}")
+    rctt_must(ev.apply_thread_entries(42, entries) is sql::SqlResult::Ok(_), "entry")
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    pf_send(visit_call(IT_WS1, st, "other", 41))
+    fsl_wakes(sess)
+    pion_rt_test_emitted_clear()
+    if mode == "thread" {
+      pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":42}}")
+    } else {
+      pf_send("{\"id\":66,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"session\":\"chat:c-42\",\"compact\":true}}")
+    }
+    let before = emitted_view(66L)
+    rctt_must(sl_value(66).contains("\"status\":\"" + initial + "\""), "initial " + initial + emitted_text())
+    pion_rt_test_emitted_clear()
+    rctt_must(core.focus_target_thread((st, Some(41), Some("chat:c-42"))).is_none(), "wrong thread")
+    rctt_must(core.focus_target_thread((st, None, Some("chat:c-42"))) == Some(42), "bound thread")
+    let from = h.ran.length()
+    pf_send(visit_call(IT_WS1, st, "chat:c-42", 42))
+    rctt_must(fus_lines(66L).length() == 0 && rctt_made(h, from) == 0, "focus reuses the page")
+    pf_send("{\"id\":91,\"call\":\"client.focus\",\"params\":{\"left\":{\"station\":\"" + st + "\",\"session\":\"chat:c-42\",\"thread\":42}}}")
+    rctt_must(fus_lines(66L).length() == 0 && rctt_made(h, from) == 0, "left reuses the page")
+    pf_send("{\"id\":92,\"call\":\"client.focus\",\"params\":{\"chat\":{\"station\":\"" + st + "\",\"session\":\"chat:c-42\"}}}")
+    rctt_must(fus_lines(66L).length() == 0 && rctt_made(h, from) == 0, "session only")
+    let data = visit_agent("running", "b")
+    let events = [wire::Event::{ id: None, name: "session", data }, wire::Event::{ id: None, name: "chat-shared", data: visit_row(data) }]
+    rctt_must(ev.apply_sse_batch(events) is sql::SqlResult::Ok(_), "events")
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    fsl_wakes(sess)
+    let after = base_codec::json_stringify(emitted_view(66L, previous=before))
+    rctt_must(after.contains("\"started\":true"), "live " + initial + emitted_text())
+    stop_runtime_session(sess)
+    set_current_session(None)
+    sqlite.dispose()
+  }
+}

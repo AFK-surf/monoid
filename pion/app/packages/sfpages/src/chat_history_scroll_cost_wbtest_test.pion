@@ -1,0 +1,138 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// What a chat of 50 long Markdown messages costs the frames' thread at 351×805, 120 Hz, as it opens at its end and as
+// it is scrolled up into its history a wheel's step a frame: each frame's nodes made, laid out and measured, bindings
+// run; the bindings held once it stands open.
+
+///|
+fn hs_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn hs_s(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+/// An agent's long answer `i`: a heading, three paragraphs (bold and code inline) and a block of code.
+fn hs_agent_text(i : Int) -> (String, codec::Json) {
+  let h = "第 \{i} 条回答的小结"
+  let p1 = "这一段说明为什么历史消息滚入时会在界面线程上排版：每个段落第一次出现都要量字和断行，长消息一次带进好几个段落。"
+  let p2 = "The renderer keeps paragraphs it has laid out by their runs and width, so a row coming back is found there and costs nothing."
+  let p3 = "第三段混排 English words 和中文，并带一个很长的路径 pion/app/packages/sfpages/src/chat_body_node.pion 让它多折几行。"
+  let code = "fn main() {\n  let rows = list.rows()\n  for r in rows { draw(r) }\n}"
+  let text = "## \{h}\n\n\{p1}\n\n**加粗**\{p2}\n\n\{p3} `inline`\n\n```rust\n\{code}\n```"
+  let md = codec::Json::Array([
+    codec::Json::Array([hs_s("h"), codec::Json::Array([hs_s(h)]), hs_obj([("depth", codec::Json::Number(2.0, Option::None))])]),
+    codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(p1)])]),
+    codec::Json::Array([hs_s("p"), codec::Json::Array([codec::Json::Array([hs_s("b"), codec::Json::Array([hs_s("加粗")])]), hs_s(p2)])]),
+    codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(p3 + " "), codec::Json::Array([hs_s("code"), hs_obj([("content", hs_s("inline"))])])])]),
+    codec::Json::Array([hs_s("pre"), hs_obj([("code", hs_s(code)), ("lang", hs_s("rust")), ("ink", hs_s(""))])]),
+  ])
+  (text, md)
+}
+
+///|
+fn hs_message(seq : Int) -> codec::Json {
+  let mine = seq % 5 == 0
+  let (text, md) = if mine {
+    let w = "我的第 \{seq} 条：继续往下看看历史。"
+    (w, codec::Json::Array([codec::Json::Array([hs_s("p"), codec::Json::Array([hs_s(w)])])]))
+  } else {
+    hs_agent_text(seq)
+  }
+  hs_obj([
+    ("seq", codec::Json::Number(seq.to_double(), Option::None)),
+    ("ts", hs_s("t" + seq.to_string())),
+    ("authorKind", hs_s(if mine { "person" } else { "agent" })),
+    ("author", hs_s(if mine { "me@x.com" } else { "Claude" })),
+    ("text", hs_s(text)),
+    ("md", md),
+    ("mine", if mine { codec::Json::True } else { codec::Json::False }),
+    ("by", hs_obj([("name", hs_s(if mine { "我" } else { "Claude" }))])),
+  ])
+}
+
+///|
+fn hs_chat(n : Int) -> codec::Json {
+  hs_obj([
+    ("title", hs_s("很长的对话")),
+    ("me", hs_obj([("email", hs_s("me@x.com"))])),
+    ("thread", hs_obj([("id", codec::Json::Number(9.0, Option::None))])),
+    ("agents", codec::Json::Array([])),
+    ("people", codec::Json::Array([])),
+    ("messages", codec::Json::Array(collections::arr_makei(n, fn(i) { hs_message(i + 1) }))),
+  ])
+}
+
+///|
+/// What one run saw: the open (frames summed), the bindings held once open, and each scroll frame's counts.
+struct HsRun {
+  open : (Int, Int, Int, Int)
+  held : Int
+  frames : Array[(Int, Int, Int, Int)]
+}
+
+///|
+fn hs_sum(fs : Array[ui::TreeFrame]) -> (Int, Int, Int, Int) {
+  collections::arr_iter(fs).fold(init=(0, 0, 0, 0), fn(s, f) { (s.0 + f.made, s.1 + f.laid, s.2 + f.measured, s.3 + f.bindings) })
+}
+
+///|
+fn hs_run(n : Int, steps : Int, dy : Double) -> HsRun {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let chat = signals::signal(hs_chat(n))
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
+  }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_history_scroll_cost_wbtest.pion:1")
+  t.set_frame_period(1000.0 / 120.0)
+  t.run_for(ui::move_most_ms)
+  let wk = collections::opt_unwrap(ui::view_tree()).work()
+  let open = (wk.made, wk.laid, wk.measured, wk.bound)
+  let held = collections::opt_unwrap(ui::view_tree()).bindings_held()
+  let frames : Array[(Int, Int, Int, Int)] = []
+  for _ in 0..<steps {
+    t.tree_frames_from_now()
+    t.wheel(175.0, 400.0, dy)
+    t.frame()
+    frames.push(hs_sum(t.tree_frames()))
+  }
+  HsRun::{ open, held, frames }
+}
+
+///|
+test "a chat of 50 long Markdown messages opened and scrolled into its history at 351x805, 120 Hz holds and runs no more bindings than its bars" {
+  let r = hs_run(50, 40, -90.0)
+  let peak = collections::arr_iter(r.frames).fold(init=0, fn(m, f) { if f.3 > m { f.3 } else { m } })
+  // (bars that only fall: a paragraph's and a code block's look, ink and marks one binding each, their picking deferred
+  // while nothing is picked; 174 held, 200 run opening and 96 at the scroll's peak before)
+  if r.held > 150 { panic("bindings held once open: \{r.held}, more than 150") }
+  if r.open.3 > 174 { panic("bindings run opening: \{r.open.3}, more than 174") }
+  if peak > 88 { panic("bindings run in the scroll's busiest frame: \{peak}, more than 88") }
+}

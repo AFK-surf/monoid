@@ -397,19 +397,7 @@ fn MemoryPressureWatch::step(
   }
   self.pressed_level = pressure
 
-  // Notify top TOLD_PRESSED heavy units once per pressure episode (matching `memory.ts:638-642`).
-  let pcap2 = if units.length() < TOLD_PRESSED { units.length() } else { TOLD_PRESSED }
-  for i in 0..<pcap2 {
-    let u = units[i]
-    if u.bytes < TOLD_MIN || self.told_pressed.contains(u.key) || self.stopping.contains(u.key) { continue }
-    self.told_pressed.set(u.key, true)
-    tell(
-      u,
-      "This station's memory is under pressure, and your " + u.label + " uses " + gib_text(u.bytes) + ", among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.",
-    )
-  }
-
-  // Queue big commands under pressure: earliest runs on, others wait paused.
+  // Compute units that will be stopped in this same scan so they are not sent a duplicate advisory warning.
   let big : Array[PressureUnit] = []
   for u in units {
     if u.job.is_none() && !u.orphan && u.bytes >= PAUSED_MIN && !self.stopping.contains(u.key) {
@@ -425,6 +413,60 @@ fn MemoryPressureWatch::step(
       insert_at(big, at, u)
     }
   }
+  let settled_now = match self.last_stop { Some(t) => now - t >= PRESSURE_SETTLE_MS; None => true }
+  let stopping_now : Map[String, Bool] = Map::new()
+  if pressure == Some("critical") && settled_now {
+    let mut best_now : Option[PressureUnit] = None
+    for u in units {
+      if u.bytes < TOLD_MIN || self.stopping.contains(u.key) { continue }
+      let better = match best_now {
+        None => true
+        Some(b) => {
+          let ru = if u.orphan { 0 } else { 1 }
+          let rb = if b.orphan { 0 } else { 1 }
+          ru < rb || (ru == rb && u.bytes > b.bytes)
+        }
+      }
+      if better { best_now = Some(u) }
+    }
+    match best_now { Some(target) => stopping_now.set(target.key, true); None => () }
+  } else if pressure == Some("high") {
+    for u in units {
+      if u.orphan && u.bytes >= TOLD_MIN && !self.stopping.contains(u.key) {
+        stopping_now.set(u.key, true)
+        break
+      }
+    }
+    if big.length() > 0 {
+      let mut all_paused_now = true
+      for u in big { if !self.paused.contains(u.key) { all_paused_now = false; break } }
+      if all_paused_now {
+        match self.all_paused_since {
+          Some(since_at) if now - since_at >= PRESSURE_SETTLE_MS && settled_now => {
+            let mut largest_now = big[0]
+            for i in 1..<big.length() { if big[i].bytes > largest_now.bytes { largest_now = big[i] } }
+            stopping_now.set(largest_now.key, true)
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+
+  // Notify top TOLD_PRESSED heavy units once per pressure episode (matching `memory.ts:638-642`).
+  let pcap2 = if units.length() < TOLD_PRESSED { units.length() } else { TOLD_PRESSED }
+  for i in 0..<pcap2 {
+    let u = units[i]
+    if u.bytes < TOLD_MIN || self.told_pressed.contains(u.key) || self.stopping.contains(u.key) { continue }
+    self.told_pressed.set(u.key, true)
+    if stopping_now.contains(u.key) { continue }
+    tell(
+      u,
+      "This station's memory is under pressure, and your " + u.label + " uses " + gib_text(u.bytes) + ", among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.",
+    )
+  }
+
+  // Queue big commands under pressure: earliest runs on, others wait paused.
   if big.length() == 0 {
     self.all_paused_since = None
   } else {

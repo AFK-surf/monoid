@@ -11,6 +11,9 @@ import "ui"
 test "26-history" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("history"), seed=seed, loc="src/sfreplay/flows/history_test.mbt:8:13-8:69@stillfail")
+    f.see("端到端测试")
+    // Let Home release the stations it read ahead and get their version before Chat asks for them.
+    f.run_for(ui::move_most_ms)
     f.tap("端到端测试", loc="src/sfreplay/flows/history_test.mbt:9:5-9:19@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("=willow", loc="src/sfreplay/flows/history_test.mbt:11:5-11:21@stillfail")
@@ -24,8 +27,8 @@ test "26-history" {
     // the chat's sheet risen
     f.run_for(ui::move_most_ms)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/history_test.mbt:21:5-21:33@stillfail")
-    // (its first row's: under it, the pull requests' and the public links' have one too)
-    f.tap("icon:chevron-right", top=true, loc="src/sfreplay/flows/history_test.mbt:23:5-23:42@stillfail")
+    // The project row above the agent has a chevron too.
+    f.tap("=默认模型", loc="src/sfreplay/flows/history_test.mbt:23:5-23:42@stillfail")
     // the agent's card in the sheet's place, the sheet at its height
     f.run_for(ui::move_most_ms)
     f.run_to(sf::presented_rest, loc="src/sfreplay/flows/history_test.mbt:26:5-26:33@stillfail")

@@ -1,0 +1,256 @@
+// `chat_pin_folder` covering index on real SQLite: personal folder reads (`sql_personal_folder_rows`) use the covering
+// index without table lookups; legacy 3-column indexes upgrade synchronously (`later=false`) or lazily via
+// `ensure_chat_later_step` (`later=true`) without a zero-index gap; all write paths stay 100% consistent with a full
+// table scan across all 17 projected columns.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+let CPF_OLD_DDL : String = "CREATE INDEX chat_pin_folder ON chat (station, pin_folder, id) WHERE archived = 0 AND pin_folder IS NOT NULL"
+
+fn cpf_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("chat pin folder covering: " + what + ": " + e.message)
+  }
+}
+
+fn cpf_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat pin folder covering: " + msg) }
+}
+
+fn cpf_open(s : SqliteShell, name : String) -> sql::Sql {
+  cpf_ok(store::open_account_db(s.sh, name), "open " + name).db
+}
+
+fn cpf_exec(db : sql::Sql, q : String) -> Unit {
+  cpf_ok(db.exec(q), q)
+}
+
+fn cpf_index_sql(db : sql::Sql, name : String) -> String {
+  let rows = cpf_ok(
+    db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]),
+    "index sql " + name,
+  )
+  if rows.length() == 1 { sql::col_text(rows[0], 0) } else { "" }
+}
+
+fn cpf_plan(db : sql::Sql, query : String, params : Array[base_codec::Json]) -> String {
+  let rows = cpf_ok(db.all("EXPLAIN QUERY PLAN " + query, params~), "explain")
+  let parts : Array[String] = []
+  for r in rows { parts.push(sql::col_text(r, 3)) }
+  parts.join(" / ")
+}
+
+fn cpf_stations_param(stations : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for st in stations { arr.push(base_codec::json_str(st)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(arr)))
+}
+
+fn cpf_seed_chats(db : sql::Sql) -> Unit {
+  // Mix rows with and without `pin_folder`, across two stations, with matching JSON fields (`pinFolder`, `createdAt`)
+  // and `made = 8` so deferred reads (JSON fallback) and covering-index reads produce identical rows.
+  let rows = [
+    "('ws/a','c1',0,1.0,101,'s1',500,1,'proj-a',0,'run',1,0,NULL,1000,0,1,1,8,1001,'pf-a','{\"pinFolder\":\"pf-a\",\"createdAt\":1001,\"project\":\"proj-a\"}')",
+    "('ws/a','c2',0,2.0,102,'s2',600,0,'proj-b',0,NULL,0,0,NULL,NULL,1,0,0,8,2002,'pf-a','{\"pinFolder\":\"pf-a\",\"createdAt\":2002,\"project\":\"proj-b\"}')",
+    "('ws/a','c3',0,3.0,NULL,NULL,700,1,NULL,1,'wait',0,0,NULL,NULL,0,0,1,8,3003,'pf-b','{\"pinFolder\":\"pf-b\",\"createdAt\":3003}')",
+    "('ws/a','c4',0,4.0,104,'s4',800,1,'proj-a',0,NULL,0,0,NULL,NULL,0,0,0,8,4004,NULL,'{\"createdAt\":4004,\"project\":\"proj-a\"}')",
+    "('ws/a','c5',1,5.0,105,'s5',900,1,'proj-a',0,NULL,0,0,NULL,NULL,0,0,0,8,5005,'pf-a','{\"pinFolder\":\"pf-a\",\"createdAt\":5005}')",
+    "('ws/b','b1',0,1.5,201,'sb1',550,1,'proj-c',0,'run',1,0,NULL,2000,0,1,0,8,1500,'pf-a','{\"pinFolder\":\"pf-a\",\"createdAt\":1500,\"project\":\"proj-c\"}')",
+    "('ws/b','b2',0,2.5,202,'sb2',650,0,NULL,0,NULL,0,0,NULL,NULL,0,0,1,8,2500,NULL,'{\"createdAt\":2500}')",
+  ]
+  cpf_exec(
+    db,
+    "INSERT INTO chat (station,id,archived,ord,thread,session,last_active,mine,project,led,state,running,asks,tone,pinned_at,hidden,watched,unread,made,created_at,pin_folder,json) VALUES " +
+    rows.join(","),
+  )
+}
+
+fn cpf_format_arc_rows(rows : Array[store::ArcApartRow]) -> String {
+  let lines : Array[String] = []
+  for r in rows {
+    let thread_s = match r.thread { Some(v) => v.to_string(); None => "NULL" }
+    let pinned_s = match r.pinned_at { Some(v) => v.to_string(); None => "NULL" }
+    lines.push(
+      r.rowid.to_string() + "|" + r.station + "|" + r.id + "|" + r.folder + "|" +
+      thread_s + "|" +
+      r.session.unwrap_or("NULL") + "|" +
+      pinned_s + "|" +
+      r.last_active.to_string() + "|" + r.ord.to_string() + "|" +
+      (if r.mine { "1" } else { "0" }) + "|" + r.hidden.to_string() + "|" +
+      (if r.led { "1" } else { "0" }) + "|" + (if r.watched { "1" } else { "0" }) + "|" +
+      (if r.unread { "1" } else { "0" }) + "|" + r.project.unwrap_or("NULL") + "|" +
+      r.run.to_string() + "|" + r.created_at.to_string(),
+    )
+  }
+  lines.sort()
+  lines.join("\n")
+}
+
+fn cpf_format_raw_17(rows : Array[Array[base_codec::Json]]) -> String {
+  let lines : Array[String] = []
+  for r in rows {
+    cpf_must(r.length() == 17, "expected 17 columns, got " + r.length().to_string())
+    let cols : Array[String] = []
+    for i in 0..<17 {
+      cols.push(base_codec::json_stringify(r[i]))
+    }
+    lines.push(cols.join("|"))
+  }
+  lines.sort()
+  lines.join("\n")
+}
+
+fn cpf_assert_matches_full_scan(db : sql::Sql, stations : Array[String], label : String) -> Unit {
+  let q_idx = store::sql_personal_folder_rows(db)
+  cpf_must(q_idx.contains("INDEXED BY chat_pin_folder"), label + ": expected INDEXED BY chat_pin_folder")
+  let q_scan = q_idx.replace(" INDEXED BY chat_pin_folder", "")
+  let p = [cpf_stations_param(stations)]
+  let r_idx = cpf_ok(db.all(q_idx, params=p), label + " indexed")
+  let r_scan = cpf_ok(db.all(q_scan, params=p), label + " full scan")
+  let s_idx = cpf_format_raw_17(r_idx)
+  let s_scan = cpf_format_raw_17(r_scan)
+  cpf_must(s_idx == s_scan, label + ": mismatch\nindexed:\n" + s_idx + "\nscan:\n" + s_scan)
+}
+
+test "1. new db: sql_personal_folder_rows uses covering index and query_chat_folder_fill personal=true works" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = cpf_open(s, "cpf-new")
+  cpf_seed_chats(db)
+  let q = store::sql_personal_folder_rows(db)
+  let plan = cpf_plan(db, q, [cpf_stations_param(["ws/a", "ws/b"])])
+  cpf_must(plan.contains("USING COVERING INDEX chat_pin_folder"), "expected covering index plan, got: " + plan)
+  cpf_must(!db.indexes_later.contains("chat_pin_folder"), "new db should not defer chat_pin_folder")
+  let fill = cpf_ok(store::query_chat_folder_fill(db, "pf-a", ["ws/a", "ws/b"], 10, personal=true), "folder fill")
+  // Ordered by created_at DESC: c2 (2002), b1 (1500), c1 (1001). Archived c5 excluded.
+  cpf_must(fill.length() == 3, "expected 3 personal folder rows, got " + fill.length().to_string())
+  cpf_must(fill[0].0 == "ws/a" && fill[0].1 == "c2" && fill[0].2 == 2002L && fill[0].3 == Some(102), "fill[0] mismatch")
+  cpf_must(fill[1].0 == "ws/b" && fill[1].1 == "b1" && fill[1].2 == 1500L && fill[1].3 == Some(201), "fill[1] mismatch")
+  cpf_must(fill[2].0 == "ws/a" && fill[2].1 == "c1" && fill[2].2 == 1001L && fill[2].3 == Some(101), "fill[2] mismatch")
+  db.close()
+  s.dispose()
+}
+
+test "2. legacy 3-column index upgrades synchronously when later=false" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = cpf_open(s, "cpf-sync-upgrade")
+  cpf_seed_chats(db)
+  cpf_exec(db, "DROP INDEX chat_pin_folder; " + CPF_OLD_DDL)
+  cpf_must(cpf_index_sql(db, "chat_pin_folder") == CPF_OLD_DDL, "legacy index installed")
+  let made = cpf_ok(store::ensure_chat_tag(db, later=false), "ensure_chat_tag later=false")
+  cpf_must(!db.indexes_later.contains("chat_pin_folder"), "sync upgrade must not defer chat_pin_folder")
+  cpf_must(made.derived == 0 && !made.refilled, "sync upgrade must not trigger derive/refill: derived=" + made.derived.to_string())
+  let upgraded_ddl = cpf_index_sql(db, "chat_pin_folder")
+  cpf_must(upgraded_ddl != CPF_OLD_DDL && upgraded_ddl.contains("created_at"), "upgraded ddl missing covering cols: " + upgraded_ddl)
+  let plan = cpf_plan(db, store::sql_personal_folder_rows(db), [cpf_stations_param(["ws/a", "ws/b"])])
+  cpf_must(plan.contains("USING COVERING INDEX chat_pin_folder"), "post-sync-upgrade plan: " + plan)
+  db.close()
+  s.dispose()
+}
+
+test "3. legacy 3-column index defers upgrade when later=true on non-empty chat table with zero gap" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = cpf_open(s, "cpf-lazy-upgrade")
+  cpf_seed_chats(db)
+  let want = cpf_format_arc_rows(cpf_ok(store::query_personal_folder_rows(db, ["ws/a", "ws/b"]), "baseline rows"))
+  cpf_exec(db, "DROP INDEX chat_pin_folder; " + CPF_OLD_DDL)
+  db.close()
+
+  // Reopen with later=true (via open_account_db).
+  let reopened = cpf_open(s, "cpf-lazy-upgrade")
+  cpf_must(reopened.indexes_later.contains("chat_pin_folder"), "lazy open must mark chat_pin_folder in indexes_later")
+  cpf_must(cpf_index_sql(reopened, "chat_pin_folder") == CPF_OLD_DDL, "legacy index must remain on disk during deferred window")
+  let during = cpf_format_arc_rows(cpf_ok(store::query_personal_folder_rows(reopened, ["ws/a", "ws/b"]), "deferred window rows"))
+  cpf_must(during == want, "deferred window read mismatch:\ngot:\n" + during + "\nwant:\n" + want)
+
+  // Step through ensure_chat_later_step until done.
+  let mut slot = 0
+  let mut steps = 0
+  while steps < 64 {
+    match store::ensure_chat_later_step(reopened, slot) {
+      Some((next, _)) => {
+        slot = next
+        steps += 1
+      }
+      None => break
+    }
+  }
+  cpf_must(!reopened.indexes_later.contains("chat_pin_folder"), "indexes_later must clear chat_pin_folder after steps")
+  let after_ddl = cpf_index_sql(reopened, "chat_pin_folder")
+  cpf_must(after_ddl != CPF_OLD_DDL && after_ddl.contains("created_at"), "sqlite_master not upgraded: " + after_ddl)
+  let plan = cpf_plan(reopened, store::sql_personal_folder_rows(reopened), [cpf_stations_param(["ws/a", "ws/b"])])
+  cpf_must(plan.contains("USING COVERING INDEX chat_pin_folder"), "post-lazy-upgrade plan: " + plan)
+  let after = cpf_format_arc_rows(cpf_ok(store::query_personal_folder_rows(reopened, ["ws/a", "ws/b"]), "post-upgrade rows"))
+  cpf_must(after == want, "post-upgrade read mismatch")
+  reopened.close()
+
+  // Reopen again: ensure_chat_tag(later=true) must hit fast-path.
+  let third = cpf_open(s, "cpf-lazy-upgrade")
+  cpf_must(!third.indexes_later.contains("chat_pin_folder"), "third open must not defer chat_pin_folder")
+  let fast = cpf_ok(store::ensure_chat_tag(third, later=true), "fast-path ensure_chat_tag")
+  cpf_must(
+    fast.added == 0 && fast.derived == 0 && fast.triggers == 0 && !fast.refilled && !third.indexes_later.contains("chat_pin_folder"),
+    "expected fast-path on third open",
+  )
+  third.close()
+  s.dispose()
+}
+
+test "4. write path consistency matrix: all 17 columns match full scan across INSERT, UPDATE, clear, archive, unarchive" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("cpf-write-matrix")
+  let db = cpf_open(s, "cpf-write-matrix")
+  let stations = ["ws/a", "ws/b"]
+
+  // Initial INSERTs (with and without pin_folder)
+  cpf_seed_chats(db)
+  cpf_assert_matches_full_scan(db, stations, "after seed INSERT")
+
+  // INSERT another row with pin_folder and one without
+  cpf_exec(
+    db,
+    "INSERT INTO chat (station,id,archived,ord,thread,session,last_active,mine,project,led,state,running,asks,tone,pinned_at,hidden,watched,unread,made,created_at,pin_folder,json) VALUES " +
+    "('ws/b','b3',0,3.5,203,'sb3',750,0,'proj-x',0,'run',1,0,NULL,3000,1,1,1,8,3500,'pf-c','{\"pinFolder\":\"pf-c\",\"createdAt\":3500}')," +
+    "('ws/b','b4',0,4.5,204,'sb4',850,1,NULL,0,NULL,0,0,NULL,NULL,0,0,0,8,4500,NULL,'{\"createdAt\":4500}')",
+  )
+  cpf_assert_matches_full_scan(db, stations, "after extra INSERT")
+
+  // UPDATE pin_folder, unread, state, pinned_at, last_active, project, hidden, watched, mine
+  cpf_exec(
+    db,
+    "UPDATE chat SET pin_folder = 'pf-renamed', unread = 0, state = NULL, pinned_at = 9999, last_active = 12345, project = 'proj-new', hidden = 1, watched = 0, mine = 0 WHERE station = 'ws/a' AND id = 'c1'",
+  )
+  cpf_assert_matches_full_scan(db, stations, "after multi-column UPDATE")
+
+  // Promote a previously non-pinned row into a personal folder
+  cpf_exec(db, "UPDATE chat SET pin_folder = 'pf-promoted', state = 'run', unread = 1 WHERE station = 'ws/a' AND id = 'c4'")
+  cpf_assert_matches_full_scan(db, stations, "after promoting NULL pin_folder")
+
+  // Clear pin_folder to NULL
+  cpf_exec(db, "UPDATE chat SET pin_folder = NULL WHERE station = 'ws/a' AND id = 'c2'")
+  cpf_assert_matches_full_scan(db, stations, "after clearing pin_folder to NULL")
+
+  // Clear pin_folder to empty string ""
+  cpf_exec(db, "UPDATE chat SET pin_folder = '' WHERE station = 'ws/b' AND id = 'b3'")
+  cpf_assert_matches_full_scan(db, stations, "after setting pin_folder to empty string")
+
+  // Archive a pinned row (archived = 1)
+  cpf_exec(db, "UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND id = 'c1'")
+  cpf_assert_matches_full_scan(db, stations, "after archiving c1")
+
+  // Restore an archived pinned row (archived = 0)
+  cpf_exec(db, "UPDATE chat SET archived = 0 WHERE station = 'ws/a' AND id = 'c5'")
+  cpf_assert_matches_full_scan(db, stations, "after restoring c5")
+
+  // Restore c1 as well and verify covering plan is still used
+  cpf_exec(db, "UPDATE chat SET archived = 0 WHERE station = 'ws/a' AND id = 'c1'")
+  cpf_assert_matches_full_scan(db, stations, "after restoring c1")
+  let plan = cpf_plan(db, store::sql_personal_folder_rows(db), [cpf_stations_param(stations)])
+  cpf_must(plan.contains("USING COVERING INDEX chat_pin_folder"), "matrix final plan: " + plan)
+
+  db.close()
+  s.dispose()
+}

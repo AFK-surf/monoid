@@ -1,0 +1,67 @@
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// A vault decision queues its card's outcome in its own write (`enqueue_vault_outcome_in_tx`); the outcome worker is
+// woken for it at once (`wake_card_outbox`, a count the sessions actor looks at: never a mailbox's room), never left
+// to its idle wait (`CARD_OUTBOX_IDLE_MS`).
+
+test "a vault decision told wakes an idle card outcome worker at once, whatever the actor's mailbox holds" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-co-wake-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  if !station_sys::mkdir_p(dir) { panic("mkdir " + dir) }
+  let db = match sql_db::Db::create(dir + "/store.sqlite") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::install_card_outbox(db) { Ok(_) => (); Err(e) => panic(e.message) }
+  let worker = CardOutcomeWorker::new()
+  worker.set_ready(true, 1000L)
+  let restated : Array[String] = []
+  let restate_fn = fn(item : station_store::CardOutcome) -> Result[station_store::RestateResult, sql_db::SqlError] {
+    restated.push(item.id)
+    let _ = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { station_store::complete_card_outcome(t, item.id, item.thread, item.ts) }, fn(e) { e })?
+    Ok(station_store::RestateResult::AlreadyDone)
+  }
+  let restate_prepared = fn(_i : station_store::CardOutcome, _p : station_store::CardEditPrepared) -> Result[station_store::RestateResult, sql_db::SqlError] {
+    Ok(station_store::RestateResult::AlreadyDone)
+  }
+  let no_scan = fn(_k : String, _i : station_store::CardOutcome) -> Bool { false }
+  // (idle: the first empty look after ready, then its idle wait)
+  let _ = worker.tick(db, 1000L, restate_fn, restate_prepared, no_scan)
+  let idle = worker.tick(db, 1000L, restate_fn, restate_prepared, no_scan)
+  if idle != CARD_OUTBOX_IDLE_MS { panic("idle: " + idle.to_string()) }
+  // (the actor's mailbox full: the wake goes by the count alone)
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let _ = box.try_send(Request::ReplaySiteSignins)
+  if box.try_send(Request::ReplaySiteSignins) { panic("the mailbox is full") }
+  let seen = CARD_OUTBOX_WAKE_SEQ.load()
+  let queued = db.tx_err(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    station_store::enqueue_card_outcome(t, 7L, "1.0", "s1", "vault", true, "{\"status\":\"granted\"}")
+  }, fn(e) { e })
+  match queued { Ok(_) => (); Err(e) => panic(e.message) }
+  let early = worker.tick(db, 1001L, restate_fn, restate_prepared, no_scan)
+  if restated.length() != 0 || early <= 0L { panic("not woken: still waiting " + early.to_string()) }
+  wake_card_outbox()
+  let now_seen = card_outbox_woken(worker, seen, 1002L)
+  if now_seen == seen { panic("the count moved") }
+  let _ = worker.tick(db, 1002L, restate_fn, restate_prepared, no_scan)
+  if restated.length() != 1 { panic("woken: its outcome written at once, got " + restated.length().to_string()) }
+  // (nothing moved since: no wake)
+  let before = worker.next_at
+  if card_outbox_woken(worker, now_seen, 1003L) != now_seen || worker.next_at != before { panic("no wake without a decision") }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "told_decided wakes the card outcome worker before anything that may return early" (w : World) {
+  station_sys::set_world(w)
+  let root = match txg_repo_root() { Some(r) => r; None => panic("no checkout") }
+  let path = root + "/pion/station-host/host_sessions/src/vault_cards.pion"
+  let text = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("read " + path) }
+  let after = text.split("fn VaultRuns::told_decided(")
+  if after.length() != 2 { panic("told_decided once") }
+  // (a decision whose request is read as none still queued its outcome)
+  if !after[1].split("self.door.decided(")[0].contains("wake_card_outbox()") { panic("told_decided wakes the worker first") }
+}

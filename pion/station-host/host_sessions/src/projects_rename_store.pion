@@ -270,7 +270,7 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
         for r in rows {
           let id = match sql_db::row_val(r,"id") { Num(v,_) => v.to_int64(); _ => 0L }
           last_id = id
-          let _ = t.run("UPDATE threads SET project = ?1 WHERE id = ?2",[base_codec::json_str(effective_to),sql_db::int64_to_json(id)])?
+          let _ = t.run_projects_live_thread_json("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id = ?2",[base_codec::json_str(effective_to),sql_db::int64_to_json(id)], sql_db::int64_to_json(id))?
           updated += 1
           thread_ids.push(id)
         }
@@ -305,7 +305,7 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
               let mut found_m = false
               for i in 0..<meta.length() { if meta[i].0 == pid { meta[i] = (pid,next_wm); found_m = true } }
               if !found_m { meta.push((pid,next_wm)) }
-              updated_map.push((pid,PProject::{project:Some(effective_to),rev:entry.rev,at:entry.at,ren:Some(next_wm.at.to_int64())}))
+              updated_map.push((pid,PProject::{folder:entry.folder,project:Some(effective_to),rev:entry.rev,at:entry.at,ren:Some(next_wm.at.to_int64())}))
               changed = true
             } else {
               updated_map.push(x)
@@ -325,16 +325,15 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
   })
 }
 
-fn notify_rename_commit(events : MemberEvents, res : RenameCommitResult) -> Unit {
-  for id in res.thread_ids {
-    let tid = sql_db::int64_to_json(id)
-    events.tell("thread",base_codec::json_obj([("id",tid),("entries",base_codec::json_arr([]))]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-    events.tell("chat-changed",base_codec::json_obj([("thread",tid)]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-    events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
-  }
+// (each chat it reclassified told once as changed: `MemberEvents::changed` says `chat-changed` for a thread with no
+// entries; off the actor kept in `later` for it)
+fn notify_rename_commit(events : Option[MemberEvents], res : RenameCommitResult, later~ : Option[EventsLater] = None) -> Unit {
+  let rows : Array[base_codec::Json] = []
+  for id in res.thread_ids { rows.push(comma_thread_row(sql_db::int64_to_json(id))) }
+  events_changed(events,later,rows)
   for item in res.preset_notifies {
     let (wk,sub) = item
     let d = base_codec::json_obj([("workspace",base_codec::json_str(wk))])
-    events.tell("presetProjects",d,base_codec::json_obj([("workspace",base_codec::json_str(wk)),("subs",base_codec::json_arr([base_codec::json_str(sub)]))]),Some("presetProjects\u{0}" + wk + "\u{0}" + sub))
+    events_tell(events,later,"presetProjects",d,base_codec::json_obj([("workspace",base_codec::json_str(wk)),("subs",base_codec::json_arr([base_codec::json_str(sub)]))]),Some("presetProjects\u{0}" + wk + "\u{0}" + sub))
   }
 }

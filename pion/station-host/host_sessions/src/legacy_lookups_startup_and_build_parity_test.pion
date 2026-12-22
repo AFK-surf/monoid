@@ -1,3 +1,4 @@
+import "station_sys"
 // Real-SQLite parity tests for:
 // `legacy-closed-index-startup`, `legacy-closed-index-build`,
 // `legacy-people-since-startup`, and `legacy-people-since-build`.
@@ -90,7 +91,8 @@ fn llsb_people_eq(db : sql_db::Db) -> Bool {
   diff1 == 0 && diff2 == 0
 }
 
-test "parity(legacy-closed-index-startup): bounded 40/400 install, writer-lock write/index races, rollback, v2 coexistence, and cleanup race" {
+test "parity(legacy-closed-index-startup): bounded 40/400 install, writer-lock write/index races, rollback, v2 coexistence, and cleanup race" (w : World) {
+  station_sys::set_world(w)
   // 1) Bounded installation across 40 vs 400 closed_cards
   let mut steps_40 = -1
   let mut steps_400 = -1
@@ -424,7 +426,8 @@ test "parity(legacy-closed-index-build): first-read probe vm_steps budget and ne
   }
 }
 
-test "parity(legacy-people-since-startup): bounded 40/400 install, writer-lock write/index races, and failed install rollback" {
+test "parity(legacy-people-since-startup): bounded 40/400 install, writer-lock write/index races, and failed install rollback" (w : World) {
+  station_sys::set_world(w)
   let people_ddl = "CREATE TABLE threads(id INTEGER PRIMARY KEY);" +
   "CREATE TABLE entries(thread INTEGER NOT NULL,n INTEGER NOT NULL,kind TEXT NOT NULL,ts TEXT,author_kind TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(thread,n));" +
   "CREATE UNIQUE INDEX entries_ts ON entries(thread,ts) WHERE ts IS NOT NULL;"

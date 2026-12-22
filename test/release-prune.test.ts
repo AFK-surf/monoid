@@ -15,6 +15,8 @@ import {
   listKeys,
   parseDeleteErrors,
   parseMaxSeconds,
+  parseWebDeltaBases,
+  parseWebFeedWasmBases,
   s3DeleteObjectsXml,
   signS3DeleteObjects,
   type Fetch,
@@ -115,19 +117,19 @@ test("Windows: a base's exe and its raw form stay together, a non-base's go toge
 test("Windows on ARM64: its installers go by its own feeds, never by x64's beside them", () => {
   const x64 = (n: number) => `desktop/stillfail-beta-0.1.${n}-x64-win.exe`;
   const arm = (n: number) => `desktop/stillfail-beta-0.1.${n}-arm64-win.exe`;
-  const mbui = (n: number) => `win/stillfail-mbui-${n}-arm64-win.exe`;
-  const keys = [3, 4, 5, 6].flatMap((n) => [x64(n), arm(n), `${arm(n)}.raw.zst`, `${arm(n)}.sig`, mbui(n)]);
+  const preview = (n: number) => `win/stillfail-mbui-${n}-arm64-win.exe`;
+  const keys = [3, 4, 5, 6].flatMap((n) => [x64(n), arm(n), `${arm(n)}.raw.zst`, `${arm(n)}.sig`, preview(n)]);
   const feeds = {
     "win/beta/latest.json": JSON.stringify({ versionCode: 6, file: x64(6) }),
     "win-arm64/beta/latest.json": JSON.stringify({ versionCode: 5, file: arm(5), deltas: [{ from: 4, file: `${arm(5)}.from-4.delta` }] }),
-    "win-arm64/mbui/latest.json": JSON.stringify({ versionCode: 4, file: mbui(4) }),
+    "win-arm64/mbui/latest.json": JSON.stringify({ versionCode: 4, file: preview(4) }),
   };
   const doomed = doomedOf(keys, feeds, null, NOW);
   // ARM64's: its feed's build, its base and what is newer stay (the .sigs are a beta's, 30 kept); x64's older ones go
   for (const n of [4, 5, 6]) assert.ok(!doomed.includes(arm(n)) && !doomed.includes(`${arm(n)}.raw.zst`), arm(n));
   assert.ok(doomed.includes(arm(3)) && doomed.includes(`${arm(3)}.raw.zst`));
   assert.deepEqual([3, 4, 5, 6].filter((n) => doomed.includes(x64(n))), [3, 4, 5]);
-  assert.deepEqual([3, 4, 5, 6].filter((n) => doomed.includes(mbui(n))), [3]);
+  assert.deepEqual([3, 4, 5, 6].filter((n) => doomed.includes(preview(n))), [3]);
 });
 
 test("the station's own archives: while their channel's feed names them, as its build or a base, or are newer", () => {
@@ -266,6 +268,43 @@ test("the station's readers and opt-in Pion station in the prebuilt store: older
   putAt.set(unreadStationPion, NaN);
   assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt), old);
   assert.deepEqual(doomedOf(keys, {}, null, NOW), [], "none goes without times");
+});
+
+test("web-deltas: pruned after 14 days, bases.json never deleted, active bases protected and null keeps all bases", () => {
+  const day = 86400;
+  const h1 = "0123456789abcdef";
+  const h2 = "fedcba9876543210";
+  const h3 = "1111222233334444";
+  const oldDelta = `web-deltas/stillfail_web-${h1}-to-${h2}.delta`;
+  const youngDelta = `web-deltas/core-${h1}-to-${h2}.delta`;
+  const activeBase = `web-deltas/bases/stillfail_web-${h1}.wasm.zst`;
+  const staleBase = `web-deltas/bases/core-${h3}.wasm.zst`;
+  const manifest = "web-deltas/bases.json";
+  const keys = [oldDelta, youngDelta, activeBase, staleBase, manifest];
+  const putAt = new Map<string, number>([
+    [oldDelta, NOW - 15 * day],
+    [youngDelta, NOW - 13 * day],
+    [activeBase, NOW - 30 * day],
+    [staleBase, NOW - 15 * day],
+    [manifest, NOW - 90 * day],
+  ]);
+  const activeBases = parseWebDeltaBases(JSON.stringify({ stillfail_web: [h1], core: [h2] }));
+  assert.ok(activeBases !== null);
+  assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt, activeBases), [oldDelta, staleBase]);
+  // When bases.json could not be read (null), conservatively retain all bases/*.wasm.zst while still pruning old deltas.
+  assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt, null), [oldDelta]);
+  assert.equal(parseWebDeltaBases("not json"), null);
+  assert.equal(parseWebDeltaBases("{}"), null, "missing arrays must fail closed to null");
+  assert.equal(parseWebDeltaBases('{"stillfail_web":[]}'), null, "missing core array must fail closed to null");
+  assert.equal(parseWebDeltaBases('{"stillfail_web":["not-hex"],"core":[]}'), null, "invalid hash must fail closed to null");
+  // web.json wasmHashes protects active stable bases too
+  const stableSet = parseWebFeedWasmBases(JSON.stringify({
+    version: "0.1.100",
+    wasmHashes: { "stillfail_web.wasm": h1.repeat(4), "core.wasm": h3.repeat(4) },
+  }));
+  assert.ok(stableSet !== null);
+  assert.deepEqual([...stableSet].sort(), [`core-${h3}`, `stillfail_web-${h1}`]);
+  assert.deepEqual(doomedOf(keys, {}, null, NOW, putAt, stableSet), [oldDelta], "stable base from web.json stays protected");
 });
 
 // Asking Cloudflare's API: a fetch that answers from a script, and a sleep that only writes down how long it was asked.

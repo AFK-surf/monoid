@@ -110,12 +110,11 @@ test "parity(latest-read-bounded): rowid end-seek EXPLAIN QUERY PLAN and multi-v
 
   // Single viewer with 5,000 chats: exact hit & missing chat via primary key seek
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for th in 1..<5001 {
-      let _ = t.run(
-        "INSERT INTO reads(viewer,thread,n,at) VALUES('a',?1,?1,?1)",
-        [sql_db::int64_to_json(th.to_int64())],
-      )?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(th) AS (SELECT 1 UNION ALL SELECT th + 1 FROM seq WHERE th < 5000) " +
+      "INSERT INTO reads(viewer,thread,n,at) SELECT 'a', th, th, th FROM seq",
+      [],
+    )?
     Ok(())
   })
   debug_assert(lrb_last_read(db, 4999L) == Some(4999L), "5000-chat single viewer hit")
@@ -128,18 +127,14 @@ test "parity(latest-read-bounded): rowid end-seek EXPLAIN QUERY PLAN and multi-v
     let (viewers, chats, negative) = c
     let db_c = lrm_open_mem()
     let _ = db_c.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for v in 0..<viewers {
-        let vname = "person-" + v.to_string()
-        for th in 1..<(chats + 1) {
-          let id = (v * chats + th).to_int64()
-          let rid = if negative { -id } else { id }
-          let rv = (v * 1000 + th).to_int64()
-          let _ = t.run(
-            "INSERT INTO reads(rowid,viewer,thread,n,at) VALUES(?1,?2,?3,?4,?4)",
-            [sql_db::int64_to_json(rid), base_codec::json_str(vname), sql_db::int64_to_json(th.to_int64()), sql_db::int64_to_json(rv)],
-          )?
-        }
-      }
+      let rid_expr = if negative { "-(v.i * ?2 + j.th)" } else { "(v.i * ?2 + j.th)" }
+      let _ = t.run(
+        "WITH RECURSIVE v(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM v WHERE i + 1 < ?1), " +
+        "j(th) AS (SELECT 1 UNION ALL SELECT th + 1 FROM j WHERE th < ?2) " +
+        "INSERT INTO reads(rowid,viewer,thread,n,at) " +
+        "SELECT " + rid_expr + ", 'person-' || v.i, j.th, v.i * 1000 + j.th, v.i * 1000 + j.th FROM v CROSS JOIN j",
+        [base_codec::json_int(viewers), base_codec::json_int(chats)],
+      )?
       Ok(())
     })
     let expect = ((viewers - 1) * 1000 + chats).to_int64()
@@ -153,12 +148,11 @@ test "parity(latest-read-bounded): rowid end-seek EXPLAIN QUERY PLAN and multi-v
   for other_chats in [50, 500] {
     let db_b = lrm_open_mem()
     let _ = db_b.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for th in 1..<(other_chats + 1) {
-        let _ = t.run(
-          "INSERT INTO reads(viewer,thread,n,at) VALUES('v0',?1,?1,?1)",
-          [sql_db::int64_to_json(th.to_int64())],
-        )?
-      }
+      let _ = t.run(
+        "WITH RECURSIVE seq(th) AS (SELECT 1 UNION ALL SELECT th + 1 FROM seq WHERE th < ?1) " +
+        "INSERT INTO reads(viewer,thread,n,at) SELECT 'v0', th, th, th FROM seq",
+        [base_codec::json_int(other_chats)],
+      )?
       let _ = t.run("INSERT INTO reads(viewer,thread,n,at) VALUES('v0',999999,77,77)", [])?
       Ok(())
     })

@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/efforts-upgrade-bounded.test.ts`:
 // bounded small-store `sessions_efforts` index installation, multi-connection
 // fallback while another writer updates sessions, concurrent growth guard,
@@ -92,7 +93,8 @@ test "parity(efforts-upgrade-bounded): opening an older database does not build 
   eub_assert(vm_by_count[1] == vm_by_count[2], "skip probe vm_steps must stay invariant across 400 vs 1000 rows: " + vm_by_count[1].to_string() + " vs " + vm_by_count[2].to_string())
 }
 
-test "parity(efforts-upgrade-bounded): an old large store answers effort choices while another connection changes sessions" {
+test "parity(efforts-upgrade-bounded): an old large store answers effort choices while another connection changes sessions" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/eub-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let path = dir + "/store.sqlite"

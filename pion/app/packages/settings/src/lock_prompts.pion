@@ -94,7 +94,7 @@ pub fn lock_prompts(core : Core, free : Bool) -> Unit {
 
 ///|
 /// Show the device and what it asks for before revealing the code. Close when this request ends.
-fn pair_sheet(core : Core, r : codec::Json) -> Unit {
+pub fn pair_sheet(core : Core, r : codec::Json) -> Unit {
   let rv = Some(r)
   let device = text(rv, "device")
   let ask = ask_of(r)
@@ -102,7 +102,7 @@ fn pair_sheet(core : Core, r : codec::Json) -> Unit {
   let live = fn() { now() is Some(Some(_)) }
   let accepted = signals::signal(false)
   // (put up once: closed by hand or by the core's drop alike, not again)
-  prompts_closed.push(ask)
+  if !prompts_closed.contains(ask) { prompts_closed.push(ask) }
   // A request from the same device may have replaced this one while the panel closes.
   let mut finished = false
   let finish = fn(deny : Bool) {
@@ -187,7 +187,8 @@ fn pair_sheet(core : Core, r : codec::Json) -> Unit {
             code_box
             .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(pair_code_val), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore
@@ -268,7 +269,7 @@ pub fn open_pending_approval(core : Core, r : codec::Json) -> Unit {
 }
 
 ///|
-fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
+pub fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
   let rv = Some(r)
   let pid = text(rv, "id")
   let now = fn() { prompt_now(core, "pendingApprovals", fn(x) { text(Some(x), "id") == pid }) }
@@ -322,7 +323,7 @@ fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
         )
       }
       close()
-    }, tone=.Primary, disabled=fn() { !live() || approving() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    }, tone=.Primary, busy=approving, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
   }
   sf::panel_nodes(tr("web-pages.security.pendingTitle"), from=.Unanchored, foot=foot, fn(v, close) {
@@ -371,7 +372,8 @@ fn pending_approval_sheet(core : Core, r : codec::Json) -> Unit {
             code_box
             .shrink(.Is(1.0), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), look=ui::style_words(pair_code_val), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_runs(.By(fn() { [text::span(text(shown(), "deviceCode"), mono=true, bold=true, color=sf::theme().p.text)] }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+            .words_look(.By(fn() { ui::style_words(pair_code_val) }), loc="src/sfapp/settings/lock_prompts.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
           |> ignore

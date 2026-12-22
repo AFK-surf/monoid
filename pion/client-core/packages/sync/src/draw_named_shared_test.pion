@@ -1,0 +1,236 @@
+// `DrawReads::named` takes what a page's other list (the links of `chat.draw`, the opened list of
+// `chat.with_opened`) read of `chat` as it stands now, in either order, never a listed chat's record the links never
+// read, nothing read at another generation of `chat`, and nothing let go of by either.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn dns_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("draw_named_shared_test failed: " + msg)
+  }
+}
+
+fn dns_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql error: " + e.message)
+  }
+}
+
+fn dns_chat(db : sql::Sql, id : String, archived : Int, title : String) -> Unit {
+  let _ = dns_ok(db.run_typed(
+    "INSERT INTO chat (station, id, session, title, thread, archived, ord, mine, json) VALUES ('ws/a', ?1, ?1, ?2, 7, ?3, 1, 0, ?4)",
+    params=[sql::SqlParam::Text(id), sql::SqlParam::Text(title), sql::SqlParam::Int(archived), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("session", base_codec::json_str(id)), ("title", base_codec::json_str(title)), ("thread", base_codec::json_int(7))])))],
+  ))
+}
+
+fn dns_named(s : sqlite_shell::SqliteShell) -> Int {
+  let mut n = 0
+  for q in s.ran {
+    if q == store::sql_chat_named_many() { n += 1 }
+  }
+  n
+}
+
+fn dns_text(m : Map[String, store::ChatNamed]) -> String {
+  let parts : Array[String] = []
+  let keys = m.keys()
+  keys.sort()
+  for k in keys {
+    match m.get(k) {
+      Some(c) => parts.push(k + "=" + c.id + "|" + c.marked.to_string() + "|" + (match c.json { Some(j) => j; None => "-" }) + "|" + c.title.unwrap_or("-") + "|" + c.thread.unwrap_or(-1).to_string() + "|" + c.archived.to_string() + "|" + c.mine.to_string())
+      None => ()
+    }
+  }
+  parts.join(";")
+}
+
+fn dns_setup(name : String) -> (sqlite_shell::SqliteShell, sql::Sql, Array[(String, String)], Array[(String, String)]) {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  seed_empty_account(s, name)
+  let db = dns_ok(store::open_account_db(s.sh, name)).db
+  // Ten opened, nine archived, one listed; and three named that are not kept.
+  for i in 0..<9 { dns_chat(db, "old-" + i.to_string(), 1, "old " + i.to_string()) }
+  dns_chat(db, "live", 0, "live")
+  let archived_or_gone : Array[(String, String)] = []
+  for i in 0..<9 { archived_or_gone.push(("ws/a", "old-" + i.to_string())) }
+  for i in 0..<3 { archived_or_gone.push(("ws/a", "gone-" + i.to_string())) }
+  let all = archived_or_gone.copy()
+  all.push(("ws/a", "live"))
+  (s, db, archived_or_gone, all)
+}
+
+test "chat.draw's links then chat.with_opened read archived and missing opened chats once" {
+  let (s, db, archived_or_gone, all) = dns_setup("draw-then-opened")
+  // What each list reads alone.
+  let links_alone = dns_text(DrawReads::new().named(NamedSeq::new(), db, all, true, chat_gen=5L))
+  let opened_alone = dns_text(DrawReads::new().named(NamedSeq::new(), db, all, false))
+  s.ran.clear()
+  // Links first: every opened one archived or gone is not read again.
+  let d = DrawReads::new()
+  dns_must(dns_text(d.named(NamedSeq::new(), db, archived_or_gone, true, chat_gen=5L)) != "", "links read")
+  dns_must(dns_named(s) == 1, "links read once")
+  let opened = d.named(NamedSeq::new(), db, archived_or_gone, false, chat_gen=5L)
+  dns_must(dns_named(s) == 1, "the opened list reads none again: " + dns_named(s).to_string())
+  dns_must(dns_text(opened) == dns_text(DrawReads::new().named(NamedSeq::new(), db, archived_or_gone, false)), "the same as read alone")
+  // A listed one's record the links never read: read.
+  let d2 = DrawReads::new()
+  let _ = d2.named(NamedSeq::new(), db, all, true, chat_gen=5L)
+  s.ran.clear()
+  dns_must(dns_text(d2.named(NamedSeq::new(), db, all, false, chat_gen=5L)) == opened_alone, "with the listed one, the same as alone")
+  dns_must(dns_named(s) == 1, "the listed one read")
+  // Its links again read nothing, and are as alone.
+  s.ran.clear()
+  dns_must(dns_text(d2.named(NamedSeq::new(), db, all, true, chat_gen=5L)) == links_alone, "links again the same")
+  dns_must(dns_named(s) == 0, "links again read nothing")
+  db.close()
+  s.dispose()
+}
+
+test "chat.with_opened then chat.draw's links read nothing again, only at the same generation" {
+  let (s, db, _, all) = dns_setup("opened-then-draw")
+  let links_alone = dns_text(DrawReads::new().named(NamedSeq::new(), db, all, true, chat_gen=5L))
+  let d = DrawReads::new()
+  s.ran.clear()
+  let _ = d.named(NamedSeq::new(), db, all, false, chat_gen=5L)
+  dns_must(dns_named(s) == 1, "opened read once")
+  // (`chat_opened` says the generation its list was read at once it is made)
+  d.opened_chat_gen = 5L
+  let links = d.named(NamedSeq::new(), db, all, true, chat_gen=5L)
+  dns_must(dns_named(s) == 1, "links read none again: " + dns_named(s).to_string())
+  dns_must(dns_text(links) == links_alone, "links as read alone, records let go of: " + dns_text(links) + " vs " + links_alone)
+  // At another generation of `chat`, each reads what it has not itself.
+  let d2 = DrawReads::new()
+  let _ = d2.named(NamedSeq::new(), db, all, false, chat_gen=5L)
+  d2.opened_chat_gen = 5L
+  s.ran.clear()
+  let _ = d2.named(NamedSeq::new(), db, all, true, chat_gen=6L)
+  dns_must(dns_named(s) == 1, "another generation reads the links")
+  let d3 = DrawReads::new()
+  let _ = d3.named(NamedSeq::new(), db, all, true, chat_gen=5L)
+  s.ran.clear()
+  let _ = d3.named(NamedSeq::new(), db, all, false, chat_gen=6L)
+  dns_must(dns_named(s) == 1, "another generation reads the opened list")
+  // None known (-2): nothing taken.
+  let d4 = DrawReads::new()
+  let _ = d4.named(NamedSeq::new(), db, all, true)
+  s.ran.clear()
+  let _ = d4.named(NamedSeq::new(), db, all, false)
+  dns_must(dns_named(s) == 1, "no generation known, nothing taken")
+  db.close()
+  s.dispose()
+}
+
+test "what either list let go of is read again, and links carried from another generation are not lent" {
+  let (s, db, archived_or_gone, _) = dns_setup("forgotten")
+  let d = DrawReads::new()
+  let _ = d.named(NamedSeq::new(), db, archived_or_gone, true, chat_gen=5L)
+  d.opened_chat_gen = 5L
+  let _ = d.named(NamedSeq::new(), db, archived_or_gone, false, chat_gen=5L)
+  // As `forget_drawn_named_pages` lets go of a station's: both lists.
+  for facts in [d.opened, d.linked] {
+    for k in facts.keys() {
+      if k.starts_with("ws/a\u{1}old-0") { facts.remove(k) }
+    }
+  }
+  s.ran.clear()
+  let _ = d.named(NamedSeq::new(), db, archived_or_gone, false, chat_gen=5L)
+  dns_must(dns_named(s) == 1, "the opened list reads what was let go of")
+  s.ran.clear()
+  let _ = d.named(NamedSeq::new(), db, archived_or_gone, true, chat_gen=5L)
+  dns_must(dns_named(s) == 0, "the links take it of the opened list read again")
+  // Links carried over a write of `chat` (generation 6) are not lent to the opened list at 6.
+  let d2 = DrawReads::new()
+  let _ = d2.named(NamedSeq::new(), db, archived_or_gone, true, chat_gen=5L)
+  let more = archived_or_gone.copy()
+  more.push(("ws/a", "gone-9"))
+  let _ = d2.named(NamedSeq::new(), db, more, true, chat_gen=6L)
+  s.ran.clear()
+  let _ = d2.named(NamedSeq::new(), db, archived_or_gone, false, chat_gen=6L)
+  dns_must(dns_named(s) == 1, "links carried from 5 are not lent at 6")
+  db.close()
+  s.dispose()
+}
+
+test "chat.draw's links read with their records and chat.with_opened take every one of each other, as read alone" {
+  let (s, db, _, all) = dns_setup("draw-with-records")
+  let opened_alone = dns_text(DrawReads::new().named(NamedSeq::new(), db, all, false))
+  let links_alone = dns_text(DrawReads::new().named(NamedSeq::new(), db, all, true, chat_gen=5L, with_records=true))
+  dns_must(links_alone.contains("live|false|{") && opened_alone.contains("live|false|{"), "the listed one's record read")
+  // (the links read an archived one's record too, what its agents are; the opened list reads none of it)
+  dns_must(links_alone.contains("old-0|false|{") && opened_alone.contains("old-0|false|-|"), "an archived one's record read by the links alone: " + links_alone)
+  // (links first: the opened list reads nothing again, the listed one too)
+  let d = DrawReads::new()
+  s.ran.clear()
+  let _ = d.named(NamedSeq::new(), db, all, true, chat_gen=5L, with_records=true)
+  dns_must(dns_named(s) == 1, "links read once")
+  dns_must(dns_text(d.named(NamedSeq::new(), db, all, false, chat_gen=5L)) == opened_alone && dns_named(s) == 1, "the opened list reads none again")
+  // (the opened list first: the links take its records as they are)
+  let d2 = DrawReads::new()
+  let _ = d2.named(NamedSeq::new(), db, all, false, chat_gen=5L)
+  d2.opened_chat_gen = 5L
+  s.ran.clear()
+  dns_must(dns_text(d2.named(NamedSeq::new(), db, all, true, chat_gen=5L, with_records=true)) == links_alone && dns_named(s) == 1, "links read the archived ones' records alone, the rest kept")
+  s.ran.clear()
+  dns_must(dns_text(d2.named(NamedSeq::new(), db, all, true, chat_gen=5L, with_records=true)) == links_alone && dns_named(s) == 0, "links again read nothing")
+  // (the links read before without records hold nothing for a read with them)
+  let d3 = DrawReads::new()
+  let _ = d3.named(NamedSeq::new(), db, all, true, chat_gen=5L)
+  s.ran.clear()
+  dns_must(dns_text(d3.named(NamedSeq::new(), db, all, true, chat_gen=5L, with_records=true)) == links_alone && dns_named(s) == 1, "read again with records")
+  db.close()
+  s.dispose()
+}
+
+test "a linked chat's agents made once for its record and language however many mentions draw them, again as its model moves" {
+  let d = DrawReads::new()
+  let rec = fn(model : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str("c-1")), ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-1")), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str(model))])]))]))
+  }
+  let k = "ws/a\u{1}c-1"
+  let first = d.agents_of(k, Some(rec("claude-opus-5-5")), "zh")
+  dns_must(base_codec::json_stringify(base_codec::json_arr(first)) == "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]", "its maker")
+  // (thirty mentions of it, drawn twice: the very list made the first time, nothing parsed again)
+  for _ in 0..<60 {
+    dns_must(physical_equal(d.agents_of(k, Some(rec("claude-opus-5-5")), "zh"), first), "the list made once")
+  }
+  // (its agent's model moved: made anew; another language too; none for a chat with no record, nothing kept of it)
+  let moved = d.agents_of(k, Some(rec("gpt-6.2")), "zh")
+  dns_must(base_codec::json_stringify(base_codec::json_arr(moved)) == "[{\"runtime\":\"claude\",\"maker\":\"openai\"}]", "its new maker")
+  dns_must(!physical_equal(d.agents_of(k, Some(rec("gpt-6.2")), "en"), moved), "made again in another language")
+  dns_must(d.agents_of("ws/a\u{1}gone", None, "zh").is_empty() && !d.linked_agents.contains("ws/a\u{1}gone"), "none without a record")
+  // (its key let go of by the links read again without it)
+  let (s, db, _, _) = dns_setup("agents-let-go")
+  let _ = d.named(NamedSeq::new(), db, [("ws/a", "live")], true, with_records=true)
+  dns_must(!d.linked_agents.contains(k), "let go of with its key")
+  db.close()
+  s.dispose()
+}
+
+test "cold draw shares linked chats with the opened list before a flush" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-cold-draw", 0)
+  core.station_searches.clear()
+  dns_must(core.chat_gen_now() == -2L, "no observer yet")
+  let links : Array[String] = []
+  for i in 0..<20 {
+    let id = "sub-" + i.to_string()
+    let st = if i % 5 == 4 { "b" } else { "a" }
+    links.push("[link](https://app.still.fail/o/ws/" + st + "/" + id + ")")
+  }
+  let view = base_codec::json_obj([("messages", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(links.join(" ")))])]))])
+  let memo = DrawReads::new()
+  let start = s.ran.length()
+  let drawn = core.draw_files_and_links(view, CO_ST, memo, "en")
+  dns_must(memo.linked_chat_gen >= 0L && co_ran(s, start, store::sql_chat_named_many()) == 1, "links read at a known generation")
+  core.opened_meta.clear()
+  let from = s.ran.length()
+  let value = core.with_opened(drawn, CO_ST, Some(7), Some("parent-0"), "en", draw=Some(memo))
+  dns_must(base_codec::json_stringify(value).contains("sub-0") && co_ran(s, from, store::sql_chat_named_many()) == 0 && co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 0, "all shared without the store cache")
+  s.dispose()
+}

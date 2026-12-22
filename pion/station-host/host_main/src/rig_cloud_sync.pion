@@ -1,11 +1,12 @@
 import "base_codec"
 import "host_devices"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "station_sys"
 
 fn read_optional_snapshot(w : World, path : String) -> Option[String] {
-  match fs_read(w, path) {
+  match host_native::station_text(w, path) {
     Ok(s) => Some(s)
     Err(_) => None
   }
@@ -68,6 +69,34 @@ fn trigger_became_rig_stop(w : World, data : String, stop : host_runtime::Cancel
   true
 }
 
+fn trigger_became_whole_stop(w : World, data : String, stop : host_runtime::CancelToken) -> Bool {
+  io_eprintln(w, "station has a full workspace now: triggering handover to whole process")
+  if request_launcher_handover(data) {
+    // Launcher takes one handover at a time; keep retrying every 5 s until this process stops.
+    return false
+  }
+  host_runtime::cancel(stop)
+  true
+}
+
+fn should_yield_mode(raw : String, yield_on_became_rig : Bool, yield_on_became_whole : Bool) -> Int {
+  if yield_on_became_rig && is_rig_raw_cloud_json(raw) && !has_rig_due_in_raw_cloud_json(raw) {
+    1
+  } else if yield_on_became_whole && has_full_membership_in_raw_cloud_json(raw) {
+    2
+  } else {
+    0
+  }
+}
+
+fn trigger_mode_yield_stop(w : World, data : String, stop : host_runtime::CancelToken, kind : Int) -> Bool {
+  if kind == 1 {
+    trigger_became_rig_stop(w, data, stop)
+  } else {
+    trigger_became_whole_stop(w, data, stop)
+  }
+}
+
 fn sync_rig_person_chains_if_changed(
   read_snapshot : () -> Option[String],
   last_seen : Option[Option[String]],
@@ -86,6 +115,7 @@ fn run_rig_cloud_sync_watcher(
   plane : host_mesh::PlaneInbox,
   stop : host_runtime::CancelToken,
   yield_on_became_rig : Bool = false,
+  yield_on_became_whole : Bool = false,
 ) -> Unit {
   let cloud_path = data + "/mesh/cloud.json"
   let grants_path = data + "/rig/grants.json"
@@ -93,11 +123,16 @@ fn run_rig_cloud_sync_watcher(
   let mut last_cloud = read_optional_snapshot(w, cloud_path)
   let mut last_grants = read_optional_snapshot(w, grants_path)
   let mut handover_retry_at : Int64 = -1L
-  if yield_on_became_rig {
+  let mut handover_kind = 0
+  if yield_on_became_rig || yield_on_became_whole {
     match last_cloud {
-      Some(raw) if is_rig_raw_cloud_json(raw) && !has_rig_due_in_raw_cloud_json(raw) => {
-        if trigger_became_rig_stop(w, data, stop) { return }
-        handover_retry_at = clock_monotonic_us() / 1000L + 5000L
+      Some(raw) => {
+        let kind = should_yield_mode(raw, yield_on_became_rig, yield_on_became_whole)
+        if kind != 0 {
+          if trigger_mode_yield_stop(w, data, stop, kind) { return }
+          handover_kind = kind
+          handover_retry_at = clock_monotonic_us() / 1000L + 5000L
+        }
       }
       _ => ()
     }
@@ -140,7 +175,7 @@ fn run_rig_cloud_sync_watcher(
         }
       })
     }
-    let rig_events = host_devices::DeviceEventsQueue::new()
+    let rig_events = host_devices::DeviceEventsQueue::new(notices=false)
     devices.subscribe_device_events(rig_events)
     let dev_changes = devices.clone()
     spawn(s, fn() -> Unit { watch_rig_changes(w, data, move dev_changes, plane, rig_events) })
@@ -186,7 +221,7 @@ fn run_rig_cloud_sync_watcher(
       if host_runtime::cancelled(stop) { break }
       let now_ms = clock_monotonic_us() / 1000L
       if handover_retry_at >= 0L && now_ms >= handover_retry_at {
-        if trigger_became_rig_stop(w, data, stop) { break }
+        if trigger_mode_yield_stop(w, data, stop, handover_kind) { break }
         handover_retry_at = now_ms + 5000L
         continue
       }
@@ -199,12 +234,16 @@ fn run_rig_cloud_sync_watcher(
       let grants_changed = cur_grants != last_grants
       last_grants = cur_grants
       if roster_changed || grants_changed {
-        if yield_on_became_rig && handover_retry_at < 0L {
+        if (yield_on_became_rig || yield_on_became_whole) && handover_retry_at < 0L {
           match cur_cloud {
-            Some(raw) if is_rig_raw_cloud_json(raw) && !has_rig_due_in_raw_cloud_json(raw) => {
-              if trigger_became_rig_stop(w, data, stop) { break }
-              handover_retry_at = now_ms + 5000L
-              continue
+            Some(raw) => {
+              let kind = should_yield_mode(raw, yield_on_became_rig, yield_on_became_whole)
+              if kind != 0 {
+                if trigger_mode_yield_stop(w, data, stop, kind) { break }
+                handover_kind = kind
+                handover_retry_at = now_ms + 5000L
+                continue
+              }
             }
             _ => ()
           }

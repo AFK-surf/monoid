@@ -11,6 +11,13 @@ the same.
   with `renameat2(RENAME_NOREPLACE)` there, so the complete key appears atomically without overwriting an existing
   identity that may already be trusted. Other platforms keep upstream's hard-link publication. `src/keys/cert.rs` also
   builds the Android TV Remote v2 client identity and reads the paired TV's RSA key using the same X.509 library.
+  Its rustls runs on aws-lc-rs, not ring (Cargo.toml, src/tls/config.rs, tests/tls.rs, tests/tls_device/tls_device.rs):
+  the provider the rest of client/ links, so Android's app and the station carry one TLS crypto library.
+  `TlsClientConfig::adb` keeps ring's classical key exchange group order (X25519, P-256, P-384) and initial X25519 key
+  share (signature schemes additionally advertise AWS-LC's P-521 and ML-DSA); the tests' device offers X25519 and P-256
+  alone, so it takes the host's X25519 share as adbd's BoringSSL does. AWS-LC accepts an identity key with public
+  exponent 3 (ring refused below 65537); adb's keys use 65537. `curve25519-dalek` is bumped from 4 to 5 (Cargo.toml) to
+  share one copy with iroh's `ed25519-dalek`.
 
 - **PermissionFlow** (Swift, EYHN/PermissionFlow at 9b02967, as Cue's Computer Use pins it; only SystemSettingsKit and
   PermissionFlow; station/native/screen uses it for its permission window)
@@ -52,12 +59,17 @@ the same.
   - src/socket.rs: a failed send on one interface (a VM bridge that takes no multicast) is logged at debug, not
     error, and failing on every interface is said once when it starts (and once when it ends), not with every
     announcement: both recur with each one (twice a second on a Mac that denies the process the local network).
+  - src/guardian.rs, src/receiver.rs: receivers exit on `NoMoreSenders` so `RemoveInterface` actually stops the
+    per-interface task and drops its UDP 5353 socket instead of leaking it; `guardian` holds the main v4/v6 receiver
+    handles, ignores duplicate `AddInterface` requests, and keeps running when a dynamic interface receiver exits.
 - **iroh-mdns-address-lookup 0.4.0** (src/lib.rs)
   - Multicast goes out on, and is received from, every local IPv4 interface (swarm-discovery's `add_interface_v4`),
     not only the default route's. A machine on two networks was only announced on the first.
   - Without advertising (still.fail's devices: they only look stations up), the interfaces are still joined.
   - A republish (same addresses and TXT) is not a new discovery: `Peer`'s equality includes when it was seen, so
     every mDNS packet reached the endpoint as new addresses (also reported upstream-side in rayfish/rayfish#161).
+  - (Cargo.toml) iroh without its default features: they turn on `tls-ring`, which linked ring into every app beside
+    the aws-lc-rs its users choose (`libs/mesh-transport`'s provider); each user names the iroh features it needs.
 
 
 
@@ -73,12 +85,16 @@ the same.
     anew, reads back; each lookup of an endpoint asked, first answered, done), lines per DHT kept for the app's
     performance record while it is on (client/shell's `dht.said`), bounded and rate-limited. Ours alone.
 
-- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, look up the
-  default-route interface via `netdev::interface::get_default_interface()` (Win32 IP Helper API `GetAdaptersAddresses`
-  and UDP route lookup, reusing `iface.default` from `get_state()`) instead of out-of-process WMI/COM
-  (`Win32_IP4RouteTable`). Under Windows WMI/memory pressure, `WMIConnection::new()` / `Win32_IP4RouteTable` hung for
-  10–33+ minutes across every `iroh::Endpoint::bind()` (`bindStation`, `Scopes::configure`, `keep::probe`, `keep::hold`),
-  and returned `"0.0.0.0"` rather than the adapter GUID key stored in `State.interfaces`.
+- **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, the
+  default-route interface and the home router come from the routing table (`GetBestRoute2`, a local lookup that sends
+  nothing) and interfaces from `netdev` built without its `gateway` feature. Upstream asked WMI/COM
+  (`Win32_IP4RouteTable`), which under WMI/memory pressure hung for 10–33+ minutes across every
+  `iroh::Endpoint::bind()` and named `"0.0.0.0"` rather than the adapter GUID `State.interfaces` keys. `netdev`'s
+  `gateway` lookup calls `SendARP` for each gateway on every enumeration, and tcpip.sys answers it by resetting the
+  gateway's neighbor entry and resolving it again (ETW TCPIP 1592), dropping the machine's outbound packets meanwhile;
+  never turn that feature on for Windows. On Linux and Android (`Cargo.toml`), the netlink crates are aligned to
+  upstream 0.20.0 (`netlink-packet-core 0.9`, `netlink-packet-route 0.33`, `netlink-proto 0.13`, `netlink-sys 0.9`,
+  matching `netdev 0.46`) so only one copy is linked.
 
 - **noq-udp 1.3.0** (src/linux.rs): no UDP segmentation offload (GSO) on Android, each datagram sent on its own. An
   Android emulator's network accepts a segmented burst and drops all of it; QUIC on a direct path then got nothing

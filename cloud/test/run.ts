@@ -2,51 +2,56 @@
 // each file's process. Arguments go to `node --test`; any not starting with "-" are the files to run instead of all.
 // The tests stay on tsx: the sources import each other without extensions (some 250 imports), which Node's own
 // TypeScript does not resolve. This file and test/bundles.ts import none, so Node runs them itself.
-import { spawn } from "node:child_process";
-import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { spawn, type ChildProcess } from "node:child_process";
+import { accessSync, constants, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
-import { run } from "node:test";
-import { spec } from "node:test/reporters";
 import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
-// Measured on Linux x64 (pvg-office-2, 2026-12-07, all 55 files, 4-way, sum 491.4 s / wall 138.7 s): run the heaviest
-// files first so install.test.ts (~107 s) and feedback.test.ts (~32 s) start at t=0 rather than mid-alphabet at the tail.
-// Like scripts/core-slice.sh, re-measure periodically as test files grow or are renamed (missing names are skipped).
-const SLOW_FIRST = [
-  "test/install.test.ts",
-  "test/feedback.test.ts",
-  "test/workspaces.test.ts",
-  "test/lifecycle.test.ts",
-  "test/telemetry.test.ts",
-  "test/memberships.test.ts",
-  "test/sockets.test.ts",
-  "test/events.test.ts",
-  "test/revoked-events.test.ts",
-  "test/admin.test.ts",
-  "test/hub-load.test.ts",
-  "test/added-mail.test.ts",
-  "test/rigs.test.ts",
-  "test/relay.test.ts",
-  "test/push.test.ts",
-  "test/email-login.test.ts",
-  "test/lock-coordination.test.ts",
-  "test/admin-operations.test.ts",
-  "test/lock-forks.test.ts",
-];
+// Slowest files' weights (ms) for longest-processing-time (LPT) shard packing across worker processes
+// (reflecting post-warmSlot reuse timings so shell/oracle/timer-bound files balance evenly against harness files).
+const FILE_WEIGHT_MS: Record<string, number> = {
+  "test/install-rollback.test.ts": 25000,
+  "test/org-oracle.test.ts": 19500,
+  "test/lifecycle.test.ts": 19000,
+  "test/install.test.ts": 16000,
+  "test/install-move.test.ts": 12500,
+  "test/events.test.ts": 12500,
+  "test/workspaces.test.ts": 10000,
+  "test/memberships.test.ts": 10000,
+  "test/lock-coordination.test.ts": 10000,
+  "test/org-rbac.test.ts": 9500,
+  "test/sockets.test.ts": 9000,
+  "test/feedback.test.ts": 9000,
+  "test/relay-rollup.test.ts": 8500,
+  "test/admin-scale-last-seen.test.ts": 8500,
+  "test/revoked-events.test.ts": 8000,
+  "test/admin.test.ts": 7500,
+  "test/admin-scale-cursors.test.ts": 7500,
+  "test/org-security.test.ts": 7500,
+  "test/org-ui-config.test.ts": 7000,
+  "test/admin-hardening.test.ts": 6500,
+  "test/push.test.ts": 6000,
+  "test/provision-keys.test.ts": 6000,
+  "test/rigs.test.ts": 6000,
+  "test/admin-scale.test.ts": 6000,
+  "test/telemetry.test.ts": 5500,
+  "test/key-revocation.test.ts": 5000,
+  "test/org-hardening.test.ts": 5000,
+  "test/hub-load.test.ts": 5000,
+  "test/afk-login.test.ts": 4500,
+  "test/org-pbt.test.ts": 3000,
+};
+const DEFAULT_WEIGHT_MS = 1000;
 
 const args = process.argv.slice(2);
 const flags = args.filter((a) => a.startsWith("-"));
 const named = args.filter((a) => !a.startsWith("-"));
-// Each file by name, never a glob: a process naming one test file is taken for that file's by scripts/check.sh
-// (`open_tests`), which signals it to say what hung.
+// Each file by name, never a glob.
 const files = (() => {
   if (named.length > 0) return named;
-  const all = new Set(readdirSync("test").filter((f) => f.endsWith(".test.ts")).sort().map((f) => `test/${f}`));
-  const ordered: string[] = [];
-  for (const f of SLOW_FIRST) if (all.delete(f)) ordered.push(f);
-  for (const f of all) ordered.push(f);
-  return ordered;
+  const all = readdirSync("test").filter((f) => f.endsWith(".test.ts")).sort().map((f) => `test/${f}`);
+  return all.sort((a, b) => (FILE_WEIGHT_MS[b] ?? DEFAULT_WEIGHT_MS) - (FILE_WEIGHT_MS[a] ?? DEFAULT_WEIGHT_MS));
 })();
 
 // Each harness's Miniflare keeps its Durable Objects' SQLite in a directory of its own under the temporary directory,
@@ -69,48 +74,178 @@ try {
   mkdirSync(bundles);
   mkdirSync(temporary);
   await writeBundles(bundles);
+  process.env.NODE_COMPILE_CACHE ??= join(dir, "compile-cache");
+  process.env.CLOUDFLARE_CF_FETCH_ENABLED ??= "false";
+  // Strip host station-targeting variables so installer tests never act on the station running this suite.
+  // Runner-owned settings (STILLFAIL_CLOUD_POOL_WORKER, STILLFAIL_NODE_TEST_JOBS, STILLFAIL_BROTLI_CACHE_DIR) stay intact.
+  const sanitizedEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of [
+    "STILLFAIL_DATA",
+    "STILLFAIL_ENROLL_TOKEN",
+    "STILLFAIL_ENROLL_TOKEN_FILE",
+    "STILLFAIL_ORIGIN",
+    "STILLFAIL_CHANNEL",
+    "STILLFAIL_RELEASE_SHA256",
+    "STILLFAIL_NODE_SHA256",
+    "STILLFAIL_RELEASE_BUILD",
+    "STILLFAIL_ARCHIVE",
+    "STILLFAIL_INSTALLER_HANDED",
+    "STILLFAIL_INSTALL_LANG",
+    "STILLFAIL_CONTAINER",
+    "STILLFAIL_NO_RESCUE",
+    "STILLFAIL_NO_DRAIN",
+  ]) {
+    delete sanitizedEnv[key];
+  }
   if (flags.length === 0) {
-    // Node's --test CLI sorts positional files alphabetically; run() preserves our longest-first order.
-    process.env[BUNDLES_ENV] = bundles;
-    if (memory) process.env.TMPDIR = temporary;
+    // LPT-sharded persistent workers (`--test-isolation=none`): each shard boots Node+tsx and one warm
+    // Miniflare/workerd slot (`test/harness.ts`) once and reuses them across all files in that shard, eliminating
+    // ~89 Node+tsx and ~68 workerd cold boots while keeping every test's DO/R2/env state isolated per harness gen.
+    const workerEnv = {
+      ...sanitizedEnv,
+      [BUNDLES_ENV]: bundles,
+      ...(memory ? { TMPDIR: temporary } : {}),
+      STILLFAIL_CLOUD_POOL_WORKER: "1",
+    };
     const parsedJobs = Number(process.env.STILLFAIL_NODE_TEST_JOBS);
-    const concurrency = Number.isInteger(parsedJobs) && parsedJobs > 0 ? parsedJobs : true;
-    const controller = new AbortController();
+    const concurrency = Math.max(1, Math.min(files.length, Number.isInteger(parsedJobs) && parsedJobs > 0 ? parsedJobs : availableParallelism()));
+    const packLpt = (list: string[], count: number): { files: string[]; weight: number }[] => {
+      const buckets = Array.from({ length: Math.max(1, Math.min(count, list.length)) }, () => ({ files: [] as string[], weight: 0 }));
+      for (const file of list) {
+        let best = buckets[0]!;
+        for (let i = 1; i < buckets.length; i++) {
+          if (buckets[i]!.weight < best.weight) best = buckets[i]!;
+        }
+        best.files.push(file);
+        best.weight += FILE_WEIGHT_MS[file] ?? DEFAULT_WEIGHT_MS;
+      }
+      return buckets;
+    };
+    // Separate Miniflare/workerd harness files from pure Node/shell files so the I/O-bound shell tests
+    // (install-rollback, install, install-move) run in lightweight ~50 MB shards without spawning extra workerd
+    // processes, keeping peak RAM bounded while saturating all 4 vCPUs.
+    const harnessFiles: string[] = [];
+    const lightFiles: string[] = [];
+    for (const file of files) {
+      let usesHarness = false;
+      try {
+        usesHarness = readFileSync(file, "utf8").includes("./harness");
+      } catch {
+        usesHarness = true;
+      }
+      if (usesHarness) harnessFiles.push(file);
+      else lightFiles.push(file);
+    }
+    const shards: { files: string[]; weight: number }[] =
+      concurrency >= 4 && harnessFiles.length > 0 && lightFiles.length > 0
+        ? (() => {
+            const lightCount = Math.min(lightFiles.length, Math.min(2, Math.max(1, Math.floor(concurrency / 3))));
+            const harnessCount = Math.max(1, concurrency - lightCount);
+            return [...packLpt(harnessFiles, harnessCount), ...packLpt(lightFiles, lightCount)];
+          })()
+        : packLpt(files, concurrency);
+
+    const startWall = performance.now();
+    const workers = new Map<number, { child: ChildProcess; files: string[]; startedAt: number }>();
+    const totals = { tests: 0, suites: 0, pass: 0, fail: 0, cancelled: 0, skipped: 0, todo: 0 };
+    let completedShards = 0;
+    let failed = false;
     let signalled = false;
-    const onSignal = () => {
+
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (signalled) return;
       signalled = true;
-      controller.abort();
+      const now = performance.now();
+      const running = Array.from(workers.entries(), ([id, w]) => `shard#${id + 1}(${w.files.length} files, ${((now - w.startedAt) / 1000).toFixed(1)}s)`);
+      console.error(`Cloud tests: ${completedShards}/${shards.length} shards complete, running: ${running.join(", ") || "none"}`);
+      for (const w of workers.values()) w.child.kill(signal);
     };
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, onSignal);
-    let failed = false;
+
+    const SUMMARY_RE = /^ℹ (tests|suites|pass|fail|cancelled|skipped|todo) (\d+)$/;
+    const DURATION_RE = /^ℹ duration_ms /;
+
     try {
-      const stream = run({
-        files,
-        concurrency,
-        timeout: 60000,
-        execArgv: ["--import", "tsx"],
-        signal: controller.signal,
-      });
-      stream.on("test:fail", () => { failed = true; });
-      stream.on("error", (error) => {
-        if (!signalled) console.error(error);
-        failed = true;
-      });
-      const out = stream.compose(spec);
-      out.pipe(process.stdout);
-      await new Promise<void>((resolve) => {
-        out.on("end", resolve);
-        out.on("close", resolve);
-        out.on("error", () => { failed = true; resolve(); });
-      });
+      await Promise.all(
+        shards.map(
+          (shard, id) =>
+            new Promise<void>((resolve) => {
+              if (shard.files.length === 0) {
+                completedShards++;
+                resolve();
+                return;
+              }
+              const shardTimeout = Math.max(60000, Math.min(240000, shard.files.length * 30000));
+              const child = spawn(
+                process.execPath,
+                [
+                  "--import", "tsx",
+                  "--test",
+                  "--test-isolation=none",
+                  "--test-concurrency=1",
+                  `--test-timeout=${shardTimeout}`,
+                  ...shard.files,
+                ],
+                { stdio: ["ignore", "pipe", "pipe"], env: workerEnv },
+              );
+              workers.set(id, { child, files: shard.files, startedAt: performance.now() });
+              let buf = "";
+              child.stdout.setEncoding("utf8");
+              child.stdout.on("data", (chunk: string) => {
+                buf += chunk;
+                let nl: number;
+                while ((nl = buf.indexOf("\n")) !== -1) {
+                  const line = buf.slice(0, nl);
+                  buf = buf.slice(nl + 1);
+                  const m = SUMMARY_RE.exec(line);
+                  if (m) {
+                    totals[m[1] as keyof typeof totals] += Number(m[2]);
+                  } else if (!DURATION_RE.test(line)) {
+                    process.stdout.write(line + "\n");
+                  }
+                }
+              });
+              child.stderr.on("data", (chunk: Buffer) => {
+                process.stderr.write(chunk);
+              });
+              child.on("close", (exitCode, signal) => {
+                if (buf) {
+                  const m = SUMMARY_RE.exec(buf);
+                  if (m) totals[m[1] as keyof typeof totals] += Number(m[2]);
+                  else if (!DURATION_RE.test(buf)) process.stdout.write(buf + "\n");
+                }
+                workers.delete(id);
+                completedShards++;
+                if (!signalled && (exitCode !== 0 || signal !== null)) {
+                  failed = true;
+                  console.error(`✖ shard#${id + 1} exited with code=${exitCode ?? "null"} signal=${signal ?? "null"}`);
+                }
+                resolve();
+              });
+            }),
+        ),
+      );
+      if (!signalled) {
+        const durationMs = performance.now() - startWall;
+        process.stdout.write(
+          `ℹ tests ${totals.tests}\n` +
+          `ℹ suites ${totals.suites}\n` +
+          `ℹ pass ${totals.pass}\n` +
+          `ℹ fail ${totals.fail}\n` +
+          `ℹ cancelled ${totals.cancelled}\n` +
+          `ℹ skipped ${totals.skipped}\n` +
+          `ℹ todo ${totals.todo}\n` +
+          `ℹ duration_ms ${durationMs}\n`,
+        );
+      }
     } finally {
       for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(signal, onSignal);
     }
-    code = signalled ? 128 : failed ? 1 : 0;
+    code = signalled ? 128 : failed || totals.fail > 0 ? 1 : 0;
   } else {
     const child = spawn(process.execPath, ["--import", "tsx", "--test", "--test-timeout=60000", ...flags, ...files], {
       stdio: "inherit",
-      env: { ...process.env, [BUNDLES_ENV]: bundles, ...(memory ? { TMPDIR: temporary } : {}) },
+      env: { ...sanitizedEnv, [BUNDLES_ENV]: bundles, ...(memory ? { TMPDIR: temporary } : {}) },
     });
     // ^C and a runner's stop reach the tests too (one process group); this waits for them to end before cleaning up.
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));

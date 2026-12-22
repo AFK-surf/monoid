@@ -101,7 +101,8 @@ test "move-accounts parity: account_items matrix (third-station host, unanswered
   debug_assert(needs.contains("repos repo-1"), "non-account need preserved")
 }
 
-test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, unlend restoration, and borrow receiver guards" {
+test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, unlend restoration, and borrow receiver guards" (w : World) {
+  station_sys::set_world(w)
   let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let st_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
@@ -117,6 +118,7 @@ test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, u
   let sh = Sharing::{
     data: dir, plane: plane, answers: host_mesh::ReplyQueue::new(16), state: empty_state(),
     rosters: parse_rosters(ma_j("{\"current\":true,\"station\":\"" + st_a + "\",\"home\":\"ws1\",\"workspaces\":[{\"workspace\":\"ws1\",\"stations\":[\"" + st_a + "\",\"" + st_b + "\",\"" + st_c + "\"]}]}")),
+    rosters_unreadable: false,
     asks: Map::new(), next: 0L, passing: false, again: false, outstanding: 0, pending: false, retry_at: -1L, retry_ms: 0L,
     checked: Map::new(), gens: Map::new(), lending: Lending::new(),
     agy: AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() },
@@ -126,7 +128,7 @@ test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, u
     copilot_exchanger: CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() },
     borrowed_copilot: BorrowedCopilotLeases::new(), slots: SlotBook::new(),
     local_active: Mutex::new(Map::new()), slots_view: Mutex::new(Map::new()), slot_freed: AtomicInt::new(0),
-    skill_watch: None, watched: Map::new(), sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,
+    skill_watch: None, watched: Map::new(), sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),
   }
 
   // 1) lend_to on unshared cc1 -> makes share [st_a, st_b]; share.borrow failure rolls it back completely via borrow_answered -> unlend!
@@ -153,7 +155,7 @@ test "move-accounts parity: lend_to widen/make, share.borrow failure rollback, u
   debug_assert(!allow_after.contains(st_b) && allow_after.contains(st_c) && allow_after.contains(st_a), "unlend removed only st_b and restored [st_a, st_c]")
 
   // 3) Sharing::borrow receiver guards: bad share id, own share, not in allow list.
-  let peer_req = host_mesh::PeerRequest::{ token: 1L, peer: st_b, workspace: "ws1", request: "{}", raw: None, spool: None, outside: false, allow_rig: false, bootstrap_peer: false, inbox: plane, cancelled: AtomicInt::new(0) }
+  let peer_req = host_mesh::PeerRequest::{ token: 1L, peer: st_b, workspace: "ws1", request: "{}", raw: None, spool: None, outside: false, hub_inbox_scope: None, hub_inbox_required: false, allow_rig: false, bootstrap_peer: false, inbox: plane, cancelled: AtomicInt::new(0) }
   debug_assert(sh.borrow(None, peer_req, "bad id!", ma_j("{}")).is_err(), "rejects bad share id")
   debug_assert(sh.borrow(None, peer_req, "sh-existing", ma_j("{}")).is_err(), "rejects borrowing own share")
   debug_assert(sh.borrow(None, peer_req, "sh-other", ma_j("{\"allow\":[\"" + st_c + "\"]}")).is_err(), "rejects when me not in allow")

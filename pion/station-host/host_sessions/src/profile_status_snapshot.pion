@@ -1,0 +1,177 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sessions"
+
+// One enumeration owns the rows it parsed. What is kept across picks is the table's text alone, by connection
+// (`profile_status_load_rows`): never what was parsed of it, nor the live circuit state.
+struct ProfileStatusSnapshot {
+  rows : Map[String, ProfileStatusRow]
+}
+
+struct ProfileStatusRow {
+  check_text : String
+  quota_text : String
+  mut parsed : Option[ParsedProfileStatus]
+}
+
+struct ParsedProfileStatus {
+  json : base_codec::Json
+  account : Option[String]
+  check : Option[station_drivers::ProfileCheck]
+  quota : Option[station_drivers::ProfileQuota]
+  raw_quota : Option[base_codec::Json]
+  ultrafast : Option[Array[String]]
+}
+
+fn ProfileStatusSnapshot::load(db : sql_db::Db) -> ProfileStatusSnapshot {
+  let rows : Map[String, ProfileStatusRow] = Map::new()
+  match profile_status_load_rows(db) {
+    Ok(all) => {
+      for r in all {
+        rows.set(r.0, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
+      }
+    }
+    Err(_) => ()
+  }
+  ProfileStatusSnapshot::{ rows: rows }
+}
+
+// One profile's row alone, for a judgment of that profile only: as kept of this connection where it still stands (the
+// table whole or that profile alone; its row taken out, never the table copied), else one statement for that row
+// however many of its fields are read (never the whole table read for it).
+fn ProfileStatusSnapshot::load_one(db : sql_db::Db, id : String) -> ProfileStatusSnapshot {
+  let rows : Map[String, ProfileStatusRow] = Map::new()
+  match profile_status_load_one(db, id) {
+    Ok(Some((c, q))) => rows.set(id, ProfileStatusRow::{ check_text: c, quota_text: q, parsed: None })
+    _ => ()
+  }
+  ProfileStatusSnapshot::{ rows: rows }
+}
+
+// The snapshot a caller already took for this judgment, else one taken now.
+fn ProfileStatusSnapshot::given_or_load(given : Option[ProfileStatusSnapshot], db : sql_db::Db) -> ProfileStatusSnapshot {
+  match given { Some(s) => s; None => ProfileStatusSnapshot::load(db) }
+}
+
+fn ProfileStatusSnapshot::status(self : ProfileStatusSnapshot, id : String) -> ParsedProfileStatus {
+  let row = match self.rows.get(id) {
+    Some(r) => r
+    None => {
+      let r = ProfileStatusRow::{ check_text: "", quota_text: "", parsed: None }
+      self.rows.set(id, r)
+      r
+    }
+  }
+  match row.parsed { Some(p) => return p; None => () }
+  let p = parse_profile_status(row.check_text, row.quota_text)
+  row.parsed = Some(p)
+  p
+}
+
+fn parse_profile_status(check_text : String, quota_text : String) -> ParsedProfileStatus {
+  let check_json_obj = match base_codec::json_parse(check_text) {
+    Ok(j) => Some(j)
+    _ => None
+  }
+  let check = match check_json_obj {
+    Some(j) => {
+      let checked_at = match prop(j, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+      Some(station_drivers::ProfileCheck::{ state: field(j, "state"), detail: field(j, "detail"), models: string_items(prop(j, "models")), checked_at: checked_at })
+    }
+    None => None
+  }
+  let json = check_json_obj.unwrap_or(base_codec::json_null())
+  let raw = match base_codec::json_parse(quota_text) { Ok(j) => j; _ => base_codec::json_null() }
+  ParsedProfileStatus::{
+    json: json,
+    account: optional(field(json, "account").trim()),
+    check: check,
+    quota: station_drivers::parse_profile_quota_json(raw),
+    raw_quota: if raw is Obj(_) { Some(raw) } else { None },
+    ultrafast: reported_ultrafast(json),
+  }
+}
+
+fn reported_ultrafast(json : base_codec::Json) -> Option[Array[String]] {
+  match prop(json, "codexUltrafastModels") {
+    Arr(items) => {
+      let xs : Array[String] = []
+      for item in items { match item { Str(s) => xs.push(s); _ => () } }
+      Some(xs)
+    }
+    _ => None
+  }
+}
+
+fn ProfileStatusSnapshot::check_json(self : ProfileStatusSnapshot, id : String) -> base_codec::Json { self.status(id).json }
+
+fn ProfileStatusSnapshot::account_key(self : ProfileStatusSnapshot, id : String) -> Option[String] { self.status(id).account }
+
+fn ProfileStatusSnapshot::quota_raw(self : ProfileStatusSnapshot, id : String) -> Option[base_codec::Json] { self.status(id).raw_quota }
+
+fn ProfileStatusSnapshot::restricted_blocked(self : ProfileStatusSnapshot, id : String) -> Bool { stored_is_restricted_blocked(self.quota_raw(id)) }
+
+fn ProfileStatusSnapshot::live_catalog(self : ProfileStatusSnapshot, prof : station_drivers::Profile) -> station_drivers::Profile {
+  live_catalog_of(prof, self.check_json(prof.id))
+}
+
+fn ProfileStatusSnapshot::resolve_account_key(self : ProfileStatusSnapshot, prof : station_drivers::Profile) -> String {
+  account_or_home(prof, self.account_key(prof.id))
+}
+
+fn account_or_home(prof : station_drivers::Profile, account : Option[String]) -> String {
+  if prof.runtime is Some(station_drivers::RuntimeKind::Acp) { return prof.id }
+  match account {
+    Some(a) => a
+    None => {
+      let read_auth = fn(path : String) -> Option[String] {
+        match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
+      }
+      match station_drivers::profile_codex_account(prof, read_auth) {
+        Some(a) => a
+        None => prof.id
+      }
+    }
+  }
+}
+
+fn ProfileStatusSnapshot::health_at(self : ProfileStatusSnapshot, id : String, owner : Option[TurnOwner], now_ms : Int64, host_unreachable : Bool = false, account_key~ : String = "", group~ : String = "", agy~ : Bool = false, model~ : Option[String] = None) -> station_drivers::ProfileHealth {
+  self.status(id).health_at(id, owner, now_ms, host_unreachable=host_unreachable, account_key~, group~, agy~, model~)
+}
+
+// `scope`: the model group `model` runs in on an account whose windows are split by group (`spent_scope`), whose own
+// mark spends it too (`accounts.ts` `healthFor`); "": its account's whole alone (`healthOf`).
+fn ParsedProfileStatus::health_at(self : ParsedProfileStatus, id : String, owner : Option[TurnOwner], now_ms : Int64, host_unreachable : Bool = false, account_key~ : String = "", group~ : String = "", agy~ : Bool = false, model~ : Option[String] = None) -> station_drivers::ProfileHealth {
+  let check = self.check
+  let quota = self.quota
+  let spent = match owner {
+    Some(o) => {
+      let eff_acc = if account_key != "" { account_key } else { self.account.unwrap_or("") }
+      let eff_group = if group != "" { group } else if agy || model.is_some() { spent_scope(agy, quota, model) } else { "" }
+      account_circuit(o, id, eff_acc, quota, now_ms, group=eff_group, model=model).open()
+    }
+    None => false
+  }
+  station_drivers::ProfileHealth::{ check: check, quota: quota, spent: spent, host_unreachable: host_unreachable }
+}
+
+/// Whether `prof` supports Codex Ultrafast for `model` (`accounts.ts` `supportsUltrafast` + `model-speed.ts` `ultrafastModel`):
+/// requires `AccessKind::Subscription` and a model in the profile's reported `codexUltrafastModels` (or legacy fallback
+/// `gpt-6-astra` / `gpt-6.1-sol` when the cached check has no `codexUltrafastModels` array).
+fn supports_reported_ultrafast(reported : Option[Array[String]], prof : station_drivers::Profile, model : Option[String]) -> Bool {
+  if !(prof.access_kind is station_drivers::AccessKind::Subscription) { return false }
+  let eff = match model {
+    Some(m) if m.trim() != "" => station_sessions::model_key(m.trim())
+    _ => match prof.model { Some(m) if m.trim() != "" => station_sessions::model_key(m.trim()); _ => "" }
+  }
+  if eff == "" { return false }
+  let allowed = match reported {
+    Some(xs) => xs
+    None => ["gpt-6-astra", "gpt-6.1-sol"]
+  }
+  for id in allowed {
+    if station_sessions::model_key(id.trim()) == eff { return true }
+  }
+  false
+}

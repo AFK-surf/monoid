@@ -1,13 +1,41 @@
+import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
+import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
+import type { StationGarden } from "./garden";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
+
+// Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
+/** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
+function stationScope(workspace: string | readonly string[] | null) {
+  if (workspace === null) return { sql: "", args: [] };
+  if (typeof workspace === "string") return { sql: " AND m.workspace = ?", args: [workspace] };
+  return { sql: " AND m.workspace IN (SELECT value FROM json_each(?))", args: [JSON.stringify(workspace)] };
+}
+
+/** The read of DirectoryDb `stationViews` (its plan held by test/admin-scale.test.ts). */
+export function stationViewsQuery(workspace: string | readonly string[] | null, includeOrgManaged = false): [string, SqlStorageValue[]] {
+  const scope = stationScope(workspace);
+  // With many equal enrollment times, SQLite can otherwise scan and sort the whole index for each row.
+  return [`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
+      m.rowid <> (SELECT o.rowid FROM station_members o INDEXED BY station_members_whole_by_station
+        WHERE o.station = m.station AND o.rig IS NULL ORDER BY o.enrolled_at, o.rowid LIMIT 1) AS joined, ${includeOrgManaged ? "os.station IS NOT NULL" : "0"} AS managed
+    FROM station_members m LEFT JOIN stations s ON s.id = m.station${includeOrgManaged ? " LEFT JOIN org_stations os ON os.station = m.station" : ""}
+    WHERE m.rig IS NULL${scope.sql} ORDER BY m.enrolled_at, m.rowid`, scope.args];
+}
+
+/** Rows SQLite returned to this isolate's Directory so far, into JavaScript (test/admin-scale.test.ts holds the
+ * console's reads to a page's worth by it: no table brought back whole; what SQLite reads within a query is not counted),
+ * and the reads that returned them (`queries`: test/org-views.test.ts holds a list's reads to a number however long). */
+export const rowsRead = { n: 0, queries: 0 };
 
 /** Shared SQLite access and read-only queries used across directory domain modules. */
 export class DirectoryDb {
+  enterprise: DirectoryEnterprise = NO_ENTERPRISE;
   readonly ctx: DurableObjectState;
   readonly env: Env;
   constructor(ctx: DurableObjectState, env: Env) {
@@ -16,7 +44,10 @@ export class DirectoryDb {
   }
 
   rows(query: string, ...args: SqlStorageValue[]): Row[] {
-    return this.ctx.storage.sql.exec(query, ...args).toArray() as Row[];
+    const rows = this.ctx.storage.sql.exec(query, ...args).toArray() as Row[];
+    rowsRead.n += rows.length;
+    rowsRead.queries++;
+    return rows;
   }
 
   one(query: string, ...args: SqlStorageValue[]): Row | undefined {
@@ -48,6 +79,14 @@ export class DirectoryDb {
   /** Only the full stations in a workspace (excluding tasks-only rigs, whose state frames carry no `rigs` list). */
   fullStationsIn(workspace: string): string[] {
     return this.rows("SELECT station FROM station_members WHERE workspace = ? AND rig IS NULL", workspace).map((r) => r.station as string);
+  }
+
+  /** Whether `workspace` is one person's: nobody else in it, added or holding an open invitation. */
+  onePersons(workspace: string): boolean {
+    const n = (sql: string, ...args: (string | number)[]) => this.one(sql, workspace, ...args)!.n as number;
+    return n("SELECT COUNT(*) AS n FROM members WHERE workspace = ?") === 1
+      && n("SELECT COUNT(*) AS n FROM added WHERE workspace = ?") === 0
+      && n("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", nowSeconds()) === 0;
   }
 
   /** The workspaces a station is in, its home first: the earliest full workspace, or earliest rig workspace if rig-only. */
@@ -128,38 +167,77 @@ export class DirectoryDb {
     return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
   }
 
+  /**
+   * Each account's email lowered as JavaScript lowers it (`email_lower`), where it is not yet: accounts from before the
+   * column, or put in another way (a move's import, a test's rows). Accounts are found by email along `email_lower`
+   * alone (SQLite's lower() lowers ASCII alone, and an index on it is one more to write), so every such read runs this
+   * first: read of those not lowered alone (their own index), nothing once done.
+   */
+  lowerEmails(): void {
+    for (const r of this.rows("SELECT sub, email FROM users INDEXED BY users_email_lower_null WHERE email_lower IS NULL")) {
+      this.run("UPDATE users SET email_lower = ? WHERE sub = ?", String(r.email).toLowerCase(), r.sub);
+    }
+  }
+
   /** Accounts signed in with this email (invitations are addressed by email). */
   byEmail(email: string | null): string[] {
-    return email ? this.rows("SELECT sub FROM users WHERE lower(email) = lower(?)", email).map((r) => r.sub as string) : [];
+    if (!email) return [];
+    this.lowerEmails();
+    return this.rows("SELECT sub FROM users WHERE email_lower = ?", email.toLowerCase()).map((r) => r.sub as string);
   }
 
   /** Accounts with an open invitation to this workspace; they see its name. */
   invitees(workspace: string): string[] {
-    return this.rows("SELECT u.sub FROM invitations i JOIN users u ON lower(u.email) = i.email WHERE i.workspace = ? AND i.expires_at > ?", workspace, nowSeconds()).map((r) => r.sub as string);
+    this.lowerEmails();
+    return this.rows("SELECT u.sub FROM invitations i JOIN users u ON u.email_lower = i.email WHERE i.workspace = ? AND i.expires_at > ?", workspace, nowSeconds()).map((r) => r.sub as string);
   }
 
   /**
    * The stations of a workspace (of every workspace, grouped by the caller, without one), as its views list them: named
    * there, `joined` where it is not the station's home (a station in one workspace says nothing of it).
    */
-  stationViews(workspace: string | null): (StationView & { workspace: string })[] {
-    return this.rows(`SELECT m.workspace, m.station AS id, m.name, m.emoji, m.icon, m.enrolled_at, m.enrolled_by, s.last_seen, s.version,
-        EXISTS (SELECT 1 FROM station_members o WHERE o.station = m.station AND o.rig IS NULL AND (o.enrolled_at < m.enrolled_at OR (o.enrolled_at = m.enrolled_at AND o.rowid < m.rowid))) AS joined
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE (? IS NULL OR m.workspace = ?) AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid`, workspace, workspace)
-      .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
+  stationViews(workspace: string | readonly string[] | null): (StationView & { workspace: string })[] {
+    const [sql, args] = stationViewsQuery(workspace, this.enterprise.hasOrgSchema);
+    return this.rows(sql, ...args)
+      // (`managed` an org's own station's alone: anyone else's says what it always did)
+      .map(({ joined, managed, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}), ...(managed ? { managed: "org" } : {}) })) as unknown as (StationView & { workspace: string })[];
+  }
+
+  activeProvisionKeyCount(workspace: string, now: number): number {
+    return this.one("SELECT COUNT(*) AS n FROM provision_keys WHERE workspace = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", workspace, now)!.n as number;
+  }
+
+  managedStation(station: string): boolean {
+    return this.enterprise.managedStation(station);
+  }
+
+  stationHasOrgOneway(station: string): boolean {
+    return hasCap(this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps as string | null | undefined, CAP_ORG_ONEWAY);
+  }
+
+  recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
+    const changed = this.stationHasOrgOneway(station) !== hasCap(caps, CAP_ORG_ONEWAY);
+    this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
+    if (!changed) return false;
+    host.enterprise.onStationCapsChanged(station);
+    return true;
   }
 
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */
-  rigsTold(workspace: string): { rigs?: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version">[] } {
-    const rigs = this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
+  rigsTold(workspace: string): { rigs?: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version" | "managed" | "pool_id" | "pool_name" | "isolation_mode" | "vault_allow">[] } {
+    const rigs: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version" | "managed" | "pool_id" | "pool_name" | "isolation_mode" | "vault_allow">[] =
+      this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
+    for (const { enrolled_at: _, last_seen: __, ...rig } of this.enterprise.orgOnewayRigViews(workspace)) rigs.push(rig);
     return rigs.length ? { rigs } : {};
   }
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
-  rigViews(workspace: string | null): RigView[] {
+  rigViews(workspace: string | readonly string[] | null): RigView[] {
+    const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
-      FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by WHERE (? IS NULL OR m.workspace = ?) AND m.rig = 1 ORDER BY m.enrolled_at, m.rowid`, workspace, workspace);
-    return (workspace === null ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
+      FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
+      WHERE m.rig = 1${this.enterprise.hasOrgSchema ? " AND m.access IS NOT 'oneway'" : ""}${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
+    return (typeof workspace !== "string" ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
   }
 
   meshRelays(): MeshRelay[] {
@@ -188,12 +266,12 @@ export interface DirectoryHost {
   tellAll(event: AccountEvent, station: StationEvent | null, how?: { ephemeral?: boolean }): void;
   tellStations(event: StationEvent): void;
   sendPrimaryAccount(sub: string, event: AccountEvent): void;
-  deliver(kind: "account" | "station", key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
+  deliver(kind: OutboxKind, key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
   delivered(): Promise<void>;
-  send(kind: "account" | "station", key: string, body: Delivery): Promise<{ live: boolean }>;
+  send(kind: OutboxKind, key: string, body: Delivery): Promise<{ live: boolean }>;
   opened(kind: "account" | "station", key: string): number;
   presence(station: string): WebSocket[];
-  sendState(station: string, urgent?: boolean): void;
+  sendState(station: string, urgent?: boolean, capsChanged?: boolean): void;
   disconnect(station: string): void;
   frame(station: string): string | null;
   said(station: string, message: string, send: (frame: string) => void): Promise<void>;
@@ -207,13 +285,14 @@ export interface DirectoryHost {
   betaTold(sub: string): void;
   setBeta(sub: string, on: boolean): { sub: string; beta: boolean };
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean };
-  inviteCodes(): InviteCodeView[];
+  inviteCodes(usedBy?: string | null, codes?: readonly string[] | null): InviteCodeView[];
   keepCounts(force?: boolean): void;
   changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none", membershipsChanged?: boolean): ChangedView | null;
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
   /** `force`: its serverless stations' records go with it (directory/l4es.ts `managedGuard`). */
-  removeWorkspace(id: string, force?: boolean): void;
+  removeWorkspace(id: string, force?: boolean, actor?: string): void;
+  readonly enterprise: DirectoryEnterprise;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
   activateReferral(invitee: string, station: string): string[];
@@ -231,16 +310,27 @@ export interface DirectoryHost {
   left(station: string, home: string): void;
   rigsGone(workspace: string, sub: string): boolean;
   isStation(station: string): boolean;
-  revoke(workspace: string, kind: "sub" | "sid", id: string): void;
+  revoke(workspace: string, kind: "sub" | "sid", id: string, opts?: { kick?: boolean; at?: number }): void;
+  enqueueHubKickTx(workspace: string, sub: string, cutoff: number, device?: string): boolean;
+  flushHubKicks(): Promise<void>;
+  nextHubKickAt(): number | null;
+  hubKicksSettled(): Promise<void>;
+  scheduleAlarm(atMs: number): Promise<void>;
   meshRelays(): MeshRelay[];
   lockHead(workspace: string): LockHead | null;
   locked(workspace: string): boolean;
   moved(workspace: string): boolean;
   lockAllowsStation(workspace: string, station: string): boolean;
+  /** A linear lock on now: its members' roles (`pending:<email>` too); null where none is on or the chain moved. */
+  lockMembers(workspace: string): Map<string, Role> | null;
+  /** A linear lock on now: its stations; null where none is on or the chain moved. */
+  lockStations(workspace: string): Set<string> | null;
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
-  appendLockInternal(workspace: string, raw: unknown, fork?: boolean, cas?: boolean): Promise<LockHead | null>;
+  /** The moved chain the kept chain of genesis `genesis` followed and the owner's `succeed` body (directory/locks.ts). */
+  movedReturn(workspace: string, genesis: string): { from: string; body: unknown; log?: unknown[] } | null;
+  appendLockInternal(workspace: string, raw: unknown): Promise<LockHead | null>;
   stationSeesSub(station: string, sub: string, workspace?: string): boolean;
   resetFixesMarked(): void;
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;
@@ -251,5 +341,12 @@ export interface DirectoryHost {
   /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */
   managedEnrolled(enrollment: string, station: string): void;
   managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
-  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
+  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
+  /** A workspace's Hub turned on or off in the caller's transaction, told to its stations and members (hub.ts `hubChanged`). */
+  hubChanged(workspace: string): void;
+  /** Synchronous read of a workspace's decrypted Garden binding for full-station state frames (directory/garden.ts). */
+  stationGardenFor(workspace: string): StationGarden | null;
+  /** Clears a workspace's in-memory Garden mirror when the workspace is removed (directory/garden.ts). */
+  gardenRemoved(workspace: string): void;
+  scheduleExpiry(at: number): Promise<void>;
 }

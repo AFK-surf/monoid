@@ -16,7 +16,8 @@ let REPLAY_T_FILE : String = "/pion/sched/packages/sched_cli/testdata/station_sh
 // Lin's chats kept to node-b by a rule naming her, the rest anywhere; her account's priority by its profile id.
 let REPLAY_T_POLICY : String = "{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"edge\",\"members\":[\"node-b\"]},{\"name\":\"all\",\"members\":[\"node-a\",\"node-b\"]}],\"rules\":[{\"id\":\"lin\",\"match\":{\"requester\":[\"lin@example.com\"]},\"tiers\":[{\"name\":\"edge\",\"pool\":\"edge\"}]},{\"id\":\"rest\",\"tiers\":[{\"name\":\"all\",\"pool\":\"all\"}]}],\"fairShare\":{\"perRequesterMaxShare\":0.5},\"accountPolicies\":[{\"profileId\":\"pool-claude-lin\",\"priority\":3}]}"
 
-test "replay samples: each placement judged in shadow as stillfail-sched replay reads it, decided again the same, with no one's address or account id" {
+test "replay samples: each placement judged in shadow as stillfail-sched replay reads it, decided again the same, with no one's address or account id" (w : World) {
+  station_sys::set_world(w)
   let book = SchedShadow::new(salt="replay-test")
   let kept = sched_kept(REPLAY_T_POLICY)
   let lin = fair_share_key("w1", "lin@example.com")

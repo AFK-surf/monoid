@@ -1,0 +1,306 @@
+// `connectCandidates` of the Hub (`views.ts` `#hubCandidates`): a new connect's route offered the runtimes its stations
+// run, in `RUNTIMES`' order, and the chosen runtime's models; a connect's own accounts restrict its own runtime alone;
+// its page saying its runtime may change and its ways of a session.
+
+import "base_codec"
+import "present"
+import "store"
+
+test "hub candidates: a new connect's route its runtimes in order, the chosen runtime's models, the page's ways" {
+  let h = FakeHub::new(workspace=CH_WS)
+  let core = ch_core(h.rt, ChStation::new())
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let claude = mm_overview(auto)
+  let codex = claude.replace("claude-opus-5-5", "gpt-6.2-sol").replace("claude", "codex")
+  ce_send(core, ch_st("st1"), "overview", codex)
+  ch_overview(core, "st2", claude)
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + CH_WS + "\",\"workspace\":\"" + CH_WS + "\",\"stations\":[]}")
+  let request = h.text[h.text.length() - 1]
+  hub_must(j_str(request, "type") == "connect.list", "expected Hub list")
+  let row = "{\"connectId\":\"bot\",\"kind\":\"feishu\",\"revision\":2,\"autoStation\":false,\"allowlist\":[\"st1\"],\"mode\":\"multi-session\"," +
+  "\"settings\":{\"threads\":true},\"bind\":{\"runtime\":\"codex\",\"profiles\":[\"zed\"]}}"
+  h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(request, "id") + "\",\"connects\":[" + row + "]}")
+  let ask = fn(n : Int, more : String) {
+    ch_topic(core, n, "{\"topic\":\"connectCandidates\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\"" + more + "}")
+  }
+  let ids = fn(v : base_codec::Json, key : String) {
+    let out : Array[String] = []
+    for m in present::cj_arr(v, key) {
+      out.push(j_str(m, "id") + (if j_bool(m, "partial") { "~" } else { "" }))
+    }
+    out.join(",")
+  }
+  // (a new one following the allowlist: both stations, each runtime on one alone; the first runtime chosen)
+  let fresh = ask(1, ",\"id\":\"\"")
+  hub_must(ids(fresh, "hubRuntimes") == "claude~,codex~", "runtimes: " + base_codec::json_stringify(fresh))
+  hub_must(j_str(present::cj_arr(fresh, "hubRuntimes")[0], "name") == "Claude Code", "runtime named")
+  hub_must(ids(fresh, "hubModels") == "claude-opus-5-5~", "models: " + base_codec::json_stringify(fresh))
+  // (routed to st1 alone, Claude Code asked: none there)
+  let only = ask(2, ",\"id\":\"\",\"stations\":\"st1\",\"runtime\":\"claude\"")
+  hub_must(ids(only, "hubRuntimes") == "codex" && ids(only, "hubModels") == "", "routed: " + base_codec::json_stringify(only))
+  // (the connect's own route and runtime, kept to its account; another runtime on the workspace's allowlist)
+  let own = ask(3, ",\"id\":\"bot\"")
+  hub_must(ids(own, "hubModels") == "gpt-6.2-sol", "own: " + base_codec::json_stringify(own))
+  let other = ask(4, ",\"id\":\"bot\",\"stations\":\"auto\",\"runtime\":\"claude\"")
+  hub_must(ids(other, "hubModels") == "claude-opus-5-5~", "other: " + base_codec::json_stringify(other))
+  hub_must(!base_codec::json_stringify(other).contains("zed"), "no account goes out")
+  // (its page: its runtime may change, and its ways of a session, a Feishu one's threads among them)
+  let page = ch_topic(core, 5, "{\"topic\":\"connect\",\"scope\":\"" + CH_WS + "\",\"station\":\"hub\",\"id\":\"bot\"}")
+  hub_must(j_bool(page, "runtimeChanges"), "runtime changes")
+  let ways : Array[String] = []
+  for c in present::cj_arr(page, "changes") {
+    ways.push(j_str(c, "mode") + (if j_bool(c, "threads") { "/threads" } else { "" }) + (if j_bool(c, "changed") { "*" } else { "" }))
+  }
+  hub_must(ways.join(",") == "multi-session*,multi-session/threads,single-session*,single-session*", "ways: " + ways.join(","))
+  h.stop()
+}
+
+test "hub candidates: a redacted Hub summary says no way of a session, nor what it runs" {
+  let shown = hub_connect_shown(store::station_part_parsed("{\"connectId\":\"bot\",\"kind\":\"slack\"}"), "zh")
+  for key in ["modeText", "modeShort", "modeLabel", "modeSentence", "runtimeText", "runText"] {
+    hub_must(j_str(shown, key) == "", key + " said")
+  }
+  let told = hub_connect_shown(store::station_part_parsed("{\"connectId\":\"bot\",\"kind\":\"slack\",\"mode\":\"multi-session\"}"), "zh")
+  hub_must(j_str(told, "modeLabel") != "", "its way said")
+}
+
+test "hub candidates: a Hub connect's model control, its route's models every runtime of each, no account, saved through the Hub" {
+  let h = FakeHub::new(workspace=CH_WS)
+  let core = ch_core(h.rt, ChStation::new())
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let claude = mm_overview(auto)
+  let codex = claude.replace("claude-opus-5-5", "gpt-6.2-sol").replace("claude", "codex")
+  ce_send(core, ch_st("st1"), "overview", codex)
+  ch_overview(core, "st2", claude)
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + CH_WS + "\",\"workspace\":\"" + CH_WS + "\",\"stations\":[]}")
+  let request = h.text[h.text.length() - 1]
+  let row = "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":2,\"autoStation\":false,\"allowlist\":[\"st1\"],\"mode\":\"multi-session\"," +
+  "\"bind\":{\"runtime\":\"codex\",\"profiles\":[\"zed\"]}}"
+  h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(request, "id") + "\",\"connects\":[" + row + "]}")
+  let pick = fn(n : Int, of : String) {
+    ch_topic(core, n, "{\"topic\":\"pick\",\"station\":\"" + CH_WS + "/hub\",\"of\":\"" + of + "\"}")
+  }
+  let models = fn(v : base_codec::Json) {
+    let out : Array[String] = []
+    for o in present::cj_arr(v, "options") { out.push(j_str(o, "model")) }
+    out.sort()
+    out.join(",")
+  }
+  let fresh = pick(1, "connect-new:auto")
+  hub_must(models(fresh) == "claude-opus-5-5,gpt-6.2-sol", "a new one's models: " + base_codec::json_stringify(fresh))
+  hub_must(present::cj_arr(fresh, "accounts").length() == 0 && !base_codec::json_stringify(fresh).contains("zed"), "no account goes out")
+  hub_must(j_bool(fresh, "partial"), "each model on one of its two stations alone")
+  let own = pick(2, "connect:bot")
+  hub_must(models(own) == "gpt-6.2-sol", "its own route: " + base_codec::json_stringify(own))
+  let _ = ch_call(core, 3, "pick.save", "{\"station\":\"" + CH_WS + "/hub\",\"of\":\"connect:bot\",\"model\":\"gpt-6.2-sol\",\"runtime\":\"codex\"}")
+  h.drain()
+  let write = h.text[h.text.length() - 1]
+  hub_must(j_str(write, "type") == "connect.upsert" && j_str(write, "connectId") == "bot" && j_int64(write, "expectedRev") == 2L, "through the Hub: " + base_codec::json_stringify(write))
+  let bind = hub_field(hub_field(write, "config"), "bind")
+  hub_must(j_str(bind, "runtime") == "codex" && j_str(bind, "model") == "gpt-6.2-sol" && json_strs(bind, "profiles") == ["zed"], "its own accounts kept on its own runtime: " + base_codec::json_stringify(bind))
+  h.stop()
+}
+
+/// A core whose Hub runs connects for `CH_WS`, Maple (`st1`) and Elm (`st2`) of overviews `one` and `two`, its list read;
+/// `refreshed[0]` how often the Hub's list was told changed.
+fn hub_pick_rig(one : String, two : String, rows : String, refreshed : Array[Int]) -> (FakeHub, ClientCore) {
+  let h = FakeHub::new(workspace=CH_WS)
+  let core = ch_core(h.rt, ChStation::new())
+  ce_send(core, ch_st("st1"), "overview", one)
+  ch_overview(core, "st2", two)
+  // (as `core_runtime`'s `hub_transport` says it: every `pick` made again)
+  core.set_hub_connector_pool(Some(h.pool), fn() {
+    refreshed[0] = refreshed[0] + 1
+    core.router.invalidate_first_reads(fn(t) { t.name == "pick" })
+  })
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  h.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
+  h.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + CH_WS + "\",\"workspace\":\"" + CH_WS + "\",\"stations\":[]}")
+  hub_pick_list(h, rows)
+  (h, core)
+}
+
+/// The Hub answering the list it was last asked with `rows`.
+fn hub_pick_list(h : FakeHub, rows : String) -> Unit {
+  let request = h.text[h.text.length() - 1]
+  hub_must(j_str(request, "type") == "connect.list", "expected Hub list: " + base_codec::json_stringify(request))
+  h.control("{\"type\":\"connect.list.ok\",\"id\":\"" + j_str(request, "id") + "\",\"connects\":[" + rows + "]}")
+}
+
+fn hub_pick_row(rev : Int, model : String) -> String {
+  "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":" + rev.to_string() + ",\"autoStation\":true,\"mode\":\"multi-session\"," +
+  "\"bind\":{\"runtime\":\"claude\",\"model\":\"" + model + "\"}}"
+}
+
+test "hub candidates: a Hub connect's control is the workspace's: its stars, never another station's lent models, no safe mode's block" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(mm_overview(auto), mm_overview("").replace("claude-opus-5-5", "claude-sonnet-5-5"), hub_pick_row(1, "claude-opus-5-5"), refreshed)
+  let station = CH_WS + "/hub"
+  let v = ch_topic(core, 1, "{\"topic\":\"pick\",\"station\":\"" + station + "\",\"of\":\"connect-new:auto#h1\"}")
+  let models : Array[String] = []
+  for o in present::cj_arr(v, "options") { models.push(j_str(o, "model")) }
+  hub_must(models == ["claude-opus-5-5"], "its route's alone, Elm's not lent: " + base_codec::json_stringify(v))
+  hub_must(present::cj_get(v, "otherStations").is_none() && present::cj_get(v, "safeModeBlock").is_none(), "nothing to borrow, no block: " + base_codec::json_stringify(v))
+  hub_must(present::cj_arr(v, "contexts").length() == 0, "no context")
+  let _ = ch_ok(core, 2, "pick.like", "{\"station\":\"" + station + "\",\"of\":\"connect-new:auto#h1\",\"model\":\"claude-opus-5-5\",\"liked\":true}")
+  match core.choose_record("ws:" + CH_WS + ":liked") {
+    Some(r) => hub_must(base_codec::json_stringify(r).contains("claude-opus-5-5"), "starred in the workspace's own: " + base_codec::json_stringify(r))
+    None => panic("no stars kept for the workspace")
+  }
+  h.stop()
+}
+
+test "hub candidates: a Hub connect's control follows the Hub's list, a save read at a revision moved past refused, its own write kept" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let two = mm_overview(auto).replace("\"claude-opus-5-5\"", "\"claude-opus-5-5\",\"claude-sonnet-5-5\"")
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(two, two, hub_pick_row(2, "claude-opus-5-5"), refreshed)
+  let station = CH_WS + "/hub"
+  let pick = fn(n : Int) { ch_topic(core, n, "{\"topic\":\"pick\",\"station\":\"" + station + "\",\"of\":\"connect:bot\"}") }
+  let save = fn(n : Int, model : String) {
+    ch_call(core, n, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect:bot\",\"model\":\"" + model + "\",\"runtime\":\"claude\"}")
+  }
+  let model_of = fn(v : base_codec::Json) { j_str(present::cj_at(v, "value"), "model") }
+  hub_must(model_of(pick(1)) == "claude-opus-5-5", "as bound")
+  let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + station + "\",\"of\":\"connect:bot\",\"open\":true}")
+  hub_must(model_of(pick(3)) == "claude-opus-5-5", "opened")
+  // (another admin's write: told, and a save of the panel read before it refused, nothing sent)
+  let told = refreshed[0]
+  core.hub_connector_changed(CH_WS, true)
+  h.drain()
+  hub_pick_list(h, hub_pick_row(3, "claude-sonnet-5-5"))
+  hub_must(refreshed[0] > told, "the Hub's list told changed")
+  match core.hub_pick_pool(CH_WS, "bot", None) {
+    Some(Some(pool)) => hub_must(j_str(pool.bind, "model") == "claude-sonnet-5-5", "pool: " + base_codec::json_stringify(pool.bind) + " rev " + pool.revision.to_string())
+    _ => panic("no pool")
+  }
+  let moved = pick(4)
+  hub_must(model_of(moved) == "claude-sonnet-5-5", "shown as it moved: " + base_codec::json_stringify(moved))
+  let sent = h.text.length()
+  match save(5, "claude-opus-5-5") {
+    Some(f) => hub_must(base_codec::json_stringify(f).contains("hub_connector_changed"), "refused: " + base_codec::json_stringify(f))
+    None => panic("a stale save answered later")
+  }
+  h.drain()
+  for i in sent..<h.text.length() { hub_must(j_str(h.text[i], "type") != "connect.upsert", "nothing written") }
+  // (opened again: saved at its revision now, and again before its own write is read back)
+  let _ = ch_ok(core, 6, "pick.set", "{\"station\":\"" + station + "\",\"of\":\"connect:bot\",\"open\":true}")
+  let _ = pick(7)
+  let _ = save(8, "claude-opus-5-5")
+  h.drain()
+  let write = h.text[h.text.length() - 1]
+  hub_must(j_str(write, "type") == "connect.upsert" && j_int64(write, "expectedRev") == 3L, "at its revision now: " + base_codec::json_stringify(write))
+  h.control("{\"type\":\"connect.upsert.ok\",\"id\":\"" + j_str(write, "id") + "\",\"revision\":4}")
+  h.drain()
+  hub_pick_list(h, hub_pick_row(4, "claude-opus-5-5"))
+  hub_must(model_of(pick(9)) == "claude-opus-5-5", "its own write read back")
+  let _ = save(10, "claude-sonnet-5-5")
+  h.drain()
+  let again = h.text[h.text.length() - 1]
+  hub_must(j_str(again, "type") == "connect.upsert" && j_int64(again, "expectedRev") == 4L, "again at the revision read back: " + base_codec::json_stringify(again))
+  h.stop()
+}
+
+test "hub candidates: a Hub connect's control: two agents' ACP models of one name are two, each its own station's" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let acp = fn(model : String) { mm_overview(auto).replace("claude-opus-5-5", model).replace("\"claude\"", "\"acp\"") }
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(acp("one/foo"), acp("two/foo"), hub_pick_row(1, ""), refreshed)
+  match core.hub_pick_pool(CH_WS, "", Some("auto")) {
+    Some(Some(pool)) => {
+      let models : Array[String] = []
+      for o in pool.options {
+        models.push(j_str(o, "model"))
+        hub_must(j_int(present::cj_at(o, "stationsOn"), "acp") == 1 && j_int(o, "targets") == 2, "each on one of two: " + base_codec::json_stringify(o))
+      }
+      models.sort()
+      hub_must(models == ["one/foo", "two/foo"], "two models: " + models.join(","))
+    }
+    _ => panic("no pool")
+  }
+  h.stop()
+}
+
+/// Its own write (v3 to v4) answered and the list read at v5 another's made after it, in `list_first`'s order: a save
+/// of the panel read before is refused, nothing written.
+fn hub_pick_skipped(list_first : Bool) -> Unit {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let two = mm_overview(auto).replace("\"claude-opus-5-5\"", "\"claude-opus-5-5\",\"claude-sonnet-5-5\"")
+  let refreshed = [0]
+  let (h, core) = hub_pick_rig(two, two, hub_pick_row(3, "claude-opus-5-5"), refreshed)
+  let station = CH_WS + "/hub"
+  let pick = fn(n : Int) { ch_topic(core, n, "{\"topic\":\"pick\",\"station\":\"" + station + "\",\"of\":\"connect:bot\"}") }
+  let save = fn(n : Int) {
+    ch_call(core, n, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect:bot\",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\"}")
+  }
+  let _ = pick(1)
+  let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + station + "\",\"of\":\"connect:bot\",\"open\":true}")
+  let _ = pick(3)
+  let _ = save(4)
+  h.drain()
+  let write = h.text[h.text.length() - 1]
+  hub_must(j_str(write, "type") == "connect.upsert" && j_int64(write, "expectedRev") == 3L, "at v3: " + base_codec::json_stringify(write))
+  let jump = fn() {
+    core.hub_connector_changed(CH_WS, true)
+    h.drain()
+    hub_pick_list(h, hub_pick_row(5, "claude-opus-5-5"))
+    let _ = pick(5)
+  }
+  if list_first { jump() }
+  h.control("{\"type\":\"connect.upsert.ok\",\"id\":\"" + j_str(write, "id") + "\",\"revision\":4}")
+  h.drain()
+  if !list_first { jump() }
+  let sent = h.text.length()
+  match save(6) {
+    Some(f) => hub_must(base_codec::json_stringify(f).contains("hub_connector_changed"), "refused: " + base_codec::json_stringify(f))
+    None => panic("a save read before v5 answered later")
+  }
+  h.drain()
+  for i in sent..<h.text.length() { hub_must(j_str(h.text[i], "type") != "connect.upsert", "nothing written at v5") }
+  h.stop()
+}
+
+test "hub candidates: its own write answered at a revision the list skipped past is never taken as read (answer first)" {
+  hub_pick_skipped(false)
+}
+
+test "hub candidates: its own write answered at a revision the list skipped past is never taken as read (list first)" {
+  hub_pick_skipped(true)
+}
+
+test "hub candidates: a Hub connect bound to an ACP model, a runtime's model of the same name keeps its own id" {
+  let auto = ",\"autoChats\":{\"enabled\":true,\"canEdit\":true}"
+  let acp = mm_overview(auto).replace("claude-opus-5-5", "one/foo").replace("\"claude\"", "\"acp\"")
+  let plain = mm_overview(auto).replace("claude-opus-5-5", "foo")
+  let refreshed = [0]
+  let row = "{\"connectId\":\"bot\",\"kind\":\"slack\",\"revision\":1,\"autoStation\":true,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"acp\",\"model\":\"one/foo\"}}"
+  let (h, core) = hub_pick_rig(acp, plain, row, refreshed)
+  let station = CH_WS + "/hub"
+  let v = ch_topic(core, 1, "{\"topic\":\"pick\",\"station\":\"" + station + "\",\"of\":\"connect:bot\"}")
+  let models : Array[String] = []
+  for o in present::cj_arr(v, "options") { models.push(j_str(o, "model")) }
+  models.sort()
+  hub_must(models == ["foo", "one/foo"], "each its own id: " + base_codec::json_stringify(v))
+  let _ = ch_call(core, 2, "pick.save", "{\"station\":\"" + station + "\",\"of\":\"connect:bot\",\"model\":\"foo\",\"runtime\":\"claude\"}")
+  h.drain()
+  let write = h.text[h.text.length() - 1]
+  let bind = hub_field(hub_field(write, "config"), "bind")
+  hub_must(j_str(write, "type") == "connect.upsert" && j_str(bind, "model") == "foo" && j_str(bind, "runtime") == "claude", "written as offered: " + base_codec::json_stringify(write))
+  h.stop()
+}

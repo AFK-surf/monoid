@@ -1,0 +1,366 @@
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Other stations' `outflowUsage` of this station kept on the index keeper (comma_usage_cache.pion): each answer is
+// byte for byte what the reader says now, read again only where the store, the people files or the rows the span takes
+// changed.
+
+let OC_T0 : Int64 = 1793491200000L
+let OC_HOUR : Int64 = 3600000L
+
+fn oc_dir(tag : String) -> String {
+  let d = station_sys::tmpdir() + "/host-sessions-ouc-" + tag + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+  debug_assert(station_sys::mkdir_p(d), "mkdir " + d)
+  debug_assert(host_native::acquire_shell(d), "acquire_shell")
+  d
+}
+
+fn oc_rm(d : String) -> Unit {
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
+
+fn oc_args(from : Int64, to : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("from", sql_db::int64_to_json(from)), ("to", sql_db::int64_to_json(to)), ("tz", base_codec::json_int(0)),
+    ("ws", base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("home", base_codec::json_bool(true))])),
+  ])
+}
+
+fn oc_call(writer : sql_db::Db, id : String, at : Int64, session : String, person : String) -> Unit {
+  match writer.run(
+    "INSERT INTO usage (id, at, session, runtime, person, model, input, cache_read, cache_write, cache_write_long, output) VALUES (?1, ?2, ?3, 'claude', ?4, 'claude-sonnet-4-5', 10, 1, 2, 0, 3)",
+    [base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session), base_codec::json_str(person)],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+// A store with the 15-minute rollup, its usage span (`span`), and two calls an hour apart.
+fn oc_store(dir : String, span : Bool) -> sql_db::Db {
+  let writer = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(writer, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  match station_store::install_usage_15m(writer, 1L) { Ok(_) => (); Err(e) => panic("15m: " + e.message) }
+  oc_call(writer, "a", OC_T0 + OC_HOUR, "s1", "slack:C1:U1")
+  oc_call(writer, "b", OC_T0 + 2L * OC_HOUR, "s2", "ann@x")
+  // (a store from before the span: its reader makes it as it first answers)
+  if !span { match writer.exec("DROP TRIGGER usage_span_add; DROP TRIGGER usage_span_drop; DROP TRIGGER usage_span_move; DROP TABLE usage_span") { Ok(_) => (); Err(e) => panic(e.message) } }
+  writer
+}
+
+struct OcFills {
+  mut n : Int
+}
+
+// What the keeper answers through `cache`, counting the reads it made.
+fn oc_answer(cache : UsageCache, reads : sql_db::Db, dir : String, fills : OcFills, args : base_codec::Json) -> String {
+  let got = cache.answer(reads, dir, "w1", true, args, fn() -> Result[(String, Bool), String] {
+    fills.n = fills.n + 1
+    comma_read_usage_made(reads, builders_core::ShellClient::new(), dir, base_codec::json_obj([("args", args)]))
+  })
+  match got { Ok(s) => s; Err(e) => panic(e) }
+}
+
+// What the reader says now, read straight.
+fn oc_direct(reads : sql_db::Db, dir : String, args : base_codec::Json) -> String {
+  match comma_read_usage(reads, builders_core::ShellClient::new(), dir, base_codec::json_obj([("args", args)])) { Ok(s) => s; Err(e) => panic(e) }
+}
+
+fn oc_rows(answer : String) -> Int {
+  match base_codec::json_parse(answer) {
+    Ok(j) => match base_codec::json_get(j, "rows") { Some(Arr(rs)) => rs.length(); _ => -1 }
+    Err(_) => -1
+  }
+}
+
+test "comma-outflow-usage-cache: peers fanning in past the latest call share one read, each told its own end" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("fan")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let ends = [OC_T0 + 3L * OC_HOUR, OC_T0 + 25L * OC_HOUR, OC_T0 + 2L * OC_HOUR + 1L, OC_T0 + 4L * OC_HOUR + 7L]
+  for to in ends {
+    let a = oc_args(OC_T0, to)
+    let got = oc_answer(cache, reads, dir, fills, a)
+    debug_assert(got == oc_direct(reads, dir, a), "as read straight until " + to.to_string() + ": " + got)
+    debug_assert(got.starts_with("{\"from\":" + OC_T0.to_string() + ",\"to\":" + to.to_string() + ",\"tz\":0,"), "its own end: " + got)
+    debug_assert(oc_rows(got) == 2, "both calls: " + got)
+  }
+  debug_assert(fills.n == 1, "one read for all of them: " + fills.n.to_string())
+  // (another start or day offset is another answer)
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0 + 1L, OC_T0 + 3L * OC_HOUR))
+  debug_assert(fills.n == 2, "another start read")
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: an end at or before the latest call is read, its rows the span's alone" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("hist")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 5L * OC_HOUR))
+  for to in [OC_T0 + 2L * OC_HOUR, OC_T0 + OC_HOUR + 1L, OC_T0 + 90L * 60000L] {
+    let before = fills.n
+    let a = oc_args(OC_T0, to)
+    let got = oc_answer(cache, reads, dir, fills, a)
+    debug_assert(fills.n == before + 1, "read again until " + to.to_string())
+    debug_assert(got == oc_direct(reads, dir, a), "as read straight: " + got)
+    debug_assert(oc_rows(got) == 1, "the first call alone: " + got)
+  }
+  // (the same end again is the same rows)
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 90L * 60000L))
+  debug_assert(fills.n == 4, "the same end kept")
+  // (past the latest call again: what was kept until before it stands no more)
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR))
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 7L * OC_HOUR))
+  debug_assert(fills.n == 5, "read once more, then kept: " + fills.n.to_string())
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: a call written on another connection is read at once" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("write")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let a = oc_args(OC_T0, OC_T0 + 5L * OC_HOUR)
+  let _ = oc_answer(cache, reads, dir, fills, a)
+  oc_call(writer, "c", OC_T0 + 3L * OC_HOUR, "s3", "bo@x")
+  let got = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR))
+  debug_assert(fills.n == 2, "read again")
+  debug_assert(oc_rows(got) == 3 && got == oc_direct(reads, dir, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR)), "the new call: " + got)
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 7L * OC_HOUR))
+  debug_assert(fills.n == 2, "then kept")
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: a people file changed is read at once" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("people")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let a = oc_args(OC_T0, OC_T0 + 5L * OC_HOUR)
+  let first = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(!first.contains("\"Ann Lee\""), "no name yet: " + first)
+  debug_assert(station_sys::write_file_atomic(dir + "/slack-names.json", "{\"u:?:U1\":{\"person\":{\"name\":\"Ann Lee\",\"email\":\"lin@example.com\"}}}".to_bytes()), "slack-names.json")
+  let named = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 2, "read again")
+  debug_assert(named.contains("\"Ann Lee\"") && named == oc_direct(reads, dir, a), "its name: " + named)
+  let _ = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 2, "then kept")
+  debug_assert(station_sys::write_file_atomic(dir + "/remote-connects.json", "{\"C1\":{\"described\":{\"kind\":\"feishu\"}}}".to_bytes()), "remote-connects.json")
+  let moved = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 3 && moved == oc_direct(reads, dir, a), "where the connect is read again: " + moved)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "config")
+  let _ = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 4, "the config read again")
+  // (the reader here prices by its own table: a catalog file is no part of the answer)
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", "{\"models\":[]}".to_bytes()), "catalog")
+  debug_assert(oc_answer(cache, reads, dir, fills, a) == oc_direct(reads, dir, a), "as read straight")
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: an answer that made the usage span, or asked of no span, is not kept" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("made")
+  let writer = oc_store(dir, false)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let a = oc_args(OC_T0, OC_T0 + 5L * OC_HOUR)
+  let made = oc_answer(cache, reads, dir, fills, a)
+  let again = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 2 && made == again, "the one that made it not kept: " + fills.n.to_string())
+  let _ = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 2, "the next kept")
+  // (args without a whole start or end are read each time)
+  let odd = base_codec::json_obj([("to", sql_db::int64_to_json(OC_T0)), ("ws", base_codec::json_obj([("workspace", base_codec::json_str("w1")), ("home", base_codec::json_bool(true))]))])
+  let _ = oc_answer(cache, reads, dir, fills, odd)
+  let _ = oc_answer(cache, reads, dir, fills, odd)
+  debug_assert(fills.n == 4, "never kept")
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: at most 16 answers, the least used let go" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("cap")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  for i in 0..<17 { let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0 + i.to_int64(), OC_T0 + 5L * OC_HOUR)) }
+  debug_assert(cache.kept.length() == 16, "16 kept")
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0 + 16L, OC_T0 + 6L * OC_HOUR))
+  debug_assert(fills.n == 17, "the latest kept")
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR))
+  debug_assert(fills.n == 18, "the first let go")
+  cache.clear()
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0 + 16L, OC_T0 + 6L * OC_HOUR))
+  debug_assert(fills.n == 19, "none kept once cleared")
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+fn oc_exec(writer : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
+  match writer.run(sql, args) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+}
+
+// What a busy station commits between two peers' reads, none of it usage: a session of another workspace, its thread,
+// an entry said, a turn, a job, and the session touched again.
+fn oc_churn(writer : sql_db::Db, i : Int) -> Unit {
+  let k = "busy-" + i.to_string()
+  let at = sql_db::int64_to_json(OC_T0 + i.to_int64())
+  oc_exec(writer, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES(?1,'ember','s','claude','p1','m','/w',?1,?2,?2,'a@x','w9')", [base_codec::json_str(k), at])
+  oc_exec(writer, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(?1,'chat','C',?2,'T','a@x',?3)", [base_codec::json_int(1000 + i), base_codec::json_str(k), at])
+  oc_exec(writer, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,ts) VALUES(?1,1,'message','agent','x','hi',?2,?3)", [base_codec::json_int(1000 + i), at, base_codec::json_str(k)])
+  oc_exec(writer, "INSERT INTO turns(id,session_key,kind,outcome,declared,started_at,ended_at) VALUES(?1,?1,'user','done','all_done',?2,?2)", [base_codec::json_str(k), at])
+  oc_exec(writer, "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, watch) VALUES(?1,?1,?1,'true','/',?1,'running',1,'/dev/null',0)", [base_codec::json_str(k)])
+  oc_exec(writer, "UPDATE sessions SET last_active_at = last_active_at + 1 WHERE key = ?1", [base_codec::json_str(k)])
+}
+
+test "comma-outflow-usage-cache: a store moved on everywhere but its usage still shares one read" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("busy")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let first = usage_data_version(reads)
+  for i in 0..<20 {
+    let a = oc_args(OC_T0, OC_T0 + (3 + i).to_int64() * OC_HOUR)
+    let got = oc_answer(cache, reads, dir, fills, a)
+    debug_assert(got == oc_direct(reads, dir, a), "as read straight " + i.to_string() + ": " + got)
+    debug_assert(oc_rows(got) == 2, "both calls: " + got)
+    oc_churn(writer, i)
+  }
+  debug_assert(!(usage_data_version(reads) == first), "the store moved on")
+  debug_assert(fills.n == 1, "one read for all of them: " + fills.n.to_string())
+  // (moved on since: the version and what the usage is, two statements; then the version taken as the answer's again,
+  // the next peer with nothing written since reads the version alone)
+  let mut statements = 0
+  reads.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { statements = statements + 1 }))
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 30L * OC_HOUR))
+  debug_assert(fills.n == 1 && statements == 2, "the version and the usage's keys: " + statements.to_string())
+  let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, OC_T0 + 31L * OC_HOUR))
+  reads.set_query_observer(None)
+  debug_assert(fills.n == 1 && statements == 3, "then the version alone: " + statements.to_string())
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: usage written, grown, removed or moved to another workspace is read at once" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("usage")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let mut end = OC_T0 + 5L * OC_HOUR
+  let step = fn(what : String, change : () -> Unit) -> Unit {
+    let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, end))
+    oc_churn(writer, fills.n * 10)
+    let before = fills.n
+    change()
+    end = end + OC_HOUR
+    let a = oc_args(OC_T0, end)
+    let got = oc_answer(cache, reads, dir, fills, a)
+    debug_assert(fills.n == before + 1, what + ": read again")
+    debug_assert(got == oc_direct(reads, dir, a), what + ": as read straight: " + got)
+    end = end + OC_HOUR
+    let _ = oc_answer(cache, reads, dir, fills, oc_args(OC_T0, end))
+    debug_assert(fills.n == before + 1, what + ": then kept")
+  }
+  step("a call written", fn() { oc_call(writer, "c", OC_T0 + 3L * OC_HOUR, "s3", "bo@x") })
+  step("a call written before the latest", fn() { oc_call(writer, "d", OC_T0 + 90L * 60000L, "s1", "slack:C1:U1") })
+  step("a call grown", fn() { oc_exec(writer, "UPDATE usage SET output = output + 100 WHERE id = 'b'", []) })
+  step("a call removed", fn() { oc_exec(writer, "DELETE FROM usage WHERE id = 'c'", []) })
+  step("a session moved to another workspace", fn() {
+    oc_exec(writer, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES('s2','ember','s','claude','p1','m','/w','s2',1,1,'a@x','w2')", [])
+  })
+  step("every call removed", fn() { oc_exec(writer, "DELETE FROM usage", []) })
+  debug_assert(oc_rows(oc_direct(reads, dir, oc_args(OC_T0, end))) == 0, "none left")
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: an answer read while usage was written is not kept, one read while the rest was is" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("race")
+  let writer = oc_store(dir, true)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = UsageCache::new()
+  let mut fills = 0
+  let answer = fn(to : Int64, beside : () -> Unit) -> String {
+    let args = oc_args(OC_T0, to)
+    match cache.answer(reads, dir, "w1", true, args, fn() -> Result[(String, Bool), String] {
+      fills = fills + 1
+      let got = comma_read_usage_made(reads, builders_core::ShellClient::new(), dir, base_codec::json_obj([("args", args)]))
+      beside()
+      got
+    }) {
+      Ok(s) => s
+      Err(e) => panic(e)
+    }
+  }
+  let _ = answer(OC_T0 + 5L * OC_HOUR, fn() { oc_call(writer, "c", OC_T0 + 3L * OC_HOUR, "s3", "bo@x") })
+  let got = answer(OC_T0 + 6L * OC_HOUR, fn() { () })
+  debug_assert(fills == 2 && oc_rows(got) == 3, "the call written as it was read: read again " + got)
+  let _ = answer(OC_T0 + 7L * OC_HOUR, fn() { oc_churn(writer, 1) })
+  debug_assert(fills == 2, "kept")
+  oc_churn(writer, 2)
+  let _ = answer(OC_T0 + 8L * OC_HOUR, fn() { oc_churn(writer, 3) })
+  debug_assert(fills == 2, "kept across what else was written: " + fills.to_string())
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+test "comma-outflow-usage-cache: a store from before the totals is kept by its version alone" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("old")
+  let writer = oc_store(dir, true)
+  oc_exec(writer, "DROP TABLE usage_scope_totals", [])
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(usage_db_sig(reads, "w1", true) is None, "no totals, no sig")
+  let cache = UsageCache::new()
+  let fills = OcFills::{ n: 0 }
+  let a = oc_args(OC_T0, OC_T0 + 5L * OC_HOUR)
+  let _ = oc_answer(cache, reads, dir, fills, a)
+  let _ = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 1, "kept while nothing moved")
+  // (a turn: no session written, whose triggers would ask for the totals)
+  oc_exec(writer, "INSERT INTO turns(id,session_key,kind,outcome,declared,started_at,ended_at) VALUES('t','s1','user','done','all_done',1,1)", [])
+  let got = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 2 && got == oc_direct(reads, dir, a), "read again once anything moved: " + fills.n.to_string())
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}

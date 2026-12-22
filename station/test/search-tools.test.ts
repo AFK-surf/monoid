@@ -11,12 +11,13 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import { memory } from "./reference/memory.ts";
 import { readersOf } from "./reference.ts";
 import { Store } from "../src/store/store.ts";
+import { readerSkip } from "./prereq.ts";
 
 function fixture(t: { after(fn: () => void): void }) {
   const data = mkdtempSync(join(tmpdir(), "skill-read-"));
   t.after(() => rmSync(data, { recursive: true, force: true }));
   for (const [dir, text] of [["agent", "home instructions"], ["agent/workspaces/W2", "joined instructions"]]) {
-    const skill = join(data, dir!, "skills/mbui");
+    const skill = join(data, dir!, "skills/uikit");
     mkdirSync(skill, { recursive: true });
     writeFileSync(join(skill, "SKILL.md"), text!);
     writeFileSync(join(skill, "render.md"), `${text}: offscreen reference`);
@@ -36,7 +37,7 @@ function deps(data: string, readCatalog = catalogOf(data)): SearchDeps {
     stations: async () => [{ id: "local", name: "orchard", here: true }, { id: "remote", name: "cedar", here: false }],
     ask: async (_station, request) => request.method === SKILL_READ
       ? skillForPeer(readCatalog, request, String(request.workspace), "W1")
-      : { groups: [{ kind: "skill", more: false, hits: [{ key: "k:W2:mbui", kind: "skill", skill: "mbui", title: "mbui", text: "offscreen", at: null }] }] },
+      : { groups: [{ kind: "skill", more: false, hits: [{ key: "k:W2:uikit", kind: "skill", skill: "uikit", title: "uikit", text: "offscreen", at: null }] }] },
   };
 }
 
@@ -49,7 +50,7 @@ test("search gives a usable remote skill read call when station is named, carryi
   d.ask = async (station, request) => { calls.push(request); return ask(station, request); };
   const result = await tool(d, "search").run("session", { query: "offscreen", kinds: ["skill"], station: "cedar" });
   const args = JSON.parse(result.match(/read with skill_read (\{[^\n]+\})/)![1]!);
-  assert.deepEqual(args, { station: "remote", name: "mbui" });
+  assert.deepEqual(args, { station: "remote", name: "uikit" });
   const read = await tool(d, "skill_read").run("session", args);
   assert.match(read, /joined instructions/);
   assert.doesNotMatch(read, /home instructions/);
@@ -65,7 +66,7 @@ test("search queries synced kinds (skill/memory) locally without remote fan-out 
     query: async (_q: string, _a: unknown, opts: Record<string, unknown>) => {
       localCalls.push(opts);
       return {
-        groups: [{ kind: "skill", more: false, hits: [{ key: "k:W2:mbui", kind: "skill", skill: "mbui", title: "mbui", text: "offscreen", at: null }] }],
+        groups: [{ kind: "skill", more: false, hits: [{ key: "k:W2:uikit", kind: "skill", skill: "uikit", title: "uikit", text: "offscreen", at: null }] }],
         building: false,
       };
     },
@@ -98,15 +99,15 @@ test("local and peer readers use only the selected workspace catalog and listed 
   const data = fixture(t);
   const d = deps(data);
   const read = tool(d, "skill_read");
-  assert.match(await read.run("session", { name: "mbui" }), /joined instructions/);
-  assert.match(await read.run("session", { name: "mbui", station: "orchard" }), /joined instructions/);
-  assert.match((await skillForPeer(catalogOf(data), { name: "mbui" }, "W1", "W1")).text, /home instructions/);
-  await assert.rejects(skillForPeer(catalogOf(data), { name: "mbui" }, "W3", "W1"), /No skill/);
-  for (const args of [{ name: "../mbui" }, { name: "mbui", file: "../MEMORY.md" }, { name: "mbui", file: "/etc/passwd" }, { name: "mbui", file: "missing.md" }]) {
+  assert.match(await read.run("session", { name: "uikit" }), /joined instructions/);
+  assert.match(await read.run("session", { name: "uikit", station: "orchard" }), /joined instructions/);
+  assert.match((await skillForPeer(catalogOf(data), { name: "uikit" }, "W1", "W1")).text, /home instructions/);
+  await assert.rejects(skillForPeer(catalogOf(data), { name: "uikit" }, "W3", "W1"), /No skill/);
+  for (const args of [{ name: "../uikit" }, { name: "uikit", file: "../MEMORY.md" }, { name: "uikit", file: "/etc/passwd" }, { name: "uikit", file: "missing.md" }]) {
     await assert.rejects(read.run("session", args), /No skill|No file/);
   }
   d.workspaceOf = () => null;
-  await assert.rejects(read.run("unknown", { name: "mbui" }), /unknown session/);
+  await assert.rejects(read.run("unknown", { name: "uikit" }), /unknown session/);
 });
 
 test("skill_read finds a file named in another case or without .md, and a missing one is refused with the files there", () => {
@@ -123,16 +124,16 @@ test("skill_read finds a file named in another case or without .md, and a missin
 test("remote failures, old stations and ambiguous station names are explicit", async (t) => {
   const d = deps(fixture(t));
   const read = tool(d, "skill_read");
-  await assert.rejects(read.run("s", { name: "mbui", station: "missing" }), /No such station/);
+  await assert.rejects(read.run("s", { name: "uikit", station: "missing" }), /No such station/);
   d.ask = async () => ({ error: "unknown method" });
-  await assert.rejects(read.run("s", { name: "mbui", station: "cedar" }), /may need an update/);
+  await assert.rejects(read.run("s", { name: "uikit", station: "cedar" }), /may need an update/);
   d.ask = async () => { throw new Error("station offline"); };
-  await assert.rejects(read.run("s", { name: "mbui", station: "cedar" }), /station offline/);
+  await assert.rejects(read.run("s", { name: "uikit", station: "cedar" }), /station offline/);
   d.stations = async () => [{ id: "a", name: "same", here: false }, { id: "b", name: "same", here: false }];
-  await assert.rejects(read.run("s", { name: "mbui", station: "same" }), /ambiguous/);
+  await assert.rejects(read.run("s", { name: "uikit", station: "same" }), /ambiguous/);
 });
 
-test("skill_read and skill.read read the catalog through the readers, as the reference reads it", { skip: pionBinary() === null ? "the reader is not built here" : false }, async (t) => {
+test("skill_read and skill.read read the catalog through the readers, as the reference reads it", { skip: readerSkip(pionBinary(), "the reader is not built here") }, async (t) => {
   const data = fixture(t);
   // (the readers open the station's database, as on a station)
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -143,14 +144,14 @@ test("skill_read and skill.read read the catalog through the readers, as the ref
   const reference = catalogOf(data);
   const read = tool(deps(data, program), "skill_read");
   const before = tool(deps(data, reference), "skill_read");
-  for (const args of [{ name: "mbui" }, { name: "mbui", file: "render.md" }, { name: "mbui", station: "cedar" }, { name: "mbui", station: "cedar", file: "render.md" }]) {
+  for (const args of [{ name: "uikit" }, { name: "uikit", file: "render.md" }, { name: "uikit", station: "cedar" }, { name: "uikit", station: "cedar", file: "render.md" }]) {
     const said = await read.run("session", args);
     assert.equal(said, await before.run("session", args));
-    assert.match(said, /^Skill "mbui", file "(SKILL|render)\.md"\nAvailable files: "SKILL.md", "render.md"\n\njoined instructions/);
+    assert.match(said, /^Skill "uikit", file "(SKILL|render)\.md"\nAvailable files: "SKILL.md", "render.md"\n\njoined instructions/);
   }
   for (const [ws, home] of [["W1", "W1"], [null, "W1"], ["W2", "W1"]] as const)
-    assert.deepEqual(await skillForPeer(program, { name: "mbui", file: "render.md" }, ws, home), await skillForPeer(reference, { name: "mbui", file: "render.md" }, ws, home));
-  for (const args of [{ name: "missing" }, { name: "mbui", file: "missing.md" }]) {
+    assert.deepEqual(await skillForPeer(program, { name: "uikit", file: "render.md" }, ws, home), await skillForPeer(reference, { name: "uikit", file: "render.md" }, ws, home));
+  for (const args of [{ name: "missing" }, { name: "uikit", file: "missing.md" }]) {
     const why = await before.run("session", args).then(() => "", (e: Error) => e.message);
     await assert.rejects(read.run("session", args), { message: why });
   }

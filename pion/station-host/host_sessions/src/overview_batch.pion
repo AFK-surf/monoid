@@ -1,0 +1,101 @@
+import "base_codec"
+import "host_mesh"
+import "station_drivers"
+import "station_jobs"
+
+// The viewer fields used by build_overview_fields and its visibility checks.
+// Device identity belongs to overview_key, which also owns the replay cursor.
+fn member_overview_projection(viewer : host_mesh::Viewer, lang : String) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str(viewer.sub), base_codec::json_str(viewer.email),
+    base_codec::json_str(viewer.name), base_codec::json_str(viewer.workspace),
+    base_codec::json_str(viewer.role), base_codec::json_bool(viewer.managed_by_org), base_codec::json_str(viewer.org_mode), base_codec::json_bool(viewer.home), base_codec::json_str(lang),
+  ]))
+}
+
+// Two streams may share a document but disagree on the baseline after a reconnect.
+// Share work for one pair only, and only for the duration of this publication.
+fn overview_change(changes : Map[String, Map[String, OverviewChange]], before : String, after : String, now : Option[Int64]) -> OverviewChange {
+  let previous = match changes.get(after) {
+    Some(entries) => entries
+    None => {
+      let entries : Map[String, OverviewChange] = Map::new()
+      changes.set(after, entries)
+      entries
+    }
+  }
+  match previous.get(before) { Some(change) => return change; None => () }
+  let change = compare_overview(before, after, now)
+  previous.set(before, change)
+  change
+}
+
+// Keep just the email the overview shows. Never retain the login document.
+// Only files used in the last full view or since carry over. A replace changes the inode even
+// when the replacement has the same length and modification time.
+struct ProfileEmail {
+  stamp : station_jobs::FsStat
+  email : String
+}
+
+struct ProfileEmails {
+  fs : station_jobs::FsPort
+  previous : Map[String, ProfileEmail]
+  current : Map[String, ProfileEmail]
+}
+
+fn ProfileEmails::new(previous : Map[String, ProfileEmail]) -> ProfileEmails {
+  ProfileEmails::{ fs: station_jobs::sys_fs(), previous, current: Map::new() }
+}
+
+fn ProfileEmails::after_view(self : ProfileEmails, full : Bool) -> Map[String, ProfileEmail] {
+  // Only a full view sees every borrowed profile. A member can refresh the
+  // files they saw, but cannot tell us which other files went away.
+  if full { return self.current }
+  for path in self.current.keys() { self.previous.set(path, self.current[path]) }
+  self.previous
+}
+
+fn read_profile_email(emails : Option[ProfileEmails], path : String, claude : Bool, read : (String) -> Result[base_codec::Json, String]) -> base_codec::Json {
+  read_profile_said(emails, path, path, read, fn(doc : base_codec::Json) -> String {
+    if claude { field(prop(doc, "oauthAccount"), "emailAddress") } else { field(doc, "email") }
+  })
+}
+
+// The account a Codex login's `auth.json` is signed in to, as the overview marks it (accounts/index.ts
+// `profileAccountMark`): none where its file says no whole identity.
+fn read_profile_account(emails : Option[ProfileEmails], path : String, read : (String) -> Result[base_codec::Json, String]) -> base_codec::Json {
+  read_profile_said(emails, "account\u{0}" + path, path, read, fn(doc : base_codec::Json) -> String {
+    match station_drivers::codex_account_identity_of(doc) {
+      Some(id) => station_drivers::codex_account_mark(id)
+      None => ""
+    }
+  })
+}
+
+// What one of a profile's account files says (`said` of it), kept under `key` (one a thing said of a file) by the file
+// as it stands.
+fn read_profile_said(emails : Option[ProfileEmails], key : String, path : String, read : (String) -> Result[base_codec::Json, String], said : (base_codec::Json) -> String) -> base_codec::Json {
+  let stamp = match emails {
+    Some(cache) => {
+      if let Some(item) = cache.current.get(key) { return str_or_null(item.email) }
+      let st = match (cache.fs.stat)(path) { Some(s) if s.is_file() => s; _ => return base_codec::json_null() }
+      if let Some(item) = cache.previous.get(key) {
+        let old = item.stamp
+        if st.dev == old.dev && st.ino == old.ino && st.size == old.size && st.mtime_ms == old.mtime_ms {
+          cache.current.set(key, item)
+          return str_or_null(item.email)
+        }
+      }
+      Some(st)
+    }
+    None => None
+  }
+  let doc = match read(path) { Ok(c) => c; Err(_) => return base_codec::json_null() }
+  let email = said(doc)
+  match (emails, stamp) {
+    (Some(cache), Some(st)) => cache.current.set(key, ProfileEmail::{ stamp: st, email })
+    _ => ()
+  }
+  str_or_null(email)
+}

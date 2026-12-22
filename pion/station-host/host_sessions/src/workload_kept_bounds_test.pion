@@ -1,0 +1,91 @@
+// GET /usage/workload's kept answers (workload_kept.pion) bounded by their bytes as well as their count, what a store
+// kept as of another change counter let go as that store is asked or kept again (never another store's), and their
+// bytes told to `stillfail heap`.
+
+import "host_runtime"
+
+fn wkb_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut chunk = "y"
+  let mut left = n
+  while left > 0 {
+    if left % 2 == 1 { sb.write_string(chunk) }
+    left = left / 2
+    if left > 0 { chunk = chunk + chunk }
+  }
+  sb.to_string()
+}
+
+test "workload kept bounds: past the bytes the one kept longest ago goes, one past them alone is never kept" {
+  let book = WorkloadKeptBook::new(false)
+  let third = wkb_text(WORKLOAD_KEPT_MAX_BYTES / 3 + 1)
+  book.put("d\u{0}a", "1:1", 1L, "ta", third)
+  book.put("d\u{0}b", "1:1", 1L, "tb", third)
+  debug_assert(book.kept.length() == 2 && book.total_bytes == 2 * third.length(), "both under the bytes")
+  book.put("d\u{0}c", "1:1", 1L, "tc", third)
+  debug_assert(book.get("d\u{0}a", "1:1", 1L).is_none() && book.get("d\u{0}b", "1:1", 1L).is_some() && book.get("d\u{0}c", "1:1", 1L).is_some(), "a, kept longest ago, let go")
+  debug_assert(book.total_bytes == 2 * third.length(), "bytes follow")
+  let over = wkb_text(WORKLOAD_KEPT_MAX_BYTES + 1)
+  book.put("d\u{0}big", "1:1", 1L, "t", over)
+  debug_assert(book.get("d\u{0}big", "1:1", 1L).is_none() && book.kept.length() == 2, "one past the bytes alone not kept, nothing let go for it")
+  book.put("d\u{0}b", "1:1", 1L, "t", over)
+  debug_assert(book.get("d\u{0}b", "1:1", 1L).is_none() && book.kept.length() == 1 && book.total_bytes == third.length(), "and what was kept under its key let go")
+  book.put("d\u{0}c", "1:1", 2L, "t2", "small")
+  debug_assert(book.kept.length() == 1 && book.total_bytes == 5, "kept again in its place: its bytes once")
+  for i in 0..<(WORKLOAD_KEPT_MOST + 2) { book.put("d\u{0}n" + i.to_string(), "1:1", 1L, "t", "z") }
+  debug_assert(book.kept.length() == WORKLOAD_KEPT_MOST && book.total_bytes == WORKLOAD_KEPT_MOST, "the count still bounds")
+}
+
+test "workload kept bounds: a store asked or kept as of another counter lets its older answers go, never another store's" {
+  let book = WorkloadKeptBook::new(false)
+  book.put("/data/one\u{0}v1\u{0}w", "1:1", 1L, "t", "aaa")
+  book.put("/data/one\u{0}v2\u{0}w", "1:1", 1L, "t", "bb")
+  book.put("/data/two\u{0}v1\u{0}w", "1:1", 1L, "t", "c")
+  book.put("/data/onex\u{0}v1\u{0}w", "1:1", 1L, "t", "d")
+  book.put("nostore", "1:1", 1L, "t", "e")
+  debug_assert(book.kept.length() == 5 && book.total_bytes == 8, "all kept")
+  debug_assert(book.get("/data/one\u{0}v1\u{0}w", "2:2", 1L).is_none(), "written since: read again")
+  debug_assert(book.kept.length() == 3 && book.total_bytes == 3, "the store's answers as of before let go: " + book.kept.length().to_string())
+  debug_assert(book.get("/data/two\u{0}v1\u{0}w", "1:1", 1L).is_some(), "another store's kept")
+  debug_assert(book.get("/data/onex\u{0}v1\u{0}w", "1:1", 1L).is_some(), "a store whose name begins the same kept")
+  book.put("/data/two\u{0}v9\u{0}w", "5:5", 1L, "t", "ffff")
+  debug_assert(book.get("/data/two\u{0}v1\u{0}w", "1:1", 1L).is_none() && book.kept.length() == 3 && book.total_bytes == 6, "kept as of a newer counter: the older let go")
+  debug_assert(book.get("/data/two\u{0}v9\u{0}w", "1:1", 1L).is_none() && book.get("/data/two\u{0}v9\u{0}w", "5:5", 1L).is_some(), "asked as of an older counter: nothing newer let go")
+  book.put("/data/two\u{0}v8\u{0}w", "6:4", 1L, "t", "j")
+  debug_assert(book.get("/data/two\u{0}v9\u{0}w", "5:5", 1L).is_some(), "a counter not behind in both parts: kept")
+  book.put("other", "9:9", 1L, "t", "g")
+  debug_assert(book.get("nostore", "1:1", 1L).is_some(), "a key naming no store lets nothing else go")
+  book.put("/data/\u{4E2D}\u{0}v", "1:1", 1L, "t", "h")
+  book.put("/data/\u{4E2D}\u{0}w", "2:2", 1L, "t", "i")
+  debug_assert(book.get("/data/\u{4E2D}\u{0}v", "1:1", 1L).is_none() && book.get("/data/\u{4E2D}\u{0}w", "2:2", 1L).is_some(), "a store named in other scripts too")
+}
+
+test "workload kept bounds: the process's book tells its bytes as they change" {
+  let b0 = host_runtime::live_count(host_runtime::Live::WorkloadCacheBytes)
+  let book = WorkloadKeptBook::new(true)
+  book.put("s\u{0}a", "1:1", 1L, "t", "12345")
+  book.put("s\u{0}b", "1:1", 1L, "t", "123")
+  debug_assert(host_runtime::live_count(host_runtime::Live::WorkloadCacheBytes) == b0 + 8, "told")
+  let _ = book.get("s\u{0}a", "2:2", 1L)
+  debug_assert(host_runtime::live_count(host_runtime::Live::WorkloadCacheBytes) == b0, "let go: taken off")
+  let quiet = WorkloadKeptBook::new(false)
+  quiet.put("q\u{0}a", "1:1", 1L, "t", "123")
+  debug_assert(host_runtime::live_count(host_runtime::Live::WorkloadCacheBytes) == b0, "a test's own book tells nothing")
+}
+
+test "workload kept bounds: an answer read as of an older counter, kept after a newer one, is not kept over it" {
+  let book = WorkloadKeptBook::new(false)
+  book.put("/data/one\u{0}v1\u{0}w", "5:5", 1L, "new", "newer")
+  book.put("/data/one\u{0}v1\u{0}w", "3:3", 1L, "old", "old")
+  debug_assert(book.kept.length() == 1 && book.total_bytes == 5, "the newer kept alone: " + book.total_bytes.to_string())
+  match book.get("/data/one\u{0}v1\u{0}w", "5:5", 1L) {
+    Some((etag, body)) => debug_assert(etag == "new" && body == "newer", "the newer answered")
+    None => panic("the newer let go")
+  }
+  book.put("/data/one\u{0}v2\u{0}w", "4:4", 1L, "old2", "abc")
+  debug_assert(book.kept.length() == 1 && book.total_bytes == 5, "nor under another key of the store")
+  book.put("/data/two\u{0}v1\u{0}w", "1:1", 1L, "t", "xy")
+  debug_assert(book.kept.length() == 2 && book.total_bytes == 7, "another store's kept")
+  book.put("/data/one\u{0}v3\u{0}w", "6:4", 1L, "t", "q")
+  debug_assert(book.kept.length() == 3 && book.total_bytes == 8, "a counter not behind in both parts: kept")
+}

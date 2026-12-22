@@ -1,0 +1,789 @@
+// Single-flight account `/v1/me` reconciler owned by `CloudSync`.
+// Coalesces all `/v1/me` triggers (events open, first-open failure, `workspaces` WS events,
+// post-write rereads, manual `cloud.sync`, skipped-removal fences, reentrant commits, and
+// `LimitGate` openings) through one serialized state machine per account.
+
+import "effect"
+import "protocol"
+
+/// Base delay (ms) for capped exponential backoff on transient `/v1/me` failures.
+pub let ME_RETRY_BASE_MS : Int = 2000
+
+/// Cap delay (ms) for capped exponential backoff on transient `/v1/me` failures (aligned with `/v1/events` `CLOUD_RETRY_MAX_MS`).
+pub let ME_RETRY_MAX_MS : Int = 60000
+
+/// Whole-request deadline (ms) for a single `/v1/me` HTTP fetch so a hung response header/body
+/// cannot wedge single-flight reconciliation indefinitely.
+pub let ME_FETCH_TIMEOUT_MS : Int = 30000
+
+/// Capped exponential backoff (`2s, 4s, 8s, 16s, 32s, 60s, 60s...`) for transient `/v1/me` failures.
+pub fn cloud_me_retry_backoff_ms(attempt : Int) -> Int {
+  let clamped = if attempt < 0 { 0 } else if attempt > 5 { 5 } else { attempt }
+  let ms = ME_RETRY_BASE_MS << clamped
+  if ms > ME_RETRY_MAX_MS { ME_RETRY_MAX_MS } else { ms }
+}
+
+fn is_transient_cloud_http_status(status : Int) -> Bool {
+  status == 0 || status == 408 || status >= 500
+}
+
+/// Structured result of attempting an OAuth token refresh after HTTP 401 on `/v1/me`.
+pub enum MeRefreshResult {
+  Refreshed
+  TransientFailed(String)
+  SessionInvalidated(String)
+}
+
+/// Result delivered to every causal waiter of `CloudSync::reconcile_me_k`.
+pub enum MeOutcome {
+  Applied(CloudMe)
+  Stale
+  RateLimited(Option[Int])
+  Unauthorized(String)
+  NotBeta
+  CommitFailed(String)
+  TransientError(String)
+  Cancelled
+}
+
+struct MeBatch {
+  mut full : Bool
+  mut user_asked : Bool
+  mut defer_followups : Bool
+  waiters : Array[(MeOutcome) -> Unit]
+}
+
+struct MeReconciler {
+  mut running : Option[MeBatch]
+  mut pending : Option[MeBatch]
+  mut running_fiber : Option[effect::Fiber[Unit]]
+  mut retry_fiber : Option[effect::Fiber[Unit]]
+  mut gen : Int64
+  mut retry_gen : Int64
+  mut retry_attempt : Int
+  mut retry_until_ms : Int64
+}
+
+fn MeReconciler::new() -> MeReconciler {
+  MeReconciler::{
+    running: None,
+    pending: None,
+    running_fiber: None,
+    retry_fiber: None,
+    gen: 1L,
+    retry_gen: 0L,
+    retry_attempt: 0,
+    retry_until_ms: 0L,
+  }
+}
+
+fn MeReconciler::merge_pending(
+  self : MeReconciler,
+  full : Bool,
+  user_asked : Bool,
+  waiter : Option[(MeOutcome) -> Unit],
+  defer_followups : Bool = false,
+) -> Unit {
+  match self.pending {
+    Some(b) => {
+      b.full = b.full || full
+      b.user_asked = b.user_asked || user_asked
+      b.defer_followups = b.defer_followups || defer_followups
+      match waiter {
+        Some(w) => b.waiters.push(w)
+        None => ()
+      }
+    }
+    None => {
+      let ws : Array[(MeOutcome) -> Unit] = []
+      match waiter {
+        Some(w) => ws.push(w)
+        None => ()
+      }
+      self.pending = Some(MeBatch::{ full: full, user_asked: user_asked, defer_followups: defer_followups, waiters: ws })
+    }
+  }
+}
+
+fn MeReconciler::pending_is_user_asked(self : MeReconciler) -> Bool {
+  match self.pending {
+    Some(p) => p.user_asked
+    None => false
+  }
+}
+
+fn MeReconciler::drain_waiters_from(batch : MeBatch) -> Array[(MeOutcome) -> Unit] {
+  let out : Array[(MeOutcome) -> Unit] = []
+  for i in 0..<batch.waiters.length() {
+    out.push(batch.waiters[i])
+  }
+  batch.waiters.clear()
+  out
+}
+
+fn MeReconciler::cancel_retry_fiber(self : MeReconciler) -> Unit {
+  self.retry_gen += 1L
+  self.retry_until_ms = 0L
+  match self.retry_fiber {
+    Some(f) => {
+      self.retry_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+fn MeReconciler::reset(self : MeReconciler) -> Array[(MeOutcome) -> Unit] {
+  self.gen += 1L
+  self.retry_attempt = 0
+  self.cancel_retry_fiber()
+  match self.running_fiber {
+    Some(f) => {
+      self.running_fiber = None
+      f.interrupt()
+    }
+    None => ()
+  }
+  let out : Array[(MeOutcome) -> Unit] = []
+  match self.running {
+    Some(r) => {
+      for w in MeReconciler::drain_waiters_from(r) {
+        out.push(w)
+      }
+    }
+    None => ()
+  }
+  match self.pending {
+    Some(p) => {
+      for w in MeReconciler::drain_waiters_from(p) {
+        out.push(w)
+      }
+    }
+    None => ()
+  }
+  self.running = None
+  self.pending = None
+  out
+}
+
+fn notify_me_waiters(waiters : Array[(MeOutcome) -> Unit], outcome : MeOutcome) -> Unit {
+  for i in 0..<waiters.length() {
+    waiters[i](outcome)
+  }
+}
+
+/// Cancel all running/pending `/v1/me` reconciles, interrupt active work/retry fibers, and wake
+/// every causal waiter asynchronously on the next tick with `Cancelled` (never reentering caller
+/// teardown critical sections synchronously).
+pub fn CloudSync::reset_me_reconciler(self : CloudSync) -> Unit {
+  let waiters = self.me_rec.reset()
+  if waiters.length() > 0 {
+    let _ = self.sh.rt.fork_quiet_named("cloud-me-cancelled", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      notify_me_waiters(waiters, MeOutcome::Cancelled)
+      fk(effect::Exit::Succeeded(()))
+    })
+  }
+}
+
+/// Whether `/v1/me` currently has a pending (dirty) reconcile waiting to run.
+pub fn CloudSync::has_pending_me_reconcile(self : CloudSync) -> Bool {
+  self.me_rec.pending.is_some()
+}
+
+/// Whether `/v1/me` currently has an in-flight reconcile.
+pub fn CloudSync::is_me_reconcile_running(self : CloudSync) -> Bool {
+  self.me_rec.running.is_some()
+}
+
+/// Reconcile `/v1/me` through the single-flight reconciler (full reconcile, background priority).
+pub fn CloudSync::trigger_me_reconcile(self : CloudSync) -> Unit {
+  self.request_me_reconcile(true)
+}
+
+/// Reconcile `/v1/me` on `/v1/events` open/reconnect: connectivity is proven alive, so clear any
+/// active transient-error backoff while still respecting `LimitGate` (429).
+pub fn CloudSync::trigger_me_reconcile_on_open(self : CloudSync) -> Unit {
+  if self.token.length() == 0 {
+    return
+  }
+  self.me_rec.merge_pending(true, false, None)
+  self.wake_me_reconciler()
+}
+
+/// Queue a background `/v1/me` reconcile (`full=true` upgrades any pending list-only reconcile;
+/// never downgrades a pending full reconcile).
+pub fn CloudSync::request_me_reconcile(self : CloudSync, full : Bool) -> Unit {
+  if self.token.length() == 0 {
+    return
+  }
+  self.me_rec.merge_pending(full, false, None)
+  self.drive_me_reconcile()
+}
+
+/// Causal `/v1/me` reconcile: guarantees that `done` is called ONLY after a `/v1/me` request
+/// started AFTER this call completes (never satisfied by an already in-flight stale request),
+/// and never hangs on failure, rate-limit, timeout, logout, or session switch.
+pub fn CloudSync::reconcile_me_k(
+  self : CloudSync,
+  done : (MeOutcome) -> Unit,
+  full : Bool = true,
+  user_asked : Bool = true,
+  defer_followups : Bool = false,
+) -> Unit {
+  if self.token.length() == 0 {
+    done(MeOutcome::Cancelled)
+    return
+  }
+  self.me_rec.merge_pending(full, user_asked, Some(done), defer_followups=defer_followups)
+  if user_asked {
+    self.me_rec.retry_attempt = 0
+    self.me_rec.cancel_retry_fiber()
+  }
+  self.drive_me_reconcile()
+}
+
+/// Called when the account system's `LimitGate` opens for `"me"`.
+pub fn CloudSync::on_me_gate_opened(self : CloudSync) -> Unit {
+  if self.token.length() == 0 {
+    return
+  }
+  if self.me_rec.pending.is_none() {
+    self.me_rec.merge_pending(true, false, None)
+  }
+  self.drive_me_reconcile()
+}
+
+/// Wake `/v1/me` reconciler after `client.wake`, `/v1/events` open, or token rotation: resets
+/// transient backoff attempts and immediately re-drives if pending dirty state remains.
+pub fn CloudSync::wake_me_reconciler(self : CloudSync) -> Unit {
+  self.me_rec.retry_attempt = 0
+  self.me_rec.cancel_retry_fiber()
+  if self.token.length() > 0 && self.me_rec.pending.is_some() && self.me_rec.running.is_none() {
+    self.drive_me_reconcile()
+  }
+}
+
+fn CloudSync::me_gate_blocks(self : CloudSync) -> Bool {
+  match self.on_me_gate {
+    Some(g) => g()
+    None => false
+  }
+}
+
+fn CloudSync::report_me_failure(self : CloudSync, code : String, message : String) -> Unit {
+  match self.on_me_failed {
+    Some(cb) => cb(code, message)
+    None => ()
+  }
+}
+
+fn CloudSync::drive_me_reconcile(self : CloudSync) -> Unit {
+  if self.token.length() == 0 || self.me_rec.running.is_some() {
+    return
+  }
+  let batch = match self.me_rec.pending {
+    Some(p) => p
+    None => return
+  }
+  if !batch.user_asked && (self.me_rec.retry_until_ms > self.sh.rt.now() || self.me_gate_blocks()) {
+    return
+  }
+  self.me_rec.pending = None
+  self.me_rec.running = Some(batch)
+  self.me_rec.cancel_retry_fiber()
+  self.start_me_batch_fiber(batch, false)
+}
+
+fn CloudSync::schedule_me_next_async(
+  self : CloudSync,
+  orig_sub : String,
+  orig_session : String,
+  orig_gen : Int64,
+  rec_gen : Int64,
+) -> Unit {
+  if !self.context_matches(orig_sub, orig_session, orig_gen) || self.me_rec.gen != rec_gen {
+    return
+  }
+  if self.me_rec.pending.is_none() || self.me_rec.running.is_some() {
+    return
+  }
+  let _ = self.sh.rt.fork_quiet_named("cloud-refresh-me-next", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.context_matches(orig_sub, orig_session, orig_gen) && self.me_rec.gen == rec_gen {
+      self.drive_me_reconcile()
+    }
+    fk(effect::Exit::Succeeded(()))
+  })
+}
+
+fn CloudSync::arm_me_transient_retry(
+  self : CloudSync,
+  orig_sub : String,
+  orig_session : String,
+  orig_gen : Int64,
+  rec_gen : Int64,
+) -> Unit {
+  let delay = cloud_me_retry_backoff_ms(self.me_rec.retry_attempt)
+  if self.me_rec.retry_attempt < 5 {
+    self.me_rec.retry_attempt += 1
+  }
+  self.me_rec.cancel_retry_fiber()
+  self.me_rec.retry_until_ms = self.sh.rt.now() + delay.to_int64()
+  let my_retry_gen = self.me_rec.retry_gen
+  let rf = self.sh.rt.fork_quiet_named("cloud-refresh-me-retry", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: capped exponential backoff after transient `/v1/me` failure (`ME_RETRY_BASE_MS..ME_RETRY_MAX_MS`).
+    effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+      match sex {
+        effect::Exit::Succeeded(_) =>
+        if self.context_matches(orig_sub, orig_session, orig_gen) &&
+        self.me_rec.gen == rec_gen &&
+        self.me_rec.retry_gen == my_retry_gen {
+          self.me_rec.retry_fiber = None
+          self.me_rec.retry_until_ms = 0L
+          self.drive_me_reconcile()
+        }
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  self.me_rec.retry_fiber = Some(rf)
+}
+
+fn CloudSync::invoke_me_commit(self : CloudSync, batch : MeBatch, me : CloudMe, req_seq : Int64) -> Result[Bool, String] {
+  if batch.defer_followups {
+    match self.on_me_committed_only_res {
+      Some(cb) => return cb(me, req_seq)
+      None => ()
+    }
+  }
+  if !batch.full {
+    match self.on_me_listed_res {
+      Some(cb) => return cb(me, req_seq)
+      None => ()
+    }
+    match self.on_me_listed {
+      Some(cb) => {
+        cb(me, req_seq)
+        return Ok(true)
+      }
+      None => ()
+    }
+  }
+  match self.on_me_fetched_res {
+    Some(cb) => return cb(me, req_seq)
+    None => ()
+  }
+  match self.on_me_fetched {
+    Some(cb) => {
+      cb(me, req_seq)
+      Ok(true)
+    }
+    None => Ok(true)
+  }
+}
+
+fn CloudSync::invoke_me_not_beta(self : CloudSync, sub : String, req_seq : Int64) -> Result[Bool, String] {
+  match self.on_me_not_beta_res {
+    Some(cb) => cb(sub, req_seq)
+    None => match self.on_me_not_beta {
+      Some(cb) => {
+        cb(sub, req_seq)
+        Ok(true)
+      }
+      None => Ok(true)
+    }
+  }
+}
+
+fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : Bool) -> Unit {
+  let orig_sub = self.bound_sub
+  let orig_session = self.bound_session
+  let orig_gen = self.session_gen
+  let rec_gen = self.me_rec.gen
+  let still_valid = fn() -> Bool {
+    self.context_matches(orig_sub, orig_session, orig_gen) && self.me_rec.gen == rec_gen
+  }
+  let release_stale_if_same_gen = fn() -> Unit {
+    if self.me_rec.gen == rec_gen {
+      let waiters = MeReconciler::drain_waiters_from(batch)
+      self.me_rec.running = None
+      self.me_rec.running_fiber = None
+      if waiters.length() > 0 {
+        let _ = self.sh.rt.fork_quiet_named("cloud-me-cancelled", fn(cfk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          notify_me_waiters(waiters, MeOutcome::Cancelled)
+          cfk(effect::Exit::Succeeded(()))
+        })
+      }
+    }
+  }
+  let fail_batch_keep_dirty_retry = fn(code : String, msg : String) -> Unit {
+    let waiters = MeReconciler::drain_waiters_from(batch)
+    self.me_rec.running = None
+    self.me_rec.running_fiber = None
+    self.me_rec.merge_pending(batch.full, false, None)
+    self.report_me_failure(code, msg)
+    if self.me_rec.pending_is_user_asked() {
+      self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+    } else {
+      self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
+    }
+    notify_me_waiters(waiters, MeOutcome::TransientError(msg))
+  }
+  let f = self.sh.rt.fork_quiet_named("cloud-refresh-me", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.resolve_token_in_fiber_k(fn(tex : effect::Exit[Result[String, protocol::CoreError]]) -> Unit {
+      if !still_valid() {
+        release_stale_if_same_gen()
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      if self.token.length() == 0 {
+        let waiters = MeReconciler::drain_waiters_from(batch)
+        self.me_rec.running = None
+        self.me_rec.running_fiber = None
+        notify_me_waiters(waiters, MeOutcome::Cancelled)
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      let cur_token = match tex {
+        effect::Exit::Interrupted => {
+          let waiters = MeReconciler::drain_waiters_from(batch)
+          self.me_rec.running = None
+          self.me_rec.running_fiber = None
+          self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+          notify_me_waiters(waiters, MeOutcome::Cancelled)
+          fk(effect::Exit::Interrupted)
+          return
+        }
+        effect::Exit::Succeeded(Ok(t)) if t.length() > 0 => t
+        effect::Exit::Succeeded(Err(ce)) if ce.code == "signed_out" => {
+          let waiters = MeReconciler::drain_waiters_from(batch)
+          self.me_rec.running = None
+          self.me_rec.running_fiber = None
+          notify_me_waiters(waiters, MeOutcome::Cancelled)
+          fk(effect::Exit::Succeeded(()))
+          return
+        }
+        _ => self.token
+      }
+      // Recheck `LimitGate` immediately before HTTP send for background rounds (including 401 retry)
+      // in case another read on this account closed the gate during async token resolution.
+      if !batch.user_asked && self.me_gate_blocks() {
+        let waiters = MeReconciler::drain_waiters_from(batch)
+        self.me_rec.running = None
+        self.me_rec.running_fiber = None
+        self.me_rec.merge_pending(batch.full, false, None)
+        if self.me_rec.pending_is_user_asked() {
+          self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+        }
+        notify_me_waiters(waiters, MeOutcome::RateLimited(None))
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      let cur_origin = self.origin
+      let bearer_gen = self.current_bearer_gen()
+      // Allocate monotonic `req_seq` immediately before sending HTTP `/v1/me` (including on 401 retry)
+      // so concurrent writes/details completed during token refresh are never misordered ahead of this fetch.
+      let req_seq = self.next_req_seq()
+      // timer: whole-request timeout for `/v1/me` single-flight fetch so hung responses cannot wedge reconciler.
+      effect::timeout_k(
+        ME_FETCH_TIMEOUT_MS,
+        fn(done : (effect::Exit[Result[CloudMe, CloudHttpError]]) -> Unit) -> Unit {
+          fetch_me_structured_k(self.sh, cur_origin, cur_token, done)
+        },
+        fn(tex_me : effect::Exit[Option[Result[CloudMe, CloudHttpError]]]) -> Unit {
+          if !still_valid() {
+            release_stale_if_same_gen()
+            fk(effect::Exit::Succeeded(()))
+            return
+          }
+          match tex_me {
+            effect::Exit::Interrupted => {
+              let waiters = MeReconciler::drain_waiters_from(batch)
+              self.me_rec.running = None
+              self.me_rec.running_fiber = None
+              self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+              notify_me_waiters(waiters, MeOutcome::Cancelled)
+            }
+            effect::Exit::Failed(e) => {
+              let msg = effect_error_text(e)
+              fail_batch_keep_dirty_retry("cloud_error", msg)
+            }
+            effect::Exit::Succeeded(None) => {
+              fail_batch_keep_dirty_retry("timeout", "timeout")
+            }
+            effect::Exit::Succeeded(Some(Ok(me))) => {
+              match self.on_me_answered_ok {
+                Some(cb) => cb()
+                None => ()
+              }
+              // Keep `self.me_rec.running` active throughout the commit hook so any synchronous
+              // `skipped_removal` or `reentrant_membership_commit` merges cleanly into `pending`.
+              let commit_res = self.invoke_me_commit(batch, me, req_seq)
+              if !still_valid() {
+                release_stale_if_same_gen()
+                fk(effect::Exit::Succeeded(()))
+                return
+              }
+              match commit_res {
+                Err(msg) if msg == "reentrant_membership_commit" => {
+                  // Carry `batch.full`, `user_asked`, `defer_followups`, and waiters into `pending` for an async retry once guard exits.
+                  self.me_rec.merge_pending(batch.full, batch.user_asked, None, defer_followups=batch.defer_followups)
+                  match self.me_rec.pending {
+                    Some(p) => {
+                      for w in MeReconciler::drain_waiters_from(batch) {
+                        p.waiters.push(w)
+                      }
+                    }
+                    None => ()
+                  }
+                  self.me_rec.running = None
+                  self.me_rec.running_fiber = None
+                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                }
+                Err(msg) => {
+                  let recoverable = msg == "database or disk is full" || msg == "disk I/O error" ||
+                  msg.starts_with("SQLITE_FULL") || msg.starts_with("SQLITE_IOERR")
+                  let waiters = MeReconciler::drain_waiters_from(batch)
+                  self.me_rec.running = None
+                  self.me_rec.running_fiber = None
+                  if recoverable {
+                    self.me_rec.merge_pending(batch.full, false, None)
+                    if self.me_rec.pending_is_user_asked() {
+                      self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                    } else {
+                      self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
+                    }
+                  } else {
+                    self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                  }
+                  notify_me_waiters(waiters, MeOutcome::CommitFailed(msg))
+                }
+                Ok(false) => {
+                  self.me_rec.retry_attempt = 0
+                  let waiters = MeReconciler::drain_waiters_from(batch)
+                  self.me_rec.running = None
+                  self.me_rec.running_fiber = None
+                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                  notify_me_waiters(waiters, MeOutcome::Stale)
+                }
+                Ok(true) => {
+                  self.me_rec.retry_attempt = 0
+                  let waiters = MeReconciler::drain_waiters_from(batch)
+                  self.me_rec.running = None
+                  self.me_rec.running_fiber = None
+                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                  notify_me_waiters(waiters, MeOutcome::Applied(me))
+                }
+              }
+            }
+            effect::Exit::Succeeded(Some(Err(herr))) => {
+              if herr.status == 403 && herr.code == "not_beta" {
+                if !self.bearer_matches(bearer_gen, cur_token) {
+                  // Stale bearer received 403 not_beta after token rotation: do not clear membership
+                  // or poison the new bearer with error backoff, but keep this reconcile's work dirty
+                  // so the current bearer confirms membership immediately.
+                  let waiters = MeReconciler::drain_waiters_from(batch)
+                  self.me_rec.running = None
+                  self.me_rec.running_fiber = None
+                  self.me_rec.merge_pending(batch.full, false, None)
+                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                  notify_me_waiters(waiters, MeOutcome::Stale)
+                } else {
+                  let nb_res = self.invoke_me_not_beta(orig_sub, req_seq)
+                  if !still_valid() {
+                    release_stale_if_same_gen()
+                    fk(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  match nb_res {
+                    Ok(true) => {
+                      match self.on_me_answered_ok {
+                        Some(cb) => cb()
+                        None => ()
+                      }
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      match self.me_rec.pending {
+                        Some(p) => {
+                          for w in MeReconciler::drain_waiters_from(p) {
+                            waiters.push(w)
+                          }
+                        }
+                        None => ()
+                      }
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.me_rec.pending = None
+                      notify_me_waiters(waiters, MeOutcome::NotBeta)
+                    }
+                    Ok(false) => {
+                      // Preempted by a newer local replay or network commit: preserve any follow-up in `pending`.
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                      notify_me_waiters(waiters, MeOutcome::Stale)
+                    }
+                    Err(msg) => {
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.me_rec.merge_pending(batch.full, false, None)
+                      self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
+                      notify_me_waiters(waiters, MeOutcome::CommitFailed(msg))
+                    }
+                  }
+                }
+              } else if herr.status == 429 {
+                // Close `LimitGate` and register `"me"` strictly in order (no independent 429 timer).
+                match self.on_me_limited {
+                  Some(cb) => cb(herr.retry_after_ms)
+                  None => ()
+                }
+                if !still_valid() {
+                  release_stale_if_same_gen()
+                  fk(effect::Exit::Succeeded(()))
+                  return
+                }
+                // Release ONLY this batch's waiters; preserve any queued foreground `pending` batch intact.
+                let waiters = MeReconciler::drain_waiters_from(batch)
+                self.me_rec.running = None
+                self.me_rec.running_fiber = None
+                self.me_rec.merge_pending(batch.full, false, None)
+                self.report_me_failure("rate_limited", herr.message)
+                if self.me_rec.pending_is_user_asked() {
+                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                }
+                notify_me_waiters(waiters, MeOutcome::RateLimited(herr.retry_after_ms))
+              } else if herr.status == 401 && !retried {
+                let handle_refresh = fn(res : MeRefreshResult) -> Unit {
+                  if !still_valid() {
+                    release_stale_if_same_gen()
+                    return
+                  }
+                  match res {
+                    MeRefreshResult::Refreshed if self.origin == cur_origin && self.token.length() > 0 && self.token != cur_token => {
+                      self.start_me_batch_fiber(batch, true)
+                    }
+                    MeRefreshResult::SessionInvalidated(why) => {
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      match self.me_rec.pending {
+                        Some(p) => {
+                          for w in MeReconciler::drain_waiters_from(p) {
+                            waiters.push(w)
+                          }
+                        }
+                        None => ()
+                      }
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.me_rec.pending = None
+                      self.report_me_failure("unauthorized", why)
+                      notify_me_waiters(waiters, MeOutcome::Unauthorized(why))
+                    }
+                    MeRefreshResult::TransientFailed(why) => {
+                      // Transient token-refresh failure (e.g., refresh endpoint 503/timeout):
+                      // keep `pending` dirty and schedule capped backoff retry so foreground
+                      // sessions on a healthy WS still recover once refresh succeeds.
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.me_rec.merge_pending(batch.full, false, None)
+                      self.report_me_failure("unauthorized", why)
+                      if self.me_rec.pending_is_user_asked() {
+                        self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                      } else {
+                        self.arm_me_transient_retry(orig_sub, orig_session, orig_gen, rec_gen)
+                      }
+                      notify_me_waiters(waiters, MeOutcome::Unauthorized(why))
+                    }
+                    _ => {
+                      // Refresh returned unchanged token: keep `pending` dirty without spinning a
+                      // timer against the same rejected token; wake/rotation/events-open can re-drive.
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.me_rec.merge_pending(batch.full, false, None)
+                      self.report_me_failure("unauthorized", herr.message)
+                      if self.me_rec.pending_is_user_asked() {
+                        self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                      }
+                      notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
+                    }
+                  }
+                }
+                match self.on_me_unauthorized_res {
+                  Some(refresh) => {
+                    if self.bearer_matches(bearer_gen, cur_token) {
+                      refresh(handle_refresh)
+                    } else if self.token.length() > 0 && self.token != cur_token {
+                      handle_refresh(MeRefreshResult::Refreshed)
+                    } else {
+                      handle_refresh(MeRefreshResult::TransientFailed(herr.message))
+                    }
+                    fk(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  None => match self.on_me_unauthorized {
+                    Some(refresh) => {
+                      let on_bool = fn(ok : Bool) -> Unit {
+                        if ok { handle_refresh(MeRefreshResult::Refreshed) } else { handle_refresh(MeRefreshResult::TransientFailed(herr.message)) }
+                      }
+                      if self.bearer_matches(bearer_gen, cur_token) {
+                        refresh(on_bool)
+                      } else {
+                        on_bool(self.token.length() > 0 && self.token != cur_token)
+                      }
+                      fk(effect::Exit::Succeeded(()))
+                      return
+                    }
+                    None => {
+                      match self.on_unauthorized_err {
+                        Some(cb) => cb(herr)
+                        None => ()
+                      }
+                      if !still_valid() {
+                        release_stale_if_same_gen()
+                        fk(effect::Exit::Succeeded(()))
+                        return
+                      }
+                      // No async refresh hook wired: keep `pending` dirty without spinning a timer.
+                      let waiters = MeReconciler::drain_waiters_from(batch)
+                      self.me_rec.running = None
+                      self.me_rec.running_fiber = None
+                      self.me_rec.merge_pending(batch.full, false, None)
+                      self.report_me_failure("unauthorized", herr.message)
+                      if self.me_rec.pending_is_user_asked() {
+                        self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                      }
+                      notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
+                    }
+                  }
+                }
+              } else if herr.status == 401 {
+                // Already retried once with a fresh token and still got 401: keep `pending` dirty
+                // without spinning a timer; token rotation / wake / events open can re-drive.
+                let waiters = MeReconciler::drain_waiters_from(batch)
+                self.me_rec.running = None
+                self.me_rec.running_fiber = None
+                self.me_rec.merge_pending(batch.full, false, None)
+                self.report_me_failure("unauthorized", herr.message)
+                if self.me_rec.pending_is_user_asked() {
+                  self.schedule_me_next_async(orig_sub, orig_session, orig_gen, rec_gen)
+                }
+                notify_me_waiters(waiters, MeOutcome::Unauthorized(herr.message))
+              } else if is_transient_cloud_http_status(herr.status) {
+                fail_batch_keep_dirty_retry("cloud_error", herr.message)
+              } else {
+                // Unexpected non-terminal HTTP error (e.g., transient 4xx):
+                // keep `pending` dirty with capped backoff instead of silently dropping the reconcile.
+                fail_batch_keep_dirty_retry(if herr.code.length() > 0 { herr.code } else { "cloud_error" }, herr.message)
+              }
+            }
+          }
+          fk(effect::Exit::Succeeded(()))
+        },
+      )
+    })
+  })
+  self.me_rec.running_fiber = Some(f)
+}

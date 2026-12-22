@@ -7,12 +7,16 @@
 //   mcp           a reply of the thread's MCP status: failed when it was loaded with an MCP url on port 1 (closed), kept
 //                 while it stays loaded (thread/resume rejoins it), loaded again after thread/unsubscribe
 //   exit          exits 4 in the middle of the turn
+//   unload        a delta, then the thread is unloaded with nothing more said of its turn: what is asked of it after is
+//                 refused as "thread not found", until thread/resume loads it again
 //   hold:<k>      k deltas, then waits until steered (the steers its deltas) or interrupted
 //   gate:<n>:<k>:<name>   k of n deltas; the rest once FAKE_DUMP.<name>.a (a fifo) is written, then FAKE_DUMP.<name>.said
 //                 made; the end once FAKE_DUMP.<name>.b is (what the test lets happen when, not a time)
 // What the station hands it around a message (a hub's prompt) leaves these to be found anywhere in it: slow:, gate:.
 // thread/unsubscribe is answered once FAKE_DUMP.unsub.a (a fifo) is written, when there is one; thread/read once
-// FAKE_DUMP.read.a is.
+// FAKE_DUMP.read.a is. The first look at a thread's MCP status while FAKE_DUMP.mcp-stall.a (a fifo) is there is answered
+// once that is written, and as failed whatever the thread's is by then (a look that stalls, then fails); the looks
+// after it are answered as ever.
 // FAKE_MCP_BROKEN_ONCE=1: the first of these processes (the one that makes FAKE_DUMP.mcp-broken) reaches no MCP url,
 // as one whose environment or connections went wrong; the next ones reach them as said above.
 // FAKE_DUMP: its argv and env are appended there as a JSON line, and every line of stdin to FAKE_DUMP.stdin. The
@@ -44,6 +48,8 @@ const mcpBroken = (() => {
 let unsubHeld = null;
 let mcpHeld = null;
 let readHeld = null;
+/// Whether the one look at a thread's MCP status that FAKE_DUMP.mcp-stall.a holds was asked.
+let mcpStalled = false;
 // FAKE_TERM_MS: it takes that long to go once told to (SIGTERM).
 if (process.env.FAKE_TERM_MS) process.on("SIGTERM", () => setTimeout(() => process.exit(0), Number(process.env.FAKE_TERM_MS)));
 const say = (msg) => fs.writeSync(1, JSON.stringify(msg) + "\n");
@@ -65,6 +71,8 @@ let initialized = false;
 let n = 0;
 /// threadId → { turn: id | null, interrupted, steers }
 const threads = new Map();
+/// The threads unloaded (an `unload` turn), until resumed.
+const unloaded = new Set();
 const answers = new Map();
 
 function thread(id) {
@@ -126,6 +134,12 @@ async function runTurn(threadId, text) {
     await agentMessage(threadId, t, ["partial"], 0);
     process.exit(4);
   }
+  if (text === "unload") {
+    await agentMessage(threadId, t, ["partial"], 0);
+    t.turn = null;
+    unloaded.add(threadId);
+    return;
+  }
   if (text === "ask") {
     say({ id: "srv-1", method: "item/commandExecution/requestApproval", params: { threadId, turnId: t.turn, itemId: "x" } });
     if (!answers.has("srv-1")) await new Promise((r) => heard.set("srv-1", r));
@@ -183,6 +197,8 @@ function handle(msg) {
   }
   if (method === "initialized") return;
   if (!initialized) return fail("Not initialized");
+  if (method === "thread/resume") unloaded.delete(params.threadId);
+  else if (unloaded.has(params?.threadId)) return fail(`thread not found: ${params.threadId}`);
   if (method === "thread/start") {
     const threadId = `th-${++n}`;
     load(threadId, params.config);
@@ -233,6 +249,11 @@ function handle(msg) {
     if (dump && fs.existsSync(`${dump}.unsub.fail`)) return fail("not let go of");
     if (dump && fs.existsSync(`${dump}.unsub.a`)) return void (unsubHeld ??= gate(`${dump}.unsub.a`)).then(() => reply({ status: "unsubscribed" }));
     return reply({ status: "unsubscribed" });
+  }
+  if (method === "mcpServerStatus/list" && params?.threadId !== undefined && dump && !mcpStalled && fs.existsSync(`${dump}.mcp-stall.a`)) {
+    // The one held until FAKE_DUMP.mcp-stall.a (a fifo) is written, then said failed, whatever its thread's is by then.
+    mcpStalled = true;
+    return void gate(`${dump}.mcp-stall.a`).then(() => reply({ data: [{ name: "stillfail", runtimeStatus: "failed", tools: {} }], nextCursor: null }));
   }
   if (method === "mcpServerStatus/list" && params?.threadId !== undefined && dump && fs.existsSync(`${dump}.mcp.a`) && !params.held) {
     // Held until FAKE_DUMP.mcp.a (a fifo) is written, when the test made it.

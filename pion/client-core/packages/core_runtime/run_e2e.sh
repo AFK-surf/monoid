@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Build and run the real `core_api.h` C host E2E test linking:
-# - Pion `packages/core_runtime` (real `ClientCore` + `shell_native::open`)
-# - `packages/core_abi/native/core_pion.c` (6-function `client/hermes-host/core_api.h` C ABI)
+# - Pion `packages/core_runtime_direct` (real `ClientCore` + `shell_native::open`)
+# - `packages/core_abi/native/core_pion.c` (6-function `pion/client-core/packages/core_abi/native/core_api.h` C ABI)
 # - `pion/base/packages/shell/native/shell_pion.c` + real Rust `libstillfail_shell.so`
 # Usage: sh pion/client-core/packages/core_runtime/run_e2e.sh [target_dir]
 set -eu
@@ -32,11 +32,11 @@ fi
 
 "$PIONC" build --no-main \
   --emit-staticlib "$OUT_DIR/libpion_core_runtime.a" \
-  "$ROOT/pion/client-core/packages/core_runtime"
+  "$ROOT/pion/client-core/packages/core_runtime_direct"
 
 cc -O2 -c \
   -I"$PION_RT_DIR" \
-  "$PION_RT_DIR/pion_rt.c" \
+  -DPION_RT_WITH_MATH "$PION_RT_DIR/pion_rt.c" \
   -o "$OUT_DIR/pion_rt.o"
 
 cc -O2 -Wall -Wextra -Werror -c \
@@ -44,13 +44,13 @@ cc -O2 -Wall -Wextra -Werror -c \
   -o "$OUT_DIR/shell_pion.o"
 
 cc -O2 -Wall -Wextra -Werror \
-  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+  -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
   -I"$PION_RT_DIR" \
   -c "$ROOT/pion/client-core/packages/core_abi/native/core_pion.c" \
   -o "$OUT_DIR/core_pion.o"
 
 cc -O2 -Wall -Wextra -Werror \
-  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+  -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" \
   -o "$OUT_DIR/core_runtime_bridge.o"
 
@@ -58,10 +58,10 @@ cc -O2 -Wall -Wextra -Werror \
 SECURE_LIBS=""
 if [ "$(uname -s)" = "Darwin" ]; then
   cc -O2 -Wall -Wextra -Werror -fobjc-arc \
-    -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+    -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
     -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_apple.m" \
     -o "$OUT_DIR/core_secure.o"
-  SECURE_LIBS="-framework Foundation -framework Security -framework LocalAuthentication"
+  SECURE_LIBS="-framework Foundation -framework Security -framework LocalAuthentication -Wl,-U,_mb_perf_on -Wl,-U,_mb_perf_note"
 else
   cc -O2 -Wall -Wextra -Werror \
     -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_posix.c" \
@@ -69,12 +69,12 @@ else
 fi
 
 cc -O2 -Wall -Wextra -Werror \
-  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+  -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_e2e.c" \
   -o "$OUT_DIR/core_runtime_e2e.o"
 
 cc -O2 -Wall -Wextra -Werror \
-  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
+  -I"$ROOT/pion/client-core/packages/core_abi/native" -I"$ROOT/pion/app/native" \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_live_net_e2e.c" \
   -o "$OUT_DIR/core_runtime_live_net_e2e.o"
 

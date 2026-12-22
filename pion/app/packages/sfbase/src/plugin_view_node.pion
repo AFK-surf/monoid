@@ -17,10 +17,12 @@ import "view"
 // one is asked.
 
 ///|
-/// The station whose plugins the views of workspace `ws` are read of: 设置 › 插件's (plugins_station).
+/// The station whose plugins the views of workspace `ws` are read of: the first healthy online plugin-capable full
+/// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
+  guard plugins_feature.get() else { return "" }
   match station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) => plugins_station(rows)
+    Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
     _ => ""
   }
 }
@@ -37,12 +39,57 @@ pub fn plugin_place_of(place : String) -> Option[(String, String)] {
 }
 
 ///|
-/// The rail's places of workspace `ws`'s plugins' sidebar applets, each with the plugin's name: of those turned on and
-/// `ready` on the station (plugin_views_station), in the registry's order. None while 实验性功能's `plugins` is off, and
-/// then nothing is read.
+/// Whether `place` (`plugin:<id>/<view>`) is a full-width `main_page` plugin view in workspace `ws`.
+pub fn plugin_place_is_main_page(src : Source, ws : String, place : String) -> Bool {
+  guard plugins_feature.get() else { return false }
+  guard plugin_place_of(place) is Some((id, vid)) else { return false }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return false }
+  let (name, params) = plugins_ask(ws, station, 0)
+  for row in settings::items(src.topic(name, params).get().value, "plugins") {
+    let r = Some(row)
+    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+      for mp in settings::items(r, "mainPages") {
+        if settings::text(Some(mp), "id") == vid {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+///|
+/// The rail icon for `place` (`plugin:<id>/<view>`) in workspace `ws`, defaulting to `"boxes"`.
+pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
+  guard plugins_feature.get() else { return "boxes" }
+  guard plugin_place_of(place) is Some((id, vid)) else { return "boxes" }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return "boxes" }
+  let (name, params) = plugins_ask(ws, station, 0)
+  for row in settings::items(src.topic(name, params).get().value, "plugins") {
+    let r = Some(row)
+    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+      for mp in settings::items(r, "mainPages") {
+        let m = Some(mp)
+        if settings::text(m, "id") == vid {
+          let icon = settings::text(m, "icon")
+          return if icon != "" { icon } else { "boxes" }
+        }
+      }
+    }
+  }
+  "boxes"
+}
+
+///|
+/// The rail's places of workspace `ws`'s plugins' views (`sidebar_applet` and `main_page`), each with its display
+/// label: of those turned on and `ready` on the station (plugin_views_station), in the registry's order. None while
+/// 实验性功能's `plugins` is off, and then nothing is read.
 pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  guard plugins_feature.get() else { return out }
+  // (none where the workspace's org hid its plugins from the person)
+  guard plugins_feature.get() && workspace_feature_allowed(ws, "plugins") else { return out }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
@@ -55,6 +102,15 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
         match view {
           codec::Json::String(vid) => out.push(("plugin:" + id + "/" + vid, shown))
           _ => ()
+        }
+      }
+      for mp in settings::items(r, "mainPages") {
+        let m = Some(mp)
+        let vid = settings::text(m, "id")
+        if vid != "" {
+          let title = settings::text(m, "title")
+          let label = if title != "" { title } else { shown }
+          out.push(("plugin:" + id + "/" + vid, label))
         }
       }
     }
@@ -76,7 +132,9 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
   if state != "ready" {
     return state
   }
-  if !collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) }) {
+  let in_applets = collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) })
+  let in_pages = collections::arr_iter(settings::items(pv, "mainPages")).any(fn(x) { settings::text(Some(x), "id") == view })
+  if !in_applets && !in_pages {
     return "removed"
   }
   ""
@@ -190,7 +248,7 @@ pub fn plugin_view_words(v : PluginView) -> String {
 /// stopped), and its tree while it may run. Its plugin is read of station `of`, where a route names one, else of the
 /// one the rail's are (plugin_views_station). With 实验性功能's `plugins` off (a link opened it), only that it is not
 /// to be had, nothing read.
-pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String) -> Unit {
+pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, embed? : (view::View, PluginViewEmbed) -> Unit) -> Unit {
   let station = fn(w : String) {
     match of {
       Some(s) if s != "" => s
@@ -204,6 +262,9 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       (w, st, st != "" || station_rows(src, w).value is Some(_))
     }
   }, fn(p, now) {
+    if embed is Some(_) {
+      p.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+    }
     let (w, st, known) = now
     if w == "" || st == "" {
       sf::read_words_node(p, fn() {
@@ -225,6 +286,9 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       let (name, params) = plugin_ask(w, st, id)
       root.reacts(fn() { src.topic(name, params).get() }, fn(read) { plugin_view_follow(src, v, w, st, read) })
       sf::style_node(root, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      if embed is Some(_) {
+        root.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+      }
       root.show(fn() { plugin_view_words(v) != "" }, fn(note) {
         sf::style_node(note, fn() { viz_card_box() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
         sf::read_words_node(note, fn() { plugin_view_words(v) }, fn() {
@@ -236,11 +300,41 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           sf::button_node(again, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
-        t.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
-          sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-          viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
-        }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+      root.show(at_once=true, fn() { v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_) }, fn(t) {
+        match embed {
+          Some(draw_embed) => {
+            t.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+            t.pick(at_once=true, fn() { v.embed.get() }, fn(eb, emb) {
+              eb.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+              match emb {
+                PluginViewEmbed::None =>
+                eb.scrolls(view::Scroll::list(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(sc) {
+                  sc.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
+                    sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                    viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
+                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                })
+                |> ignore
+                _ => {
+                  eb.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
+                    sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                    viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
+                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                  eb.box(fn(box) {
+                    box.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+                    draw_embed(box, emb)
+                  }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+                  |> ignore
+                }
+              }
+            }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          }
+          Option::None =>
+          t.pick(fn() { v.store.tree_ver.get() }, fn(b, _) {
+            sf::style_node(b, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+            viz_render_node(b, v.store, viz_plugin_hears(), v.store.root_sig.untracked(), v.key, 0)
+          }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+        }
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     }, loc="src/sfbase/plugin_view_node.pion@stillfail")
     |> ignore

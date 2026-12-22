@@ -288,7 +288,8 @@ fn txg_repo_root() -> Option[String] {
   None
 }
 
-test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx SQL, catches mutations, and passes all 8 real packages" {
+test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx SQL, catches mutations, and passes all 8 real packages" (w : World) {
+  station_sys::set_world(w)
   // Positive cases (all must be caught)
   let positives : Array[(String, String)] = [
     ("bare BEGIN", "let _ = db.exec(\"BEGIN\")"),

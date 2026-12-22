@@ -18,6 +18,7 @@ import "host_native"
 import "js_json"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
 fn rw7_pad10(n : Int) -> String {
   let s = n.to_string()
@@ -133,24 +134,24 @@ fn rw7_stage_restore(
     Some(h) => js_json::stringify(h).to_bytes()
     None => disk_head_bytes
   }
-  debug_assert(station_sys::write_file_atomic(copy_dir + "/" + gen + "/head.json", head_bytes), "write restore head.json")
+  debug_assert(station_sys::write_file_mode(copy_dir + "/" + gen + "/head.json", head_bytes), "write restore head.json")
   let batches = rw3_jarr(disk_head, "batches")
   for b in batches {
     let bn = match b { js_json::JValue::Str(u) => js_json::sanitize_str(u); _ => continue }
-    debug_assert(station_sys::write_file_atomic(copy_log + "/" + bn, rw3_read_bytes(gen_dir + "/log/" + bn)), "copy batch " + bn)
+    debug_assert(station_sys::write_file_mode(copy_log + "/" + bn, rw3_read_bytes(gen_dir + "/log/" + bn)), "copy batch " + bn)
   }
   for h in hashes {
     let sp = rw3_jstr(src_map, h)
     if sp != "" && rw3_exists(sp) {
-      debug_assert(station_sys::write_file_atomic(copy_files + "/" + h, rw3_read_bytes(sp)), "copy source " + h)
+      debug_assert(station_sys::write_file_mode(copy_files + "/" + h, rw3_read_bytes(sp)), "copy source " + h)
     }
   }
   for mf in manifest_files {
     let mp = rep + "/manifests/" + mf
-    debug_assert(station_sys::write_file_atomic(copy_files + "/" + mf, rw3_read_bytes(mp)), "copy manifest " + mf)
+    debug_assert(station_sys::write_file_mode(copy_files + "/" + mf, rw3_read_bytes(mp)), "copy manifest " + mf)
   }
   let ready = "{\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + ws + "\",\"gen\":\"" + gen + "\",\"name\":\"laptop\",\"from\":\"x\"}"
-  debug_assert(station_sys::write_file_atomic(dest + "/restore/ready.json", ready.to_bytes()), "write ready.json")
+  debug_assert(station_sys::write_file_mode(dest + "/restore/ready.json", ready.to_bytes()), "write ready.json")
 }
 
 fn rw7_head_hashes(head : js_json::JValue) -> Array[String] {
@@ -216,7 +217,8 @@ fn rw7_chunks_of_row(rep : String, path : String) -> Array[String] {
   out
 }
 
-test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db rollback retry, unlink-fail rebuild, and missing-batch rebuild" {
+test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db rollback retry, unlink-fail rebuild, and missing-batch rebuild" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-empty-legacy")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -316,7 +318,7 @@ test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db 
     let log_dir = rep + "/own/" + RW3_HOME + "/" + gen + "/log"
     let n1 = rw7_pad10(empty_to + 1)
     let orphan = log_dir + "/" + n1 + "-" + n1 + "-deadbeef.ndjson.zst"
-    debug_assert(station_sys::write_file_atomic(orphan, "orphan-crash-window-bytes".to_bytes()), "plant orphan")
+    debug_assert(station_sys::write_file_mode(orphan, "orphan-crash-window-bytes".to_bytes()), "plant orphan")
 
     let t_new = rw3_insert_chat(db, sub, "chat:after-orphan", Some(RW3_HOME), 0)
     debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'or.1','message','person','p@x','after-orphan-msg','[]',10)", [base_codec::json_int64(t_new)]).is_ok(), "ins or.1")
@@ -445,7 +447,7 @@ test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db 
     debug_assert(saved_b.length() >= 1, "gen1 has batch")
     exp1.close()
     let fake_empty = "{\"v\":1,\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + RW3_HOME + "\",\"gen\":\"" + gen1 + "\",\"to\":" + (to1 + 1).to_string() + ",\"batches\":[],\"files\":{}}"
-    debug_assert(station_sys::write_file_atomic(rep + "/own/" + RW3_HOME + "/" + gen1 + "/head.json", fake_empty.to_bytes()), "write empty head with old batch")
+    debug_assert(station_sys::write_file_mode(rep + "/own/" + RW3_HOME + "/" + gen1 + "/head.json", fake_empty.to_bytes()), "write empty head with old batch")
     let t_ul = rw3_insert_chat(db, sub, "chat:after-unlink", Some(RW3_HOME), 0)
     debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'ul.1','message','person','p@x','recovered-after-unlink-eacces','[]',10)", [base_codec::json_int64(t_ul)]).is_ok(), "ins ul.1")
     let exp2 = match builders_replica::Exporter::new(client, "/", db_path, rep, sub, RW3_ORIGIN, fn() -> Double { 1700000005000.0 }) {
@@ -567,7 +569,7 @@ test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db 
     debug_assert(bs.length() >= 2, "f: at least 2 committed batches")
     debug_assert(station_sys::unlink(log1 + "/" + bs[bs.length() - 1]), "f: remove last referenced batch")
     debug_assert(
-      station_sys::write_file_atomic(log1 + "/0000000002-0000000002.writing.99999.deadbeef.tmp", "staged".to_bytes()),
+      station_sys::write_file_mode(log1 + "/0000000002-0000000002.writing.99999.deadbeef.tmp", "staged".to_bytes()),
       "f: write leftover tmp",
     )
     let frozen_old = brd_list_dir(log1)
@@ -603,7 +605,8 @@ test "w7 builders-replica: empty-fold legacy upgrade, orphan cleanup, export.db 
   brd_rm_rf(root)
 }
 
-test "w7 builders-replica: manifest restore control/missing-root/corrupt-root/missing-leaf and preserved-mtime hot head_cache tamper" {
+test "w7 builders-replica: manifest restore control/missing-root/corrupt-root/missing-leaf and preserved-mtime hot head_cache tamper" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w7-mrest-tamper")
   let data = root + "/data"
   debug_assert(station_sys::mkdir_p(data), "mkdir data")
@@ -660,7 +663,7 @@ test "w7 builders-replica: manifest restore control/missing-root/corrupt-root/mi
     if fault == "missing-root" {
       debug_assert(station_sys::unlink(files_dir + "/" + root_hash), "rm root")
     } else if fault == "corrupt-root" {
-      debug_assert(station_sys::write_file_atomic(files_dir + "/" + root_hash, "{\"v\":1,\"buckets\":{\"00\":\"deadbeef\"}}".to_bytes()), "corrupt root")
+      debug_assert(station_sys::write_file_mode(files_dir + "/" + root_hash, "{\"v\":1,\"buckets\":{\"00\":\"deadbeef\"}}".to_bytes()), "corrupt root")
     } else {
       debug_assert(station_sys::unlink(files_dir + "/" + leaves[0]), "rm leaf")
     }
@@ -683,13 +686,13 @@ test "w7 builders-replica: manifest restore control/missing-root/corrupt-root/mi
 
   // atomic-replace with preserved mtime
   let tmp_tamper = rep + "/own/" + RW3_HOME + "/" + gen + "/head.json.tamper"
-  debug_assert(station_sys::write_file_atomic(tmp_tamper, tamper_bytes), "write tmp tamper")
+  debug_assert(station_sys::write_file_mode(tmp_tamper, tamper_bytes), "write tmp tamper")
   debug_assert(builders_replica::c_utimes(tmp_tamper, orig_mtime / 1000.0) == 0, "utimes tmp tamper")
   debug_assert(station_sys::rename(tmp_tamper, head_path), "rename tamper over head.json")
   debug_assert(rw7_ask_pass_res(exp, rw3_nothing_told()).is_err(), "hot atomic-replace preserved-mtime tamper rejected")
 
   // restore valid head, warm cache again, then in-place overwrite with preserved mtime
-  debug_assert(station_sys::write_file_atomic(head_path, orig_bytes), "restore valid head")
+  debug_assert(station_sys::write_file_mode(head_path, orig_bytes), "restore valid head")
   let _ = rw7_drain_bounded(exp, rw3_nothing_told())
   debug_assert(station_sys::write_file_mode(head_path, tamper_bytes, 420), "in-place overwrite head.json")
   debug_assert(builders_replica::c_utimes(head_path, orig_mtime / 1000.0) == 0, "utimes in-place tamper")

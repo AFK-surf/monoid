@@ -1,0 +1,8 @@
+// The cache and the fallback must only accept a JSON boolean.
+test "station_accepts_auto: accept only an explicit true flag" {
+  for raw in ["true", "false", "null", "1", "\"true\""] {
+    let value = station_part_parsed("{\"autoChats\":{\"enabled\":" + raw + "}}")
+    if accepts_auto(value) != (raw == "true") { panic("unexpected auto flag " + raw) }
+  }
+  if accepts_auto(station_part_parsed("{}")) { panic("missing auto flag") }
+}

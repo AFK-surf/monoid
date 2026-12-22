@@ -1,0 +1,89 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+/// `hidden` the time no page reads of each row (of the chats alone where `rows`: a chat search's head says the rest).
+fn rse_value(title : String, found : String, text : String, item : String, reading : Bool, hidden : Int, rows~ : Bool = false) -> base_codec::Json {
+  let s = base_codec::json_str
+  let time = fn(k : String) { base_codec::json_obj([(k, base_codec::json_obj([("at", base_codec::json_int(if rows && k != "lastActiveAt" { 0 } else { hidden })), ("ago", s("now"))]))]) }
+  let chat = base_codec::json_obj([("id", s("a")), ("station", s(IT_WS1 + "/st")), ("title", s(title)), ("foundText", s(found)), ("otherStation", base_codec::json_bool(true)), ("time", time("lastActiveAt"))])
+  let msg = base_codec::json_obj([("station", s(IT_WS1 + "/st")), ("thread", base_codec::json_int(1)), ("seq", base_codec::json_int(3)), ("chat", if rows { base_codec::json_obj([("id", s("a")), ("title", s(title))]) } else { chat }), ("text", s(text)), ("time", time("createdAt"))])
+  let group = base_codec::json_obj([("kind", s("files")), ("items", base_codec::json_arr([base_codec::json_obj([("kind", s("file")), ("key", s("k")), ("title", s(item)), ("time", time("createdAt"))])]))])
+  base_codec::json_obj([
+    ("words", base_codec::json_arr([s("m")])), ("wait", base_codec::json_obj([("reading", base_codec::json_bool(reading))])),
+    ("items", base_codec::json_arr([chat])), ("messages", base_codec::json_arr([msg])), ("groups", base_codec::json_arr([group])),
+  ])
+}
+
+fn rse_frames(name : String, whole : base_codec::Json) -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 49L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Search(v)) if name == "search" => {
+        if !core_bus::typed_search_same(v, core_bus::typed_search_from_base(whole)) { panic("wrong search") }
+        out.write_string("typed")
+      }
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatSearch(v)) if name == "chatSearch" => {
+        if !core_bus::typed_chat_search_same(v, core_bus::typed_chat_search_from_base(whole)) { panic("wrong chat search") }
+        out.write_string("typed")
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        out.write_string("whole")
+      }
+      _ => panic("unexpected " + name + " frame")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: what a search and a chat search find skip hidden changes and reset on subscription changes" {
+  for name in ["search", "chatSearch"] {
+    let h = Harness::new()
+    let chats = name == "chatSearch"
+    let sess = rtc_session(h, 1)
+    let now = [rse_value("A", "f", "m", "F", true, 1, rows=chats)]
+    sess.core.router.set_topic_evaluator(fn(id, topic) {
+      if topic.name == name { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+    })
+    let ask = fn() {
+      pion_rt_test_emitted_clear()
+      send(h, sess, "{\"id\":49,\"subscribe\":{\"topic\":\"" + name + "\",\"scope\":\"" + IT_WS1 + "\",\"query\":\"m\"},\"keyed\":true}")
+      let _ = drain_and_emit(sess)
+    }
+    let refresh = fn(v : base_codec::Json) {
+      now[0] = v
+      pion_rt_test_emitted_clear()
+      emit_topic_refresh(sess, name)
+      rse_frames(name, v)
+    }
+    let n = fn() { sess.router_typed.views.length() }
+    let _ = core_bus::enable(typed=true)
+    ask()
+    if rse_frames(name, now[0]) != "typed" || n() != 1 { panic(name + " first value: " + emitted_text()) }
+    if refresh(rse_value("A", "f", "m", "F", true, 1, rows=chats)) != "" { panic("unchanged") }
+    if refresh(rse_value("A", "f", "m", "F", true, 2, rows=chats)) != "" || n() != 1 { panic("hidden fields") }
+    if refresh(rse_value("B", "f", "m", "F", true, 2, rows=chats)) != "typed" { panic("title") }
+    if refresh(rse_value("B", "g", "m", "F", true, 2, rows=chats)) != "typed" { panic("found text") }
+    // (a chat search's head keeps what it found of messages and groups as JSON: any change of them is seen)
+    if refresh(rse_value("B", "g", "n", "F", true, 2, rows=chats)) != "typed" { panic("message text") }
+    if refresh(rse_value("B", "g", "n", "G", true, 2, rows=chats)) != "typed" { panic("group item") }
+    if refresh(rse_value("B", "g", "n", "G", false, 2, rows=chats)) != "typed" { panic("head") }
+    let _ = core_bus::enable(typed=false)
+    if refresh(rse_value("B", "g", "n", "G", false, 3, rows=chats)) != "whole" || n() != 0 { panic("typed off") }
+    let _ = core_bus::enable(typed=true)
+    if refresh(rse_value("B", "g", "n", "G", false, 4, rows=chats)) != "typed" || n() != 1 { panic("typed on") }
+    send(h, sess, "{\"id\":49,\"unsubscribe\":true}")
+    let _ = drain_and_emit(sess)
+    if n() != 0 { panic("unsubscribe") }
+    ask()
+    if rse_frames(name, now[0]) != "typed" || n() != 1 { panic("resubscribe") }
+    sess.core.router.switch_db(sess.core.db)
+    if n() != 0 { panic("switch db") }
+    if refresh(rse_value("C", "g", "n", "G", false, 4, rows=chats)) != "typed" || n() != 1 { panic("refill") }
+    core_bus::disable()
+    let _ = refresh(rse_value("D", "g", "n", "G", false, 4, rows=chats))
+    if emitted("\"items\":[") < 1 || emitted("\"D\"") < 1 || n() != 0 { panic("bus off: " + emitted_text()) }
+  }
+}

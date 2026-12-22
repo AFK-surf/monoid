@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "sfpages"
 import "ui"
 
 // What comes and goes as a chat's film opens out of its thumbnail and closes back into it: nothing on the
@@ -156,8 +157,23 @@ test "a chat's picture whose own has not come, opened and read whole in the view
       }
     }, images: images }
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if platform == 0 { 1280.0 } else { 390.0 }, h=6000.0, platform=platform, loc="src/sfapp/viewer_flight_wbtest.mbt:148:13-155:6@stillfail")
+    let vh = if platform == 0 { 800.0 } else { 844.0 }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if platform == 0 { 1280.0 } else { 390.0 }, h=vh, platform=platform, loc="src/sfapp/viewer_flight_wbtest.mbt:148:13-155:6@stillfail")
     t.run_for(ui::move_most_ms)
+    let mut tries = 0
+    while tries < 16 {
+      if asked.length() > 0 {
+        let lbl = sf::t("web-main.file.view", args=[("name", asked[0])])
+        match t.query(.Button, label=lbl) {
+          Some(b) if b.rect.1 >= 80.0 && b.rect.1 + b.rect.3 <= vh - 120.0 => break
+          _ => ()
+        }
+      }
+      let (first, _) = t.visible()
+      t.scroll_to(if first > 0 { first - 1 } else { 0 })
+      t.draw()
+      tries += 1
+    }
     if !(asked.length() > 0) { panic("assertion failed at viewer_flight_wbtest.mbt:157: \{platform}: its pictures asked") }
     let name = asked[0]
     let whole = fn() { collections::arr_filter(t.drawlist_images(), fn(i) { i.1.starts_with("mem:preview/") }).length() }
@@ -170,5 +186,357 @@ test "a chat's picture whose own has not come, opened and read whole in the view
     // back in the chat: its message shows it, its own still not here
     if !(t.all(.Button, label=sf::t("web-main.file.view", args=[("name", name)])).length() > 0) { panic("assertion failed at viewer_flight_wbtest.mbt:167: \{platform}: back in the chat") }
     if !(whole() > 0) { panic("assertion failed at viewer_flight_wbtest.mbt:171: \{platform}: \{name} shown in its message: \{""}") }
+  }
+}
+
+///|
+/// How many instances the last frame drew, and how many of them are liquid glass (kind 6).
+fn flight_insts(t : ui::Tester) -> (Int, Int) {
+  let sc = t.scene()
+  let mut glass = 0
+  for k in 0..<sc.ninst {
+    if sc.inst[k * ui::inst_size + 5].to_double() == 6.0 {
+      glass += 1
+    }
+  }
+  (sc.ninst, glass)
+}
+
+///|
+/// A phone's chat with its picture compare.png in sight, at rest: the tester, where the picture is, and what the chat
+/// draws (instances, glass).
+fn flight_chat_at_rest() -> (ui::Tester, Double, Double, Int, Int) {
+  new_run()
+  let src = sffixture::fixture("chat-preview-named")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/viewer_flight_wbtest.pion:1@stillfail")
+  nav_rested(t)
+  let mut tries = 0
+  while t.locate("img:compare.png").length() == 0 && tries < 12 {
+    let (first, _) = t.visible()
+    t.scroll_to(if first > 0 { first - 1 } else { 0 })
+    t.draw()
+    tries += 1
+  }
+  let at = t.locate("img:compare.png")
+  if at.length() == 0 { panic("compare.png not in sight") }
+  t.run_for(ui::move_most_ms)
+  let (n, g) = flight_insts(t)
+  (t, at[0].0, at[0].1, n, g)
+}
+
+///|
+fn assert_viewer_image_room(v : sfbase::Viewer, room : (Double, Double)) -> Unit {
+  let source = "mem:preview/" + v.id()
+  for node in collections::opt_unwrap(ui::view_tree()).drawn() {
+    match node.image {
+      Some((key, _, _)) if key == source && node.alpha > 0.0 => {
+        let (w, h) = node.image_for
+        if (w, h) != room { panic("viewer decode room \{w} × \{h}, expected \{room.0} × \{room.1}") }
+        return
+      }
+      _ => ()
+    }
+  }
+  panic("no visible viewer picture for \{source}")
+}
+
+///|
+fn assert_opening_image_room(t : ui::Tester, v : sfbase::Viewer, room : (Double, Double)) -> Unit {
+  let end = collections::opt_unwrap(t.flight_end(v.thumb_id()))
+  let mut frames = 0
+  while t.time() < end && t.flight_of(v.thumb_id()) is Some(_) {
+    assert_viewer_image_room(v, room)
+    t.frame()
+    frames += 1
+  }
+  if frames < 3 || t.flight_of(v.thumb_id()) is Some(_) { panic("expected a complete shared flight, saw \{frames} frames") }
+}
+
+///|
+fn assert_thumbnail_return(t : ui::Tester, v : sfbase::Viewer) -> Unit {
+  let id = v.thumb_id()
+  let end = collections::opt_unwrap(t.flight_end(id))
+  let mut frames = 0
+  while t.time() < end && t.flight_of(id) is Some((flying, _)) {
+    match t.stays_of(id) {
+      Some((thumbnail, _)) if thumbnail == flying => ()
+      _ => panic("expected the thumbnail node to draw the return flight")
+    }
+    t.frame()
+    frames += 1
+  }
+  if frames < 3 || t.flight_of(id) is Some(_) { panic("expected a complete return flight, saw \{frames} frames") }
+}
+
+///|
+test "viewer image decode room stays fitted until the thumbnail takes the return flight" {
+  let (t, x, y, _, _) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = v.zoom.fit()
+  let room = (v.zoom.nw * fit, v.zoom.nh * fit)
+  if room.0 <= 0.0 || room.1 <= 0.0 { panic("expected a fitted picture") }
+  assert_opening_image_room(t, v, room)
+  t.run_for(ui::move_most_ms)
+  assert_viewer_image_room(v, room)
+  t.back()
+  t.draw()
+  assert_thumbnail_return(t, v)
+}
+
+///|
+test "viewer image decode room stays fitted when pulled down to close" {
+  let (t, x, y, _, _) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = v.zoom.fit()
+  let room = (v.zoom.nw * fit, v.zoom.nh * fit)
+  t.touch(0, 195.0, 422.0)
+  t.frame()
+  for down in [30.0, 60.0, 120.0, 150.0] {
+    t.touch(1, 195.0, 422.0 + down)
+    t.frame()
+    if v.zoom.pulled_at(t.time()) <= 0.0 || v.zoom.scale_at(t.time()) >= fit { panic("expected the pull to shrink the picture") }
+    assert_viewer_image_room(v, room)
+  }
+  t.touch(2, 195.0, 572.0)
+  t.draw()
+  assert_thumbnail_return(t, v)
+}
+
+///|
+test "viewer image decode room follows the drawn size on double tap and pinch" {
+  let (t, x, y, _, _) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = v.zoom.fit()
+  let room = (v.zoom.nw * fit, v.zoom.nh * fit)
+  assert_viewer_image_room(v, room)
+  t.tap(195.0, 422.0)
+  t.tap(195.0, 422.0)
+  t.run_for(ui::move_most_ms)
+  if !v.zoom.zoomed_at(t.time()) { panic("expected double tap to zoom in") }
+  assert_viewer_image_room(v, (0.0, 0.0))
+  v.zoom.reset(at=t.time())
+  t.run_for(ui::move_most_ms)
+  if v.zoom.zoomed_at(t.time()) { panic("expected reset to finish zooming out") }
+  assert_viewer_image_room(v, room)
+  t.touch_raw(0, 0, 150.0, 422.0, t.time())
+  t.frame()
+  t.touch_raw(0, 1, 240.0, 422.0, t.time())
+  t.frame()
+  t.touch_raw(1, 1, 330.0, 422.0, t.time())
+  t.frame()
+  if !v.zoom.zoomed_at(t.time()) { panic("expected pinch to zoom in") }
+  assert_viewer_image_room(v, (0.0, 0.0))
+  t.touch_raw(2, 0, 150.0, 422.0, t.time())
+  t.touch_raw(2, 1, 330.0, 422.0, t.time())
+}
+
+///|
+test "a picture flying out of its thumbnail: no glass of the viewer's bars over the flight till its ground is nearly whole" {
+  let (t, x, y, _, chat_glass) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let mut early = 0
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.frame()
+    if v.tree_way.get() && v.fade.value_at(t.time()) < sfbase::bars_from {
+      early += 1
+      let (_, g) = flight_insts(t)
+      if g > chat_glass { panic("frame \{early}: \{g} glass over the flight, the chat's \{chat_glass} alone expected") }
+    }
+  }
+  if early == 0 { panic("no frame of the flight before its bars") }
+}
+
+///|
+test "a picture opened whole over the chat: the chat under it not drawn at rest, drawn again from the first frame it closes" {
+  let (t, x, y, chat_n, chat_glass) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  if !(sfbase::viewer.get() is Some(_)) { panic("the viewer open") }
+  // (the frame after the one that drew its ground whole: invar's overlay occlusion leaves out what is under it)
+  t.draw()
+  let (n, g) = flight_insts(t)
+  // at rest, its ground whole: only the viewer's own drawn (its picture, its bars' glass)
+  if !(n * 2 < chat_n) { panic("at rest \{n} instances drawn, the chat's \{chat_n} under it") }
+  if !(g < chat_glass) { panic("at rest \{g} glass drawn, the chat's \{chat_glass} under it") }
+  // closed: the chat under it drawn again from the first frame, its flight back into the thumbnail whole
+  t.back()
+  t.draw()
+  let (n1, g1) = flight_insts(t)
+  if !(n1 >= chat_n && g1 >= chat_glass) { panic("first frame closing: \{n1} instances, \{g1} glass; the chat's \{chat_n}, \{chat_glass}") }
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  if !(sfbase::pv_leaving.get() is Option::None && sfbase::viewer.get() is Option::None) { panic("closed") }
+  let (n2, g2) = flight_insts(t)
+  if !(n2 == chat_n && g2 == chat_glass) { panic("landed: \{n2} instances, \{g2} glass; the chat's \{chat_n}, \{chat_glass}") }
+}
+
+///|
+test "a picture at rest over the chat taken down by a finger: the chat under it drawn again from the pull's first frame" {
+  let (t, x, y, chat_n, chat_glass) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  t.draw()
+  let (n, _) = flight_insts(t)
+  if !(n * 2 < chat_n) { panic("at rest \{n} instances drawn, the chat's \{chat_n} under it") }
+  let cx = 195.0
+  let cy = 422.0
+  t.touch(0, cx, cy)
+  t.frame()
+  t.touch(1, cx, cy + 30.0)
+  t.frame()
+  t.touch(1, cx, cy + 60.0)
+  t.frame()
+  let (n1, g1) = flight_insts(t)
+  if !(n1 >= chat_n && g1 >= chat_glass) { panic("pulled down: \{n1} instances, \{g1} glass; the chat's \{chat_n}, \{chat_glass}") }
+  t.touch(3, cx, cy + 60.0)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+}
+
+///|
+/// A chat's picture alone on a phone's page (`w` by `h` as its message says it, 0: not said; no ThumbHash), asked of
+/// its station and never come: neither its thumbnail nor its whole picture is ever answered, its pill out by then.
+fn coming_picture_in_chat(w : Double, h : Double) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, file: fn(_, _, _) { "" }, read_going: fn(call, params, heard, done) {
+    if call != "station.file" {
+      (base.read_going)(call, params, heard, done)
+    }
+  } }
+  let a : sfbase::Attachment = sfbase::Attachment::{ name: "界面草图.png", path: "uploads/fx/界面草图.png", size: 18000.0, width: w, height: h, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfapp/viewer_flight_wbtest_test.pion:1@stillfail") |> ignore
+      v.box(fn(col) {
+        col.over(.Is(true), loc="src/sfapp/viewer_flight_wbtest_test.pion:2@stillfail").width(.Is(Some(300.0)), loc="src/sfapp/viewer_flight_wbtest_test.pion:3@stillfail").offset(.Is((40.0, 300.0)), loc="src/sfapp/viewer_flight_wbtest_test.pion:4@stillfail") |> ignore
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
+      }, loc="src/sfapp/viewer_flight_wbtest_test.pion:5@stillfail")
+      |> ignore
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfapp/viewer_flight_wbtest_test.pion:6@stillfail")
+    |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/viewer_flight_wbtest_test.pion:7@stillfail")
+  t.draw()
+  t.run_for(1000.0)
+  t
+}
+
+///|
+fn rect_said(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}, \{r.3})"
+}
+
+///|
+/// A plain rectangle drawn in the last frame where `r` is (within a point), not wholly see-through: its colour.
+fn ground_at(t : ui::Tester, r : (Double, Double, Double, Double)) -> Option[Int64] {
+  for d in t.drawn_rects() {
+    if (d.0 - r.0).abs() < 1.0 && (d.1 - r.1).abs() < 1.0 && (d.2 - r.2).abs() < 1.0 && (d.3 - r.3).abs() < 1.0 && (d.4 & 0xFFL) > 0L {
+      return Some(d.4)
+    }
+  }
+  Option::None
+}
+
+///|
+/// The widest capsule of the coming pill's shade (black, its corner half its height) drawn in the last frame; 0 none.
+fn pill_drawn_w(t : ui::Tester) -> Double {
+  let mut most = 0.0
+  for d in t.drawn_rect_corners() {
+    if (d.4 >> 8) == 0L && (d.4 & 0xFFL) > 0L && d.5.0 >= d.3 / 2.0 - 0.5 && d.3 > 10.0 {
+      most = if d.2 > most { d.2 } else { most }
+    }
+  }
+  most
+}
+
+///|
+test "a picture not come yet, no likeness of it, opened and closed: what stands in for it flies out and back whole, its pill at its own size" {
+  let t = coming_picture_in_chat(1200.0, 800.0)
+  let name = "界面草图.png"
+  let pill_w = pill_drawn_w(t)
+  if !(pill_w > 0.0 && pill_w < 40.0) { panic("its pill over its box before it opens: \{pill_w}") }
+  t.click(.Button, label=sf::t("web-main.file.view", args=[("name", name)]))
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let id = v.thumb_id()
+  // flying out: what stands in for it drawn where it flies, every frame
+  let mut frames = 0
+  while t.flight_of(id) is Some((r, _)) {
+    match ground_at(t, r) {
+      Some(c) => if (c & 0xFFL) != 0xFFL { panic("frame \{frames} out: see-through \{c} at \{rect_said(r)}") }
+      Option::None => panic("frame \{frames} out: nothing drawn where it flies \{rect_said(r)}")
+    }
+    t.frame()
+    frames += 1
+  }
+  if !(frames > 2) { panic("it flew out in \{frames} frames") }
+  // in: still there, where the picture lies (none of it to show yet)
+  t.run_for(ui::move_most_ms)
+  let landed = collections::opt_unwrap(v.marks_rect(t.time()))
+  if !(ground_at(t, landed) is Some(_)) { panic("landed: nothing drawn where its picture is \{rect_said(landed)}") }
+  // closed: from where it lay back to its box, whole (none of the chat under it through it), its pill as it was
+  t.back()
+  t.draw()
+  match t.flight_of(id) {
+    Some((r, _)) => if !((r.2 - landed.2).abs() < 2.0 && (r.3 - landed.3).abs() < 2.0) { panic("it flies back from \{rect_said(r)}, not from where it lay \{rect_said(landed)}") }
+    Option::None => panic("no flight back")
+  }
+  frames = 0
+  while t.flight_of(id) is Some((r, _)) {
+    match ground_at(t, r) {
+      Some(c) => if (c & 0xFFL) != 0xFFL { panic("frame \{frames} back: see-through \{c} at \{rect_said(r)}") }
+      Option::None => panic("frame \{frames} back: nothing drawn where it flies \{rect_said(r)}")
+    }
+    let pw = pill_drawn_w(t)
+    if !(pw < pill_w + 1.0) { panic("frame \{frames} back: its pill drawn \{pw} wide, at rest \{pill_w}") }
+    t.frame()
+    frames += 1
+  }
+  if !(frames > 2) { panic("it flew back in \{frames} frames") }
+}
+
+///|
+test "a picture not come yet whose size its message does not say, opened and closed: nothing flies, from or to the whole window" {
+  let t = coming_picture_in_chat(0.0, 0.0)
+  let name = "界面草图.png"
+  t.click(.Button, label=sf::t("web-main.file.view", args=[("name", name)]))
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let id = v.thumb_id()
+  // (where its picture lies is not known: no place for it to fly to or back from)
+  let none_flies = fn(at : String) {
+    match t.flight_of(id) {
+      Some((r, _)) => panic("\{at}: it flies at \{rect_said(r)}")
+      Option::None => ()
+    }
+  }
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    none_flies("out at \{t.time()}")
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.draw()
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    none_flies("back at \{t.time()}")
+    t.frame()
   }
 }

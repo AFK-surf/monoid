@@ -69,7 +69,8 @@ fn sbg_drain(b : ReadIndexBuilder, db : sql_db::Db) -> Unit {
   }
 }
 
-test "parity(search-job-workspace): job search uses fallback during handover and prepares session list audit in background" {
+test "parity(search-job-workspace): job search uses fallback during handover and prepares session list audit in background" (w : World) {
+  station_sys::set_world(w)
   let dir = sbg_tmp("job-bg")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -116,7 +117,8 @@ test "parity(search-job-workspace): job search uses fallback during handover and
   sbg_cleanup(dir)
 }
 
-test "parity(search-scope-lifecycle): scopePending signaling, handover gating, and dirty repair via ReadIndexBuilder" {
+test "parity(search-scope-lifecycle): scopePending signaling, handover gating, and dirty repair via ReadIndexBuilder" (w : World) {
+  station_sys::set_world(w)
   let dir = sbg_tmp("scope-bg")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

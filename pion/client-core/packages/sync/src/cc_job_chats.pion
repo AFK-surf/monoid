@@ -1,45 +1,386 @@
-// The chats jobs name, read together for one view (`client/core-ts/src/data.ts` `chatOfJob` for each): the one a key
-// names (`store::chat_named_many`, its id before its session, listed before archived), else the first listed it is
-// among the agents of (`store::chat_agent_many`); its id, title, whether it is archived and the viewer's own, of their
-// columns, no record read. The TypeScript core reads each by `named` and `agent` and keeps each read till a chat they
-// name changes (`chatFound`); this core keeps no read, so a view asks for all it will name first and reads them in two
-// statements at most however many jobs and stations there are.
+// Resolve job keys in batches. Prefer listed chats, then id over session. For the rest,
+// take the first listed chat with that agent. A tracked commit carries unrelated answers
+// forward. Any gap in the write history invalidates all answers.
 
+import "base_codec"
+import "session_state"
+import "present"
 import "sql"
 import "store"
+import "views"
+
+/// The topics that ask for jobs' chats (`job_chats`), each refreshed when a commit changes an answer
+/// or an independent fleet statistic.
+let JOB_CHAT_TOPICS : Array[String] = ["fleet", "agentRates", "longJobs"]
+
+/// The most `(station, key)` answers kept: past it what is kept is let go of whole and read again as asked.
+let JOB_CHATS_MEMO_LIMIT : Int = 8192
+
+fn job_topic_mask(name : String) -> Int {
+  match name { "fleet" => 1; "agentRates" => 2; "longJobs" => 4; _ => 0 }
+}
+
+struct JobChatAnswer {
+  found : Option[(String, Option[String], Bool, Bool, Option[String])]
+  from_agent : Bool
+  /// Found as the one listed chat of the session asked (`chat_job_many`'s `sole`): no listed chat has that id, and no
+  /// other listed chat that session.
+  by_session : Bool
+  creator_read : Bool
+  mut topics_mask : Int
+}
+
+struct JobChatsMemo {
+  guard_ : store::DbGuard
+  found : Map[String, JobChatAnswer]
+  by_station : Map[String, Map[String, String]]
+  served_topics : Map[String, Bool]
+  mut dirty : Int
+  mut tracked_mask : Int
+  // If retention or a read failed, missing dependencies cannot prove a topic clean.
+  mut incomplete : Int
+  // Whether each chat asked of is at work now (`store::chat_running_of`), by `job_chat_key`: kept as the chat table
+  // stands and carried over the writes told row by row (`advance_over_chat_writes`), a station's let go of where a
+  // write of it is not told so.
+  running : Map[String, Bool]
+}
+
+fn JobChatsMemo::new() -> JobChatsMemo {
+  JobChatsMemo::{
+    guard_: store::DbGuard::new(["chat", "chat_agent"], require_trusted=false), found: Map::new(), by_station: Map::new(),
+    served_topics: Map::new(), dirty: 0, tracked_mask: 0, incomplete: 0, running: Map::new(),
+  }
+}
+
+fn JobChatsMemo::clear(self : JobChatsMemo) -> Unit {
+  self.drop_answers()
+  self.served_topics.clear()
+  self.guard_.clear()
+  self.dirty = 0
+  self.tracked_mask = 0
+  self.incomplete = 0
+}
+
+fn JobChatsMemo::drop_answers(self : JobChatsMemo) -> Unit {
+  self.found.clear()
+  self.by_station.clear()
+  self.running.clear()
+}
+
+fn JobChatsMemo::sync(self : JobChatsMemo, db : sql::Sql) -> Unit {
+  let same = self.guard_.same_db(db)
+  if self.guard_.settle(db) is store::DbSettle::Kept { return }
+  self.drop_answers()
+  if same {
+    self.dirty = 7
+  } else {
+    self.served_topics.clear()
+    self.dirty = 0
+    self.tracked_mask = 0
+    self.incomplete = 0
+  }
+}
+
+fn JobChatsMemo::keep(
+  self : JobChatsMemo, db : sql::Sql, gens : Array[Int64], pair : (String, String),
+  found : Option[(String, Option[String], Bool, Bool, Option[String])], topic : String, from_agent : Bool, creator_read : Bool,
+  by_session~ : Bool = false,
+) -> Unit {
+  if !self.guard_.is_current(db) || !self.guard_.matches_gens(db, gens) {
+    self.incomplete = self.incomplete | job_topic_mask(topic)
+    return
+  }
+  if self.found.length() >= JOB_CHATS_MEMO_LIMIT {
+    self.found.clear()
+    self.by_station.clear()
+    self.incomplete = 7
+  }
+  let k = job_chat_key(pair.0, pair.1)
+  let keys = match self.by_station.get(pair.0) {
+    Some(keys) => keys
+    None => {
+      let keys : Map[String, String] = Map::new()
+      self.by_station.set(pair.0, keys)
+      keys
+    }
+  }
+  keys.set(k, pair.1)
+  let mask = match self.found.get(k) { Some(old) => old.topics_mask; None => 0 }
+  self.found.set(k, JobChatAnswer::{ found, from_agent, by_session, creator_read, topics_mask: mask | job_topic_mask(topic) })
+}
+
+// SQLite does not report trigger writes to table_generation. Include both sides even
+// when only the order changed, as another chat can now win for the same agent.
+fn job_agent_keys(doc : Option[base_codec::Json], keys : Map[String, Bool]) -> Unit {
+  if doc is Some(j) {
+    for agent in present::cj_arr(j, "agents") {
+      if j_opt_str(agent, "key") is Some(key) { keys.set(key, true) }
+    }
+  }
+}
+
+fn job_fleet_changed(row : RowTold) -> Bool {
+  match (row.before, row.after) {
+    (Some(a), Some(b)) =>
+    j_opt_int64(a, "lastActiveAt") != j_opt_int64(b, "lastActiveAt") ||
+    j_opt_int64(a, "lastActive") != j_opt_int64(b, "lastActive") ||
+    j_opt_str(a, "session") != j_opt_str(b, "session") ||
+    j_opt_str(a, "state") != j_opt_str(b, "state") ||
+    session_state::row_state(session_state::raw_sessions_of_row(a)) != session_state::row_state(session_state::raw_sessions_of_row(b)) ||
+    present::cj_is_obj(present::cj_at(a, "archived")) || present::cj_is_obj(present::cj_at(b, "archived"))
+    _ => true
+  }
+}
+
+fn JobChatsMemo::advance_over_chat_writes(
+  self : JobChatsMemo, db : sql::Sql, station : String, touched : Map[String, Bool],
+  before : Int64, after : Int64, agent_before : Int64, agent_after : Int64,
+  rows~ : Array[RowTold] = [], drop_station_all~ : Bool = false, archived~ : Bool = false, archived_keys~ : Array[String] = [],
+) -> Unit {
+  let same = self.guard_.same_db(db)
+  if (station == "" && agent_before != agent_after) ||
+  !self.guard_.advance(db, [before, agent_before], [after, agent_after]) {
+    // Preserve the topics served on this handle even if the span was incomplete.
+    if same {
+      self.guard_.clear()
+      let _ = self.guard_.settle(db)
+      self.drop_answers()
+    } else {
+      self.clear()
+    }
+    self.dirty = 7
+    return
+  }
+  self.tracked_mask = 7
+  // (a write of no station's rows (what was read alone: `unread`, `tone`) moves no chat's agent: whether each is at
+  // work kept, as the chats found are)
+  if station == "" {
+    return
+  }
+  if drop_station_all || archived { self.dirty = self.dirty | 1 }
+  // (whether a chat asked of is at work carried over the rows told, each by its own row; one archived by the burst
+  // (`archived_keys`: its id or session) let go of; a station's let go of where its write is told neither way)
+  if self.running.length() > 0 {
+    if drop_station_all || (rows.length() == 0 && archived_keys.length() == 0) {
+      let head = job_chat_key(station, "")
+      let gone : Array[String] = []
+      for k in self.running.keys() {
+        if k.starts_with(head) { gone.push(k) }
+      }
+      for k in gone { self.running.remove(k) }
+      if gone.length() > 0 { self.dirty = self.dirty | 4 }
+    } else {
+      for ak in archived_keys {
+        let k = job_chat_key(station, ak)
+        if self.running.contains(k) {
+          self.running.remove(k)
+          self.dirty = self.dirty | 4
+        }
+      }
+      for row in rows {
+        let k = job_chat_key(station, row.id)
+        match self.running.get(k) {
+          Some(was) => {
+            // (a write saying neither what was nor what is: let go of, read again as asked)
+            if row.before.is_none() && row.after.is_none() {
+              self.running.remove(k)
+              self.dirty = self.dirty | 4
+              continue
+            }
+            let now = match row.after {
+              Some(a) => !present::cj_is_obj(present::cj_at(a, "archived")) && session_state::row_state(session_state::raw_sessions_of_row(a)) == Some("run")
+              None => false
+            }
+            if now != was {
+              self.running.set(k, now)
+              self.dirty = self.dirty | 4
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  let keys = self.by_station.get(station)
+  let agents : Map[String, Bool] = Map::new()
+  let mut unknown_agents = agent_before != agent_after
+  // (a row told neither way may have taken any session: an answer found as the one chat of its session is let go of)
+  let mut unknown_rows = false
+  for row in rows {
+    if row.before.is_none() && row.after.is_none() {
+      unknown_agents = true
+      unknown_rows = true
+    }
+    if (self.dirty & 1) == 0 && job_fleet_changed(row) { self.dirty = self.dirty | 1 }
+    if keys.is_some() {
+      job_agent_keys(row.before, agents)
+      job_agent_keys(row.after, agents)
+    }
+  }
+  let at = match keys { Some(m) => m; None => return }
+  for k in at.keys() {
+    let key = at.get(k).unwrap_or("")
+    let entry = match self.found.get(k) { Some(e) => e; None => continue }
+    let hit = match entry.found { Some(c) => touched.contains(c.0); None => false }
+    if drop_station_all || ((hit || touched.contains(key)) && (archived || !job_chat_answer_holds(key, entry, rows))) ||
+    ((entry.from_agent || entry.found.is_none()) && (unknown_agents || agents.contains(key))) || (entry.by_session && unknown_rows) {
+      self.dirty = self.dirty | entry.topics_mask
+      self.found.remove(k)
+      at.remove(k)
+    }
+  }
+  if at.length() == 0 { self.by_station.remove(station) }
+}
+
+/// Whether the rows told leave an answer of a listed chat (`chat_job_many`'s listed probe, which no session or archived
+/// row displaces) as it was: found by its own id (`key` the chat's id), or as the one listed chat of the session `key`
+/// (`by_session`); each told row of that chat there before and after, neither archived, its `title`, `creator` and
+/// `session` written as they were (the columns made of its last record, `chat_columns` and `sql_chat_upsert`), and its
+/// `mine` the one found (`job_chat_mine_holds`). One found by its session holds only where no other row told takes `key`
+/// as its id or its session, before or after (a chat by that id comes first, another of that session may): it was the
+/// one candidate, so its place moving changes nothing. Its agents and activity are not of the answer: whether it is at
+/// work is `running`'s. Any other answer, or a hit no row of that chat explains, is not.
+fn job_chat_answer_holds(key : String, entry : JobChatAnswer, rows : Array[RowTold]) -> Bool {
+  let (id, mine) = match entry.found {
+    Some(c) if !entry.from_agent && !c.2 && (c.0 == key || entry.by_session) => (c.0, c.3)
+    _ => return false
+  }
+  let by_session = id != key
+  let mut told = false
+  for row in rows {
+    if row.id != id {
+      if by_session && (row.id == key || job_row_session_is(row.before, key) || job_row_session_is(row.after, key)) { return false }
+      continue
+    }
+    match (row.before, row.after) {
+      (Some(a), Some(b)) => {
+        if present::cj_is_obj(present::cj_at(a, "archived")) || present::cj_is_obj(present::cj_at(b, "archived")) { return false }
+        for f in ["title", "creator", "session"] {
+          if !json_text_same(present::cj_at(a, f), present::cj_at(b, f)) { return false }
+        }
+        if by_session && !job_row_session_is(Some(b), key) { return false }
+        if !job_chat_mine_holds(row, b, mine) { return false }
+        told = true
+      }
+      _ => return false
+    }
+  }
+  told
+}
+
+/// Whether a told record says `key` as its session.
+fn job_row_session_is(doc : Option[base_codec::Json], key : String) -> Bool {
+  match doc {
+    Some(d) => present::cj_string(d, "session") == Some(key)
+    None => false
+  }
+}
+
+/// Whether a told row's `mine` column is still `mine` (the one found): a record that says none keeps the column it was
+/// written over, which a burst writing the row twice may have moved between its first `before` and last `after`, so it
+/// is read of the counts the burst kept of the row (its column as the burst began and as it ended), else of the last
+/// record saying it as `sql_chat_upsert` takes it; one saying neither is not known to hold.
+fn job_chat_mine_holds(row : RowTold, after : base_codec::Json, mine : Bool) -> Bool {
+  match row.counts {
+    Some(d) => match (d.old, d.next) {
+      (Some(oc), Some(nc)) => return oc.mine == nc.mine && nc.mine == mine
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(after, "mine") {
+    Some(base_codec::Json::Bool(m)) => m == mine
+    Some(base_codec::Json::Num(v, _)) => (v.to_int() != 0) == mine
+    _ => false
+  }
+}
+
+/// Consume only the topics this path refreshes. The immediate station hook leaves longJobs for the tally.
+fn JobChatsMemo::take_dirty(self : JobChatsMemo, db : sql::Sql, all_dirty : Bool, mask : Int) -> Int {
+  let dirty = if all_dirty || (self.tracked_mask & mask) != mask || !self.guard_.is_current(db) {
+    mask
+  } else {
+    (self.dirty | self.incomplete) & mask
+  }
+  self.tracked_mask = self.tracked_mask & (7 ^ mask)
+  self.dirty = self.dirty & (7 ^ mask)
+  dirty
+}
 
 /// The chats one view's jobs name (each its id, its title where the column holds one, whether it is archived, the
-/// viewer's own): each `(station, key)` asked (`want`) and read together (`read`), each found or not.
+/// viewer's own (`mine`: who took part, as the station said), its record's `creator` as kept): each `(station, key)` asked (`want`) and read together (`read`), each found or not.
 struct JobChats {
   db : sql::Sql
+  memo : JobChatsMemo
+  /// The topic made of what is found (one of `JOB_CHAT_TOPICS`).
+  topic : String
+  need_creator : Bool
   wanted : Array[(String, String)]
   asked : Map[String, Bool]
-  found : Map[String, Option[(String, Option[String], Bool, Bool)]]
+  found : Map[String, Option[(String, Option[String], Bool, Bool, Option[String])]]
+  /// Whether any chat was asked whether it is at work (`running`): what the view made of it depends on the chats then.
+  mut asked_running : Bool
 }
 
 fn job_chat_key(station : String, key : String) -> String {
   station + "\u{1}" + key
 }
 
-fn ClientCore::job_chats(self : ClientCore) -> JobChats {
-  JobChats::{ db: self.db, wanted: [], asked: Map::new(), found: Map::new() }
+fn ClientCore::job_chats(self : ClientCore, topic : String, need_creator~ : Bool = true) -> JobChats {
+  // A fleet with no remote jobs still depends on chat statistics.
+  if topic == "fleet" && !self.db.is_read_only() { self.job_chats_memo.sync(self.db) }
+  JobChats::{
+    db: self.db,
+    memo: self.job_chats_memo,
+    topic,
+    need_creator: topic == "longJobs" && need_creator,
+    wanted: [],
+    asked: Map::new(),
+    found: Map::new(),
+    asked_running: false,
+  }
 }
 
-/// Asks for the chat `key` names on `station`, read with the others at the next `read`.
+/// Whether any chat was asked for: where none was, what the view made of it reads no chat.
+fn JobChats::has_asked(self : JobChats) -> Bool {
+  self.asked.length() > 0 || self.asked_running
+}
+
+/// Asks for the chat `key` names on `station`, read with the others at the next `read`; one kept as the database
+/// stands is found at once.
 fn JobChats::want(self : JobChats, station : String, key : String) -> Unit {
   if key.length() == 0 {
     return
   }
   let k = job_chat_key(station, key)
+  // (a remote task's owner (`remote:<workspace>:<station>:<session>`, `jobs.ts`) is the runner's own key for whose
+  // task it runs, never a chat's id, session or agent on any station: found none at once, nothing read, kept or asked)
+  if key.starts_with("remote:") {
+    self.found.set(k, None)
+    return
+  }
   if self.asked.contains(k) {
     return
   }
   self.asked.set(k, true)
+  if !self.db.is_read_only() {
+    self.memo.sync(self.db)
+    match self.memo.found.get(k) {
+      Some(f) if !self.need_creator || f.creator_read => {
+        self.memo.served_topics.set(self.topic, true)
+        f.topics_mask = f.topics_mask | job_topic_mask(self.topic)
+        self.found.set(k, f.found)
+        return
+      }
+      _ => ()
+    }
+  }
   self.wanted.push((station, key))
 }
 
-/// Reads every chat asked for and not read yet: one statement for those named, one for those found among the agents
-/// of a chat of the rest. A read that fails finds none, as each of these read alone found none where it failed.
+/// Reads every chat asked for and not read yet: listed ids first, archived ids and sessions for misses,
+/// then agents for the rest. A read that fails finds none, as each of these read alone found none where it failed, and
+/// nothing it left unfound is kept: a key the named read missed for its failure may name a chat.
 fn JobChats::read(self : JobChats) -> Unit {
   if self.wanted.length() == 0 {
     return
@@ -49,33 +390,100 @@ fn JobChats::read(self : JobChats) -> Unit {
     asked.push(w)
   }
   self.wanted.clear()
-  let named = match store::chat_named_many(self.db, asked, false, columns_only=true) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => Map::new()
+  if !self.db.is_read_only() { self.memo.sync(self.db) }
+  let gens = [self.db.table_generation("chat"), self.db.table_generation("chat_agent")]
+  let creator = self.need_creator || store::job_creator_ready(self.db)
+  // longJobs is eager. Route even its first SQL-backed read through the workspace filter.
+  if self.topic == "longJobs" { self.memo.served_topics.set(self.topic, true) }
+  let sole : Map[String, Bool] = Map::new()
+  let (named, named_read) = match store::chat_job_many(self.db, asked, creator=creator, sole~) {
+    sql::SqlResult::Ok(m) => (m, true)
+    sql::SqlResult::Err(_) => (Map::new(), false)
   }
   let rest : Array[(String, String)] = []
   for a in asked {
     let k = job_chat_key(a.0, a.1)
     match named.get(k) {
-      Some(c) => self.found.set(k, Some((c.id, c.title, c.archived, c.mine)))
+      Some(c) => {
+        let f = Some((c.id, c.title, c.archived, c.mine, c.creator))
+        self.found.set(k, f)
+        self.memo.keep(self.db, gens, a, f, self.topic, false, creator, by_session=sole.contains(k))
+      }
       None => rest.push(a)
     }
   }
-  let agents = match store::chat_agent_many(self.db, rest) {
-    sql::SqlResult::Ok(m) => m
-    sql::SqlResult::Err(_) => Map::new()
+  if rest.length() == 0 { return }
+  let (agents, agents_read) = match store::chat_agent_many(self.db, rest, creator=creator) {
+    sql::SqlResult::Ok(m) => (m, true)
+    sql::SqlResult::Err(_) => (Map::new(), false)
   }
+  if !named_read || !agents_read { self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic) }
   for a in rest {
     let k = job_chat_key(a.0, a.1)
-    match agents.get(k) {
-      Some(c) => self.found.set(k, Some((c.id, c.title, c.archived, c.mine)))
-      None => self.found.set(k, None)
+    let f = match agents.get(k) {
+      Some(c) => Some((c.id, c.title, c.archived, c.mine, c.creator))
+      None => None
+    }
+    self.found.set(k, f)
+    if named_read && agents_read {
+      self.memo.keep(self.db, gens, a, f, self.topic, true, creator)
     }
   }
 }
 
-/// The chat `key` names on `station`; one not asked for before is read now, alone.
-fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(String, Option[String], Bool, Bool)] {
+/// Which of the chats `keys` names (`(station, id)`) are at work now, by `job_chat_key`: those kept as the chat table
+/// stands answered at once, the rest read together in one statement (`store::chat_running_of`) and kept; a read that
+/// fails finds none at work.
+fn JobChats::running(self : JobChats, keys : Array[(String, String)]) -> Map[String, Bool] {
+  let read_only = self.db.is_read_only()
+  if !read_only { self.memo.sync(self.db) }
+  let out : Map[String, Bool] = Map::new()
+  let missing : Array[(String, String)] = []
+  // (what the view made of them depends on these chats: told again as they are written, kept or read)
+  let mut any = false
+  for t in keys {
+    if t.1 != "" { any = true }
+  }
+  if any {
+    self.asked_running = true
+    if !read_only { self.memo.served_topics.set(self.topic, true) }
+  }
+  for t in keys {
+    if t.1 == "" { continue }
+    let k = job_chat_key(t.0, t.1)
+    if out.contains(k) { continue }
+    match (if read_only { None } else { self.memo.running.get(k) }) {
+      Some(v) => out.set(k, v)
+      None => {
+        out.set(k, false)
+        missing.push(t)
+      }
+    }
+  }
+  if missing.length() == 0 { return out }
+  match store::chat_running_of(self.db, missing) {
+    sql::SqlResult::Ok(m) => {
+      let keep = self.memo.guard_.is_current(self.db)
+      // (past the most kept, what is kept let go of whole and kept anew, as the chats found are)
+      if keep && self.memo.running.length() + missing.length() > JOB_CHATS_MEMO_LIMIT {
+        self.memo.running.clear()
+        self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic)
+      }
+      for t in missing {
+        let k = job_chat_key(t.0, t.1)
+        let v = m.contains(k)
+        out.set(k, v)
+        if keep { self.memo.running.set(k, v) }
+      }
+      if !keep && !read_only { self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic) }
+    }
+    sql::SqlResult::Err(_) => if !read_only { self.memo.incomplete = self.memo.incomplete | job_topic_mask(self.topic) }
+  }
+  out
+}
+
+/// The chat `key` names on `station`; one not asked for before is read now, alone (or found kept).
+fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(String, Option[String], Bool, Bool, Option[String])] {
   if key.length() == 0 {
     return None
   }
@@ -89,5 +497,52 @@ fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(Stri
   match self.found.get(k) {
     Some(f) => f
     None => None
+  }
+}
+
+/// Whether a job's chat is the viewer's own to keep running (`longJobs`): its record's `creator` where it names a
+/// person (`viewer_matches_person`), so a chat others began where the viewer only spoke (a shared Slack channel) is
+/// another's; `mine` (who took part) where no creator is kept (a record from before, or one naming none).
+fn long_job_chat_is_mine(viewer_email : String, viewer_selves : Array[String], fallback_mine : Bool, creator_json : Option[String]) -> Bool {
+  match creator_json {
+    Some(text) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) if fields.length() > 0 =>
+      viewer_matches_person(viewer_email, viewer_selves, base_codec::Json::Obj(fields))
+      _ => fallback_mine
+    }
+    None => fallback_mine
+  }
+}
+
+/// The viewer's Slack identities as each of `stations` knows them: its overview's `slackUsers` (`chat_station_parts`,
+/// as the chat list reads them), read once for a view, whole where it says them (none: `[]`, the last one taken off),
+/// those told by any station (`viewer_marks.selves`) only where its overview says none yet.
+fn ClientCore::viewer_slack_users_at(self : ClientCore, stations : Array[views::StationBrief]) -> Map[String, Array[String]] {
+  let parts = self.chat_station_parts(stations, replace=false)
+  let out : Map[String, Array[String]] = Map::new()
+  for b in stations {
+    match base_codec::json_get(parts.get(b.address).unwrap_or(base_codec::Json::Null), "slackUsers") {
+      Some(base_codec::Json::Arr(users)) => {
+        let ids : Array[String] = []
+        for u in users {
+          match u { base_codec::Json::Str(id) => if id.length() > 0 && !ids.contains(id) { ids.push(id) }; _ => () }
+        }
+        out.set(b.address, ids)
+      }
+      _ => out.set(b.address, self.viewer_marks.selves)
+    }
+  }
+  out
+}
+
+/// Whether the chat found for a job on `station` is the viewer's own (`long_job_chat_is_mine`), by the Slack
+/// identities `station` knows (`viewer_slack_users_at`); none found is not.
+fn ClientCore::long_job_found_mine(
+  self : ClientCore, station : String, found : Option[(String, Option[String], Bool, Bool, Option[String])],
+  slack_at : Map[String, Array[String]],
+) -> Bool {
+  match found {
+    Some((_, _, _, m, creator)) => long_job_chat_is_mine(self.viewer_marks.me, slack_at.get(station).unwrap_or(self.viewer_marks.selves), m, creator)
+    None => false
   }
 }

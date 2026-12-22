@@ -306,5 +306,5 @@ fn tell_live_to_member(ev : MemberEvents, token : Int64, key : String, msg : bas
     }
     _ => base_codec::json_stringify(msg)
   }
-  let _ = client.ask.more("event: live\ndata: " + payload + "\n\n", false)
+  let _ = client.ask.try_more("event: live\ndata: " + payload + "\n\n", false)
 }

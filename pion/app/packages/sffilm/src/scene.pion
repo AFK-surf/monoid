@@ -1,4 +1,4 @@
-// Pure-Pion port of `apps/mbui/src/sffilmscene/scene.mbt`.
+// Pure-Pion port of `sffilmscene/scene.mbt`.
 // Builds the exact same application fixture `sfbase::Source` for Metal/Linux offscreen stills and 60fps films.
 
 import "film"
@@ -14,18 +14,18 @@ import "ui"
 
 pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
   sf::kept_call.v = Some(sfkept::answer)
-  let mode = arg("MBUI_FIXTURE")
-  let dark = arg("MBUI_DARK") == "1"
-  let late = whole_ms(arg("MBUI_CORE_MS"))
+  let mode = arg("STILLFAIL_FIXTURE")
+  let dark = arg("STILLFAIL_DARK") == "1"
+  let late = whole_ms(arg("STILLFAIL_CORE_MS"))
   let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
   fn() -> sfbase::Source {
     match src.v {
       Some(s) => s
       None => {
-        if arg("MBUI_FILM_AUTOFILL") == "1" {
+        if arg("STILLFAIL_FILM_AUTOFILL") == "1" {
           ui::fake_autofill.v = true
         }
-        let op_mode = if mode == "chat-signin-many" { "many" } else { arg("MBUI_FILM_OP") }
+        let op_mode = if mode == "chat-signin-many" { "many" } else { arg("STILLFAIL_FILM_OP") }
         match op_mode {
           "slow" => {
             ui::fake_op.v = Some(fn(_args : Array[String]) -> (Int, String, String) { (0, "[]", "") })
@@ -65,36 +65,42 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           mode
         }
         let s0 = if base_mode == "json" {
-          sfapp::fixture_json_app(arg("MBUI_FIXTURE_JSON"))
+          sfapp::fixture_json_app(arg("STILLFAIL_FIXTURE_JSON"))
         } else {
           sfapp::fixture_app(base_mode)
         }
-        sffixture::fix_pace_said(arg("MBUI_FIX_PACE"), arg("MBUI_FIX_CORE"))
-        // (a picture of a screen of the film's own: MBUI_SCREEN_JPEG, its size MBUI_SCREEN_SIZE as WxH)
-        if arg("MBUI_SCREEN_JPEG") != "" {
-          match film::read_file_bytes(arg("MBUI_SCREEN_JPEG")) {
+        sffixture::fix_pace_said(arg("STILLFAIL_FIX_PACE"), arg("STILLFAIL_FIX_CORE"))
+        // (what the made-up core says of deleting an archived chat with its sub-chats: settings' fixture_cascade)
+        sffixture::fix_cascade_said(arg("STILLFAIL_FIX_CASCADE"))
+        // (the first workspace's lists the person's own alone: STILLFAIL_FIX_MINE_ONLY=1)
+        sffixture::fix_mine_only_said(arg("STILLFAIL_FIX_MINE_ONLY"))
+        // (the first workspace an org's as an org's starts: STILLFAIL_FIX_ORG=1)
+        sffixture::fix_org_said(arg("STILLFAIL_FIX_ORG"))
+        // (a picture of a screen of the film's own: STILLFAIL_SCREEN_JPEG, its size STILLFAIL_SCREEN_SIZE as WxH)
+        if arg("STILLFAIL_SCREEN_JPEG") != "" {
+          match film::read_file_bytes(arg("STILLFAIL_SCREEN_JPEG")) {
             Some(bs) => {
-              let (sw, sh) = parse_win(arg("MBUI_SCREEN_SIZE"))
+              let (sw, sh) = parse_win(arg("STILLFAIL_SCREEN_SIZE"))
               sfpages::screen_fix_frame_given(bs, sw.to_int(), sh.to_int())
             }
             None => ()
           }
         }
-        if arg("MBUI_WINDOW") != "" {
-          let w = arg("MBUI_WINDOW")
+        if arg("INVAR_WINDOW") != "" {
+          let w = arg("INVAR_WINDOW")
           sfbase::lone_page.v = sfbase::window_page(w)
           sfbase::set_startup_window_owner(sfbase::window_page_owner_of(w))
         }
-        if arg("MBUI_LAST_WORKSPACE") != "" {
-          sfbase::cached_workspace.v = arg("MBUI_LAST_WORKSPACE")
+        if arg("STILLFAIL_LAST_WORKSPACE") != "" {
+          sfbase::cached_workspace.v = arg("STILLFAIL_LAST_WORKSPACE")
         }
-        if arg("MBUI_UPDATES_MS") != "" {
-          sffixture::fixture_updates(ms=whole_ms(arg("MBUI_UPDATES_MS")))
+        if arg("STILLFAIL_UPDATES_MS") != "" {
+          sffixture::fixture_updates(ms=whole_ms(arg("STILLFAIL_UPDATES_MS")))
         }
-        if arg("MBUI_UPDATE") != "" {
-          sffixture::fixture_update(arg("MBUI_UPDATE"))
+        if arg("STILLFAIL_UPDATE") != "" {
+          sffixture::fixture_update(arg("STILLFAIL_UPDATE"))
         }
-        let s1 = if arg("MBUI_CORE_CLIENT") == "1" {
+        let s1 = if arg("STILLFAIL_CORE_CLIENT") == "1" {
           sffixture::round_trip_again(s0, late)
         } else if late > 0.0 && base_mode == "settings-profile-model-catalog" {
           sffixture::round_trip_by(s0, fn() { late }, delay_topic=fn(name, params) { name == "profileModels" && params.get("cursor").is_some() })
@@ -103,26 +109,26 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
         } else {
           s0
         }
-        // (MBUI_CALL_MS: the calls it names answered that late, `name=ms,name=ms`)
-        let s1 = if arg("MBUI_CALL_MS") != "" { sffixture::calls_late(s1, arg("MBUI_CALL_MS")) } else { s1 }
-        let s2 = if arg("MBUI_OPEN_WHOLE") == "1" {
+        // (STILLFAIL_CALL_MS: the calls it names answered that late, `name=ms,name=ms`)
+        let s1 = if arg("STILLFAIL_CALL_MS") != "" { sffixture::calls_late(s1, arg("STILLFAIL_CALL_MS")) } else { s1 }
+        let s2 = if arg("STILLFAIL_OPEN_WHOLE") == "1" {
           sfbase::Source::{ ..s1, gates_opens: fn() -> Bool { true } }
         } else {
           s1
         }
-        let held = arg("MBUI_HOLD")
+        let held = arg("STILLFAIL_HOLD")
         let s3 = if held != "" {
           sffixture::held_topics(s2, split_csv(held))
         } else {
           s2
         }
-        let failed = arg("MBUI_FAILED")
+        let failed = arg("STILLFAIL_FAILED")
         let s4 = if failed != "" {
-          sffixture::failed_topics(s3, split_csv(failed), arg("MBUI_FAILED_WHY"))
+          sffixture::failed_topics(s3, split_csv(failed), arg("STILLFAIL_FAILED_WHY"))
         } else {
           s3
         }
-        let s5 = if arg("MBUI_SAID") == "1" {
+        let s5 = if arg("STILLFAIL_SAID") == "1" {
           sffixture::said_longest_source(s4)
         } else {
           s4
@@ -131,14 +137,14 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           ("src/film/scene.mbt", 262144),
           ("src/sfwasmfilm/main.mbt", 262144),
         ])
-        let s6 = if arg("MBUI_FILM_FACE_MS") != "" {
+        let s6 = if arg("STILLFAIL_FILM_FACE_MS") != "" {
           let bytes = sffixture::fixture_file_png("face.png")
-          ui::fake_decode_bytes_after.v.push((bytes, whole_ms(arg("MBUI_FILM_FACE_MS"))))
+          ui::fake_decode_bytes_after.v.push((bytes, whole_ms(arg("STILLFAIL_FILM_FACE_MS"))))
           let faces = sfapp::core_pictures_waited(
             fn(_url : String, done : (Option[Bytes]) -> Unit) -> Unit { done(Some(bytes)) },
             fn(_url : String, done : (Option[Bytes]) -> Unit) -> Unit { done(Some(bytes)) },
           )
-          let waits = arg("MBUI_FILM_FACE_WAITS") == "1"
+          let waits = arg("STILLFAIL_FILM_FACE_WAITS") == "1"
           sfbase::Source::{
             ..s5,
             picture: fn(url : String, stint : Int) -> String {
@@ -155,8 +161,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
           sf::set_dark(Some(true))
         }
         sf::give_faces()
-        // (MBUI_FACE_UI, MBUI_FACE_CODE: a font file each for the words, as Comma's look carries its own)
-        for face in [(hostapi::face_ui, "MBUI_FACE_UI"), (hostapi::face_code, "MBUI_FACE_CODE")] {
+        // (STILLFAIL_FACE_UI, STILLFAIL_FACE_CODE: a font file each for the words, as Comma's look carries its own)
+        for face in [(hostapi::face_ui, "STILLFAIL_FACE_UI"), (hostapi::face_code, "STILLFAIL_FACE_CODE")] {
           if arg(face.1) != "" {
             match film::read_file_bytes(arg(face.1)) {
               Some(bytes) => ignore(ui::face_add_bytes(face.0, bytes))

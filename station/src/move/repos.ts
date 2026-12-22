@@ -7,8 +7,8 @@
 // (chats.ts), and its own move only adds the worktree (replica/retire.ts `rebuildGits` with `clone: false`).
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { Refused, withBytes, type Bytes } from "../mesh/bus.ts";
 import { fileBytes } from "../mesh/files.ts";
 import { code, type NoticeCode, render } from "../ops/notice-code.ts";
@@ -67,28 +67,63 @@ export function cloneLogin(error: string, url: string, station: string): NoticeC
 type CloneFailed = { error: string; said: boolean };
 const madeOf = (c: NoticeCode): CloneFailed => ({ error: render(c), said: true });
 
-/// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming it), as its config
-/// says it: null for a directory that is none.
-export async function worktreeRemote(dir: string): Promise<{ repo: string; url: string } | null> {
+const strictWithinRoom = (path: string, room: string): boolean => {
+  const trim = (s: string) => {
+    let n = s.length;
+    while (n > 1 && (s.charCodeAt(n - 1) === 47 || s.charCodeAt(n - 1) === 92)) n--;
+    return n === s.length ? s : s.slice(0, n);
+  };
+  const p = trim(path);
+  const r = trim(room);
+  return r !== "" && r !== "/" && p !== r && (p.startsWith(r + "/") || p.startsWith(r + sep));
+};
+
+async function worktreeInfo(dir: string): Promise<{ repo: string; url: string; realGitdir: string; realCommon: string } | null> {
   const said = await readFile(join(dir, ".git"), "utf8").catch(() => null);
   if (said === null || !said.startsWith("gitdir:")) return null;
   const gitdir = said.slice("gitdir:".length).trim();
   if (!isAbsolute(gitdir)) return null;
-  // (<repo>/.git/worktrees/<name>)
-  const common = resolve(gitdir, "..", "..");
-  const config = await readFile(join(common, "config"), "utf8").catch(() => "");
+  const realGitdir = await realpath(gitdir).catch(() => null);
+  if (realGitdir === null) return null;
+  const rawCd = (await readFile(join(realGitdir, "commondir"), "utf8").catch(() => "")).trim();
+  let common: string;
+  if (rawCd !== "") {
+    common = isAbsolute(rawCd) ? rawCd : resolve(realGitdir, rawCd);
+  } else {
+    const gitdirSt = await lstat(join(realGitdir, "gitdir")).catch(() => null);
+    if (basename(dirname(realGitdir)) !== "worktrees" || gitdirSt === null || !gitdirSt.isFile()) return null;
+    common = resolve(realGitdir, "..", "..");
+  }
+  const realCommon = await realpath(common).catch(() => null);
+  if (realCommon === null) return null;
+  const config = await readFile(join(realCommon, "config"), "utf8").catch(() => "");
   const m = /\[remote "origin"\][^[]*?url\s*=\s*(.+)/.exec(config);
-  return m === null ? null : { repo: dirname(common), url: m[1]!.trim() };
+  if (m === null) return null;
+  const repo = basename(realCommon) === ".git" ? dirname(realCommon) : realCommon;
+  return { repo, url: m[1]!.trim(), realGitdir, realCommon };
+}
+
+/// The remote of the canonical clone a linked worktree at `dir` hangs on (its `.git` a file naming it), as its config
+/// says it: null for a directory that is none.
+export async function worktreeRemote(dir: string): Promise<{ repo: string; url: string } | null> {
+  const info = await worktreeInfo(dir);
+  return info === null ? null : { repo: info.repo, url: info.url };
 }
 
 /// The canonical clones the linked worktrees in `workspace` hang on (it, and the directories right under it).
 export async function worktreesIn(workspace: string): Promise<{ repo: string; url: string }[]> {
   const out: { repo: string; url: string }[] = [];
-  const at = await worktreeRemote(workspace);
-  if (at !== null) out.push(at);
+  const room = basename(workspace) === "workspace" ? dirname(workspace) : workspace;
+  const roomReal = await realpath(room).catch(() => room);
+  const add = async (dir: string) => {
+    const info = await worktreeInfo(dir);
+    if (info === null) return;
+    if (strictWithinRoom(info.realGitdir, roomReal) && strictWithinRoom(info.realCommon, roomReal)) return;
+    if (!out.some((x) => x.url === info.url)) out.push({ repo: info.repo, url: info.url });
+  };
+  await add(workspace);
   for (const name of await readdir(workspace).catch(() => [] as string[])) {
-    const r = await worktreeRemote(join(workspace, name));
-    if (r !== null && !out.some((x) => x.url === r.url)) out.push(r);
+    await add(join(workspace, name));
   }
   return out;
 }

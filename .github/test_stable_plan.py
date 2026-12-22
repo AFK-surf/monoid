@@ -37,8 +37,10 @@ class StablePlanTest(unittest.TestCase):
         self.newer = self.commit('beta advances')
         self.git('update-ref', 'refs/remotes/origin/main', self.newer)
         self.conclusion = 'success'
+        self.run_ids = None
         self.expired = False
-        self.artifact = 'cloud-web'
+        self.expired_runs = set()
+        self.artifact = 'cloud-web-pion'
         self.original_output = module.output
         self.mock = patch.object(module, 'output', self.output)
         self.mock.start()
@@ -53,92 +55,23 @@ class StablePlanTest(unittest.TestCase):
             return json.dumps([{'version': int(f.name.split('.')[2])} for f in Path('docs/releases').glob('0.1.*.md')])
         if args[:3] == ('gh', 'run', 'list'):
             self.asked = (args[args.index('--branch') + 1], args[args.index('--commit') + 1])
+            if self.run_ids is not None:
+                return json.dumps(self.run_ids)
             return json.dumps([{'databaseId': 1, 'conclusion': self.conclusion}])
         if args[:2] == ('gh', 'api'):
-            return json.dumps({'artifacts': [{'name': f'{self.artifact}-{self.release}', 'expired': self.expired}]})
+            run_id = int(args[2].split('/runs/')[1].split('/')[0])
+            expired = self.expired or (run_id in self.expired_runs)
+            return json.dumps({'artifacts': [{'name': f'{self.artifact}-{self.release}', 'expired': expired}]})
         return self.original_output(*args)
 
     def test_default_remains_pinned_when_beta_advances(self):
-        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact', 'ui': 'mbui'})
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact', 'pipeline_run': '1'})
         self.assertEqual(self.asked, ('main', self.release))
         self.assertEqual(module.plan(self.release)['sha'], self.release)
 
-    def pion_release(self, *paths, gone=()):
-        """A release (its notes on main) whose checkout adds `paths` and takes `gone` away."""
-        self.git('checkout', '-q', self.release)
-        for path in paths:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            Path(path).write_text('x\n')
-        for path in gone:
-            Path(path).unlink()
-        self.git('add', '-A')
-        self.git('commit', '-qm', 'the release')
-        sha = self.git('rev-parse', 'HEAD')
-        n = self.git('rev-list', '--count', sha)
-        for notes in Path('docs/releases').glob('0.1.*.md'):
-            notes.unlink()
-        Path(f'docs/releases/0.1.{n}.md').write_text(f'---\nversion: {n}\ndate: 2026-12-04\nparts: [web]\n---\n- Pion\n')
-        self.git('add', '-A')
-        self.git('update-ref', 'refs/remotes/origin/main', self.commit('notes for it'))
-        self.git('checkout', '-q', 'main')
-        self.git('reset', '-q', '--hard', 'origin/main')
-        self.release = sha
-        return sha
-
-    def test_a_pure_pion_release_takes_its_beta_s_pure_pion_web(self):
-        action, assets, nomoon = '.github/actions/pion-ui/action.yml', 'apps/mbui/scripts/assets', 'test/mbui-nomoon-fallbacks.test.ts'
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
-            # (a checkout that cannot build it: mbui's apps, and the mbui web the beta of that base named cloud-web-<sha>)
-            self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact', 'ui': 'mbui'})
-            pion = self.pion_release(action, assets, nomoon)
-            # (the beta's mbui web, were there one of this revision, is not its web: built here)
-            self.assertEqual(module.plan(), {'sha': pion, 'version': '3', 'web': 'build', 'ui': 'pion'})
-            self.artifact = 'cloud-web-pion'
-            self.assertEqual(module.plan(), {'sha': pion, 'version': '3', 'web': 'artifact', 'ui': 'pion'})
-        self.assertEqual(module.plan()['ui'], 'mbui')
-
-    def test_a_pure_pion_release_needs_no_moonbit(self):
-        action, assets, nomoon = '.github/actions/pion-ui/action.yml', 'apps/mbui/scripts/assets', 'test/mbui-nomoon-fallbacks.test.ts'
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
-            # (#10057..#10130^: pion-ui there, but win.sh's variant and scripts/assets still build MoonBit's tools)
-            self.pion_release(action, assets)
-            self.assertEqual(module.plan()['ui'], 'mbui')
-
-    def test_a_pure_pion_release_with_apps_mbui_gone(self):
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
-            Path('apps/mbui/scripts').mkdir(parents=True)
-            Path('apps/mbui/scripts/assets').write_text('x\n')
-            self.release = self.commit('mbui\'s assets')
-            self.pion_release('.github/actions/pion-ui/action.yml', gone=['apps/mbui/scripts/assets'])
-            self.assertEqual(module.plan()['ui'], 'pion')
-
-    def test_a_release_after_apps_mbui_went_builds_the_pure_pion_ui(self):
-        # (apps/mbui, libs/ui and pion/tools/mbt2pion-monoid gone: the app's scripts and toolchain pin in pion/app, no
-        # apps/mbui/scripts/assets and no test/mbui-nomoon-fallbacks.test.ts)
-        Path('apps/mbui/scripts').mkdir(parents=True)
-        Path('apps/mbui/scripts/assets').write_text('x\n')
-        Path('pion/tools/mbt2pion-monoid').mkdir(parents=True)
-        Path('pion/tools/mbt2pion-monoid/manifest.toml').write_text('x\n')
-        self.release = self.commit('mbui and its transpiler')
-        after = ('.github/actions/pion-ui/action.yml', 'pion/app/scripts/beta.sh', 'pion/app/scripts/ci_build_pion_toolchain.sh',
-                 'pion/app/TOOLCHAIN', 'pion/app/TOOLCHAIN_SEED')
-        gone = ['apps/mbui/scripts/assets', 'pion/tools/mbt2pion-monoid/manifest.toml']
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
-            a3 = self.pion_release(*after, gone=gone)
-            self.assertEqual(module.plan(), {'sha': a3, 'version': '5', 'web': 'build', 'ui': 'pion'})
-            self.artifact = 'cloud-web-pion'
-            self.assertEqual(module.plan(), {'sha': a3, 'version': '5', 'web': 'artifact', 'ui': 'pion'})
-        # (nor mbui's where STILLFAIL_UI asks for it: the release has none to build)
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'mbui'}):
-            self.assertEqual(module.plan()['ui'], 'pion')
-
-    def test_a_release_before_apps_mbui_went_keeps_its_own_ui(self):
-        # (apps/mbui still there with pion/app/scripts/beta.sh absent: the pre-A3 rules decide, mbui's where asked)
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'mbui'}):
-            self.pion_release('.github/actions/pion-ui/action.yml', 'apps/mbui/scripts/win.sh', 'test/mbui-nomoon-fallbacks.test.ts')
-            self.assertEqual(module.plan()['ui'], 'mbui')
-        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
-            self.assertEqual(module.plan()['ui'], 'pion')
+    def test_unrelated_artifact_is_not_promoted(self):
+        self.artifact = 'cloud-web'
+        self.assertEqual(module.plan()['web'], 'build')
 
     def test_failed_pipeline_is_not_publishable(self):
         self.conclusion = 'failure'
@@ -147,7 +80,27 @@ class StablePlanTest(unittest.TestCase):
 
     def test_expired_artifact_is_built_again_from_the_release(self):
         self.expired = True
-        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'build', 'ui': 'mbui'})
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'build', 'pipeline_run': '1'})
+
+    def test_pipeline_run_selects_matching_main_or_latest_successful_run(self):
+        self.run_ids = [
+            {'databaseId': 103, 'conclusion': 'failure'},
+            {'databaseId': 102, 'conclusion': 'success'},
+            {'databaseId': 101, 'conclusion': 'success'},
+        ]
+        self.expired_runs = {102}
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'artifact', 'pipeline_run': '101'})
+        self.expired_runs = {102, 101}
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '2', 'web': 'build', 'pipeline_run': '102'})
+
+    def test_pipeline_run_on_release_branch_returns_latest_successful_run(self):
+        tip = self.release_branch()
+        self.run_ids = [
+            {'databaseId': 203, 'conclusion': 'cancelled'},
+            {'databaseId': 202, 'conclusion': 'success'},
+            {'databaseId': 201, 'conclusion': 'success'},
+        ]
+        self.assertEqual(module.plan(), {'sha': tip, 'version': '4', 'web': 'build', 'pipeline_run': '202'})
 
     def test_a_base_on_main_is_found_by_its_count_with_its_notes_merged_after_it(self):
         self.git('rm', '-q', 'docs/releases/0.1.2.md')
@@ -156,7 +109,7 @@ class StablePlanTest(unittest.TestCase):
         Path('docs/releases/0.1.3.md').write_text('---\nversion: 3\ndate: 2026-11-10\nparts: [web]\n---\n- The day before\n')
         self.git('update-ref', 'refs/remotes/origin/main', self.commit('notes for the day before'))
         self.release = self.newer
-        self.assertEqual(module.plan(), {'sha': self.newer, 'version': '3', 'web': 'artifact', 'ui': 'mbui'})
+        self.assertEqual(module.plan(), {'sha': self.newer, 'version': '3', 'web': 'artifact', 'pipeline_run': '1'})
         self.git('tag', 'deployed/stable', self.git('rev-list', '--max-parents=0', 'HEAD'))
         self.assertEqual(module.plan(self.newer)['sha'], self.newer)
 
@@ -174,7 +127,7 @@ class StablePlanTest(unittest.TestCase):
 
     def test_a_release_branch_is_its_newest_commit_built_here_its_number_a_main_commit_s_too(self):
         tip = self.release_branch()
-        self.assertEqual(module.plan(), {'sha': tip, 'version': '4', 'web': 'build', 'ui': 'mbui'})
+        self.assertEqual(module.plan(), {'sha': tip, 'version': '4', 'web': 'build', 'pipeline_run': '1'})
         self.assertEqual(self.asked, ('release/2026-11-10', tip))
         self.assertEqual(module.plan(tip)['sha'], tip)
         self.git('tag', 'deployed/stable', tip)
@@ -191,7 +144,7 @@ class StablePlanTest(unittest.TestCase):
         Path('docs/releases/0.1.5.md').write_text('---\nversion: 5\ndate: 2026-11-11\nparts: [web]\n---\n- Next day\n')
         self.git('update-ref', 'refs/remotes/origin/main', self.commit('the next notes'))
         self.release = self.git('rev-parse', 'HEAD')
-        self.assertEqual(module.plan(), {'sha': self.release, 'version': '5', 'web': 'artifact', 'ui': 'mbui'})
+        self.assertEqual(module.plan(), {'sha': self.release, 'version': '5', 'web': 'artifact', 'pipeline_run': '1'})
 
     def test_not_above_the_last_release_rejects(self):
         tip = self.release_branch()
@@ -216,6 +169,20 @@ class StablePlanTest(unittest.TestCase):
         self.git('tag', '-f', 'deployed/stable', self.newer)
         with self.assertRaises(subprocess.CalledProcessError):
             module.plan()
+
+    def test_deployment_takes_priority_over_the_legacy_tag(self):
+        self.git('tag', 'deployed/stable', self.newer)
+        with patch.dict(os.environ, DEPLOYED_STABLE_SHA=' ' + self.release + ' '):
+            self.assertEqual(module.plan()['sha'], self.release)
+        self.git('tag', '-f', 'deployed/stable', self.release)
+        with patch.dict(os.environ, DEPLOYED_STABLE_SHA=self.newer), self.assertRaises(subprocess.CalledProcessError):
+            module.plan()
+
+    def test_deployment_must_be_a_commit(self):
+        for invalid in ['--help', 'HEAD', '0' * 40, self.release.upper(), self.git('rev-parse', 'HEAD^{tree}')]:
+            with self.subTest(invalid=invalid), patch.dict(os.environ, DEPLOYED_STABLE_SHA=invalid):
+                with self.assertRaisesRegex(SystemExit, 'DEPLOYED_STABLE_SHA'):
+                    module.plan()
 
     def test_untrusted_revision_is_not_a_git_option(self):
         with self.assertRaisesRegex(SystemExit, 'full commit SHA'):
@@ -260,24 +227,19 @@ elif a[:2] == ['run', 'download']:
 
     def test_the_pure_pion_web_and_monoid_s(self):
         sha = 'a' * 40
-        self.assertEqual(self.run_promote({'STILLFAIL_UI': 'pion', 'STILLFAIL_CLOUD': ''}), (f'cloud-web-pion-{sha}', 'promote-web'))
-        self.assertEqual(self.run_promote({'STILLFAIL_UI': 'pion', 'STILLFAIL_CLOUD': 'monoid'}), (f'monoid-cloud-web-pion-{sha}', 'promote-web'))
-        self.assertEqual(self.run_promote({'STILLFAIL_UI': '', 'STILLFAIL_CLOUD': ''}), (f'cloud-web-{sha}', 'promote-web'))
-
-
-if __name__ == '__main__':
-    unittest.main()
+        self.assertEqual(self.run_promote({'STILLFAIL_CLOUD': ''}), (f'cloud-web-pion-{sha}', 'promote-web'))
+        self.assertEqual(self.run_promote({'STILLFAIL_CLOUD': 'monoid'}), (f'monoid-cloud-web-pion-{sha}', 'promote-web'))
 
 
 class StablePinTest(unittest.TestCase):
-    """stable.yml's mbui-web pin step, run as it is over a release's files."""
+    """stable.yml's app-web pin step, run as it is over a release's files."""
     A = ('0123456789abcdef' * 3)[:40]
     B = ('fedcba9876543210' * 3)[:40]
 
     @classmethod
     def setUpClass(cls):
         text = Path(__file__).with_name('workflows').joinpath('stable.yml').read_text()
-        job = text[text.index('\n  mbui-web:\n'):]
+        job = text[text.index('\n  app-web:\n'):]
         at = job.index('      - id: pin\n')
         body = job[job.index('        run: |\n', at) + len('        run: |\n'):]
         lines = []
@@ -298,9 +260,6 @@ class StablePinTest(unittest.TestCase):
             said = dict(l.split('=', 1) for l in out.read_text().split('\n') if '=' in l)
             return r.returncode, said
 
-    def manifest(self, *lines):
-        return {'pion/tools/mbt2pion-monoid/manifest.toml': ''.join(l + '\n' for l in lines)}
-
     def test_toolchain_and_its_seed(self):
         self.assertEqual(self.run_pin({'pion/app/TOOLCHAIN': self.A + '\n', 'pion/app/TOOLCHAIN_SEED': self.A + '\n'}), (0, {'pion_sha': self.A, 'use_seed': 'true'}))
         self.assertEqual(self.run_pin({'pion/app/TOOLCHAIN': self.A, 'pion/app/TOOLCHAIN_SEED': self.B}), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
@@ -314,15 +273,11 @@ class StablePinTest(unittest.TestCase):
             self.assertNotEqual(rc, 0, repr(seed))
             self.assertEqual(said, {}, repr(seed))
 
-    def test_old_manifest_with_no_seed_builds_without_one(self):
-        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"')), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
+    def test_missing_toolchain_fails(self):
+        rc, said = self.run_pin({'pion/app/TOOLCHAIN_SEED': self.B})
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(said, {})
 
-    def test_old_manifest_with_a_bad_seed_fails(self):
-        for bad in ('"xyz"', '""', f'"{self.A[:39]}"', f'"{self.A.upper()}"'):
-            rc, said = self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = {bad}'))
-            self.assertNotEqual(rc, 0, bad)
-            self.assertEqual(said, {}, bad)
 
-    def test_old_manifest_with_a_seed(self):
-        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = "{self.A}"')), (0, {'pion_sha': self.A, 'use_seed': 'true'}))
-        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = "{self.B}"')), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
+if __name__ == '__main__':
+    unittest.main()

@@ -14,7 +14,7 @@ operator's, read from the environment as it starts, so one build serves any name
 | Google sign-in | Google with the operator's client, or any OpenID provider (`OIDC_ISSUER`); and codes sent to an email |
 | The relay's Container (`relay-worker.ts`, `Dockerfile`) | `iroh-relay` itself, on a name of its own (`RELAY_URL`) |
 | TLS, the hosts | A reverse proxy in front (Caddy, say) |
-| The cron (`triggers`) | `POST /v1/scheduled` on the setup socket, from the operator's timer (hourly at :07 for the models' catalog) |
+| The cron (`triggers`) | `POST /v1/scheduled` on the setup socket, from the operator's timer (hourly at :07 for the models' catalog, and :17 for Classic mode adoption telemetry if GCP_TELEMETRY is set) |
 
 ## Build
 
@@ -55,6 +55,7 @@ relay.cloud.example.com {
 | Variable | |
 | --- | --- |
 | `PUBLIC_ORIGIN` | The cloud: the web app and the API (`https://cloud.example.com`). Stations enroll with it; the web app needs nothing else, as it talks to the origin it is served from. |
+| `ORG_ORIGIN` | Optional HTTPS origin for the organization console, e.g. `https://org.example.com`. Use a separate host without a trailing slash. Route only `/v1/*` here. Serve the console separately. Leave unset to keep this host disabled. |
 | `ADMIN_ORIGIN`, `PREVIEW_ORIGIN` | The console's host and the preview host (stations' web services): each a name of its own. |
 | `RELAY_URL` | iroh-relay. More relays are the cloud's list, kept by its operator as it runs (on the console, or `POST /v1/admin/relays/put` and `/token` with `ADMIN_TOKEN`; a relay puts itself on it with a token: `cloud/relay-enroll.sh`), not a variable. |
 | `PUBLIC_ORIGIN_ALIASES` | Other names of the cloud, answered the same (comma-separated). |
@@ -98,5 +99,5 @@ a CA given in `EXTRA_CA_CERTS`.
 ## Apps
 
 The web app is served by the cloud and talks to the origin it is served from, so it needs nothing more. The native
-apps are built for one cloud (`MBUI_CLOUD`, `https://app.still.fail` by default) and have no setting to choose another
+apps are built for one cloud (`STILLFAIL_APP_CLOUD`, `https://app.still.fail` by default) and have no setting to choose another
 yet.

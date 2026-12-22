@@ -1,7 +1,6 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
-import "pieces"
 import "proc"
 import "sql_db"
 import "station_common"
@@ -39,19 +38,23 @@ pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv :
     proc::SpawnOptions::{ ..proc::spawn_options(), cwd: cwd, env_set: env_set, clear_env: true },
     fn(child : proc::Child) -> Result[Unit, String] {
       write_line(w, child, rpc(1, "initialize", base_codec::json_obj([("clientInfo", base_codec::json_obj([("name", base_codec::json_str("stillfail")), ("version", base_codec::json_str("1"))]))])))?
-      let parts = pieces::Pieces::new()
+      let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES,drop_prefixes=CODEX_DROP_PREFIXES)
       let deadline = clock_monotonic_us() + 25000000L
       while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline {
         let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
         match proc::child_read_stdout_timeout(w, child, 16384, 50)? {
           Data(bytes) => {
-            for raw in parts.lines(bytes) {
-              let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; Err(_) => continue }
-              let fid = match prop(frame, "id") { Num(n, _) => n.to_int(); _ => -1 }
+            let (lines,_) = scanner.push(bytes)
+            for item in lines {
+              let (frame,oversized) = match item.rpc_frame() { Some(pair) => pair; None => continue }
+              let fid = rpc_int_id(frame).unwrap_or(-1)
               if field(frame, "method") != "" && fid >= 0 {
-                let fail = base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", prop(frame, "id")), ("error", base_codec::json_obj([("code", base_codec::json_int(-32601)), ("message", base_codec::json_str("unsupported app-server request"))]))])
-                write_line(w, child, base_codec::json_stringify(fail) + "\n")?
+                write_line(w, child, unsupported_rpc(prop(frame,"id")))?
               } else if fid == 1 || fid == 2 {
+                if oversized {
+                  answer = Err(CodexCallErr::Gone("oversized Codex reply"))
+                  return Ok(())
+                }
                 if !matches_null(prop(frame, "error")) {
                   answer = Err(CodexCallErr::Refused(field(prop(frame, "error"), "message")))
                   return Ok(())
@@ -88,7 +91,7 @@ pub fn codex_app_server_call(w : World, stop : host_runtime::CancelToken, argv :
 /// files fail rather than split identity"), so the station never writes the machine's own. Nor does it touch anything
 /// already at the home's `auth.json` (`codex_login_settled`): what is there is used as it is.
 pub fn codex_machine_login_kept(w : World, home : String) -> Bool {
-  let codex = match env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => env_get(w, "HOME").unwrap_or("") + "/.codex" }
+  let codex = match session_env_get(w, "CODEX_HOME") { Some(h) if h != "" => h; _ => station_sys::env_homedir() + "/.codex" }
   let _ = station_sys::mkdir_p(home)
   let dst = home + "/auth.json"
   let linked = codex_login_settled(codex + "/auth.json", dst)
@@ -146,24 +149,29 @@ fn codex_home_login_refusal_with(dst : String, look : (String) -> Result[String,
 // (codex.pion, codex_runner.pion): an allowance read on a pool's thread knows by it not to start another beside it.
 let CODEX_SERVING : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
-fn codex_serving_key(data : String, key : String) -> String {
+fn codex_account_profile(key : String) -> String {
   // (a draining one's key is its profile's, `codex_drain_key`)
   let at = key.index_of("\u{0}")
-  data + "\u{0}" + (if at >= 0 { key.slice(0, at) } else { key })
+  if at >= 0 { key.slice(0, at) } else { key }
+}
+
+fn codex_serving_key(data : String, key : String) -> String {
+  data + "\u{0}" + codex_account_profile(key)
 }
 
 fn codex_serving_told(data : String, key : String, running : Bool) -> Unit {
   let k = codex_serving_key(data, key)
-  let m = CODEX_SERVING.lock()
-  let n = m.get(k).unwrap_or(0) + (if running { 1 } else { -1 })
-  if n > 0 { m.set(k, n) } else { let _ = m.remove(k) }
-  CODEX_SERVING.unlock()
+  CODEX_SERVING.with_lock(fn(m) {
+    let n = m.get(k).unwrap_or(0) + (if running { 1 } else { -1 })
+    if n > 0 { m.set(k, n) } else { let _ = m.remove(k) }
+  })
 }
 
 fn codex_serving(data : String, profile : String) -> Bool {
-  let m = CODEX_SERVING.lock()
-  let on = m.contains(codex_serving_key(data, profile))
-  CODEX_SERVING.unlock()
+  let on = CODEX_SERVING.with_lock(fn(m) {
+    let on = m.contains(codex_serving_key(data, profile))
+    on
+  })
   on
 }
 
@@ -185,7 +193,8 @@ fn codex_renew_running(owner : TurnOwner, id : String, quota_text : String) -> U
 
 /// A profile's ChatGPT allowance, its login renewed once where ChatGPT refused it (`auth_file`: the login read first).
 fn codex_quota_renewing(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, auth_file : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
-  let first = codex_usage_read(w, stop, data, auth_file, words, now)
+  let pid = field(profile, "id")
+  let first = codex_usage_read(w, stop, data, auth_file, words, now, profile_id=pid)
   if !(prop(first, "signedOut") is Bool(true)) || is_borrowed(profile) { return first }
   if codex_serving(data, field(profile, "id")) {
     let fs = make_quota("unavailable", [], Some(words.tr("station.quota.codexFailed", [])), now)
@@ -200,7 +209,7 @@ fn codex_quota_renewing(w : World, stop : host_runtime::CancelToken, data : Stri
   let renewed = codex_app_server_call(w, stop, argv, env_set, codex_home, "account/read", base_codec::json_obj([("refreshToken", base_codec::json_bool(true))]))
   if prop(profile, "machine") is Bool(true) { let _ = codex_machine_login_kept(w, codex_home) }
   let read_again = fn() -> base_codec::Json {
-    let again = codex_usage_read(w, stop, data, codex_home + "/auth.json", words, now)
+    let again = codex_usage_read(w, stop, data, codex_home + "/auth.json", words, now, profile_id=pid)
     if prop(again, "signedOut") is Bool(true) { codex_login_over(words, now) } else { again }
   }
   match renewed {
@@ -229,7 +238,7 @@ fn codex_login_over(words : host_upkeep::Words, now : Int64) -> base_codec::Json
 }
 
 /// ChatGPT's usage endpoint read with the login in `auth_file` (quota.ts `codexUsage`): one it refused 401 `signedOut`.
-fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, auth_file : String, words : host_upkeep::Words, now : Int64) -> base_codec::Json {
+fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, auth_file : String, words : host_upkeep::Words, now : Int64, profile_id~ : String = "") -> base_codec::Json {
   let auth = match disk_json(w, auth_file) { Ok(j) => j; Err(_) => return base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.codexLogin", [])), now)) }
   let toks = prop(auth, "tokens")
   let access_tok = field(toks, "access_token")
@@ -238,7 +247,7 @@ fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, 
   let aid = field(toks, "account_id")
   if aid != "" { hdrs.push(("chatgpt-account-id", aid)) }
   let base = env_get(w, "STILLFAIL_CHATGPT_API").unwrap_or("https://chatgpt.com")
-  match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000) {
+  match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/usage", hdrs, "", 15000, profile_id=profile_id) {
     Ok((st, body, _)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => {
         let q = codex_usage_of(j, words, now)
@@ -248,7 +257,7 @@ fn codex_usage_read(w : World, stop : host_runtime::CancelToken, data : String, 
           _ => false
         }
         if !wants { return q }
-        let detail = match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/rate-limit-reset-credits", hdrs, "", 15000) {
+        let detail = match profile_http_request(w, stop, data, "GET", base + "/backend-api/wham/rate-limit-reset-credits", hdrs, "", 15000, profile_id=profile_id) {
           Ok((dst, dbody, _)) if dst >= 200 && dst < 300 => match base_codec::json_parse(dbody) { Ok(d) => Some(d); Err(_) => None }
           _ => None
         }

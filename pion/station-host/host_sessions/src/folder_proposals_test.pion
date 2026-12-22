@@ -1,0 +1,128 @@
+// Unit tests for in-chat personal folder organization proposals (`folder_proposals.pion`).
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_sys"
+
+fn fp_test_setup(w : World) -> (sql_db::Db, TurnOwner, String) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  debug_assert(ensure_folder_proposals_schema(db).is_ok(), "ensure_folder_proposals_schema")
+  let ok = db.exec(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES (20, 'chat', 'CHAT', '2000.1', 'Organize folders', 'alice@example.com', 1000);" +
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, ws, token, created_by, created_at, last_active_at) VALUES ('CHAT/2000.1', 'chat', 'thread', 'claude', 'p1', '/tmp', 'ws-1', 'tok-1', 'alice@example.com', 1000, 1000);" +
+    "INSERT INTO session_creators(session_key, email_lower, sub) VALUES ('CHAT/2000.1', 'alice@example.com', 'sub-alice');" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (20, 'CHAT/2000.1', 'chat', 1000);" +
+    "INSERT INTO user_folders(ws, sub, json) VALUES ('ws-1', 'sub-alice', '{\"folders\":{\"f_old\":{\"id\":\"f_old\",\"name\":\"Old Messy\",\"rev\":1,\"updatedAt\":100},\"f_keep\":{\"id\":\"f_keep\",\"name\":\"live2d-forge\",\"rev\":1,\"updatedAt\":100}}}');" +
+    "INSERT INTO user_folders(ws, sub, json) VALUES ('ws-1', 'sub-bob', '{\"folders\":{\"f_bob\":{\"id\":\"f_bob\",\"name\":\"Bob Private\",\"rev\":1,\"updatedAt\":100}}}');" +
+    "INSERT INTO pins(viewer, session, at, folder) VALUES ('alice@example.com', 'CHAT/2000.1', 1000, 'f_old');" +
+    "INSERT INTO pins(viewer, session, at, folder) VALUES ('bob@example.com', 'CHAT/2000.1', 1000, 'f_bob');",
+  )
+  debug_assert(ok.is_ok(), "seed folder proposal test db")
+  let owner = wt_test_owner("/tmp/nonexistent-fp-test")
+  (db, owner, "CHAT/2000.1")
+}
+
+fn fp_viewer(role : String, email : String, sub : String, ws : String) -> host_mesh::Viewer {
+  host_mesh::Viewer::{
+    sub: sub,
+    email: email,
+    name: email,
+    workspace: ws,
+    role: role,
+    home: true,
+    managed_by_org: false,
+    org_mode: "",
+    device: "",
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+test "folder_proposals: list isolation, propose card, dedup, owner RBAC, decide, cancel, expiry, and withdraw" (w : World) {
+  let (db, owner, session) = fp_test_setup(w)
+  let now = clock_now_ms(w)
+
+  // 1. list returns only Alice's folders and pins, never Bob's.
+  let listed = match folder_proposals_list(w, db, owner, session, "ws-1") {
+    Ok(j) => j
+    Err(e) => panic("list failed: " + e)
+  }
+  debug_assert(field(listed, "person") == "alice@example.com", "list starter email")
+  let listed_text = base_codec::json_stringify(listed)
+  debug_assert(listed_text.contains("Old Messy") && listed_text.contains("live2d-forge"), "alice folders present")
+  debug_assert(!listed_text.contains("Bob Private"), "bob folders isolated")
+
+  // 2. Validation rejects empty plans, bad folder names, update/delete conflicts, and cross-workspace stations.
+  let empty_args = match base_codec::json_parse("{\"reason\":\"nothing\"}") { Ok(j) => j; Err(_) => panic("json") }
+  debug_assert(folder_proposals_propose(w, db, owner, session, "ws-1", empty_args, now).is_err(), "empty plan rejected")
+  let bad_ws = match base_codec::json_parse("{\"reason\":\"cross\",\"moves\":[{\"station\":\"ws-2/st9\",\"session\":\"s9\"}]}") { Ok(j) => j; Err(_) => panic("json") }
+  debug_assert(folder_proposals_propose(w, db, owner, session, "ws-1", bad_ws, now).is_err(), "cross-ws move rejected")
+
+  // 3. Valid proposal posts a system card assigned to Alice.
+  let valid_args = match base_codec::json_parse(
+    "{\"reason\":\"Group by product\",\"create\":[{\"name\":\"Comma\",\"prompt\":\"Work on Comma\",\"icon\":\"glyph:chat:blue\"}],\"update\":[{\"id\":\"f_keep\",\"name\":\"Live2D Forge\"}],\"delete\":[\"f_old\"],\"moves\":[{\"station\":\"st1\",\"session\":\"CHAT/2000.1\",\"folder\":\"Comma\"}]}",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("json")
+  }
+  let proposed = match folder_proposals_propose(w, db, owner, session, "ws-1", valid_args, now) {
+    Ok(j) => j
+    Err(e) => panic("propose failed: " + e)
+  }
+  let id = field(proposed, "request")
+  debug_assert(id.starts_with("fo_"), "proposal id prefix fo_")
+  debug_assert(field(proposed, "person") == "alice@example.com", "assigned to starter")
+
+  // Card JSON contains compact preview and omits 4k prompts.
+  let card_row = match db.first("SELECT card FROM entries WHERE thread = 20 AND card IS NOT NULL ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => text_column(r, "card")
+    _ => panic("missing card entry")
+  }
+  debug_assert(card_row.contains("\"folderOrganize\"") && card_row.contains("Old Messy") && card_row.contains("live2d-forge → Live2D Forge"), "card preview populated")
+  debug_assert(!card_row.contains("Work on Comma"), "prompt kept out of card entry")
+
+  // Dedup returns same proposal id.
+  let dup = match folder_proposals_propose(w, db, owner, session, "ws-1", valid_args, now + 100L) {
+    Ok(j) => j
+    Err(e) => panic("dedup failed: " + e)
+  }
+  debug_assert(field(dup, "request") == id, "dedup returns existing id")
+
+  // 4. RBAC on check/decide.
+  debug_assert(folder_proposals_check(db, owner, id, fp_viewer("owner", "bob@example.com", "sub-bob", "ws-1"), now).is_err(), "other owner blocked")
+  debug_assert(folder_proposals_check(db, owner, id, fp_viewer("viewer", "alice@example.com", "sub-alice", "ws-1"), now).is_err(), "viewer blocked")
+  debug_assert(folder_proposals_check(db, owner, id, fp_viewer("member", "alice@example.com", "", "ws-1"), now).is_err(), "empty sub blocked")
+  let checked = match folder_proposals_check(db, owner, id, fp_viewer("member", "ALICE@example.com", "sub-alice", "ws-1"), now) {
+    Ok(j) => j
+    Err((_, _, msg)) => panic("owner check failed: " + msg)
+  }
+  debug_assert(base_codec::json_stringify(checked).contains("Work on Comma"), "preflight returns full authoritative plan")
+
+  // 5. Decide approve settles and rejects repeat decide.
+  let stats = FolderProposalStats::{ created: Some(1L), updated: Some(1L), deleted: Some(1L), applied: Some(1L), skipped: Some(0L), failed: Some(0L) }
+  let decided = match folder_proposals_decide(db, owner, id, fp_viewer("member", "alice@example.com", "sub-alice", "ws-1"), true, stats, now + 1000L) {
+    Ok(j) => j
+    Err((_, _, msg)) => panic("decide failed: " + msg)
+  }
+  debug_assert(base_codec::json_stringify(decided).contains("\"approved\""), "approved status")
+  debug_assert(folder_proposals_decide(db, owner, id, fp_viewer("member", "alice@example.com", "sub-alice", "ws-1"), false, fp_empty_stats(), now + 2000L).is_err(), "repeat decide rejected")
+
+  // 6. Cancel, 24h expiry, and session archive withdrawal.
+  let p2_args = match base_codec::json_parse("{\"reason\":\"Cancel test\",\"create\":[{\"name\":\"Alpha\"}]}") { Ok(j) => j; Err(_) => panic("json") }
+  let p2_id = field(match folder_proposals_propose(w, db, owner, session, "ws-1", p2_args, now + 3000L) { Ok(j) => j; Err(e) => panic(e) }, "request")
+  debug_assert(folder_proposals_cancel(db, owner, session, p2_id, now + 3100L).is_ok(), "cancel succeeds")
+
+  let p3_args = match base_codec::json_parse("{\"reason\":\"Expire test\",\"create\":[{\"name\":\"Beta\"}]}") { Ok(j) => j; Err(_) => panic("json") }
+  let p3_id = field(match folder_proposals_propose(w, db, owner, session, "ws-1", p3_args, now + 4000L) { Ok(j) => j; Err(e) => panic(e) }, "request")
+  debug_assert(folder_proposal_expire_due(db, owner.box, fn(_, _) { }, p3_id, now + 4000L + 86401000L), "expires after 24h")
+
+  let p4_args = match base_codec::json_parse("{\"reason\":\"Withdraw test\",\"create\":[{\"name\":\"Gamma\"}]}") { Ok(j) => j; Err(_) => panic("json") }
+  let p4_id = field(match folder_proposals_propose(w, db, owner, session, "ws-1", p4_args, now + 5000L) { Ok(j) => j; Err(e) => panic(e) }, "request")
+  folder_proposals_withdraw_session(db, owner.box, session, now + 5100L)
+  match folder_proposal_standing(db, p4_id) {
+    Ok(Some((st, _))) => debug_assert(st == "withdrawn", "withdrawn on archive: " + st)
+    _ => panic("missing withdrawn row")
+  }
+  let _ = db.close()
+}

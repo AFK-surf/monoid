@@ -11,7 +11,12 @@ import "i18n"
 import "views"
 
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
-let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
+let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
+
+/// The runtimes in the order they are offered (`format.ts` `RUNTIMES`).
+pub fn runtime_kinds() -> Array[String] {
+  CHOOSE_RUNTIMES
+}
 
 /// Comma-separated runtime vocabulary advertised to stations (`stillfail-runtimes`, `requests.ts:237`).
 pub fn supported_runtimes_header() -> String {
@@ -191,22 +196,90 @@ pub fn cj_fields(v : base_codec::Json) -> Array[(String, base_codec::Json)] {
   }
 }
 
+/// Wide-object builder preserving first-seen key order and last-value-wins overwrite:
+/// zero-allocation linear fast path below 16 keys, lazily indexing to O(1) at 16+.
+struct ObjBuilder {
+  fields : Array[(String, base_codec::Json)]
+  mut index : Option[Map[String, Int]]
+}
+
+fn ObjBuilder::new() -> ObjBuilder {
+  ObjBuilder::{ fields: [], index: None }
+}
+
+fn ObjBuilder::set(self : ObjBuilder, k : String, v : base_codec::Json) -> Unit {
+  match self.index {
+    Some(m) => match m.get(k) {
+      Some(i) => { self.fields[i] = (k, v) }
+      None => {
+        m.set(k, self.fields.length())
+        self.fields.push((k, v))
+      }
+    }
+    None => {
+      for i in 0..<self.fields.length() {
+        if self.fields[i].0 == k {
+          self.fields[i] = (k, v)
+          return
+        }
+      }
+      if self.fields.length() >= 16 {
+        let m : Map[String, Int] = Map::new()
+        for i in 0..<self.fields.length() {
+          if !m.contains(self.fields[i].0) {
+            m.set(self.fields[i].0, i)
+          }
+        }
+        m.set(k, self.fields.length())
+        self.fields.push((k, v))
+        self.index = Some(m)
+      } else {
+        self.fields.push((k, v))
+      }
+    }
+  }
+}
+
+fn ObjBuilder::build(self : ObjBuilder) -> base_codec::Json {
+  base_codec::json_obj(self.fields)
+}
+
 /// `{ ...a, ...b }` of two objects.
 pub fn cj_merge(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
   let fa = cj_fields(a)
+  let fb = cj_fields(b)
+  let out : Array[(String, base_codec::Json)] = []
   for i in 0..<fa.length() {
     out.push(fa[i])
   }
-  let fb = cj_fields(b)
+  if fa.length() + fb.length() <= 16 {
+    for i in 0..<fb.length() {
+      base_codec::json_obj_set(out, fb[i].0, fb[i].1)
+    }
+    return base_codec::json_obj(out)
+  }
+  let idx : Map[String, Int] = Map::new()
+  for i in 0..<out.length() {
+    if !idx.contains(out[i].0) {
+      idx.set(out[i].0, i)
+    }
+  }
   for i in 0..<fb.length() {
-    base_codec::json_obj_set(out, fb[i].0, fb[i].1)
+    let k = fb[i].0
+    match idx.get(k) {
+      Some(at) => { out[at] = (k, fb[i].1) }
+      None => {
+        idx.set(k, out.length())
+        out.push(fb[i])
+      }
+    }
   }
   base_codec::json_obj(out)
 }
 
 /// `equal(a, b)`: alike in value (`util.ts` `equal`).
 pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
@@ -233,9 +306,33 @@ pub fn cj_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
       if xs.length() != ys.length() {
         return false
       }
+      // Keep the short linear lookup for small objects such as quota windows.
+      if xs.length() <= 8 {
+        for pair in xs {
+          match base_codec::json_obj_get(ys, pair.0) {
+            Some(y) => if !cj_eq(pair.1, y) { return false }
+            None => return false
+          }
+        }
+        return true
+      }
+      // Match json_obj_get even for repeated keys. Index the rest only if the order differs.
+      let first : Map[String, Int] = Map::new()
+      let mut aligned = true
       for i in 0..<xs.length() {
-        match base_codec::json_obj_get(ys, xs[i].0) {
-          Some(y) => if !cj_eq(xs[i].1, y) { return false }
+        let key = xs[i].0
+        if aligned {
+          if key == ys[i].0 {
+            if !first.contains(key) { first.set(key, i) }
+          } else {
+            aligned = false
+            for j in i..<ys.length() {
+              if !first.contains(ys[j].0) { first.set(ys[j].0, j) }
+            }
+          }
+        }
+        match first.get(key) {
+          Some(j) => if !cj_eq(xs[i].1, ys[j].1) { return false }
           None => return false
         }
       }
@@ -337,7 +434,11 @@ pub fn runtime_short(runtime : String) -> String {
     "copilot" => "Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Vibe"
+    "qoder" => "Qoder"
+    "qodercn" => "Qoder CN"
     "acp" => "ACP"
+    "mar" => "MAR"
     _ => "CC"
   }
 }
@@ -420,7 +521,7 @@ pub fn reasoning_fallback(runtime : String) -> Array[String] {
 
 /// `reasoning.ts` `reported`: the levels a model's runtime reported (`catalog`: a check's `modelEfforts`), `None`
 /// where it reported none.
-fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json) -> Option[Array[String]] {
+fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json, index : Option[EffortIndex] = None) -> Option[Array[String]] {
   let models = match cj_get(catalog, runtime) {
     Some(x) => if cj_is_obj(x) { x } else { return None }
     None => return None
@@ -443,18 +544,24 @@ fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec
     id
   }
   let found = match cj_get(models, id) {
+    None if runtime == "acp" => None
     Some(base_codec::Json::Null) | None =>
     match cj_get(models, base) {
       Some(base_codec::Json::Null) | None => {
-        let fs = cj_fields(models)
-        let mut hit : Option[base_codec::Json] = None
-        for i in 0..<fs.length() {
-          if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
-            hit = Some(fs[i].1)
-            break
+        match index {
+          Some(ix) => ix.lookup(runtime, models, id, base)
+          None => {
+            let fs = cj_fields(models)
+            let mut hit : Option[base_codec::Json] = None
+            for i in 0..<fs.length() {
+              if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
+                hit = Some(fs[i].1)
+                break
+              }
+            }
+            hit
           }
         }
-        hit
       }
       Some(x) => Some(x)
     }
@@ -553,12 +660,12 @@ fn model_same(a : String, b : String) -> Bool {
   a == b || model_key(a) == model_key(b)
 }
 
-let AGY_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+let REASONING_LEVELS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 /// `model-key.ts` `splitAgyTier`: an Antigravity tiered id as its model and thinking level.
 pub fn split_agy_tier(id : String) -> Option[(String, String)] {
   let trimmed = id.trim()
-  match mn_trailing_level(trimmed, AGY_LEVELS) {
+  match mn_trailing_level(trimmed, REASONING_LEVELS) {
     Some(e) => Some((trimmed.slice(0, trimmed.length() - e.length() - 1), e))
     None => None
   }
@@ -637,7 +744,7 @@ fn mn_words_from(parts : Array[String], from : Int) -> String {
 }
 
 /// `model.ts` `shortName`: a model's name shortened for tight spaces (Neon, Opus, V4.1 Flash).
-fn model_short_name(id : String, lang : String) -> String {
+fn model_short_name(id : String, lang : String, known_name : Option[String] = None) -> String {
   let k = model_key(id)
   let at = k.index_of("[")
   let base = if at >= 0 { k.slice(0, at) } else { k }
@@ -655,7 +762,7 @@ fn model_short_name(id : String, lang : String) -> String {
   }
   let words = mn_words(base)
   if words.length() == 0 {
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   let first = words[0]
   if first == "claude" || mn_has(CLAUDE_FAMILIES, first) {
@@ -685,7 +792,7 @@ fn model_short_name(id : String, lang : String) -> String {
         return mn_words_from(parts, 1)
       }
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "gpt" {
     for j in 2..<parts.length() {
@@ -707,7 +814,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() >= 3 {
       return mn_words_from(parts, 1)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "deepseek" {
     let rest : Array[String] = []
@@ -720,7 +827,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if rest.length() > 0 {
       return mn_words_from(rest, 0)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "kimi" {
     if parts.length() > 1 && parts[1].length() >= 2 && parts[1].starts_with("k") && parts[1].code_unit_at(1) >= 48 && parts[1].code_unit_at(1) <= 57 {
@@ -729,7 +836,7 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() > 1 && parts[1] == "for" {
       return "Kimi"
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first.starts_with("qwen") {
     let mut any = false
@@ -741,12 +848,12 @@ fn model_short_name(id : String, lang : String) -> String {
     if parts.length() > 1 && any {
       return mn_words_from(parts, 1)
     }
-    return model_name(id, lang)
+    return match known_name { Some(n) => n; None => model_name(id, lang) }
   }
   if first == "minimax" && parts.length() >= 2 {
     return mn_words_from(parts, 1)
   }
-  model_name(id, lang)
+  match known_name { Some(n) => n; None => model_name(id, lang) }
 }
 
 /// `model.ts` `shortIfShorter`: the short name where it is not the name.
@@ -1081,7 +1188,11 @@ pub fn runtime_label(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "fx" => "fx"
+    "vibe" => "Mistral Vibe"
+    "qoder" => "Qoder"
+    "qodercn" => "Qoder CN"
     "acp" => "ACP"
+    "mar" => "Monoid Agent Runtime"
     _ => "Claude Code"
   }
 }

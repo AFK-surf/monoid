@@ -1,0 +1,284 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+fn pe_json(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(v) => v
+    Err(e) => abort("bad test json: " + e)
+  }
+}
+
+fn pe_ck(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    abort("FAIL: " + msg)
+  }
+}
+
+fn pe_source(stations_json : String, jobs_json : String, on_read : (String, codec::Json, (Result[(codec::Json, Bytes), codec::Json]) -> Unit) -> Unit, on_call? : (String, codec::Json) -> Unit) -> sfbase::Source {
+  let base = sffixture::fixture("chat-viz")
+  let st_val = sfbase::Topic::{ value: Some(pe_json(stations_json)), error: Option::None, version: 1 }
+  let jobs_val = sfbase::Topic::{ value: Some(pe_json(jobs_json)), error: Option::None, version: 1 }
+  sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "stations" {
+        st_val
+      } else if name == "longJobs" {
+        jobs_val
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    read_bytes: fn(name, params, done) { on_read(name, params, done) },
+    call: fn(name, params, done) {
+      match on_call {
+        Some(f) => f(name, params)
+        Option::None => ()
+      }
+      (base.call)(name, params, done)
+    },
+  }
+}
+
+let pe_stations_fixture : String =
+"[{\"station\":\"ws1/winbox\",\"name\":\"WinBox Display\",\"online\":true,\"overview\":{\"drive\":{\"ok\":true,\"anywhere\":false,\"home\":\"/home/u\",\"roots\":[{\"name\":\"docs\",\"path\":\"/srv/docs\",\"state\":\"ok\"},{\"name\":\"dup\",\"path\":\"/srv/dup1\",\"state\":\"ok\"},{\"name\":\"dup\",\"path\":\"/srv/dup2\",\"state\":\"ok\"}]}}},{\"station\":\"ws1/spoof\",\"name\":\"winbox\",\"online\":true,\"overview\":{\"drive\":{\"ok\":true,\"anywhere\":true,\"home\":\"/home/s\",\"roots\":[]}}},{\"station\":\"ws2/winbox\",\"name\":\"Other WS\",\"online\":true,\"overview\":{\"drive\":{\"ok\":true,\"anywhere\":true,\"home\":\"/home/o\",\"roots\":[{\"name\":\"docs\",\"path\":\"/other/docs\",\"state\":\"ok\"}]}}}]"
+
+test "plugin_embed: station resolution matches exact <ws>/<stationId> only and rejects display-name spoofs" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let src = pe_source(pe_stations_fixture, "{}", fn(_, _, _) { })
+  // Exact stationId match in ws1
+  match plugin_resolve_station(src, "ws1", "winbox") {
+    (true, Some(s)) => {
+      pe_ck(s.station == "ws1/winbox", "station addr")
+      pe_ck(plugin_resolve_root(s, "docs") == Some("/srv/docs"), "named root resolves to path")
+      pe_ck(plugin_resolve_root(s, "dup") is Option::None, "ambiguous duplicate root name fails closed")
+      pe_ck(plugin_resolve_root(s, "missing") is Option::None, "unknown root rejected")
+    }
+    _ => abort("expected exact ws1/winbox match")
+  }
+  // Display-name "WinBox Display" must NOT resolve
+  match plugin_resolve_station(src, "ws1", "WinBox Display") {
+    (true, Option::None) => ()
+    _ => abort("display name must not resolve")
+  }
+  // Cross-workspace ws2/winbox must NOT resolve under ws1
+  match plugin_resolve_station(src, "ws1", "ws2/winbox") {
+    (true, Option::None) => ()
+    _ => abort("cross-workspace address must not resolve")
+  }
+}
+
+test "plugin_embed: plugin_find_service_job requires exact station, open=true, port>0, and running/exited state" {
+  let jobs = pe_json(
+    "{\"groups\":[{\"jobs\":[{\"id\":\"j-stopped\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":true,\"state\":\"stopped\"},{\"id\":\"j-closed\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":false,\"state\":\"running\"},{\"id\":\"j-wrong-st\",\"station\":\"ws2/winbox\",\"name\":\"daily\",\"port\":3000,\"open\":true,\"state\":\"running\"},{\"id\":\"j-live\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"state\":\"running\"},{\"id\":\"j-restarting\",\"station\":\"ws1/winbox\",\"name\":\"restart-svc\",\"port\":8081,\"open\":true,\"state\":\"exited\"}]}]}",
+  )
+  match plugin_find_service_job(Some(jobs), "ws1/winbox", "daily") {
+    Some(j) => pe_ck(settings::text(Some(j), "id") == "j-live", "picks running open job")
+    Option::None => abort("expected j-live")
+  }
+  match plugin_find_service_job(Some(jobs), "ws1/winbox", "restart-svc") {
+    Some(j) => pe_ck(settings::text(Some(j), "id") == "j-restarting", "picks exited restarting open job")
+    Option::None => abort("expected j-restarting")
+  }
+  pe_ck(plugin_find_service_job(Some(jobs), "ws1/spoof", "daily") is Option::None, "ignores spoofed station")
+}
+
+test "plugin_embed: file embed resolves named root, decodes UTF-8, rejects >1 MiB, keeps FilePage read-only, and cleans up on unmount" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let read_calls : Array[(String, String, String)] = []
+  let state_writes = signals::ref_new(0)
+  let next_meta : signals::Ref[String] = signals::ref_new("{\"total\":42}")
+  let next_body : signals::Ref[String] = signals::ref_new("<h1>每日看板 10:00</h1>")
+  let src = pe_source(
+    pe_stations_fixture,
+    "{}",
+    fn(name, params, done) {
+      if name == "drive.read" {
+        read_calls.push((settings::text(Some(params), "station"), settings::text(Some(params), "root"), settings::text(Some(params), "path")))
+        done(Ok((pe_json(next_meta.v), utf16::encode_utf8(next_body.v))))
+      }
+    },
+    on_call=fn(name, _) {
+      if name == "widget.setState" {
+        state_writes.v += 1
+      }
+    },
+  )
+  // 1. Missing root fails closed without calling drive.read
+  let show_embed = signals::signal(true)
+  let emb_sig = signals::signal(sfbase::PluginViewEmbed::File("winbox", "unconfigured", "boards/today.html"))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.show(fn() { show_embed.get() }, fn(box) {
+      box.grow(.Is(1.0), loc="test@stillfail").min_height(.Is(Some(0.0)), loc="test@stillfail") |> ignore
+      box.pick(fn() { emb_sig.get() }, fn(b, emb) {
+        b.grow(.Is(1.0), loc="test@stillfail").min_height(.Is(Some(0.0)), loc="test@stillfail") |> ignore
+        plugin_embed_node(b, src, "ws1", emb)
+      }, loc="test@stillfail")
+    }, loc="test@stillfail")
+  }, w=800.0, h=600.0, platform=1, loc="test@stillfail")
+  t.frame()
+  pe_ck(read_calls.length() == 0, "unconfigured root must not call drive.read")
+
+  // 2. Valid named root ("docs" -> "/srv/docs") calls drive.read with exact <ws>/<stationId> and configured path
+  emb_sig.set(sfbase::PluginViewEmbed::File("winbox", "docs", "boards/today.html"))
+  t.frame()
+  pe_ck(read_calls.length() == 1, "one drive.read call")
+  pe_ck(read_calls[0] == ("ws1/winbox", "/srv/docs", "boards/today.html"), "drive.read uses exact ws/station and resolved root path")
+  let stable_key = sfbase::service_key("ws1/winbox", "file:plugin:ws1:docs:boards/today.html")
+  match collections::ordered_map_get_mapkey(sfbase::service_files, stable_key) {
+    Some(f) => {
+      pe_ck(f.html == "<h1>每日看板 10:00</h1>", "UTF-8 decoded cleanly")
+      pe_ck(f.key == "", "FilePage key is empty (read-only)")
+      // Read-only FilePage must never call widget.setState
+      sfbase::file_said(src, f, "{\"type\":\"state\",\"state\":{\"x\":1}}")
+      pe_ck(state_writes.v == 0, "read-only FilePage never calls widget.setState")
+    }
+    Option::None => abort("expected FilePage registered in service_files")
+  }
+
+  // 3. Clicking the refresh button re-reads the file with updated contents
+  next_body.v = "<h1>每日看板 10:05 更新</h1>"
+  t.click(.Button, label=sf::t("common.retry"))
+  t.frame()
+  pe_ck(read_calls.length() == 2, "refresh triggers a second drive.read call")
+  match collections::ordered_map_get_mapkey(sfbase::service_files, stable_key) {
+    Some(f) => pe_ck(f.html == "<h1>每日看板 10:05 更新</h1>", "refresh updates FilePage HTML")
+    Option::None => abort("expected FilePage updated after refresh")
+  }
+
+  // 4. Oversized file (>1 MiB) renders explicit too-large error and does not mount HTML
+  next_meta.v = "{\"total\":2000000}"
+  emb_sig.set(sfbase::PluginViewEmbed::File("winbox", "docs", "boards/huge.md"))
+  t.frame()
+  pe_ck(read_calls.length() == 3, "third drive.read call")
+  let too_large_lbl = sf::t("web-pages.plugins.view.embedFileTooLarge")
+  pe_ck(t.find(too_large_lbl) is Some(_), "oversized file renders embedFileTooLarge error")
+
+  // 5. Unmounting cleans up service_files via service_left
+  show_embed.set(false)
+  t.frame()
+  pe_ck(collections::ordered_map_get_mapkey(sfbase::service_files, stable_key) is Option::None, "service_files cleaned up on unmount")
+}
+
+test "plugin_embed: service embed cleans up ServicePage on unmount and jid change unless held elsewhere" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("chat-viz")
+  let jobs_sig = signals::signal(
+    pe_json("{\"groups\":[{\"jobs\":[{\"id\":\"j-1\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"state\":\"running\"}]}]}"),
+  )
+  let st_val = sfbase::Topic::{ value: Some(pe_json(pe_stations_fixture)), error: Option::None, version: 1 }
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "stations" {
+        st_val
+      } else if name == "longJobs" {
+        sfbase::Topic::{ value: Some(jobs_sig.get()), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  let show_embed = signals::signal(true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.show(fn() { show_embed.get() }, fn(box) {
+      box.grow(.Is(1.0), loc="test@stillfail").min_height(.Is(Some(0.0)), loc="test@stillfail") |> ignore
+      plugin_embed_node(box, src, "ws1", sfbase::PluginViewEmbed::Service("winbox", "daily"))
+    }, loc="test@stillfail")
+  }, w=800.0, h=600.0, platform=1, loc="test@stillfail")
+  t.frame()
+  let k1 = sfbase::service_key("ws1/winbox", "j-1")
+  pe_ck(collections::ordered_map_get_mapkey(sfbase::service_pages, k1) is Some(_), "j-1 ServicePage created")
+
+  // Restart under new job id j-2 cleans up j-1 and creates j-2
+  jobs_sig.set(
+    pe_json("{\"groups\":[{\"jobs\":[{\"id\":\"j-2\",\"station\":\"ws1/winbox\",\"name\":\"daily\",\"port\":8080,\"open\":true,\"state\":\"running\"}]}]}"),
+  )
+  t.frame()
+  let k2 = sfbase::service_key("ws1/winbox", "j-2")
+  pe_ck(collections::ordered_map_get_mapkey(sfbase::service_pages, k1) is Option::None, "j-1 cleaned up after jid change")
+  pe_ck(collections::ordered_map_get_mapkey(sfbase::service_pages, k2) is Some(_), "j-2 ServicePage created")
+
+  // If another owner (desktop tab) holds j-2, unmounting the embed preserves j-2
+  sfbase::service_tab_held_wire.v = fn(st, jid) { st == "ws1/winbox" && jid == "j-2" }
+  show_embed.set(false)
+  t.frame()
+  pe_ck(collections::ordered_map_get_mapkey(sfbase::service_pages, k2) is Some(_), "j-2 preserved while held by desktop tab")
+
+  // Once no other owner holds j-2, remounting and unmounting cleans up j-2
+  sfbase::service_tab_held_wire.v = fn(_, _) { false }
+  show_embed.set(true)
+  t.frame()
+  show_embed.set(false)
+  t.frame()
+  pe_ck(collections::ordered_map_get_mapkey(sfbase::service_pages, k2) is Option::None, "j-2 cleaned up on unmount when unheld")
+}
+
+test "plugin_embed: plugin_view_node propagates bounded viewport height down to embedded service/file stage" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sfbase::plugins_feature.set(true)
+  let src = pe_source(pe_stations_fixture, "{}", fn(name, _params, done) {
+    if name == "drive.read" {
+      done(Ok((pe_json("{\"total\":24}"), utf16::encode_utf8("<h1>PR Dashboard</h1>"))))
+    }
+  })
+  let v = sfbase::plugin_view_of("ws1", "ws1/winbox", "demo.board", "board")
+  v.state.set(sfbase::PluginViewState::Live)
+  v.embed.set(sfbase::PluginViewEmbed::File("winbox", "docs", "pr-dashboard.html"))
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(pane) {
+      pane.grow(.Is(1.0), loc="test@stillfail").min_height(.Is(Some(0.0)), loc="test@stillfail") |> ignore
+      sfbase::plugin_view_node(pane, src, fn() { "ws1" }, "demo.board", "board", of="ws1/winbox", embed=fn(eb, emb) {
+        plugin_embed_node(eb, src, "ws1", emb)
+      })
+    }, loc="test@stillfail")
+    |> ignore
+  }, w=800.0, h=600.0, platform=1, loc="test@stillfail")
+  t.frame()
+  t.frame()
+  let natives = t.native_nodes()
+  pe_ck(natives.length() == 1, "expected one native WebView node, got " + natives.length().to_string())
+  let views = t.views()
+  let mut placed_h = 0.0
+  for line in views {
+    if line.starts_with("place ") {
+      // format: "place <id> <x> <y> <w> <h> in ..."
+      let parts = line.split(" ")
+      if parts.length() >= 6 {
+        match codec::parse_json(parts[5]) {
+          Ok(codec::Json::Number(h, _)) => placed_h = h
+          _ => ()
+        }
+      }
+    }
+  }
+  pe_ck(placed_h > 400.0, "embedded WebView placed with bounded height (got " + placed_h.to_string() + ", views=" + views.join(" | ") + ")")
+}

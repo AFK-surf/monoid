@@ -1,0 +1,470 @@
+import "base_codec"
+import "present"
+import "protocol"
+
+fn paged_pad4(n : Int) -> String {
+  let s = n.to_string()
+  if s.length() >= 4 { s }
+  else {
+    let sb = StringBuilder()
+    for _ in 0..<(4 - s.length()) { sb.write_string("0") }
+    sb.write_string(s)
+    sb.to_string()
+  }
+}
+
+test "Paged Station transfer streams feishu-threads and batches 250 routes per importRoutes" {
+  let phases : Array[String] = []
+  let feishu_pages_imported : Array[Int] = []
+  let route_batch_sizes : Array[Int] = []
+  let route_source_stations : Array[String] = []
+  let total_routes_imported : Array[Int] = [0]
+  let complete : Array[Bool] = []
+
+  let make_routes = fn(start : Int, count : Int) -> base_codec::Json {
+    let arr : Array[base_codec::Json] = []
+    for i in start..<(start + count) {
+      arr.push(base_codec::json_obj([
+        ("channel", base_codec::json_str("C" + paged_pad4(i / 100))),
+        ("threadTs", base_codec::json_str(paged_pad4(i) + ".001")),
+        ("station", base_codec::json_str("st_src")),
+      ]))
+    }
+    base_codec::json_arr(arr)
+  }
+
+  let io = HubConnectIo::{
+    lang: "en",
+    hub: fn(method, fields, reply) {
+      let json = base_codec::json_obj(fields)
+      match method {
+        "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+        "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":12}")))
+        "connect.admin" => {
+          let action = j_str(json, "action")
+          let params = hub_field(json, "params")
+          if action == "importThreads" {
+            let mut n = 0
+            match hub_field(params, "chats") { base_codec::Json::Obj(fs) => n += fs.length(); _ => () }
+            match hub_field(params, "topics") { base_codec::Json::Obj(fs) => n += fs.length(); _ => () }
+            match hub_field(params, "seen") { base_codec::Json::Obj(fs) => n += fs.length(); _ => () }
+            feishu_pages_imported.push(n)
+            reply(Ok(base_codec::Json::Null))
+          } else if action == "importRoutes" {
+            hub_must(j_int(json, "timeoutMs") == 18000, "importRoutes sets timeoutMs=18000")
+            let routes = present::cj_arr(params, "routes")
+            route_batch_sizes.push(routes.length())
+            route_source_stations.push(j_str(params, "sourceStation"))
+            total_routes_imported[0] += routes.length()
+            reply(Ok(base_codec::Json::Null))
+          } else {
+            panic("unexpected connect.admin action: " + action)
+          }
+        }
+        _ => reply(Ok(base_codec::Json::Null))
+      }
+    },
+    station: fn(id, phase, body, reply) {
+      hub_must(id == "f_local", "local id")
+      phases.push(phase)
+      if phase == "prepare" {
+        hub_must(j_bool(body, "paged"), "client requests paged prepare")
+        reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"localId\":\"f_local\",\"token\":\"tok1\",\"config\":{\"kind\":\"feishu\"},\"threads\":[],\"paged\":true,\"hasFeishuThreads\":true}")))
+      } else if phase == "feishu-threads" {
+        hub_must(j_str(body, "token") == "tok1", "feishu-threads token")
+        let lane = j_str(body, "lane")
+        if lane == "" {
+          reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"localId\":\"f_local\",\"feishuThreads\":{\"chats\":{\"oc_1\":\"om_1\"},\"topics\":{},\"seen\":{}},\"next\":{\"lane\":\"chats\",\"after\":\"oc_1\"}}")))
+        } else {
+          hub_must(lane == "chats" && j_str(body, "after") == "oc_1", "feishu cursor forwarded")
+          reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"localId\":\"f_local\",\"feishuThreads\":{\"chats\":{},\"topics\":{\"omt_1\":\"omr_1\"},\"seen\":{\"oc_1\":1796490000001}},\"next\":null}")))
+        }
+      } else if phase == "routes" {
+        hub_must(j_str(body, "token") == "tok1", "routes token")
+        let after_ch = j_str(body, "afterChannel")
+        if after_ch == "" {
+          // Page 1: 500 routes -> 2 batches of 250.
+          let resp = base_codec::json_obj([
+            ("id", base_codec::json_str("f_hub")),
+            ("localId", base_codec::json_str("f_local")),
+            ("threads", make_routes(0, 500)),
+            ("next", base_codec::json_obj([("channel", base_codec::json_str("C0004")), ("threadTs", base_codec::json_str("0499.001"))])),
+          ])
+          reply(Ok(resp))
+        } else {
+          // Page 2: 120 routes -> 1 batch of 120.
+          hub_must(after_ch == "C0004" && j_str(body, "afterThreadTs") == "0499.001", "routes cursor forwarded")
+          let resp = base_codec::json_obj([
+            ("id", base_codec::json_str("f_hub")),
+            ("localId", base_codec::json_str("f_local")),
+            ("threads", make_routes(500, 120)),
+            ("next", base_codec::Json::Null),
+          ])
+          reply(Ok(resp))
+        }
+      } else if phase == "finish" {
+        hub_must(j_str(body, "token") == "tok1", "finish token")
+        reply(Ok(base_codec::Json::Null))
+      } else {
+        panic("unexpected station phase: " + phase)
+      }
+    },
+  }
+
+  hub_move_in(io, "f_local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+    complete.push(match r { Ok(j) => j_str(j, "id") == "f_hub"; Err(_) => false })
+  }, source_station="st_src")
+
+  hub_must(complete == [true], "paged transfer succeeded")
+  hub_must(phases == ["prepare", "feishu-threads", "feishu-threads", "routes", "routes", "finish"], "exact phase sequence")
+  hub_must(feishu_pages_imported == [1, 2], "both feishu pages imported")
+  hub_must(route_batch_sizes == [250, 250, 120], "routes batched in chunks of 250")
+  hub_must(total_routes_imported[0] == 620, "all 620 routes imported")
+  hub_must(route_source_stations == ["st_src", "st_src", "st_src"], "sourceStation forwarded on every batch")
+}
+
+test "Legacy unpaged Station >300 KiB inline feishuThreads is chunked under 200 KiB per frame" {
+  let pad_sb = StringBuilder()
+  for _ in 0..<240 { pad_sb.write_string("a") }
+  let pad = pad_sb.to_string()
+  let chats : Array[(String, base_codec::Json)] = []
+  let topics : Array[(String, base_codec::Json)] = []
+  let seen : Array[(String, base_codec::Json)] = []
+  for i in 0..<600 {
+    let k = "oc_" + paged_pad4(i)
+    chats.push((k, base_codec::json_str("om_" + paged_pad4(i) + "_" + pad)))
+    topics.push(("omt_" + paged_pad4(i), base_codec::json_str("omr_" + paged_pad4(i) + "_" + pad)))
+    seen.push((k, base_codec::json_int64(1796490000000L + i.to_int64())))
+  }
+  let inline_threads = base_codec::json_obj([
+    ("chats", base_codec::json_obj(chats)),
+    ("topics", base_codec::json_obj(topics)),
+    ("seen", base_codec::json_obj(seen)),
+  ])
+  let full_bytes = base_codec::json_stringify(inline_threads).to_bytes().length()
+  hub_must(full_bytes > 300000, "inline fixture >300 KiB")
+
+  let frame_sizes : Array[Int] = []
+  let mut imported_chats = 0
+  let mut imported_topics = 0
+  let mut imported_seen = 0
+  let complete : Array[Bool] = []
+
+  let io = HubConnectIo::{
+    lang: "en",
+    hub: fn(method, fields, reply) {
+      let json = base_codec::json_obj(fields)
+      match method {
+        "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+        "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":9}")))
+        "connect.admin" if j_str(json, "action") == "importThreads" => {
+          let params = hub_field(json, "params")
+          let sz = base_codec::json_stringify(params).to_bytes().length()
+          hub_must(sz < 200000, "each importThreads frame strictly < 200 KiB")
+          frame_sizes.push(sz)
+          match hub_field(params, "chats") { base_codec::Json::Obj(fs) => imported_chats += fs.length(); _ => () }
+          match hub_field(params, "topics") { base_codec::Json::Obj(fs) => imported_topics += fs.length(); _ => () }
+          match hub_field(params, "seen") { base_codec::Json::Obj(fs) => imported_seen += fs.length(); _ => () }
+          reply(Ok(base_codec::Json::Null))
+        }
+        "connect.admin" if j_str(json, "action") == "importRoutes" => reply(Ok(base_codec::Json::Null))
+        _ => reply(Ok(base_codec::Json::Null))
+      }
+    },
+    station: fn(_id, phase, _body, reply) {
+      if phase == "prepare" {
+        // Legacy Station ignores `paged: true` and returns inline `feishuThreads`.
+        let prepared = base_codec::json_obj([
+          ("id", base_codec::json_str("legacy_hub")),
+          ("token", base_codec::json_str("tok_legacy")),
+          ("config", base_codec::json_obj([("kind", base_codec::json_str("feishu"))])),
+          ("threads", base_codec::json_arr([])),
+          ("feishuThreads", inline_threads),
+        ])
+        reply(Ok(prepared))
+      } else {
+        reply(Ok(base_codec::Json::Null))
+      }
+    },
+  }
+
+  hub_move_in(io, "legacy_local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+    complete.push(r is Ok(_))
+  })
+  hub_must(complete == [true], "legacy chunked transfer succeeded")
+  hub_must(frame_sizes.length() >= 4, "chunked into >=4 frames")
+  hub_must(imported_chats == 600 && imported_topics == 600 && imported_seen == 600, "all inline entries imported")
+}
+
+test "Old Hub returning unsupported for importRoutes falls back to single connect.route preserving retired skip and source abort" {
+  for reject_source in [false, true] {
+    let mut batch_attempts = 0
+    let routed : Array[String] = []
+    let phases : Array[String] = []
+    let outcome : Array[Bool] = []
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        let json = base_codec::json_obj(fields)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":5}")))
+          "connect.admin" if j_str(json, "action") == "importRoutes" => {
+            batch_attempts += 1
+            reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "unsupported", message: "unknown action" }, refused: true }))
+          }
+          "connect.route" if j_bool(json, "read") => reply(Ok(hub_test_json("{\"found\":false,\"station\":null,\"revision\":0}")))
+          "connect.route" => {
+            let st = j_str(json, "station")
+            if st == "retired" || (reject_source && st == "source") {
+              reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "invalid", message: "target station is not in this workspace" }, refused: true }))
+            } else {
+              routed.push(st)
+              reply(Ok(hub_test_json("{\"revision\":1}")))
+            }
+          }
+          _ => reply(Ok(base_codec::Json::Null))
+        }
+      },
+      station: fn(_id, phase, body, reply) {
+        phases.push(phase)
+        if phase == "prepare" {
+          reply(Ok(hub_test_json("{\"id\":\"shared\",\"token\":\"tok\",\"config\":{\"kind\":\"slack\"},\"threads\":[],\"paged\":true}")))
+        } else if phase == "routes" {
+          if j_str(body, "afterChannel") == "" {
+            reply(Ok(hub_test_json("{\"id\":\"shared\",\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"retired\"}],\"next\":{\"channel\":\"C1\",\"threadTs\":\"1.1\"}}")))
+          } else {
+            reply(Ok(hub_test_json("{\"id\":\"shared\",\"threads\":[{\"channel\":\"C2\",\"threadTs\":\"2.2\",\"station\":\"source\"}],\"next\":null}")))
+          }
+        } else {
+          reply(Ok(base_codec::Json::Null))
+        }
+      },
+    }
+    hub_move_in(io, "local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      outcome.push(r is Ok(_))
+    }, source_station="source")
+    hub_must(batch_attempts == 1, "importRoutes attempted once then remembered unsupported across pages")
+    if reject_source {
+      hub_must(outcome == [false] && phases == ["prepare", "routes", "routes", "abort"], "missing source aborts after fallback")
+    } else {
+      hub_must(outcome == [true] && routed == ["source"] && phases == ["prepare", "routes", "routes", "finish"], "retired skipped and source migrated after fallback")
+    }
+  }
+}
+
+test "Mid-transfer failure on second routes page or importThreads triggers abort and cleanup delete" {
+  for fail_kind in ["routes_page2", "import_threads"] {
+    let steps : Array[String] = []
+    let mut deleted_cleanup = false
+    let mut failed = false
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        let json = base_codec::json_obj(fields)
+        steps.push(method)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":15}")))
+          "connect.admin" if j_str(json, "action") == "importThreads" && fail_kind == "import_threads" =>
+          reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "too_large", message: "frame too large" }, refused: true }))
+          "connect.admin" => reply(Ok(base_codec::Json::Null))
+          "connect.delete" => {
+            hub_must(j_int64(json, "expectedRev") == 15L && j_bool(json, "cleanup"), "cleanup delete uses staged revision")
+            deleted_cleanup = true
+            reply(Ok(base_codec::Json::Null))
+          }
+          _ => reply(Ok(base_codec::Json::Null))
+        }
+      },
+      station: fn(_id, phase, body, reply) {
+        steps.push(phase)
+        if phase == "prepare" {
+          reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"token\":\"tok\",\"config\":{\"kind\":\"feishu\"},\"threads\":[],\"paged\":true,\"hasFeishuThreads\":true}")))
+        } else if phase == "feishu-threads" {
+          reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"feishuThreads\":{\"chats\":{\"oc_1\":\"om_1\"},\"topics\":{},\"seen\":{}},\"next\":null}")))
+        } else if phase == "routes" {
+          if j_str(body, "afterChannel") == "" {
+            reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"st1\"}],\"next\":{\"channel\":\"C1\",\"threadTs\":\"1.1\"}}")))
+          } else {
+            reply(Err(HubConnectFault::{ error: protocol::CoreError::{ code: "station_error", message: "db busy" }, refused: false }))
+          }
+        } else if phase == "abort" {
+          hub_must(j_str(body, "token") == "tok", "abort uses handoff token")
+          reply(Ok(base_codec::Json::Null))
+        } else {
+          panic("unexpected phase: " + phase)
+        }
+      },
+    }
+    hub_move_in(io, "f_local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      failed = r is Err(_)
+    }, source_station="st1")
+    hub_must(failed && deleted_cleanup, fail_kind + " aborts and cleans up Hub")
+    hub_must(steps.contains("abort") && steps.contains("connect.delete"), fail_kind + " ran abort + connect.delete")
+  }
+}
+
+test "Routes cursor regression or empty threadTs aborts and cleans up Hub" {
+  for mode in ["regress", "empty_ts"] {
+    let mut deleted_cleanup = false
+    let mut failed = false
+    let mut page_calls = 0
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        let json = base_codec::json_obj(fields)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":21}")))
+          "connect.admin" => reply(Ok(base_codec::Json::Null))
+          "connect.delete" => {
+            hub_must(j_int64(json, "expectedRev") == 21L && j_bool(json, "cleanup"), "cleanup delete")
+            deleted_cleanup = true
+            reply(Ok(base_codec::Json::Null))
+          }
+          _ => reply(Ok(base_codec::Json::Null))
+        }
+      },
+      station: fn(_id, phase, _body, reply) {
+        if phase == "prepare" {
+          reply(Ok(hub_test_json("{\"id\":\"s_hub\",\"token\":\"tok\",\"config\":{\"kind\":\"slack\"},\"threads\":[],\"paged\":true}")))
+        } else if phase == "routes" {
+          page_calls += 1
+          if mode == "empty_ts" {
+            reply(Ok(hub_test_json("{\"id\":\"s_hub\",\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"st1\"}],\"next\":{\"channel\":\"C1\",\"threadTs\":\"\"}}")))
+          } else if page_calls == 1 {
+            reply(Ok(hub_test_json("{\"id\":\"s_hub\",\"threads\":[{\"channel\":\"C2\",\"threadTs\":\"2.2\",\"station\":\"st1\"}],\"next\":{\"channel\":\"C2\",\"threadTs\":\"2.2\"}}")))
+          } else {
+            // Regress cursor from C2 back to C1 (A -> B -> A loop guard).
+            reply(Ok(hub_test_json("{\"id\":\"s_hub\",\"threads\":[{\"channel\":\"C1\",\"threadTs\":\"1.1\",\"station\":\"st1\"}],\"next\":{\"channel\":\"C1\",\"threadTs\":\"1.1\"}}")))
+          }
+        } else if phase == "abort" {
+          reply(Ok(base_codec::Json::Null))
+        } else {
+          panic("unexpected phase: " + phase)
+        }
+      },
+    }
+    hub_move_in(io, "s_local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      failed = r is Err(_)
+    }, source_station="st1")
+    hub_must(failed && deleted_cleanup, mode + " aborts and cleans up Hub")
+  }
+}
+
+test "Feishu threads invalid lane or cursor regression aborts and cleans up Hub" {
+  for mode in ["invalid_lane", "regress_key", "regress_lane"] {
+    let mut deleted_cleanup = false
+    let mut failed = false
+    let mut calls = 0
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        let json = base_codec::json_obj(fields)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":22}")))
+          "connect.admin" => reply(Ok(base_codec::Json::Null))
+          "connect.delete" => {
+            hub_must(j_int64(json, "expectedRev") == 22L && j_bool(json, "cleanup"), "cleanup delete")
+            deleted_cleanup = true
+            reply(Ok(base_codec::Json::Null))
+          }
+          _ => reply(Ok(base_codec::Json::Null))
+        }
+      },
+      station: fn(_id, phase, _body, reply) {
+        if phase == "prepare" {
+          reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"token\":\"tok\",\"config\":{\"kind\":\"feishu\"},\"threads\":[],\"paged\":true,\"hasFeishuThreads\":true}")))
+        } else if phase == "feishu-threads" {
+          calls += 1
+          if mode == "invalid_lane" {
+            reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"feishuThreads\":{\"chats\":{\"oc_1\":\"om_1\"},\"topics\":{},\"seen\":{}},\"next\":{\"lane\":\"bogus\",\"after\":\"oc_1\"}}")))
+          } else if calls == 1 {
+            reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"feishuThreads\":{\"chats\":{},\"topics\":{\"omt_b\":\"omr_b\"},\"seen\":{}},\"next\":{\"lane\":\"topics\",\"after\":\"omt_b\"}}")))
+          } else if mode == "regress_key" {
+            reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"feishuThreads\":{\"chats\":{},\"topics\":{\"omt_a\":\"omr_a\"},\"seen\":{}},\"next\":{\"lane\":\"topics\",\"after\":\"omt_a\"}}")))
+          } else {
+            // Regress lane from topics back to chats.
+            reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"feishuThreads\":{\"chats\":{\"oc_z\":\"om_z\"},\"topics\":{},\"seen\":{}},\"next\":{\"lane\":\"chats\",\"after\":\"oc_z\"}}")))
+          }
+        } else if phase == "abort" {
+          reply(Ok(base_codec::Json::Null))
+        } else {
+          panic("unexpected phase: " + phase)
+        }
+      },
+    }
+    hub_move_in(io, "f_local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      failed = r is Err(_)
+    }, source_station="st1")
+    hub_must(failed && deleted_cleanup, mode + " aborts and cleans up Hub")
+  }
+}
+
+test "Oversized single feishuThreads entry >250 KiB aborts without sending importThreads" {
+  let sb = StringBuilder()
+  for _ in 0..<260000 { sb.write_string("z") }
+  let huge = sb.to_string()
+  let huge_page = base_codec::json_obj([
+    ("chats", base_codec::json_obj([("oc_big", base_codec::json_str(huge))])),
+    ("topics", base_codec::json_obj([])),
+    ("seen", base_codec::json_obj([])),
+  ])
+
+  for paged in [true, false] {
+    let mut import_threads_sent = 0
+    let mut deleted_cleanup = false
+    let mut failed = false
+    let io = HubConnectIo::{
+      lang: "en",
+      hub: fn(method, fields, reply) {
+        let json = base_codec::json_obj(fields)
+        match method {
+          "connect.list" => reply(Ok(hub_test_json("{\"connects\":[]}")))
+          "connect.upsert" => reply(Ok(hub_test_json("{\"revision\":23}")))
+          "connect.admin" if j_str(json, "action") == "importThreads" => {
+            import_threads_sent += 1
+            reply(Ok(base_codec::Json::Null))
+          }
+          "connect.delete" => {
+            hub_must(j_int64(json, "expectedRev") == 23L && j_bool(json, "cleanup"), "cleanup delete")
+            deleted_cleanup = true
+            reply(Ok(base_codec::Json::Null))
+          }
+          _ => reply(Ok(base_codec::Json::Null))
+        }
+      },
+      station: fn(_id, phase, _body, reply) {
+        if phase == "prepare" {
+          if paged {
+            reply(Ok(hub_test_json("{\"id\":\"f_hub\",\"token\":\"tok\",\"config\":{\"kind\":\"feishu\"},\"threads\":[],\"paged\":true,\"hasFeishuThreads\":true}")))
+          } else {
+            reply(Ok(base_codec::json_obj([
+              ("id", base_codec::json_str("f_hub")),
+              ("token", base_codec::json_str("tok")),
+              ("config", base_codec::json_obj([("kind", base_codec::json_str("feishu"))])),
+              ("threads", base_codec::json_arr([])),
+              ("feishuThreads", huge_page),
+            ])))
+          }
+        } else if phase == "feishu-threads" {
+          reply(Ok(base_codec::json_obj([
+            ("id", base_codec::json_str("f_hub")),
+            ("feishuThreads", huge_page),
+            ("next", base_codec::Json::Null),
+          ])))
+        } else if phase == "abort" {
+          reply(Ok(base_codec::Json::Null))
+        } else {
+          panic("unexpected phase: " + phase)
+        }
+      },
+    }
+    hub_move_in(io, "f_local", fn(r : Result[base_codec::Json, HubConnectFault]) {
+      failed = r is Err(_)
+    }, source_station="st1")
+    hub_must(failed && deleted_cleanup && import_threads_sent == 0, "oversized entry aborts before sending importThreads")
+  }
+}

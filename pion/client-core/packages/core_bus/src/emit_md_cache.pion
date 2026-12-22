@@ -1,0 +1,45 @@
+// Reopening a page rebuilds its message objects but can share the immutable Markdown trees.
+import "base_codec"
+
+let EMIT_CACHE_MD_TREES : Int = 512
+let EMIT_CACHE_MD_BYTES : Int = 4 * 1024 * 1024
+
+struct CachedMd {
+  source : base_codec::Json
+  bus : BusJson
+  bytes : Int
+  md_slices : Int
+  md_link : Bool
+}
+
+// One FIFO and one budget across all four maps. A replacement keeps its place.
+// Reuse the lookup from read_msg to avoid another search before insertion.
+fn ChatEmitCache::md_put(self : ChatEmitCache, mode : Int, key : String, prior : Option[CachedMd], entry : CachedMd) -> Unit {
+  // Charge the retained key too. The fallback text can be large even for a tiny tree.
+  let cost = entry.bytes + key.length()
+  if cost > EMIT_CACHE_MD_BYTES { return }
+  match prior {
+    Some(old) => self.md_bytes -= old.bytes + key.length()
+    None => self.md_order.push((mode, key))
+  }
+  self.md_bytes += cost
+  self.md_trees[mode].set(key, entry)
+  while self.md_order.length() - self.md_head > EMIT_CACHE_MD_TREES || self.md_bytes > EMIT_CACHE_MD_BYTES {
+    let (partition, k) = self.md_order[self.md_head]
+    self.md_order[self.md_head] = (0, "")
+    self.md_head += 1
+    match self.md_trees[partition].get(k) {
+      Some(old) => {
+        self.md_bytes -= old.bytes + k.length()
+        self.md_trees[partition].remove(k)
+      }
+      None => ()
+    }
+  }
+  if self.md_head >= EMIT_CACHE_MD_TREES && self.md_head * 2 >= self.md_order.length() {
+    let rest : Array[(Int, String)] = []
+    for i in self.md_head..<self.md_order.length() { rest.push(self.md_order[i]) }
+    self.md_order = rest
+    self.md_head = 0
+  }
+}

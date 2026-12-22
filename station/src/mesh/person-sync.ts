@@ -314,6 +314,8 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
     const st = cloud.state;
     if (stopped || !st || !cloud.peersCurrent) return;
     for (const m of cloud.memberships()) {
+      // (a workspace this station is a rig of: it asks none of its stations, rig/AGENTS.md; they bring it the logs)
+      if (m.rig !== undefined) continue;
       // (and the bodies it keeps there, and what it lacks: a body come or a statement heard brings it again)
       const w = m.home ? null : m.workspace;
       // (a workspace whose chain did not move, safe mode on or not: its people's logs are the control plane's to keep

@@ -1,0 +1,225 @@
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "host_native"
+import "readops_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A page of `outflowChats` on a station with no router connect or task participant (most stations) walks neither
+// table for each chat of the page; with a few chats having some, the page's chats are walked once along each key, and
+// the answer is the one read a chat at a time.
+
+struct OetRan {
+  mut statements : Int
+  mut vm : Int
+  mut router_vm : Int
+  mut task_vm : Int
+  mut walks : Array[(String, Array[base_codec::Json])]
+}
+
+fn oet_db(n : Int) -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  rop_assert(station_store::init_schema(db, 1).is_ok(), "init")
+  rop_assert(read_indexes(db).is_ok(), "read_indexes")
+  rop_assert(builders_index::outflow_install(db).is_ok(), "outflow_install")
+  rop_assert(db.exec("INSERT OR REPLACE INTO outflow_chat_progress(id, cursor, last, done) VALUES(1, NULL, NULL, 1)").is_ok(), "progress done")
+  rop_seed_chats(db, 1, n)
+  db
+}
+
+fn oet_ask() -> base_codec::Json {
+  base_codec::json_obj([("args", base_codec::json_obj([
+    ("since", sql_db::int64_to_json(0L)),
+    ("ws", base_codec::json_obj([("workspace", base_codec::json_str("WS1")), ("home", base_codec::json_bool(false))])),
+    ("limit", base_codec::json_int(1000)),
+  ]))])
+}
+
+// The page as read now, what it ran, and it read a chat at a time (`outflow_chats`) for the same bytes.
+fn oet_read(db : sql_db::Db, base : String) -> (String, OetRan) {
+  let client = builders_core::ShellClient::new()
+  // (sqlite_master's names read once first, as a connection that has read before has them: sql_db `has_schema`)
+  let _ = match readops_usage::outflow_chats_json(db, client, base, "/", oet_ask()) { Ok(s) => s; Err(e) => panic(read_err(e)) }
+  let ran = OetRan::{ statements: 0, vm: 0, router_vm: 0, task_vm: 0, walks: [] }
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+    ran.statements = ran.statements + 1
+    ran.vm = ran.vm + vm
+    if sql.contains("comma_router_connects") { ran.router_vm = ran.router_vm + vm }
+    if sql.contains("comma_task_participants") { ran.task_vm = ran.task_vm + vm }
+    if sql.contains("CROSS JOIN comma_router_connects p") || sql.contains("CROSS JOIN comma_task_participants p") { ran.walks.push((sql, p)) }
+  }))
+  let out = match readops_usage::outflow_chats_json(db, client, base, "/", oet_ask()) { Ok(s) => s; Err(e) => panic(read_err(e)) }
+  db.set_query_observer(None)
+  let legacy = match readops_usage::outflow_chats(db, client, base, "/", oet_ask()) { Ok(j) => sql_db::stringify_json(j); Err(e) => panic(read_err(e)) }
+  rop_assert(out == legacy, "as read a chat at a time: " + rop_first_diff(out, legacy))
+  (out, ran)
+}
+
+fn oet_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(rows) => {
+      let parts : Array[String] = []
+      for r in rows {
+        match sql_db::row_val(r, "detail") { base_codec::Json::Str(d) => parts.push(d); _ => () }
+      }
+      parts.join(" | ")
+    }
+    Err(e) => panic("plan: " + e.message)
+  }
+}
+
+fn oet_base(tag : String) -> String {
+  let base = station_sys::tmpdir() + "/host-sessions-oet-" + tag + "-" + clock_monotonic_us().to_string()
+  rop_assert(station_sys::mkdir_p(base), "mkdir")
+  rop_assert(host_native::acquire_shell(base), "acquire_shell")
+  base
+}
+
+fn oet_done(db : sql_db::Db, base : String) -> Unit {
+  db.close()
+  host_native::release_shell()
+  let _ = station_sys::rmdir(base)
+}
+
+test "outflow-empty-tables: 200 chats with no router connect or task participant walk neither table" (w : World) {
+  station_sys::set_world(w)
+  let base = oet_base("empty")
+  let db = oet_db(200)
+  let (out, ran) = oet_read(db, base)
+  rop_assert(out.contains("\"thread\":1,") && out.contains("\"thread\":200,"), "every chat of the page: " + out.length().to_string())
+  rop_assert(ran.walks.length() == 0, "no walk of an empty table: " + ran.walks.length().to_string())
+  // (each table looked at once, a row at most: a dozen steps or so, however many chats)
+  rop_assert(ran.router_vm > 0 && ran.router_vm < 40, "router connects looked at once: " + ran.router_vm.to_string())
+  rop_assert(ran.task_vm > 0 && ran.task_vm < 40, "task participants looked at once: " + ran.task_vm.to_string())
+  oet_done(db, base)
+}
+
+test "outflow-empty-tables: a few chats with router connects or task participants, and wide ones, read by key alone" (w : World) {
+  station_sys::set_world(w)
+  let base = oet_base("sparse")
+  let db = oet_db(200)
+  let put = fn(sql : String, args : Array[base_codec::Json]) -> Unit {
+    match db.run(sql, args) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+  }
+  put("INSERT INTO comma_router_connects(thread, connect, at) VALUES(5, 'ws-a/c-1', 1), (5, 'ws-a/c-2', 2)", [])
+  put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(9, 'c-9', 'ann@example.com', 1), (9, 'c-9', 'bo@example.com', 2)", [])
+  // (past what a chat says, 32 of each, and what is walked: 64 router connects, 128 participants)
+  for i in 0..<70 { put("INSERT INTO comma_router_connects(thread, connect, at) VALUES(11, ?1, 1)", [base_codec::json_str("ws-w/c-" + (100 + i).to_string())]) }
+  for i in 0..<140 { put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(12, ?1, ?2, 1)", [base_codec::json_str("c-" + (i % 3).to_string()), base_codec::json_str("p" + (100 + i).to_string() + "@example.com")]) }
+  let (out, ran) = oet_read(db, base)
+  rop_assert(out.contains("ws-a/c-1") && out.contains("ws-a/c-2") && out.contains("bo@example.com"), "the sparse rows: " + out.length().to_string())
+  rop_assert(out.contains("\"ws-w/c-131\"") && !out.contains("\"ws-w/c-132\""), "the first 32 router connects of the wide chat")
+  rop_assert(ran.walks.length() == 2, "each table walked once: " + ran.walks.length().to_string())
+  // One walk of the page's 200 chats along each key, a seek a chat and the 72 router and 142 participant rows (under
+  // the walk's limit of 865): about 1,650 and 2,200 steps, where the walks a row at a time made 6,500 and 45,000.
+  rop_assert(ran.router_vm < 2500, "router walk of the page: " + ran.router_vm.to_string())
+  rop_assert(ran.task_vm < 3000, "participants walk of the page: " + ran.task_vm.to_string())
+  for w in ran.walks {
+    let (sql, args) = w
+    let plan = oet_plan(db, sql, args)
+    rop_assert(!plan.contains("SCAN comma_router_connects") && !plan.contains("SCAN comma_task_participants") && !plan.contains("SCAN p ") && !plan.contains("SCAN cur") && !plan.contains("SCAN thread_people"), "by key alone: " + plan)
+    rop_assert(!plan.contains("TEMP B-TREE"), "no sort: " + plan)
+    rop_assert(plan.contains("SEARCH p USING"), "the table looked up: " + plan)
+  }
+  oet_done(db, base)
+}
+
+// A page's rows of `thread_people` (64 a chat), router connects (64) and task participants (128) at and around what is
+// read of a chat: under the walk's limit (4 a chat and 65 more, 265 for 50 chats) one walk of the page reads them, past
+// it the capped read; either way each chat says what it says read a chat at a time.
+test "outflow-empty-tables: top rows per chat at 63/64/65 and 127/128/129, one walk under its limit and capped past it" (w : World) {
+  station_sys::set_world(w)
+  for wide in [false, true] {
+    let base = oet_base(if wide { "top-wide" } else { "top" })
+    let db = oet_db(50)
+    let put = fn(sql : String, args : Array[base_codec::Json]) -> Unit {
+      match db.run(sql, args) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+    }
+    let pad = fn(i : Int) -> String { if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() } }
+    // Chats 1-3: 63, 64, 65 authors, no participant but the last two (chat 3's `slack:` author among them); a chat's
+    // 65th is never read.
+    for t in 1..<4 {
+      let k = 62 + t
+      let named = if t == 3 { k - 3 } else { k - 2 }
+      for i in 0..<named { put("INSERT INTO thread_people(thread, author, first_n) VALUES(?1, ?2, 1)", [base_codec::json_int(t), base_codec::json_str("n" + pad(i))]) }
+      if t == 3 { put("INSERT INTO thread_people(thread, author, first_n) VALUES(3, 'slack:sr3:req-1', 1)", []) }
+      put("INSERT INTO thread_people(thread, author, first_n) VALUES(?1, ?2, 1)", [base_codec::json_int(t), base_codec::json_str("y" + t.to_string() + "@example.com")])
+      put("INSERT INTO thread_people(thread, author, first_n) VALUES(?1, ?2, 1)", [base_codec::json_int(t), base_codec::json_str("z" + t.to_string() + "@example.com")])
+    }
+    // Chats 4-6: 63, 64, 65 router connects, the last two shortest so they come first of 32.
+    for t in 4..<7 {
+      let k = 59 + t
+      for i in 0..<(k - 2) { put("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?1, ?2, 1)", [base_codec::json_int(t), base_codec::json_str("ws-n/c-" + pad(i))]) }
+      put("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?1, ?2, 1)", [base_codec::json_int(t), base_codec::json_str("y" + t.to_string())])
+      put("INSERT INTO comma_router_connects(thread, connect, at) VALUES(?1, ?2, 1)", [base_codec::json_int(t), base_codec::json_str("z" + t.to_string())])
+    }
+    // Chats 7-9: 127, 128 (past the limit only), 129 task participants, the last two the only emails.
+    for t in 7..<10 {
+      if t != 8 || wide {
+        let k = 120 + t
+        for i in 0..<(k - 2) { put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?1, 'a-c', ?2, 1)", [base_codec::json_int(t), base_codec::json_str("bad" + pad(i))]) }
+        put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?1, ?2, ?3, 1)", [base_codec::json_int(t), base_codec::json_str("b-c" + t.to_string()), base_codec::json_str("y" + t.to_string() + "@example.com")])
+        put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?1, ?2, ?3, 1)", [base_codec::json_int(t), base_codec::json_str("c-c" + t.to_string()), base_codec::json_str("z" + t.to_string() + "@example.com")])
+      }
+    }
+    // Past the walk's limit: a chat of 300 authors, one of 300 router connects, and one whose 128th task participant
+    // is the 28th of its second connect.
+    if wide {
+      for i in 0..<100 { put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(12, 'a-12', ?1, 1)", [base_codec::json_str("bad" + pad(i))]) }
+      for i in 0..<27 { put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(12, 'b-12', ?1, 1)", [base_codec::json_str("bad" + pad(i))]) }
+      for i in 27..<80 { put("INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(12, 'b-12', ?1, 1)", [base_codec::json_str("x" + pad(i) + "@example.com")]) }
+      for i in 0..<300 {
+        put("INSERT INTO thread_people(thread, author, first_n) VALUES(10, ?1, 1)", [base_codec::json_str("w" + pad(i) + "@example.com")])
+        put("INSERT INTO comma_router_connects(thread, connect, at) VALUES(11, ?1, 1)", [base_codec::json_str("ws-w/c-" + pad(i))])
+      }
+    }
+    let client = builders_core::ShellClient::new()
+    let _ = match readops_usage::outflow_chats_json(db, client, base, "/", oet_ask()) { Ok(s) => s; Err(e) => panic(read_err(e)) }
+    let ran : Array[(String, Array[base_codec::Json], Int)] = []
+    db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit {
+      if sql.contains("thread_people") || sql.contains("comma_router_connects p") || sql.contains("comma_task_participants p") { ran.push((sql, p, vm)) }
+    }))
+    let out = match readops_usage::outflow_chats_json(db, client, base, "/", oet_ask()) { Ok(s) => s; Err(e) => panic(read_err(e)) }
+    db.set_query_observer(None)
+    let legacy = match readops_usage::outflow_chats(db, client, base, "/", oet_ask()) { Ok(j) => sql_db::stringify_json(j); Err(e) => panic(read_err(e)) }
+    rop_assert(out == legacy, "as read a chat at a time (wide " + wide.to_string() + "): " + rop_first_diff(out, legacy))
+    for t in [1, 2, 4, 5, 7] {
+      rop_assert(out.contains("y" + t.to_string()) && out.contains("z" + t.to_string()), "chat " + t.to_string() + " read whole")
+    }
+    rop_assert(out.contains("y3@example.com") && !out.contains("z3@example.com") && out.contains("\"sr3\""), "chat 3's first 64 authors")
+    rop_assert(out.contains("\"y6\"") && !out.contains("\"z6\""), "chat 6's first 64 router connects")
+    rop_assert(out.contains("y9@example.com") && !out.contains("z9@example.com"), "chat 9's first 128 task participants")
+    rop_assert(!wide || (out.contains("y8@example.com") && out.contains("z8@example.com")), "chat 8's 128 task participants")
+    rop_assert(!wide || (out.contains("x027@example.com") && !out.contains("x028@example.com")), "chat 12's first 128 task participants")
+    let mut walks = 0
+    let mut capped = 0
+    for q in ran {
+      let (sql, args, vm) = q
+      if sql.contains("json_each(?1) j CROSS JOIN") {
+        walks = walks + 1
+        rop_assert(sql.contains("LIMIT ?2") && !sql.contains("WITH"), "a walk is one join: " + sql)
+      } else if sql.contains("MATERIALIZED") || sql.contains("top_c(") {
+        capped = capped + 1
+      } else {
+        rop_assert(sql.contains("'slack:'") && sql.contains("top_s("), "no other read of the three tables: " + sql)
+        continue
+      }
+      let plan = oet_plan(db, sql, args)
+      rop_assert(plan.contains("SCAN j VIRTUAL TABLE") || plan.contains("json_each"), "the page's chats walked: " + plan)
+      rop_assert(!plan.contains("TEMP B-TREE") && !plan.contains("SCAN p ") && !plan.contains("SCAN p2") && !plan.contains("SCAN thread_people") && !plan.contains("SCAN comma_"), "by key alone, no sort: " + plan)
+      if sql.contains("CROSS JOIN thread_people p ON p.thread = CAST") {
+        rop_assert(plan.contains("SEARCH p USING PRIMARY KEY (thread=?)"), "thread_people by its key: " + plan)
+      } else if sql.contains("CROSS JOIN comma_router_connects p ON p.thread = CAST") {
+        rop_assert(plan.contains("SEARCH p USING COVERING INDEX sqlite_autoindex_comma_router_connects_1 (thread=?)"), "router connects by their key: " + plan)
+      } else if sql.contains("CROSS JOIN comma_task_participants p ON p.thread = CAST") {
+        rop_assert(plan.contains("SEARCH p USING COVERING INDEX sqlite_autoindex_comma_task_participants_1 (thread=?)"), "task participants by their key: " + plan)
+      }
+      rop_assert(vm > 0, "measured")
+    }
+    rop_assert(walks == 3, "one walk a table: " + walks.to_string())
+    rop_assert(capped == (if wide { 3 } else { 0 }), "the capped read only past the walk's limit: " + capped.to_string())
+    oet_done(db, base)
+  }
+}

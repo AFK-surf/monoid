@@ -1,3 +1,4 @@
+import "station_sys"
 // `route_policy_only_narrows` at the station's own boundary (`prop::check_tape`, pion/station-host/AGENTS.md: a policy
 // in force only narrows and orders what the station would do without it): the accounts a session may run on,
 // `failover.pion` `select_profile_with_config`, its candidates' filters and then `pick_among`. For a config of two to four `claude`
@@ -190,11 +191,13 @@ fn rn_check(c : RnCase) -> Option[prop::PropFailure] {
   }
 }
 
-test "pbt route: a policy in force picks only an account the station would run on without it" {
+test "pbt route: a policy in force picks only an account the station would run on without it" (w : World) {
+  station_sys::set_world(w)
   prop::check_tape("route_policy_only_narrows", prop::config(RN_CASES), rn_case, rn_check, rn_show)
 }
 
-test "pbt route: a policy picks only an account keeping to the model asked for where one does" {
+test "pbt route: a policy picks only an account keeping to the model asked for where one does" (w : World) {
+  station_sys::set_world(w)
   // A keeps to Opus, B to Sonnet, Opus asked: a policy taking only B refuses; one taking only A picks A.
   let profiles = [
     "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"],\"labels\":{\"tier\":\"silver\"}}",
@@ -227,7 +230,8 @@ fn rn_only(tier : String) -> String {
   "{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[{\"id\":\"route\",\"match\":{\"kind\":\"turn_account_route\"},\"tiers\":[{\"name\":\"t0\",\"constraints\":[\"account.labels[\\\"tier\\\"] == \\\"" + tier + "\\\"\"]}]}]}"
 }
 
-test "pbt route: a policy picks only among accounts signed in, never one asked to sign in again" {
+test "pbt route: a policy picks only among accounts signed in, never one asked to sign in again" (w : World) {
+  station_sys::set_world(w)
   // A healthy, B asked to sign in again: a policy taking only B refuses; one taking only A picks A.
   let profiles = [
     "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"labels\":{\"tier\":\"silver\"}}",

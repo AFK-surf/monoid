@@ -423,3 +423,111 @@ test "memory-watch parity: told_pressed high notice, shared-runtime cwd attribut
   let merged = pressure_units_of(rev_table, [], [], 10, rem)
   debug_assert(merged.length() == 1 && merged[0].key == "orphan:500" && mp_sort_ints(merged[0].pids) == [500, 501], "left(ppid) merges child-before-parent into single orphan unit")
 }
+
+test "memory-watch parity: stopping a unit on critical, high orphan, or all-paused high skips duplicate pressure warning" {
+  // 1. normal -> critical: stopped largest unit (s2, 6 GiB < 8 GiB limit) gets only stop notice; job_1 and s9 still get pressure warning.
+  let crit_table = [
+    mp_proc(21, 20, 20, 5L, "claude"),
+    mp_proc(22, 21, 22, 60L, "zig"),
+    mp_proc(30, 1, 30, 30L, "sh"),
+    mp_proc(51, 50, 50, 4L, "codex"),
+    mp_proc(52, 51, 52, 20L, "pnpm"),
+  ]
+  let crit_told : Array[(Option[String], String)] = []
+  let w_crit = MemoryPressureWatch::new()
+  w_crit.step(
+    1000L, Some("critical"), crit_table, 64L * TEST_GIB,
+    [("job_1", "remote:x", 30, "Job \"build\" (job_1)")],
+    [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }, RunnerSeen::{ runner: 50, pid: 51, session: None }],
+    10, [],
+    fn(pids : Array[Int]) -> Option[Map[Int, String]] {
+      let m : Map[Int, String] = Map::new()
+      for pid in pids { if pid == 52 { m.set(52, "/w/s9") } }
+      Some(m)
+    },
+    fn(dir : String) -> Option[String] { if dir == "/w/s9" { Some("s9") } else { None } },
+    fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () }, fn(_ : Int, _ : Int) -> Unit { () },
+    None, fn(_ : Array[Int]) -> Unit { () }, fn(_ : String) -> Unit { () },
+    fn(u : PressureUnit, text : String) -> Unit { crit_told.push((match u.job { Some(j) => Some(j); None => u.session }, text)) },
+    fn(_ : Option[String]) -> Unit { () }, fn(_ : String, _ : base_codec::Json) -> Unit { () },
+  )
+  let mut s2_count = 0
+  let mut s2_has_pressed = false
+  let mut s2_has_stop = false
+  let mut job_warned = false
+  let mut s9_warned = false
+  for item in crit_told {
+    if item.0 == Some("s2") {
+      s2_count = s2_count + 1
+      if item.1.contains("memory is under pressure") { s2_has_pressed = true }
+      if item.1.contains("about to run out of memory, so it stopped your command zig") { s2_has_stop = true }
+    }
+    if item.0 == Some("job_1") && item.1.contains("memory is under pressure") { job_warned = true }
+    if item.0 == Some("s9") && item.1.contains("memory is under pressure") { s9_warned = true }
+  }
+  debug_assert(s2_count == 1 && !s2_has_pressed && s2_has_stop, "stopped critical unit gets only stop notice")
+  debug_assert(job_warned && s9_warned, "other heavy units still receive pressure warning")
+
+  // 2. normal -> high with detached orphan: stopped orphan owner gets only orphan stop notice; job_1 still warned.
+  let hi_told : Array[(Option[String], String)] = []
+  let w_hi = MemoryPressureWatch::new()
+  let hi_base = [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(32, 21, 32, 20L, "lean"), mp_proc(30, 1, 30, 30L, "sh")]
+  let hi_jobs = [("job_1", "remote:x", 30, "Job \"build\" (job_1)")]
+  let hi_agents = [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }]
+  w_hi.step(
+    1000L, Some("normal"), hi_base, 64L * TEST_GIB, hi_jobs, hi_agents, 10, [],
+    fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
+    fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () }, fn(_ : Int, _ : Int) -> Unit { () },
+    None, fn(_ : Array[Int]) -> Unit { () }, fn(_ : String) -> Unit { () },
+    fn(u : PressureUnit, text : String) -> Unit { hi_told.push((match u.job { Some(j) => Some(j); None => u.session }, text)) },
+    fn(_ : Option[String]) -> Unit { () }, fn(_ : String, _ : base_codec::Json) -> Unit { () },
+  )
+  let hi_orphan = [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(32, 1, 32, 20L, "lean"), mp_proc(30, 1, 30, 30L, "sh")]
+  w_hi.step(
+    2000L, Some("high"), hi_orphan, 64L * TEST_GIB, hi_jobs, hi_agents, 10, [],
+    fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
+    fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () }, fn(_ : Int, _ : Int) -> Unit { () },
+    None, fn(_ : Array[Int]) -> Unit { () }, fn(_ : String) -> Unit { () },
+    fn(u : PressureUnit, text : String) -> Unit { hi_told.push((match u.job { Some(j) => Some(j); None => u.session }, text)) },
+    fn(_ : Option[String]) -> Unit { () }, fn(_ : String, _ : base_codec::Json) -> Unit { () },
+  )
+  let mut o_count = 0
+  let mut o_has_stop = false
+  let mut o_job_warned = false
+  for item in hi_told {
+    if item.0 == Some("s2") {
+      o_count = o_count + 1
+      if item.1.contains("stopped your command lean") { o_has_stop = true }
+    }
+    if item.0 == Some("job_1") && item.1.contains("memory is under pressure") { o_job_warned = true }
+  }
+  debug_assert(o_count == 1 && o_has_stop && o_job_warned, "high orphan gets only stop notice while job_1 warned")
+
+  // 3. high with all big commands paused past PRESSURE_SETTLE_MS after a single normal look cleared told_pressed.
+  let ap_told : Array[(Option[String], String)] = []
+  let w_ap = MemoryPressureWatch::new()
+  let ap_agents = [RunnerSeen::{ runner: 20, pid: 21, session: Some("s2") }]
+  let ap_pause : Option[(Array[Int], Bool) -> Bool] = Some(fn(_ : Array[Int], _ : Bool) -> Bool { true })
+  let ap_step = fn(ts : Int64, level : String, tbl : Array[WatchedProc]) -> Unit {
+    w_ap.step(
+      ts, Some(level), tbl, 64L * TEST_GIB, [], ap_agents, 10, [],
+      fn(_ : Array[Int]) -> Option[Map[Int, String]] { Some(Map::new()) }, fn(_ : String) -> Option[String] { None },
+      fn() -> Option[CgroupMemory] { None }, fn(_ : Array[Int]) -> Unit { () }, fn(_ : Int, _ : Int) -> Unit { () },
+      ap_pause, fn(_ : Array[Int]) -> Unit { () }, fn(_ : String) -> Unit { () },
+      fn(u : PressureUnit, text : String) -> Unit { ap_told.push((u.session, text)) },
+      fn(_ : Option[String]) -> Unit { () }, fn(_ : String, _ : base_codec::Json) -> Unit { () },
+    )
+  }
+  ap_step(1000L, "high", [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(40, 21, 40, 50L, "py1"), mp_proc(41, 21, 41, 20L, "py2")])
+  ap_step(2000L, "high", [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(41, 21, 41, 20L, "py2")])
+  ap_step(3000L, "normal", [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(41, 21, 41, 20L, "py2")])
+  ap_told.clear()
+  ap_step(3000L + PRESSURE_SETTLE_MS, "high", [mp_proc(21, 20, 20, 5L, "claude"), mp_proc(41, 21, 41, 20L, "py2")])
+  let mut ap_pressed = false
+  let mut ap_stopped = false
+  for item in ap_told {
+    if item.1.contains("memory is under pressure") { ap_pressed = true }
+    if item.1.contains("every large command") && item.1.contains("stopped your command py2") { ap_stopped = true }
+  }
+  debug_assert(!ap_pressed && ap_stopped, "all-paused high stop skips duplicate pressure warning")
+}

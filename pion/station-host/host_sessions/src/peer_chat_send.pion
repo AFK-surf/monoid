@@ -155,12 +155,20 @@ fn create_peer_chat_with(
   } else if prop(prop(copy,"model"),"tui") is Bool(true) { "session.create.preset.tui" }
   else { "session.create.preset" }
   let runtime = field(args,"runtime").trim()
+  let model = prop(copy,"model")
+  let choose = runtime!="acp" && field(args,"profile")=="" && field(args,"model")==""
+  let requested = optional(runtime).unwrap_or(text_column(row,"runtime"))
+  // The target knows its model window. Only enforce runtime restrictions here when specified.
+  let target = optional(field(model,"runtime")).unwrap_or(runtime)
+  if target == "claude" || (target != "" && !base_codec::string_in(CONTEXT_RUNTIMES,target)) {
+    match created_context(args,model,Some(target),data=call.data) { Err(e) => return Err(e.message); Ok(_) => () }
+  }
   let from = peer_sender_book(row,call.session,cloud,ws)
   let settings : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),
     ("key",base_codec::json_str(key)),("led",base_codec::json_bool(mode=="me")),
-    ("runtime",base_codec::json_str(optional(runtime).unwrap_or(text_column(row,"runtime")))),
-    ("choose",base_codec::json_bool(runtime!="acp" && field(args,"profile")=="" && field(args,"model")=="")),("runtimeGiven",base_codec::json_bool(runtime!="")),
+    ("runtime",base_codec::json_str(requested)),
+    ("choose",base_codec::json_bool(choose)),("runtimeGiven",base_codec::json_bool(runtime!="")),
     ("profile",prop(args,"profile")),
     ("createdBy",base_codec::json_str(opener_by)),("from",from),
   ]
@@ -173,12 +181,18 @@ fn create_peer_chat_with(
   if child=="" { return Err("the station returned no session") }
   let link = field(got,"link")
   let local = match sql_db::Db::attach(call.data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
-  let stored = local.run("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
+  let stored = local.run_opened_view_link("INSERT OR IGNORE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?1,?2,'',?3,?4,?5,?6,?7,?8)",[
     base_codec::json_str(station),base_codec::json_str(child),base_codec::json_str(call.session),base_codec::json_str(key),
     prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
-  ])
+  ],call.session,child,true)
   local.close()
-  match stored { Err(e) => return Err(e.message); _ => () }
+  match stored {
+    Err(e) => return Err(e.message)
+    // (the opener told of the chat it opened there, before its first message: store.ts `insertOpened`; one opened
+    // before and asked again inserts nothing and tells nothing)
+    Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms)])
+    Ok(_) => ()
+  }
   if !(prop(got,"said") is Bool(true)) {
     let there = PeerChatTarget::{workspace:ws,station:station,key:child,as_ws:ws,xshare:None}
     match send_first(there,from,text_column(row,"workspace")) {
@@ -186,7 +200,7 @@ fn create_peer_chat_with(
       Err(e) => return Err("opened "+optional(link).unwrap_or(child)+", but its first message was not sent: "+e+". Call chat_create again with the same key.")
     }
   }
-  Ok("Opened "+optional(link).unwrap_or(child)+"; its agent is "+child+".")
+  Ok("Opened "+optional(link).unwrap_or(child)+"; its agent is "+child+"."+warning_line(optional(field(got,"contextWarning"))))
 }
 
 fn opener_ancestors(db : sql_db::Db, child : String, own : String) -> Result[Array[base_codec::Json],String] {
@@ -218,11 +232,11 @@ fn remember_peer_leader_in_dir(data : String, session : String, station : String
   let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let id = [base_codec::json_str(station),base_codec::json_str(child)]
   let result = if mode=="person" {
-    db.run("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id)
+    db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id,child,true)
   } else {
-    db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,title=COALESCE(excluded.title,title),link=COALESCE(excluded.link,link),led=1",[
+    db.run_opened_view_link("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES(?1,?2,'',?3,'adopt:'||?2,?4,?5,?6,1) ON CONFLICT(child_station,child) DO UPDATE SET parent_station='',parent=excluded.parent,title=COALESCE(excluded.title,title),link=COALESCE(excluded.link,link),led=1",[
       id[0],id[1],base_codec::json_str(session),prop(answer,"title"),prop(answer,"link"),base_codec::json_int64(remote_now()),
-    ])
+    ],session,child,true)
   }
   db.close()
   match result { Ok(_) => Ok(()); Err(e) => Err(e.message) }

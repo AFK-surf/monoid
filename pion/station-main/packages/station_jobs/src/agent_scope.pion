@@ -30,9 +30,9 @@ pub let AGENT_SCOPE_PROBE_SCRIPT : String = "printf 'word\\t%s\\n' \"$1\"\n" +
 "while :; do printf 'at\\t%s\\n' \"$d\"; for f in cgroup.subtree_control memory.max memory.high cpu.max pids.max; do x=\"/sys/fs/cgroup$d/$f\"; if [ -r \"$x\" ]; then printf '%s\\t%s\\t%s\\n' \"$d\" \"$f\" \"$(head -n 1 \"$x\")\"; elif [ -e \"$x\" ]; then printf '%s\\t%s\\t?\\n' \"$d\" \"$f\"; fi; done; if [ -z \"$d\" ] || [ \"$d\" = / ]; then break; fi; d=${d%/*}; done"
 
 /// agent-scope.ts BUS_VARIABLES.
-pub let AGENT_SCOPE_BUS_VARIABLES : Array[String] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+pub let AGENT_SCOPE_BUS_VARIABLES : ImmArray[String] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 
-let LIMIT_FILES : Array[String] = ["memory.max", "memory.high", "cpu.max", "pids.max"]
+let LIMIT_FILES : ImmArray[String] = ["memory.max", "memory.high", "cpu.max", "pids.max"]
 
 /// agent-scope.ts agentScopeArgv: systemd-run and its words up to and including `--`; `keep_words`: with
 /// `--expand-environment=no` (a scope's words otherwise expanded from systemd 258).

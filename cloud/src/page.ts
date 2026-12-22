@@ -4,7 +4,7 @@ import { SIGN_IN_ILLUSTRATION } from "./illus.ts";
 export function escape(value: string) {
   return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
-/** The pages' look: the app's (mbui's light and dark palettes: the warm paper, white fields on it, its ink as the
+/** The pages' look: the app's (its light and dark palettes: the warm paper, white fields on it, its ink as the
  * one solid button), the sign-in picture over the title as on the app's sign-in page, the system's theme. */
 const STYLE = [
   ":root{color-scheme:light dark;--bg:#f5f3ef;--text:#24272b;--muted:#535559;--field:#fff;--edge:#dcd8d0;--edge-hover:#b9b4aa;--chip:#e8e4dc;--chip-hover:#ddd8ce;--primary:#24272b;--primary-hover:#41464c;--on-primary:#fff;--red:#991302}",

@@ -1,0 +1,56 @@
+// A write tells what it changed through `MemberEvents::changed` (`told_rows`, `owner_rows_sink`, `events_rows_sink`:
+// comma_changes.pion), which tells members' streams and nudges the Comma index once, never the index alone: a change
+// told only to the index never reached a device, which showed the chat as it was until it was read again. Only the
+// lines below nudge the index directly, each with why.
+import "station_sys"
+
+// (file, the line's own words, why it may)
+let SSE_GUARD_ALLOWED : Array[(String, String, String)] = [
+  ("actor.pion", "remoting.events.on_rows = comma_sink(comma_bridge)", "the wiring: what `changed` tells goes to the index"),
+  ("actor.pion", "comma_bridge.nudge_rows([comma_session_row(key)])", "`StateWriteDone`: the state is told by `apply_state_write_post_commit`"),
+  ("comma_changes.pion", "fn comma_sink(bridge : host_connects::CommaBridge) -> Option[(Array[base_codec::Json]) -> Unit] {", "the index's sink itself"),
+  ("comma_changes.pion", "Some(fn(rows : Array[base_codec::Json]) -> Unit { bridge.nudge_rows(rows) })", "the index's sink itself"),
+  ("comma_changes.pion", "None => owner.comma_bridge.nudge_rows(rows)", "`told_rows` with no events wired (a test's owner)"),
+  ("comma_changes.pion", "None => bridge.nudge_rows(rows)", "`rows_or_index` with no events wired (a test's caller)"),
+  ("remote.pion", "self.events.on_rows = None", "closing lets the index's sink go: it holds the bridge"),
+  ("post.pion", "if let Some(owner) = owner_opt { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }", "a progress state with no words: told by `apply_state_write_post_commit`"),
+]
+
+let SSE_GUARD_PATTERNS : Array[String] = [".nudge_rows(", "comma_sink(", ".events.on_rows"]
+
+fn sse_guard_src() -> String {
+  match txg_repo_root() { Some(r) => r + "/pion/station-host/host_sessions/src"; None => panic("the repository's root") }
+}
+
+test "sse omissions: no write nudges the Comma index alone, but the lines kept with why" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_guard_src()
+  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => panic("read_dir " + dir) }
+  let used : Map[Int, Int] = Map::new()
+  let found : Array[String] = []
+  for name in names {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match station_sys::read_file_strict(dir + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
+    for line in text.split("\n") {
+      let mut hits = false
+      for p in SSE_GUARD_PATTERNS { if line.contains(p) { hits = true } }
+      if !hits { continue }
+      let words = line.trim()
+      let mut allowed = false
+      for i in 0..<SSE_GUARD_ALLOWED.length() {
+        let (file, kept, _) = SSE_GUARD_ALLOWED[i]
+        if file == name && words == kept { allowed = true; used.set(i, used.get(i).unwrap_or(0) + 1) }
+      }
+      if !allowed { found.push(name + ": " + words) }
+    }
+  }
+  if found.length() > 0 { panic("tell changes through told_rows / owner_rows_sink / events_rows_sink, not the index alone:\n" + found.join("\n")) }
+  for i in 0..<SSE_GUARD_ALLOWED.length() {
+    let (file, kept, _) = SSE_GUARD_ALLOWED[i]
+    match used.get(i) {
+      Some(1) => ()
+      Some(n) => panic("an allowed line is there " + n.to_string() + " times, allowed once: " + file + ": " + kept)
+      None => panic("an allowed line no longer there (take it out): " + file + ": " + kept)
+    }
+  }
+}

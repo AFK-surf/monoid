@@ -1,0 +1,59 @@
+// The messages Telegram replies quote (station/src/telegram/surface.ts `replied`): the Bot API cannot fetch a message, so what
+// a reply quotes is only what its own update carries. The worker keeps it here as it reads the update, and the sessions
+// actor takes it as it brings the reply into its conversation, so the quoted words and files reach the agent as for Feishu.
+// Process-wide and bounded: the oldest goes alone once there are many (a key written again keeps its place). An entry is
+// taken once (a reply read again is kept again).
+
+let TG_REPLIED_MOST : Int = 512
+
+/// Oldest first; each entry is its key, words and files (as JSON, "" for none).
+let TG_REPLIED : Mutex[Array[(String, String, String)]] = Mutex::new([])
+
+fn tg_replied_key(connect : String, channel : String, ts : String) -> String {
+  connect + "\n" + channel + "\n" + ts
+}
+
+/// What the reply `ts` of `channel` quotes: its words and its files.
+pub fn telegram_record_replied(connect : String, channel : String, ts : String, text : String, files_json : String) -> Unit {
+  if connect == "" || channel == "" || ts == "" || (text == "" && files_json == "") { return }
+  let key = tg_replied_key(connect, channel, ts)
+  TG_REPLIED.with_lock(fn(g) {
+    for i in 0..<g.length() {
+      let (k, _, _) = g[i]
+      if k == key {
+        g[i] = (key, text, files_json)
+        return
+      }
+    }
+    if g.length() >= TG_REPLIED_MOST {
+      let rest : Array[(String, String, String)] = []
+      for i in 1..<g.length() { rest.push(g[i]) }
+      g.clear()
+      for e in rest { g.push(e) }
+    }
+    g.push((key, text, files_json))
+  })
+}
+
+/// What the reply quotes, once: none after it is taken, or where it quoted nothing that can be said.
+pub fn telegram_take_replied(connect : String, channel : String, ts : String) -> Option[(String, String)] {
+  let key = tg_replied_key(connect, channel, ts)
+  TG_REPLIED.with_lock(fn(g) {
+    let mut out : Option[(String, String)] = None
+    let rest : Array[(String, String, String)] = []
+    for e in g {
+      let (k, t, f) = e
+      if k == key { out = Some((t, f)) } else { rest.push(e) }
+    }
+    if out is Some(_) {
+      g.clear()
+      for e in rest { g.push(e) }
+    }
+    out
+  })
+}
+
+/// How many are kept (for a test).
+pub fn telegram_replied_count() -> Int {
+  TG_REPLIED.with_lock(fn(g) { g.length() })
+}

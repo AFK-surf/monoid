@@ -8,6 +8,8 @@
 //    - Uninstalling monoid / monoid.zone only targets `.monoid` (never `.stillfail`) and preserves `.monoid` if the
 //      other monoid channel is still installed.
 //    - Preview (`fail.still.mbui`) never uninstalls a station.
+// 4. Telling the installed uninstaller (`<dir>\Uninstall <APP_NAME>.exe`, the program with its payload left out,
+//    beside `<dir>\setup.env`) opened without `--uninstall` from a damaged installer.
 // Plain C11 with no Windows headers, tested by station_with_app_test.c on every system.
 #ifndef MB_STATION_WITH_APP_H
 #define MB_STATION_WITH_APP_H
@@ -202,6 +204,51 @@ static inline int station_legacy_product_brand(const char *display_name, const c
     }
   }
   return 0;
+}
+
+// Copies `key`'s value from setup.env's text (`KEY=value` lines, `\n` or `\r\n`, trailing spaces and `\r` dropped)
+// into `out`, returning 1 only when found, non-empty and fitting in `cap` (never a truncated value).
+static inline int station_env_value(const char *env, size_t len, const char *key, char *out, size_t cap) {
+  if (!env || !key || !out || cap == 0) return 0;
+  out[0] = 0;
+  size_t klen = strlen(key);
+  if (klen == 0) return 0;
+  size_t pos = 0;
+  while (pos < len) {
+    size_t end = pos;
+    while (end < len && env[end] != '\n') end++;
+    size_t n = end - pos;
+    while (n > 0 && (env[pos + n - 1] == '\r' || env[pos + n - 1] == ' ')) n--;
+    if (n > klen && memcmp(env + pos, key, klen) == 0 && env[pos + klen] == '=') {
+      size_t vlen = n - klen - 1;
+      if (vlen == 0 || vlen >= cap) return 0;
+      memcpy(out, env + pos + klen + 1, vlen);
+      out[vlen] = 0;
+      return 1;
+    }
+    pos = end + 1;
+  }
+  return 0;
+}
+
+// Whether the program at `exe_path` (UTF-8, `\` or `/`) is the installed uninstaller: its file name is exactly
+// `Uninstall <APP_NAME>.exe` (ASCII case-insensitive) for the non-empty APP_NAME of the `setup.env` beside it
+// (`env`, `env_len`; NULL where there is none), and it was given no installing argument. A damaged installer under
+// any other name, or beside no setup.env naming it, is still told it is damaged.
+static inline int station_is_installed_uninstaller(const char *exe_path, const char *env, size_t env_len,
+                                                   int has_install_flag) {
+  if (has_install_flag || !exe_path || !env) return 0;
+  char app_name[128];
+  if (!station_env_value(env, env_len, "APP_NAME", app_name, sizeof app_name)) return 0;
+  const char *base = exe_path;
+  for (const char *q = exe_path; *q; q++) {
+    if (*q == '\\' || *q == '/') base = q + 1;
+  }
+  static const char head[] = "Uninstall ", tail[] = ".exe";
+  size_t hn = sizeof head - 1, tn = sizeof tail - 1, an = strlen(app_name), bn = strlen(base);
+  if (bn != hn + an + tn) return 0;
+  return station_ascii_eq_ci(base, head, hn) && station_ascii_eq_ci(base + hn, app_name, an) &&
+         station_ascii_eq_ci(base + hn + an, tail, tn);
 }
 
 // Returns 1 if uninstalling `uninstalling_app_id` should also uninstall its own product's local station, else 0.

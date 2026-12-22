@@ -46,7 +46,7 @@ fn ShareMesh::new() -> ShareMesh {
 }
 
 fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles_json : String, accept_auto : Bool, dir_tag : String) -> ShareNode {
-  let root = "/tmp/sf-share-auto-" + dir_tag + "-" + id.slice(0, 4) + "-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/sf-share-auto-" + dir_tag + "-" + id.slice(0, 4) + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/agent/skills"), "mkdir station")
   let cfg = "{\"acceptAutoChats\":" + (if accept_auto { "true" } else { "false" }) + ",\"profiles\":" + profiles_json + "}"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
@@ -64,6 +64,7 @@ fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles
     answers: answers,
     state: load_state(self.w, root),
     rosters: no_rosters(),
+    rosters_unreadable: false,
     asks: Map::new(),
     next: 0L,
     passing: false,
@@ -93,14 +94,14 @@ fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles
     slots_view: slots_view,
     slot_freed: slot_freed,
     skill_watch: None,
-    watched: Map::new(),sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,
+    watched: Map::new(),sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),
   }
   let handle = ShareHandle::{
     input: Channel::new(16),
     peers: host_mesh::PeerQueue::new(),
     answers: answers,
     roster_latch: host_mesh::RosterLatch::new(),
-    roster_pending: AtomicInt::new(0),
+    roster_pending: AtomicInt::new(0), local_active_latch: host_mesh::RosterLatch::new(), local_active_pending: AtomicInt::new(0),
     seen: seen,
     agy: agy,
     copilot_exchanger: c_ex,
@@ -282,7 +283,7 @@ fn ShareMesh::direct_ask(self : ShareMesh, from_id : String, to_id : String, ws 
 
 fn ShareMesh::cleanup(self : ShareMesh) -> Unit {
   for id in self.nodes.keys() {
-    let _ = remove_tree_under_root("/tmp", self.nodes[id].data)
+    let _ = remove_tree_under_root(station_sys::tmpdir(), self.nodes[id].data)
   }
 }
 
@@ -308,7 +309,8 @@ fn sa_prof(data : String, id : String) -> base_codec::Json {
 
 let SA_KEY_JSON : String = "[{\"id\":\"deepseek\",\"name\":\"DeepSeek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-secret\"},\"home\":\"homes/deepseek\",\"env\":{}}]"
 
-test "parity(share-allow-auto): whitelist fanout, live autoChats toggle, host inclusion, and autoPeers persistence" {
+test "parity(share-allow-auto): whitelist fanout, live autoChats toggle, host inclusion, and autoPeers persistence" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -347,7 +349,8 @@ test "parity(share-allow-auto): whitelist fanout, live autoChats toggle, host in
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): offline peer left out, AUTO_UNKNOWN on describe failure, recovery fanout, second offline keeps copy with zero duplicate describe" {
+test "parity(share-allow-auto): offline peer left out, AUTO_UNKNOWN on describe failure, recovery fanout, second offline keeps copy with zero duplicate describe" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -383,7 +386,8 @@ test "parity(share-allow-auto): offline peer left out, AUTO_UNKNOWN on describe 
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): restarted host probes describe on demand before answering share.version (admits B, refuses C NOT_FOR_IT, dedups describe)" {
+test "parity(share-allow-auto): restarted host probes describe on demand before answering share.version (admits B, refuses C NOT_FOR_IT, dedups describe)" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -417,7 +421,8 @@ test "parity(share-allow-auto): restarted host probes describe on demand before 
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allowAuto, unlend restores whitelist, and explicit among drops allowAuto" {
+test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allowAuto, unlend restores whitelist, and explicit among drops allowAuto" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -465,7 +470,8 @@ test "parity(share-allow-auto): lend_to off-whitelist widens allow keeping allow
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): legacy station refusing share.autoChats over live mesh is told once and never retried" {
+test "parity(share-allow-auto): legacy station refusing share.autoChats over live mesh is told once and never retried" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -480,7 +486,8 @@ test "parity(share-allow-auto): legacy station refusing share.autoChats over liv
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): describe with sessions=false or mode=tasks excludes peer from allowAuto even if acceptAutoChats=true" {
+test "parity(share-allow-auto): describe with sessions=false or mode=tasks excludes peer from allowAuto even if acceptAutoChats=true" (w : World) {
+  station_sys::set_world(w)
   // Mirrors station/src/share/index.ts:605 (got?.acceptAutoChats === true && got?.mode !== "tasks" && got?.sessions !== false).
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -533,7 +540,8 @@ test "parity(share-allow-auto): describe with sessions=false or mode=tasks exclu
   mesh.cleanup()
 }
 
-test "parity(share-allow-auto): stale describe reply arriving after newer share.autoChats push never clobbers persisted opt-in" {
+test "parity(share-allow-auto): stale describe reply arriving after newer share.autoChats push never clobbers persisted opt-in" (w : World) {
+  station_sys::set_world(w)
   let mesh = ShareMesh::new()
   let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

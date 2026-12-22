@@ -21,7 +21,11 @@ struct ClientTelemetry {
 }
 
 fn ClientTelemetry::new() -> ClientTelemetry {
-  ClientTelemetry::{ generation: 0L, due: None, retry: 0L, unsent: [], sending: None, steps: CoreSteps::new() }
+  ClientTelemetry::sharing_steps(CoreSteps::new())
+}
+
+fn ClientTelemetry::sharing_steps(steps : CoreSteps) -> ClientTelemetry {
+  ClientTelemetry::{ generation: 0L, due: None, retry: 0L, unsent: [], sending: None, steps }
 }
 
 fn ClientTelemetry::clear(t : ClientTelemetry, generation : Int64) -> Unit {
@@ -89,14 +93,15 @@ fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> 
   let suffix = "]}]}]}"
   let body = StringBuilder::new()
   body.write_string(prefix)
-  let mut used = prefix.to_bytes().length() + suffix.length()
+  // (a `String`'s length is its UTF-8 bytes: none copied to be counted)
+  let mut used = prefix.length() + suffix.length()
   let mut count = 0
   for span in spans {
     if count >= sync::CLIENT_SPANS_MOST {
       break
     }
     let wire = base_codec::json_stringify(otlp_span(span))
-    let size = wire.to_bytes().length() + (if count == 0 { 0 } else { 1 })
+    let size = wire.length() + (if count == 0 { 0 } else { 1 })
     if used + size > TRACE_EXPORT_BYTES {
       break
     }
@@ -108,7 +113,7 @@ fn client_otlp_batch(sess : RuntimeSession, spans : Array[base_codec::Json]) -> 
     count += 1
   }
   body.write_string(suffix)
-  (body.to_string().to_bytes(), count)
+  (body.take_bytes(), count)
 }
 
 fn ClientTelemetry::advance(t : ClientTelemetry, count : Int) -> Unit {
@@ -182,7 +187,9 @@ fn export_client_traces(
   }))
 }
 
-fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[Int64] {
+/// `later`: an app's message being taken, or messages waiting: a batch due is not made now (up to
+/// `TRACE_EXPORT_BYTES` of spans written out), only said due at once, for the wake after them to make.
+fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64], later : Bool = false) -> Option[Int64] {
   let next = client_startup_trace_turn(sess, next)
   let t = sess.telemetry
   let gen = sess.core.client_trace_generation()
@@ -202,6 +209,9 @@ fn client_telemetry_turn(sess : RuntimeSession, next : Option[Int64]) -> Option[
   t.due = Some(due)
   // Once backing off, a full queue must still respect the retry deadline.
   if now >= due || (t.retry == 0L && sess.core.client_span_count() >= sync::CLIENT_SPANS_MOST) {
+    if later {
+      return Some(now)
+    }
     let session = sess.session_gen
     let current = fn() -> Bool {
       !sess.stopped && sess.session_gen == session && sess.core.client_trace_generation() == gen &&
@@ -296,6 +306,8 @@ fn client_startup_step(sess : RuntimeSession, key : String, spent : Int64) -> Un
 }
 
 struct ChatOpeningTrace {
+  read_parent : Option[sync::ChatOpenReadParent]
+  holders : protocol::SubOrder
   span : mesh::Span
   generation : Int64
   mut computes : Int64
@@ -308,6 +320,9 @@ struct ChatOpeningTrace {
   mut cpu_known : Bool
   mut sql_n : Int64
   mut sql_us : Int64
+  /// The pages SQLite read in from the files in its turns (`sql::total_cache_misses`), while each turn's ends said them.
+  mut cache_miss : Int64
+  mut cache_known : Bool
   /// The core it is made by: where its time went is read of it as it ends (`spent`, `md_fresh_chars`).
   core : sync::ClientCore
   /// What the core had spent on each part (µs) and read afresh of Markdown as it began (`store.ts` `spentFrom`, `mdFrom`).
@@ -361,11 +376,13 @@ fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
 fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cancelled : Bool = false) -> Unit {
   match trace {
     Some(t) => {
+      match t.read_parent { Some(p) => p.retire(); None => () }
       (t.span.own_fn)("computes", mesh::SpanValue::Int(t.computes))
       (t.span.own_fn)("work_ms", mesh::SpanValue::Int(t.work_ms))
       if t.cpu_known && t.computes > 0L { (t.span.own_fn)("cpu_ms", mesh::SpanValue::Int((t.cpu_us + 500L) / 1000L)) }
       (t.span.own_fn)("n.sql", mesh::SpanValue::Int(t.sql_n))
       (t.span.own_fn)("ms.sql", mesh::SpanValue::Int((t.sql_us + 500L) / 1000L))
+      if t.cache_known && t.computes > 0L { (t.span.own_fn)("sql.cache_miss", mesh::SpanValue::Int(t.cache_miss)) }
       chat_open_trace_spent(t)
       if failed { (t.span.fail_fn)() }
       if cancelled { (t.span.own_fn)("cancelled", mesh::SpanValue::Flag(true)) }
@@ -375,16 +392,19 @@ fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cance
   }
 }
 
-/// Where a turn of the core's thread began, beside its clock: the thread's CPU time and the statements asked so far.
+/// Where a turn of the core's thread began, beside its clock: the thread's CPU time, the statements asked so far and
+/// the pages SQLite read in from the files so far (none where unsaid, or the core reports nothing).
 struct TurnMark {
   cpu_us : Int64
   sql_n : Int64
   sql_us : Int64
+  cache_miss : Option[Int64]
 }
 
 fn turn_mark(sess : RuntimeSession) -> TurnMark {
   let t = sql::statements(sess.sh)
-  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us }
+  let cache_miss = if sess.core.client_reporting() == Some(false) { None } else { sql::total_cache_misses(sess.sh) }
+  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us, cache_miss }
 }
 
 /// A turn of a chat's opening, begun at `began` (`mark`), ended at `now`: counted in `t`.
@@ -397,6 +417,19 @@ fn ChatOpeningTrace::took(self : ChatOpeningTrace, sess : RuntimeSession, now : 
   let t = sql::statements(sess.sh)
   self.sql_n += ge0(t.calls - mark.sql_n)
   self.sql_us += ge0(t.us - mark.sql_us)
+  match turn_cache_miss(mark.cache_miss, sql::total_cache_misses(sess.sh)) {
+    Some(n) => self.cache_miss += n
+    None => self.cache_known = false
+  }
+}
+
+/// The pages SQLite read in from the files in a turn: what it had as the turn ended less as it began, none where
+/// either was unsaid (the shell does not count them, the core reports nothing).
+fn turn_cache_miss(from : Option[Int64], now : Option[Int64]) -> Option[Int64] {
+  match (from, now) {
+    (Some(a), Some(b)) => Some(if b > a { b - a } else { 0L })
+    _ => None
+  }
 }
 
 /// What `chat.project` holds beside the view's own making, none within another: the Markdown it read itself

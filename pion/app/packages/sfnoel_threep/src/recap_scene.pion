@@ -1,0 +1,518 @@
+// The page's renderer (`Ju`): scene assembly, the four-pass post (`Nu`), the snow drawn
+// over it, resize and `draw(t, options)`, ported one to one so a frame here matches the
+// page's frame at the same time and options.
+
+import "threep"
+
+///| `Nu`'s targets, quad and pass materials.
+struct Post {
+  r : threep::RenderTarget
+  a : threep::RenderTarget
+  o : threep::RenderTarget
+  l : threep::RenderTarget
+  scene : threep::Object3D
+  cam : threep::Object3D
+  quad : threep::Object3D
+  step_uv : threep::Uniform
+  bright : threep::Material
+  blur_soft : threep::Material
+  blur_haze : threep::Material
+  final_ : threep::Material
+}
+
+let post_vs : String = "varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}"
+
+///| `Nu(renderer, scene, camera, uniforms)`.
+fn post(n : Map[String, threep::Uniform]) -> Post {
+  let mk = fn(depth : Bool) {
+    let t = threep::RenderTarget::new(1, 1, depth_buffer=depth, min_filter=.Linear)
+    t.texture.mag_filter = .Linear
+    t
+  }
+  let r = mk(true)
+  let depth = threep::DepthTexture::new(1, 1)
+  let a = mk(false)
+  let o = mk(false)
+  let l = mk(false)
+  r.depth_texture = Some(depth)
+  r.depth_buffer = true
+  let c = threep::Scene::new()
+  let h = threep::OrthographicCamera::new(left=-1.0, right=1.0, top=1.0, bottom=-1.0, near=0.0, far=1.0)
+  let u = threep::Mesh::new(threep::PlaneGeometry::new(width=2.0, height=2.0), threep::MeshBasicMaterial::new())
+  u.frustum_culled = false
+  c.add(u)
+  let d = ue_v2(0.0, 0.0)
+  let f = threep::share_uniforms(n, [
+    ("stepUV", d),
+    ("screenTex", ue_tex(r.texture)),
+    ("depthTex", ue_tex(depth)),
+    ("pointTex", ue_tex(a.texture)),
+    ("softTex", ue_tex(o.texture)),
+    ("hazeTex", ue_tex(l.texture)),
+  ])
+  // (`Nu`: the four passes share one uniforms object)
+  let p = fn(body : String) { shader(post_vs, POST_FS_HEAD + body, threep::share_uniforms(f, []), depth_test=false, depth_write=false) }
+  Post::{
+    r,
+    a,
+    o,
+    l,
+    scene: c,
+    cam: h,
+    quad: u,
+    step_uv: d,
+    bright: p(POST_BRIGHT_BODY),
+    blur_soft: p("void main(){gl_FragColor=vec4(blur(pointTex,v,4.5),1.);}"),
+    blur_haze: p("void main(){gl_FragColor=vec4(blur(softTex,v,16.),1.);}"),
+    final_: p(POST_FINAL_BODY),
+  }
+}
+
+///| `S()`: targets sized to the drawing buffer.
+fn Post::resize(self : Post, w : Int, h : Int, dpr : Double) -> Unit {
+  self.r.samples = if (w * h).to_double() <= 8.65e6 && dpr < 1.76 { 4 } else { 0 }
+  self.r.set_size(w, h)
+  set_v2(self.step_uv, 1.0 / w.to_double(), 1.0 / h.to_double())
+  for tc in [(self.a, 2.5), (self.o, 5.0), (self.l, 12.0)] {
+    tc.0.set_size((w.to_double() / tc.1).ceil().to_int(), (h.to_double() / tc.1).ceil().to_int())
+  }
+}
+
+fn Post::pass(self : Post, renderer : threep::WebGLRenderer, m : threep::Material, target : Option[threep::RenderTarget]) -> Result[Unit, String] {
+  drawable_of(self.quad).material = m
+  match target {
+    Some(t) => renderer.set_render_target(target=t)
+    None => renderer.set_render_target()
+  }
+  renderer.render(self.scene, self.cam)
+}
+
+///| `L()`: the scene into `r`, bright pass, two blurs, the final composite to the screen.
+fn Post::render(self : Post, renderer : threep::WebGLRenderer, scene : threep::Object3D, camera : threep::Object3D) -> Result[Unit, String] {
+  renderer.set_render_target(target=self.r)
+  renderer.render(scene, camera)?
+  self.pass(renderer, self.bright, Some(self.a))?
+  self.pass(renderer, self.blur_soft, Some(self.o))?
+  self.pass(renderer, self.blur_haze, Some(self.l))?
+  self.pass(renderer, self.final_, None)
+}
+
+///| `draw(t, options)`'s options (the page's defaults).
+pub struct RecapDrawOptions {
+  cover : Bool
+  reduced : Bool
+  clean : Bool
+  embedded : Bool
+  opacity : Double
+  wind : Double
+  entry : Option[(Double, Double)]
+  year_view : Double
+  web : Bool
+  portrait : Bool
+}
+
+pub fn RecapDrawOptions::at(t : Double) -> RecapDrawOptions {
+  RecapDrawOptions::{
+    cover: false,
+    reduced: false,
+    clean: false,
+    embedded: false,
+    opacity: 1.0,
+    wind: t,
+    entry: None,
+    year_view: 0.0,
+    web: false,
+    portrait: false,
+  }
+}
+
+///| `xs`: the last caption's start.
+let caption_last : Double = oe_ + 8.52
+
+///| The 2026 Christmas recap scene (`Ju`'s closure): build once, then `draw` frames.
+pub struct RecapScene {
+  renderer : threep::WebGLRenderer
+  scene : threep::Object3D
+  camera : threep::Object3D
+  u : Map[String, threep::Uniform]
+  string : LightString
+  ribbon : () -> Unit
+  mascot : Mascot
+  fly : (Double) -> Unit
+  topper : Topper
+  sparks : SparkShow
+  post : Post
+  snow_scene : threep::Object3D
+  snow_cam : threep::Object3D
+  snow : Snow
+  mut width : Int
+  mut height : Int
+  mut ratio : Double
+  ///| The samples of the post's `r` the pipelines were made for (`compile`), -1 before the first frame.
+  mut compiled_for : Int
+}
+
+///| `tu()`: the shared uniforms and the 512 x 512 noise texture.
+fn shared_uniforms() -> Map[String, threep::Uniform] {
+  let i = ft(9812)
+  let e = Bytes::new(512 * 512 * 4)
+  for n in 0..<e.length() {
+    e[n] = i.next(lo=0.0, hi=256.0).floor().to_int().to_byte()
+  }
+  let t = threep::DataTexture::new(e, 512, 512)
+  t.wrap_s = .Repeat
+  t.wrap_t = .Repeat
+  t.min_filter = .LinearMipmapLinear
+  t.mag_filter = .Linear
+  t.generate_mipmaps = true
+  t.needs_update()
+  let u : Map[String, threep::Uniform] = Map::new()
+  u.set("uTime", ue_f(0.0))
+  u.set("uHover", ue_v2(0.0, 1.0))
+  u.set("uLit", ue_f(0.0))
+  u.set("uSky", ue_f(0.0))
+  u.set("uFlash", ue_f(0.0))
+  u.set("uHead", ue_v3(ge(0.0, 0.0, 0.0)))
+  u.set("uTurn", ue_f(0.0))
+  u.set("uOverview", ue_f(0.0))
+  u.set("uMotion", ue_f(1.0))
+  u.set("uNoise", ue_tex(t))
+  u.set("uSwing", ue_v3(ge(0.0, 0.0, 0.0)))
+  u.set("uBell", ue_f(-1.0))
+  u.set("uView", ue_v2(0.0, 0.0))
+  u.set("uMagic", ue_f(0.0))
+  u.set("uStar", ue_v3(ge(0.0, 11.4, 0.0)))
+  u.set("uPlayer", ue_v3(ge(0.0, 0.0, 0.0)))
+  u.set("uOrbit", ue_f(-1.0))
+  u.set("uAngle", ue_f(0.0))
+  u.set("uBase", ue_f(0.0))
+  u
+}
+
+///| The page's 1 x 1 night pixel standing in for the host backdrop (`Vu`).
+let night_pixel_png : String = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+fn b64_decode(s : String) -> Bytes {
+  let tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  let lut : Array[Int] = Array::make(256, -1)
+  for k in 0..<64 {
+    lut[tbl.code_unit_at(k)] = k
+  }
+  let out : Array[Int] = []
+  let mut acc = 0
+  let mut bits = 0
+  for k in 0..<s.length() {
+    let v = lut[s.code_unit_at(k)]
+    if v < 0 {
+      continue
+    }
+    acc = (acc << 6) | v
+    bits += 6
+    if bits >= 8 {
+      bits -= 8
+      out.push((acc >> bits) & 255)
+    }
+  }
+  let b = Bytes::new(out.length())
+  for k, v in out {
+    b[k] = v.to_byte()
+  }
+  b
+}
+
+///| Builds the scene and its renderer at `width` x `height` CSS pixels (`Ju` + first `D()`).
+pub fn RecapScene::new(width : Int, height : Int, dpr~ : Double = 1.0, dark~ : Bool = false) -> Result[RecapScene, String] {
+  let n = threep::WebGLRenderer::new(width.max(1), height.max(1))?
+  // (a scene that cannot be finished gives its renderer back: nothing of it is kept)
+  match recap_scene_build(n, width, height, dpr, dark) {
+    Ok(scene) => Ok(scene)
+    Err(e) => {
+      n.dispose()
+      Err(e)
+    }
+  }
+}
+
+fn recap_scene_build(n : threep::WebGLRenderer, width : Int, height : Int, dpr : Double, dark : Bool) -> Result[RecapScene, String] {
+  n.set_clear_color(threep::Color::black(), alpha=0.5)
+  let s = threep::Scene::new()
+  let r = threep::PerspectiveCamera::new(fov=40.0, aspect=1.0, near=0.18, far=325.0)
+  let a = shared_uniforms()
+  let prims = Prims::new()
+  let c = threep::Group::new()
+  let h = threep::Group::new()
+  s.add(c)
+  s.add(h)
+  let d = gu(c, a, prims)
+  gifts_and_bells(h, a, d, prims)
+  let f = uu(c, a)
+  let p = mascot(s, a, dark, d)
+  let b = fly_past(s, a, r, prims)
+  let g = topper(s, a)
+  let m = spark_show(s, a, d)
+  // Every transparent material blends premultiplied into the colour and keeps the
+  // destination alpha (the post reads alpha as the surface / mascot matte).
+  s.traverse(fn(o) {
+    match o.drawable() {
+      Some(dr) => {
+        let mat = dr.material
+        if mat.transparent && mat.blending.to_int() != threep::Blending::CustomBlending.to_int() {
+          let add = mat.blending.to_int() == threep::Blending::AdditiveBlending.to_int()
+          mat.blending = .CustomBlending
+          mat.blend_equation = .AddEquation
+          mat.blend_equation_alpha = Some(.AddEquation)
+          mat.blend_src = .SrcAlphaFactor
+          mat.blend_dst = if add { .OneFactor } else { .OneMinusSrcAlphaFactor }
+          mat.blend_src_alpha = Some(.ZeroFactor)
+          mat.blend_dst_alpha = Some(.OneFactor)
+        }
+      }
+      None => ()
+    }
+  })
+  let pp = threep::Scene::new()
+  let aa = threep::OrthographicCamera::new(left=-1.0, right=1.0, top=1.0, bottom=-1.0, near=0.0, far=1.0)
+  let host = threep::TextureLoader::new().parse(b64_decode(night_pixel_png))?
+  host.min_filter = .LinearMipmapLinear
+  a.set("uHost", ue_tex(host))
+  a.set("uReveal", ue_f(0.0))
+  a.set("uCover", ue_f(0.0))
+  a.set("uYearView", ue_f(0.0))
+  a.set("uStage", ue_f(1.0))
+  a.set("uOpacity", ue_f(1.0))
+  a.set("uFoot", ue_v3(ge(0.0, 0.0, 0.0)))
+  a.set("uClock", ue_f(0.0))
+  a.set("uShade", ue_f(1.0))
+  let ss = post(a)
+  let ll = snow(pp, a, ss.r.texture)
+  let scene = RecapScene::{
+    renderer: n,
+    scene: s,
+    camera: r,
+    u: a,
+    string: d,
+    ribbon: f,
+    mascot: p,
+    fly: b,
+    topper: g,
+    sparks: m,
+    post: ss,
+    snow_scene: pp,
+    snow_cam: aa,
+    snow: ll,
+    width,
+    height,
+    ratio: 1.0,
+    compiled_for: -1,
+  }
+  scene.resize(width, height, dpr~)?
+  Ok(scene)
+}
+
+///| Makes every pipeline a frame of the film can draw, each on the target it is drawn on, in one batch: the scene into
+///| the post's `r` (the sleigh, fireworks and ribbon hidden at first too, so none compiles in the middle of the film),
+///| each post pass on its own target, the snow on the screen. The screen is the target after. Done by the first frame
+///| and again only where a resize changed `r`'s samples (the scene is made at a placeholder size first).
+fn RecapScene::compile(self : RecapScene) -> Result[Unit, String] {
+  let post = self.post
+  self.renderer.begin_compile_batch()
+  let mut err : Option[String] = None
+  self.renderer.set_render_target(target=post.r)
+  match self.renderer.compile(self.scene, self.camera) {
+    Ok(_) => ()
+    Err(e) => err = Some(e)
+  }
+  if err is None {
+    for pass in [(post.bright, Some(post.a)), (post.blur_soft, Some(post.o)), (post.blur_haze, Some(post.l)), (post.final_, None)] {
+      drawable_of(post.quad).material = pass.0
+      match pass.1 {
+        Some(t) => self.renderer.set_render_target(target=t)
+        None => self.renderer.set_render_target()
+      }
+      match self.renderer.compile(post.scene, post.cam) {
+        Ok(_) => ()
+        Err(e) => {
+          err = Some(e)
+          break
+        }
+      }
+    }
+  }
+  if err is None {
+    self.renderer.set_render_target()
+    match self.renderer.compile(self.snow_scene, self.snow_cam) {
+      Ok(_) => ()
+      Err(e) => err = Some(e)
+    }
+  }
+  self.renderer.set_render_target()
+  match err {
+    Some(e) => {
+      self.renderer.cancel_compile_batch()
+      Err(e)
+    }
+    None => self.renderer.end_compile_batch()
+  }
+}
+
+///| `D(w, h, maxRatio)`.
+pub fn RecapScene::resize(self : RecapScene, e : Int, r : Int, dpr~ : Double = 1.0, max_ratio~ : Double = 2.0) -> Result[Unit, String] {
+  let w = e.max(1)
+  let h = r.max(1)
+  let ratio = dpr.min(max_ratio).min((3.36e6 / (w * h).to_double()).sqrt())
+  // (the size is the scene's only once the renderer took it: a refused one is asked again)
+  self.renderer.set_pixel_ratio(ratio)?
+  self.renderer.set_size(w, h)?
+  self.width = w
+  self.height = h
+  self.ratio = ratio
+  cam_of(self.camera).aspect = w.to_double() / h.to_double()
+  let (bw, bh) = self.renderer.drawing_buffer_size()
+  set_v2(uni(self.u, "uView"), bw.to_double(), bh.to_double())
+  self.post.resize(bw, bh, dpr)
+  Ok(())
+}
+
+pub fn RecapScene::drawing_buffer_size(self : RecapScene) -> (Int, Int) {
+  self.renderer.drawing_buffer_size()
+}
+
+fn with_elements(m : threep::Matrix4, f : (FixedArray[Double]) -> Unit) -> threep::Matrix4 {
+  let e = m.elements()
+  f(e)
+  threep::Matrix4::set(e[0], e[4], e[8], e[12], e[1], e[5], e[9], e[13], e[2], e[6], e[10], e[14], e[3], e[7], e[11], e[15])
+}
+
+///| `C(t, options)`: renders the frame at `t` into the drawing buffer.
+pub fn RecapScene::draw(self : RecapScene, ee : Double, opts : RecapDrawOptions) -> Result[Unit, String] {
+  let a = self.u
+  let g = fn(name : String) { uni(a, name) }
+  let r = self.camera
+  let cam = cam_of(r)
+  let rc = opts.cover
+  let ne = opts.year_view
+  let w = opts.opacity
+  let entry = match opts.entry {
+    Some((idle, start)) => Some(Entry::{ idle, start })
+    None => None
+  }
+  let he = cam.aspect
+  let ce = match entry {
+    Some(en) => ee - en.start
+    None => 0.0
+  }
+  let fe = match entry {
+    Some(en) => en.idle + ce
+    None => ee
+  }
+  let eb = if entry is Some(_) { kk(0.0, yi, ce) } else { 1.0 }
+  let k = if opts.reduced { 0.19 } else { 1.0 }
+  let oe = if rc { ct(-7.91, 1.08, ne) } else { ee - oe_ }
+  set_f(g("uMotion"), k)
+  set_f(g("uTime"), ee)
+  set_v2(g("uHover"), fe, eb)
+  set_f(g("uOverview"), if rc { ne } else { 0.0 })
+  set_f(g("uBell"), oe)
+  let lit = if rc { 0.74 * ne } else { kk(0.0, 0.105, oe) }
+  set_f(g("uLit"), lit)
+  set_f(g("uSky"), if rc { 0.148 + 0.562 * ne } else { 0.148 + eb * 0.064 * kk(0.0, 7.0, ee) + 0.788 * (0.53 * lit + 0.47 * kk(0.0, 1.2, oe)) })
+  let magic_film = 0.5 * kk(0.0, 5.0, ee) + 0.55 * kk(-0.13, 0.74, oe) - 0.74 * kk(1.1, 5.0, oe)
+  set_f(g("uMagic"), if rc { 0.5 } else if entry is Some(_) { ct(0.5, magic_film, eb) } else { magic_film })
+  set_f(g("uFlash"), if rc { 0.0 } else { kk(0.0, 0.085, oe) * (1.0 - kk(0.085, 0.72, oe)) * k })
+  set_f(g("uReveal"), 1.0)
+  set_f(g("uClock"), opts.wind)
+  set_f(g("uShade"), if opts.clean { 0.0 } else { 1.0 })
+  set_f(g("uCover"), if rc { 1.0 } else { 0.0 })
+  set_f(g("uYearView"), ne)
+  set_f(g("uStage"), if opts.embedded { 0.0 } else { 1.0 })
+  set_f(g("uOpacity"), if rc { 1.0 } else { w })
+  let mut swing = oi(if rc { ee * 0.69 } else { ee }, e=k, t=rc)
+  if eb < 1.0 {
+    swing = swing.lerp(oi(fe * 0.69, e=k, t=true), 1.0 - eb)
+  }
+  set_v3(g("uSwing"), swing)
+  set_v3(g("uStar"), ge(swing.x, ri, swing.z))
+  camera_at(r, a, ee, rc, s=opts.portrait, r=eb)
+  let narrow = opts.web && (he < 1.15 || self.width < 480)
+  if narrow && !rc && ee > caption_last - 2.68 && ne < 1.0 {
+    let z0 = kk(caption_last - 2.68, caption_last - 0.02, ee) * (1.0 - ne)
+    let z = 0.056 + 0.058 * kk(0.57, 0.88, he)
+    cam.projection_matrix = with_elements(cam.projection_matrix, fn(e) {
+      e[0] = e[0] * (1.0 - z0 * z)
+      e[5] = e[5] * (1.0 - z0 * z)
+      e[9] = e[9] - z0 * (z * 0.76)
+    })
+    cam.projection_matrix_inverse = cam.projection_matrix.invert()
+  }
+  if ne > 0.0 {
+    let zz = he < 1.13
+    let re = 1.0 - ne * (if zz { 0.209 + 0.17 * kk(0.55, 1.06, he) } else { 0.069 })
+    cam.projection_matrix = with_elements(cam.projection_matrix, fn(e) {
+      e[0] = e[0] * re
+      e[5] = e[5] * re
+      e[8] = e[8] - ne * (if zz { 0.0 } else { 0.46 })
+      e[9] = e[9] - ne * (if zz { 0.316 + 0.081 * kk(0.6, 1.1, he) } else { -0.111 })
+    })
+    cam.projection_matrix_inverse = cam.projection_matrix.invert()
+  }
+  let d = self.string
+  let de = if rc { idle_pose(ee, he, k) } else { rn(ee, he, k, d, entry) }
+  if entry is Some(_) {
+    de.entry = entry
+    de.idle = fe
+    de.blend = eb
+  }
+  if rc && w < 1.0 {
+    let z = 1.0 - w
+    de.pos = ge(de.pos.x - 3.6 * z, de.pos.y + 4.6 * z, de.pos.z - 16.4 * z)
+    de.bank = de.bank + 0.37 * z
+    de.size = de.size * w.max(0.001)
+  }
+  if ne > 0.0 && rc {
+    let z = rn(n_end + ee, he, k, d, None)
+    de.pos = de.pos.lerp(z.pos, ne)
+    de.pos = de.pos.with_y(de.pos.y + (ne * mt).sin() * 0.91)
+    de.mix_from(z, ne)
+    de.dock = ct(de.dock, z.dock, ne)
+  }
+  let turn = if rc { rr(0.0, e=k) + w * k * 0.325 * (0.35 * ee).sin() } else { ct(rr(0.0, e=k) + k * 0.325 * (0.35 * fe).sin(), rr(ee, e=k), eb) }
+  set_f(g("uTurn"), turn)
+  let orbit = if rc { -1.0 } else { uc(oe) }
+  set_f(g("uOrbit"), orbit)
+  set_f(g("uBase"), if rc { ne } else { kk(0.0, 1.0 / 6.0, orbit) })
+  set_v3(g("uHead"), ua(nc(d.at(orbit), turn), ee, swing, n=k))
+  (self.ribbon)()
+  set_v3(g("uPlayer"), de.pos)
+  self.mascot.update(a, d, ee, de, r, rc, ne)
+  self.topper.update(a, ee, rc, fe, eb)
+  self.sparks.update(a, r, d, ee, de, rc) |> ignore
+  (self.fly)(if ne > 0.001 || rc || ee < oe_ + 0.886 { -1.0 } else { js_mod(ee - oe_ - 0.886, 15.72) })
+  let ie = cam.project(ge(0.0, -0.34, 2.41))
+  let zf_ = ge(0.0, 0.0, 2.41).apply_matrix4(cam.matrix_world_inverse).z
+  set_v3(g("uFoot"), ge(0.5 + 0.5 * ie.x, 0.5 + 0.5 * ie.y, cam.projection_matrix.e5 / (-2.0 * zf_)))
+  if self.compiled_for != self.post.r.samples {
+    self.compile()?
+    self.compiled_for = self.post.r.samples
+  }
+  self.post.render(self.renderer, self.scene, r)?
+  self.snow.update(a)
+  self.renderer.auto_clear = false
+  let res = self.renderer.render(self.snow_scene, self.snow_cam)
+  self.renderer.auto_clear = true
+  res
+}
+
+///| The drawing buffer as top-down RGBA8 (premultiplied: the page's canvas is
+///| `premultipliedAlpha: true` and writes its final pass straight into it).
+pub fn RecapScene::read_rgba(self : RecapScene) -> Result[Bytes, String] {
+  self.renderer.read_pixels_rgba()
+}
+
+pub fn RecapScene::dispose(self : RecapScene) -> Unit {
+  self.renderer.dispose()
+}
+
+///| Writes the drawing buffer as PNG (offscreen evidence and tools).
+pub fn RecapScene::save_png(self : RecapScene, world : World, path : String) -> Result[Unit, String] {
+  self.renderer.save_png(world, path)
+}

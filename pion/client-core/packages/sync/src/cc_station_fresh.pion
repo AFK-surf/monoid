@@ -656,10 +656,32 @@ pub fn FreshWatch::on_workspace_focus(self : FreshWatch, mono_ms : Int64, wall_m
   false
 }
 
+fn ClientCore::fresh_in_view_snapshot(self : ClientCore) -> Option[Array[String]] {
+  let in_view = self.focus_workspaces()
+  if in_view.length() > 0 {
+    return Some(in_view)
+  }
+  let prefs = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => return None
+  }
+  match base_codec::json_get(prefs, "workspace") {
+    Some(base_codec::Json::Str(last)) => if last.length() == 0 || !self.history_owns(last) { None } else { Some([last]) }
+    _ => None
+  }
+}
+
 pub fn ClientCore::fresh_focus(self : ClientCore) -> Unit {
   let keys : Array[String] = []
   for st in self.client_reports.fresh.links.keys() { keys.push(st) }
-  for st in keys { self.fresh_link(st) }
+  if keys.length() > 0 {
+    let in_view = self.fresh_in_view_snapshot()
+    for st in keys {
+      let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+      let st_in_view = match in_view { None => true; Some(xs) => xs.contains(ws) }
+      self.fresh_link_with_in_view(st, st_in_view)
+    }
+  }
   let armed = self.client_reports.fresh.on_workspace_focus(self.rt.now(), self.fresh_wall_now())
   self.fresh_flush_emitted(armed)
 }
@@ -701,6 +723,10 @@ pub fn ClientCore::fresh_wake(self : ClientCore, away_ms : Int64, network : Bool
 }
 
 pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[Bool] = None, via : Option[String] = None) -> Unit {
+  self.fresh_link_with_in_view(st, self.history_in_view(st), resumed=resumed, via=via)
+}
+
+fn ClientCore::fresh_link_with_in_view(self : ClientCore, st : String, in_scope : Bool, resumed : Option[Bool] = None, via : Option[String] = None) -> Unit {
   let ev = self.station_events(st)
   let state = match ev { Some(e) => e.link.state; None => "connecting" }
   if state != "online" {
@@ -720,7 +746,7 @@ pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[B
     None => if state == "online" && self.client_reports.fresh.opening.contains(st) { ("checking", 0) } else { ("none", 0) }
   }
   let snap = FreshLinkSnap::{
-    in_scope: self.history_in_view(st),
+    in_scope,
     presumed_off,
     state,
     cause,
@@ -731,13 +757,4 @@ pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[B
   }
   let armed = self.client_reports.fresh.on_link(st, snap, self.rt.now(), self.fresh_wall_now())
   self.fresh_flush_emitted(armed)
-}
-
-pub fn ClientCore::fresh_try(self : ClientCore, st : String) -> Unit {
-  self.client_reports.fresh.on_try(st)
-}
-
-pub fn ClientCore::fresh_heard(self : ClientCore, st : String) -> Unit {
-  self.client_reports.fresh.on_heard(st, self.rt.now(), self.fresh_wall_now())
-  self.fresh_flush_emitted(false)
 }

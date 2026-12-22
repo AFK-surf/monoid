@@ -25,7 +25,7 @@ pub fn limited_for(retry_after_ms : Option[Int]) -> Int {
 }
 
 /// One bucket's gate (`limited.ts` `Gate`): until when it is closed, its timer's generation, and what waits for it by
-/// key (`workspace/<id>`, `feedback/<id>`, `lock/<id>`), asked again once each as it opens.
+/// key (`me`, `workspace/<id>`, `feedback/<id>`, `lock/<id>`), asked again once each as it opens.
 struct LimitGate {
   mut until : Int64
   mut gen : Int
@@ -180,7 +180,14 @@ fn ClientCore::limited_due(self : ClientCore, gate : LimitGate, gen : Int) -> Un
 
 /// One read that waited, asked again as its gate opens.
 fn ClientCore::limited_again(self : ClientCore, key : String) -> Unit {
-  if key.starts_with("workspace/") {
+  if key == "me" {
+    if !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() {
+      match self.on_limited_me {
+        Some(f) => f()
+        None => ()
+      }
+    }
+  } else if key.starts_with("workspace/") {
     let ws = key.slice(10, key.length())
     if self.can_read_workspace(ws) && self.links_workspace_now(ws) {
       match self.on_limited_workspace {
@@ -211,4 +218,9 @@ fn ClientCore::limited_again(self : ClientCore, key : String) -> Unit {
 /// How the host reads a workspace's view again as the account system's gate opens (`#workspaceAgain`).
 pub fn ClientCore::set_on_limited_workspace(self : ClientCore, cb : (String) -> Unit) -> Unit {
   self.on_limited_workspace = Some(cb)
+}
+
+/// How the host reconciles `/v1/me` again as the account system's gate opens.
+pub fn ClientCore::set_on_limited_me(self : ClientCore, cb : () -> Unit) -> Unit {
+  self.on_limited_me = Some(cb)
 }

@@ -549,6 +549,15 @@ test "Slice 2B-1 Invariant 3: merged effective account_doc(me) on out-of-order s
   }
   membership_must(me_req_id > 0L && ws_next_id > 0L, "initial WS connect triggers /v1/me reconcile + ws.next")
 
+  // Complete the initial single-flight `/v1/me` before testing the 403-triggered reconcile
+  sh.answer(
+    me_req_id,
+    base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
+    bytes=Some(base_codec::json_stringify(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS2, "W2", "owner")]).raw).to_bytes()),
+  )
+  let _ = rt.run_ready()
+  membership_must(me_commits == 1, "initial /v1/me committed once")
+
   // Push WorkspaceChanged event -> fetch `/v1/workspaces/ULID_WS2` -> 403 MUST trigger `/v1/me` reconcile (NOT drop)!
   sh.answer(ws_next_id, base_codec::json_obj([
     ("text", base_codec::json_str("{\"type\":\"workspace\",\"id\":\"" + ULID_WS2 + "\"}")),
@@ -568,25 +577,25 @@ test "Slice 2B-1 Invariant 3: merged effective account_doc(me) on out-of-order s
     bytes=Some("{\"error\":\"forbidden\"}".to_bytes()),
   )
   let _ = rt.run_ready()
-  let mut saw_403_me = false
+  let mut me_403_req_id = 0L
   for i in fetches_before_403..<pending.length() {
     if pending[i].1 == "fetch" && j_str(pending[i].2, "url").contains("/v1/me") {
-      saw_403_me = true
+      me_403_req_id = pending[i].0
     }
   }
-  membership_must(saw_403_me, "workspace 403 triggers /v1/me reconcile")
+  membership_must(me_403_req_id > 0L, "workspace 403 triggers /v1/me reconcile")
 
-  // Stop CloudSync (bumps `session_gen`) BEFORE answering `me_req_id`: stale callback MUST be dropped!
+  // Stop CloudSync (bumps `session_gen`) BEFORE answering `me_403_req_id`: stale callback MUST be dropped!
   let gen_before_stop = cs.session_gen()
   cs.stop()
   membership_must(cs.session_gen() == gen_before_stop + 1L, "stop() bumps session_gen immediately")
   sh.answer(
-    me_req_id,
+    me_403_req_id,
     base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
     bytes=Some(base_codec::json_stringify(mt_make_me("u-alice", "alice@still.fail", [(ULID_WS2, "W2", "owner")]).raw).to_bytes()),
   )
   let _ = rt.run_ready()
-  membership_must(me_commits == 0, "stale /v1/me callback after stop() dropped by session_gen fence")
+  membership_must(me_commits == 1, "stale /v1/me callback after stop() dropped by session_gen fence")
 
   // Rotate token dynamically and restart WS -> reconnect MUST use the new token!
   cs.set_origin_and_token("", "tok-rotated-2")
@@ -1284,11 +1293,71 @@ test "Slice 2B-1 R2: fresh me visibility, bidirectional me->ws merge, bind_accou
     base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "non-array ways_off rejected")
     _ => panic("parse json")
   }
-  let good_opt = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"emoji\":\"🚀\",\"icon\":null,\"relays\":[\"https://r1\"],\"ways_off\":[\"relay\"]}]}")
+  let good_opt = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":0,\"emoji\":\"🚀\",\"icon\":null,\"relays\":[\"https://r1\"],\"ways_off\":[\"relay\"]}]}")
   match good_opt {
     base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_ok(), "valid optional fields accepted")
     _ => panic("parse json")
   }
+  let bad_frac_rig = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":1.5}]}")
+  match bad_frac_rig {
+    base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "fractional rigs rejected")
+    _ => panic("parse json")
+  }
+  let bad_neg_rig = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":-1}]}")
+  match bad_neg_rig {
+    base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "negative rigs rejected")
+    _ => panic("parse json")
+  }
+  let bad_str_rig = base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rigs\":\"1\"}]}")
+  match bad_str_rig {
+    base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "non-number rigs rejected")
+    _ => panic("parse json")
+  }
+  for rev_json in ["0", "1797937333000"] {
+    match base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rev\":" + rev_json + "}]}") {
+      base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_ok(), "valid rev accepted: " + rev_json)
+      _ => panic("parse json")
+    }
+  }
+  for bad_rev in ["1.5", "-1", "\"1\"", "9007199254740992", "1e12"] {
+    match base_codec::json_parse("{\"user\":{\"sub\":\"u1\"},\"workspaces\":[{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1,\"rev\":" + bad_rev + "}]}") {
+      base_codec::JsonParseResult::Ok(j) => membership_must(parse_cloud_me_strict(j).is_err(), "bad rev rejected: " + bad_rev)
+      _ => panic("parse json")
+    }
+  }
+  let summary_with_rev = match base_codec::json_parse("{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"rigs\":2,\"members\":1,\"rev\":1797937333000}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse json")
+  }
+  let summary_row = merge_me_summary_into_workspace_row(None, summary_with_rev)
+  membership_must(base_codec::json_get(summary_row, "rev").is_none(), "summary-only row strips rev")
+  let detail_newer = match base_codec::json_parse("{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":[{\"id\":\"st-1\"}],\"members\":[],\"rev\":1797937333005}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse json")
+  }
+  let opt_u64 = fn(obj : base_codec::Json, key : String) -> Option[Int64] {
+    match base_codec::json_get(obj, key) {
+      Some(v) => json_non_neg_int64(v)
+      None => None
+    }
+  }
+  let merged_up = merge_workspace_summary_with_detail(summary_with_rev, detail_newer, None)
+  membership_must(opt_u64(merged_up, "rev") == Some(1797937333005L), "merge advances rev to detail rev")
+  membership_must(opt_u64(merged_up, "rigs") == Some(0L), "merge clears rigs when detail omits rigs")
+  let detail_older = match base_codec::json_parse("{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":[{\"id\":\"st-1\"}],\"members\":[],\"rev\":1797937333001}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse json")
+  }
+  let merged_keep = merge_workspace_summary_with_detail(merged_up, detail_older, None)
+  membership_must(opt_u64(merged_keep, "rev") == Some(1797937333005L), "merge never regresses rev")
+  let summary_no_rev = match base_codec::json_parse("{\"id\":\"" + ULID_WS1 + "\",\"name\":\"W1\",\"role\":\"owner\",\"created_at\":1,\"stations\":1,\"members\":1}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("parse json")
+  }
+  let merged_no_rev = merge_workspace_summary_with_detail(summary_no_rev, detail_newer, None)
+  membership_must(base_codec::json_get(merged_no_rev, "rev").is_none(), "merge keeps rev omitted when summary lacked it")
+  let synth = synthesize_workspace_summary_from_detail(ULID_WS1, detail_newer, None)
+  membership_must(opt_u64(synth, "rev") == Some(1797937333005L), "synthesize preserves detail rev")
 
   // 5. `chatRow` & `link.parse` dual-side authorization: moved pointer from readable W1/st-1 -> revoked W2/st-2!
   let _ = core.membership.bind_station_checked(ULID_WS1, "st-1")
@@ -1419,6 +1488,8 @@ test "Slice 2B-1 R3: outbound outbox & registry scrub on 401/switch, member demo
   ))
   core.downloads.serial += 1
   core.downloads.put(Download::{
+    purpose: "save",
+    persist: true,
     serial: core.downloads.serial,
     id: "chat\n" + ULID_WS1 + "/st-1\nchat:c-alice\nalice-secret-2.pdf",
     station: ULID_WS1 + "/st-1",

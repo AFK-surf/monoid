@@ -22,17 +22,17 @@ fn row_across_title_x(t : ui::Tester, title : String) -> Option[Double] {
 
 ///|
 /// A row of a chat (its tone `tone`'s) on its own on `platform`, drawn once.
-fn row_across_at(platform : Int, tone : signals::Signal[String]) -> ui::Tester {
+fn row_across_at(platform : Int, tone : signals::Signal[String], compact? : Bool, state_lead? : String, settled~ : Bool = false) -> ui::Tester {
   sfbase::reset()
   sf::set_words(sfbase::fill)
-  let base = sfbase::ChatItem::{ ..sample_chat(0), title: "A chat" }
+  let base = sfbase::ChatItem::{ ..sample_chat(0), title: "A chat", state_text: Some("Watching"), state_lead: state_lead.unwrap_or(""), settled }
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=platform, loc="src/sfpages/chat_row_across_wbtest.mbt:21:11-21:89@stillfail")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_across_wbtest.mbt:24:34-24:50@stillfail") |> ignore }, loc="src/sfpages/chat_row_across_wbtest.mbt:24:17-24:63@stillfail")
     let tips = sf::TipLayer::new(fn() { Some(popup) })
     let item = fn() { sfbase::ChatItem::{ ..base, tone: tone.get() } }
-    chat_row_node(root, sfbase::sample_source, tips, item, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    chat_row_node(root, sfbase::sample_source, tips, item, "agents", fn() { false }, .Side, fn() { 0 }, compact=fn() { compact.unwrap_or(false) }) |> ignore
   })
   t.draw()
   t
@@ -92,4 +92,37 @@ test "a chat row's title settles at once outside a transition (and as an answer)
     if !(told[1] == x1) { panic("assert_eq failed at chat_row_across_wbtest.mbt:84: an answer's mark in its place at once, platform \{platform}: \{repr_array(collections::arr_map(told, fn(x) { dmath::format_double_shortest(x) }))}") }
     t.assert_idle()
   }
+}
+
+///|
+test "folders: compact rows carry their second line mark only when the title has no mark" {
+  for lead in ["watch", "wait", "need", "archive", "done"] {
+    for compact in [true, false] {
+      let tone = signals::signal("")
+      let t = row_across_at(0, tone, compact~, state_lead=lead)
+      let label = match lead {
+        "watch" => "Watching"
+        "wait" => sf::t("web-main.status.waiting")
+        "need" => sf::t("web-main.chatMark.alert")
+        "done" => sf::t("web-main.status.done")
+        _ => sf::t("web-main.chatMark.settled")
+      }
+      let marks = fn() { collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role is view::Role::Image && s.label == label }).length() }
+      if marks() != (if compact && lead == "done" { 0 } else { 1 }) { panic("unexpected lead mark count: \{lead}, compact \{compact}, got \{marks()}") }
+      tone.set("busy")
+      t.run_for(ui::move_most_ms)
+      // A busy wait has a waiting ring with the same label as the lead.
+      if marks() != (if compact && lead != "wait" { 0 } else { 1 }) { panic("busy title and lead mark precedence: \{lead}, compact \{compact}, got \{marks()}") }
+    }
+  }
+}
+
+test "folders: compact done keeps the title slot and settled still shows archive" {
+  let title = fn(settled : Bool) {
+    let t = row_across_at(0, signals::signal(""), compact=true, state_lead="done", settled~)
+    let archive = sf::t("web-main.chatMark.settled")
+    if collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.role is view::Role::Image && s.label == archive }) != settled { panic("archive mark") }
+    collections::opt_unwrap(row_across_title_x(t, "A chat"))
+  }
+  if title(false) != title(true) { panic("compact title shifted") }
 }

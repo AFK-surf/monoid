@@ -1,0 +1,71 @@
+import "form"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+
+fn isolation_state(db : sql_db::Db) -> Array[Int] {
+  let stamp = match db.external_write_token() { Some(v) => v; None => panic("no file stamp") }
+  let flow = match db.outflow_chats_cache_gen() { Some(v) => v; None => panic("outflow commit") }
+  let projects = match sql_db::capture_projects_live_gens() { Some(v) => v; None => panic("project commit") }
+  let thread = match db.thread_project_cache_gens() { Some(v) => v; None => panic("thread commit") }
+  [
+    stamp.1, flow.1, projects.1, thread.1,
+    sql_db::outflow_chats_write_gen(),
+    sql_db::mesh_announcements_write_gen(),
+    sql_db::thread_ws_write_gen(),
+    sql_db::job_ws_write_gen(),
+    sql_db::jobs_schedule_write_gen(),
+    sql_db::projects_live_write_gen(),
+    sql_db::thread_project_write_gen(),
+    sql_db::session_paths_write_gen(),
+    sql_db::sessions_conv_write_gen(),
+    sql_db::profile_status_write_gen(),
+    sql_db::profile_status_told_seq(),
+    sql_db::pending_cards_write_gen(),
+    sql_db::jobs_added_gen(),
+    sql_db::opened_view_write_gen(),
+    sql_db::opened_view_told_seq(),
+    sql_db::answers_write_gen(),
+    sql_db::answers_told_seq(),
+    sql_db::usage_15m_hist_gen(),
+    sql_db::usage_15m_sess_gen(),
+    sql_db::usage_range_gen(),
+  ]
+}
+
+test "isolated writes T7 builds T8 rig and T9 records" (w : World) {
+  station_sys::set_world(w)
+  let dir = wsr_dir("isolation")
+  mb_init_db(dir)
+  let store = station_cloud::CloudStore::open(dir, disk_fs())
+  let db = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  wsr_must(db.set_journal_wal().is_ok(), "wal")
+  wsr_must(db.exec("CREATE TABLE seed(k INTEGER)").is_ok(), "seed WAL")
+  let builds = DeviceBuilds::new()
+  wsr_must(builds.ensure_loaded_checked(store, 10L) == Ok(10L), "builds cold")
+  wsr_must(db.has_schema("table", "device_builds").unwrap_or(false), "missing builds installed")
+  let before = isolation_state(db)
+  let rig = sql_db::rig_adds_write_gen()
+  let hot = DeviceBuilds::new()
+  wsr_must(hot.ensure_loaded_checked(store, 20L) == Ok(10L), "builds reload")
+  wsr_must(hot.sync_db(store, 20L) && hot.save_row(store, "dev", 42L, 20L), "builds write")
+  wsr_must(db.first("SELECT 1 FROM device_builds WHERE build=42", []).unwrap_or(None).is_some(), "build persisted")
+  wsr_must(isolation_state(db) == before && rig == sql_db::rig_adds_write_gen(), "builds invalidated main")
+  let records = WsRecordsStore::new(dir)
+  for i in 1..<3 {
+    let body = wsr_parsed("{\"ops\":[" + wsr_folder("folder", i.to_string(), "team") + "]}")
+    wsr_must(records.batch(WSR_WS, "lin@example.com", "me", i.to_int64(), body).is_ok(), "write records")
+    wsr_must(records.rev(WSR_WS) == i.to_int64(), "persisted revision")
+    records.close()
+    wsr_must(isolation_state(db) == before && rig == sql_db::rig_adds_write_gen(), "records invalidated main")
+  }
+  let put = fn() { write_persisted_rig_add(store, "w", "r", "owner", form::Json::Obj([]), None).is_ok() }
+  wsr_must(put(), "cold rig")
+  wsr_must(db.exec("ALTER TABLE rig_adds DROP COLUMN pin").is_ok(), "old rig schema")
+  wsr_must(put() && db.has_column("rig_adds", "pin").unwrap_or(false), "rig missing pin migration")
+  let ready = isolation_state(db)
+  let g = sql_db::rig_adds_write_gen()
+  wsr_must(put() && sql_db::rig_adds_write_gen() > g, "rig not published")
+  wsr_must(isolation_state(db) == ready, "rig invalidated unrelated caches")
+  db.close()
+}

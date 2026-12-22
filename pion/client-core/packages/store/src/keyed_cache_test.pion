@@ -1,0 +1,40 @@
+import "sql"
+
+test "keyed cache: settle, clear and reject incomplete generation spans" {
+  let db = rc_open(RowCacheMockDb::new())
+  let names = ["workspace", "account_doc"]
+  let g = DbGuard::new(names)
+  names.push("other")
+  rc_must(g.settle(db) is DbSettle::Reset && g.settle(db) is DbSettle::Kept, "settled")
+  let gens = [db.table_generation("workspace"), db.table_generation("account_doc")]
+  rc_must(!g.advance(db, [], gens) && !g.is_valid(), "short before")
+  let _ = g.settle(db)
+  rc_must(!g.advance(db, gens, [gens[0]]) && !g.is_current(db), "short after")
+  let cache : DbKeyedCache[Int] = DbKeyedCache::new(["workspace"], max_entries=2)
+  rc_must(cache.settle(db), "trusted")
+  cache.put("a", 1)
+  cache.put("b", 2)
+  cache.put("c", 3)
+  cache.clear()
+  rc_must(cache.entries.length() == 0 && cache.keys.length() == 0 && cache.next == 0 && !cache.is_current(db), "clear")
+  db.set_read_only(true)
+  rc_must(g.settle(db) is DbSettle::Unusable && !cache.settle(db), "read only")
+  db.close()
+}
+
+test "keyed cache: unbounded keys and negative hits" {
+  let db = rc_open(RowCacheMockDb::new())
+  let cache : DbKeyedCache[Option[String]] = DbKeyedCache::new(["workspace"])
+  let mut reads = 0
+  for _ in 0..<2 {
+    let value = unwrap_s(cache.get_or_try(db, "absent", fn() -> sql::SqlResult[Option[String]] {
+      reads += 1
+      sql::SqlResult::Ok(None)
+    }))
+    rc_must(value.is_none(), "negative")
+  }
+  cache.put("other", Some("v"))
+  cache.forget_prefix("abs")
+  rc_must(reads == 1 && cache.keys.length() == 0 && cache.entries.length() == 1, "no ring")
+  db.close()
+}

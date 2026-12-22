@@ -589,7 +589,7 @@ fn ClientCore::vault_auto_box(self : ClientCore, ws : String) -> Unit {
       let_go()
       done()
     }
-    let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && !self.membership.has_pending_auth_confirm(ws) }
+    let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && !self.workspace_cloud_confirm_pending(ws) }
     // (the account, the workspace or its permissions moved while it waited: nothing read of the keys kept)
     if !ok() {
       end()

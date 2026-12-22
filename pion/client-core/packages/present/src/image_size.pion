@@ -5,12 +5,6 @@
 
 import "base_codec"
 
-/// `headerSize`: a PNG's, GIF's or WebP's size, from its first bytes; none for any other kind or a header not
-/// understood.
-pub fn image_header_size(b : Bytes) -> Option[(Int, Int)] {
-  base_codec::media_header_size(b)
-}
-
 /// `exifTurned`: whether an APP1 note (`Exif\0\0`, then a TIFF) of `b` from `at`, `len` bytes, says the picture is
 /// shown turned a quarter (orientation 5-8); none for a note that is not EXIF or says no orientation.
 pub fn image_exif_turned(b : Bytes, at : Int, len : Int) -> Option[Bool] {

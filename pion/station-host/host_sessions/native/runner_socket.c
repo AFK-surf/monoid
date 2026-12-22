@@ -573,6 +573,12 @@ int host_agy_changed(int fd) {
     return changed;
 }
 
+// (the caller closes its socket itself)
+int host_agy_unwatch(int fd) {
+    (void)fd;
+    return 0;
+}
+
 typedef struct win_awake_entry {
     int id;
     HANDLE req;
@@ -706,8 +712,12 @@ int host_self_exe_path(char *out, int cap) {
 #include <pthread.h>
 #include <sys/event.h>
 #else
+#include <stdint.h>
 #include <sys/inotify.h>
 #include <sys/syscall.h>
+extern int host_dir_watch(const char *path, uint32_t mask);
+extern int host_dir_changed(int fd);
+extern void host_dir_unwatch(int fd);
 #endif
 
 #ifdef __APPLE__
@@ -957,21 +967,31 @@ int host_agy_watch(const char *dir) {
     }
     return start_kq_bridge(kq, dfd, 0);
 #else
-    int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-    if (fd < 0) return -1;
-    if (inotify_add_watch(fd, dir, IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE_SELF) < 0) {
-        close(fd);
-        return -1;
-    }
-    return fd;
+    // (on the process's one inotify instance, host_runtime dir_watch.c: never one a turn)
+    return host_dir_watch(dir, IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE_SELF);
 #endif
 }
 
 int host_agy_changed(int fd) {
+#ifdef __APPLE__
     char events[4096];
     int changed = 0;
     while (read(fd, events, sizeof events) > 0) changed = 1;
     return changed;
+#else
+    return host_dir_changed(fd) > 0;
+#endif
+}
+
+// The watch let go, its descriptor closed: 1, or 0 where the caller closes it itself (a kqueue's bridge).
+int host_agy_unwatch(int fd) {
+#ifdef __APPLE__
+    (void)fd;
+    return 0;
+#else
+    host_dir_unwatch(fd);
+    return 1;
+#endif
 }
 
 #include <dirent.h>
@@ -1127,7 +1147,7 @@ void host_awake_release(int pid) {
 }
 
 /* Verifies that `path` is a live, owner-only (0600), non-symlink AF_UNIX socket actively accepting connections
- * from a listener owned by the same effective UID (used to gate the Agy CONNECT proxy on `<data>/run/mcp.sock`). */
+ * from a listener owned by the same effective UID (used by mar to probe `<data>/run/mcp.sock`). */
 int host_unix_socket_listening(const char *path) {
     if (!path || !path[0]) return 0;
     struct sockaddr_un addr;
@@ -1383,7 +1403,7 @@ int r3arm(const char *path) {
   sqlite3_cancel_auto_extension((void (*)(void))r3capture);
   r3committed = 0;
   if (!r3reader || sqlite3_open(path, &r3writer) != 0) return 7;
-  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
+  if (sqlite3_exec(r3writer, "BEGIN IMMEDIATE;INSERT INTO pins(viewer,session,at) VALUES('person','eligible',1)", 0, 0, 0) != 0) return 8;
   return sqlite3_busy_handler(r3reader, r3release, 0);
 }
 int r3finish(void) { sqlite3_close(r3writer); r3writer = 0; r3reader = 0; return r3committed; }

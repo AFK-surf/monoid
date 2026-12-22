@@ -107,8 +107,8 @@ export type SignInDeps = {
     use(session: string, item: string, reason: string): Promise<string>;
     keep(session: string, site: string, reason: string, made: (request: string) => void, named?: { name?: string; about?: string }): Promise<string>;
   };
-  /// The link that opens a tab's screen in the app, where the station has pages.
-  screenLink(tab: string): string | null;
+  /// The link that opens a tab's screen in the app for `session`'s workspace, where the station has pages.
+  screenLink(tab: string, session?: string): string | null;
   /// The workspace a session's chat is in.
   workspace(session: string): string | null;
   now(): number;
@@ -446,7 +446,7 @@ export class SignIns {
 
   async #post(session: string, thread: SessionThread, x: SignInAsk, requireEmpty = false, signal?: AbortSignal): Promise<string | null> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
-    const link = this.#d.screenLink(x.tab);
+    const link = this.#d.screenLink(x.tab, session);
     const lang = stationLang();
     const text = [tr(lang, "station.signin.card.title", { site: x.site, reason: x.reason }), ...(stillfail ? [] : [link !== null ? tr(lang, "station.signin.card.hintLink", { link }) : tr(lang, "station.signin.card.hintApp")])].join("\n\n");
     const card = stillfail

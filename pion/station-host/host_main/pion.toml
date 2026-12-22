@@ -8,6 +8,7 @@ station_cloud = { path = "../../station-main/packages/station_cloud" }
 station_rules_bridge = { path = "../../station-main/packages/station_rules_bridge" }
 form = { path = "../../rules/packages/form" }
 lock = { path = "../../rules/packages/lock" }
+pair = { path = "../../rules/packages/pair" }
 host_vault = { path = "../host_vault" }
 host_passwords = { path = "../host_passwords" }
 host_mesh = { path = "../host_mesh" }
@@ -37,6 +38,7 @@ http1 = { workspace = true }
 net = { workspace = true }
 crypto = { workspace = true }
 proc = { workspace = true }
+os = { workspace = true }
 host_runtime = { path = "../host_runtime" }
 host_sessions = { path = "../host_sessions" }
 host_http = { path = "../host_http" }
@@ -57,3 +59,9 @@ libs = ["pthread"]
 [link.windows]
 c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "native/serial.c"]
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

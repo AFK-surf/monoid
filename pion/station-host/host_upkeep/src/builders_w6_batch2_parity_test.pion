@@ -12,8 +12,10 @@ import "locate"
 import "memory"
 import "sql_db"
 import "station_sys"
+import "host_shim"
 
-test "w6 builders-locate: unknown cancel, wrong-phase error, and Codex hints edge cases (empty said, dup id, missing seen)" {
+test "w6 builders-locate: unknown cancel, wrong-phase error, and Codex hints edge cases (empty said, dup id, missing seen)" (w : World) {
+  host_shim::set_world(w)
   let (parent, dir) = rw3_tmp("locw6")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db_path = dir + "/stillfail.db"
@@ -157,7 +159,8 @@ test "w6 builders-locate: unknown cancel, wrong-phase error, and Codex hints edg
   let _ = remove_tree_under_root(parent, dir)
 }
 
-test "w6 reader-contract-memory: memory::answer text hex ops, decide, scan/hash/have/asides, skillWrite/skillRead + traversal refusal, errors" {
+test "w6 reader-contract-memory: memory::answer text hex ops, decide, scan/hash/have/asides, skillWrite/skillRead + traversal refusal, errors" (w : World) {
+  host_shim::set_world(w)
   let (parent, dir) = rw3_tmp("memw6")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let host = memory::MemoryHost::new()
@@ -258,7 +261,8 @@ test "w6 reader-contract-memory: memory::answer text hex ops, decide, scan/hash/
   let _ = remove_tree_under_root(parent, dir)
 }
 
-test "w6 reader-contract-footprint: CJK filenames, invalid JSON/missing path/NUL refusal, and CACHEDIR.TAG/pyvenv.cfg regular vs dir" {
+test "w6 reader-contract-footprint: CJK filenames, invalid JSON/missing path/NUL refusal, and CACHEDIR.TAG/pyvenv.cfg regular vs dir" (w : World) {
+  host_shim::set_world(w)
   let (parent, root) = rw3_tmp("fpw6")
   // 1. UTF-8 CJK filenames + regular Cargo CACHEDIR.TAG + regular pyvenv.cfg
   let cjk_dir = root + "/项目-中文"

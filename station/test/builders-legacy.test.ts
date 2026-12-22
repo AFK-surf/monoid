@@ -1,5 +1,5 @@
-// `builders_legacy` (legacy-edits, legacy-said, session-backfill's 20 kinds) on the station's reader: the Fallback
-// repair loop, the 6 production session-backfill spawn sites, all 20 kinds and edge requests, chat-share's lone
+// `builders_legacy` (legacy-edits, legacy-said, session-backfill's 16 kinds) on the station's reader: the Fallback
+// repair loop, the 6 production session-backfill spawn sites, all 16 kinds and edge requests, chat-share's lone
 // surrogates and overflow, a CJK/emoji login_card_meta.offset resumed across processes mid-card, each held to
 // MoonBit's answers (fixtures/golden/builders-legacy.json, pion-golden.ts); and the static transaction guard.
 import assert from "node:assert/strict";
@@ -33,15 +33,13 @@ import { buildLegacySaid } from "../src/store/legacy-said-builder.ts";
 import { repairMergedEditLookup } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
 import { ChatShareIndexBuilder } from "../src/xshare/index-builder.ts";
-import { installArchivePolicyIndex } from "./reference/backfill/archive-policy-index.ts";
 import { installLegacyAgent } from "./reference/backfill/legacy-agent-build.ts";
-import { installDecisionSessionIndex } from "./reference/backfill/legacy-decision-session.ts";
-import { installDecisionTimeIndex } from "./reference/backfill/legacy-decision-time.ts";
 import { installLegacyLoginCards } from "./reference/backfill/legacy-login-cards.ts";
 import { installLegacySaid } from "./reference/backfill/legacy-said-build.ts";
 import { installPageLetterIndex } from "./reference/backfill/page-letter-index.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = golden("builders-legacy");
 const ASK_TIMEOUT_MS = 30_000;
@@ -117,7 +115,7 @@ function resolveBinaries(t: { skip: (msg: string) => void }): { realPion: string
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   return { realPion: resolve(realPion!) };
@@ -511,9 +509,9 @@ test("all 6 production session-backfill TS spawn sites spawn the station's still
   });
 });
 
-// ── Test 3: All 20 session-backfill kinds dual-engine 0-diff (including conversation-backfill) ──
+// ── Test 3: All 16 session-backfill kinds dual-engine 0-diff (including conversation-backfill) ──
 
-function seedAll20KindsDb(path: string, archiveDir: string): void {
+function seedAll16KindsDb(path: string, archiveDir: string): void {
   const store = Store.open(path, archiveDir);
   try {
     const db = store.db;
@@ -579,8 +577,6 @@ function seedAll20KindsDb(path: string, archiveDir: string): void {
       );
     }
     for (let i = 1; i <= 80; i++) {
-      db.prepare("INSERT INTO archive_policy(id,at,policy,author,summary,ws) VALUES (?,?,?,?,?,?)").run(i, i, "p", "a", "s", `W${i % 2}`);
-      db.prepare("INSERT INTO decision_checks(id,session,created_at,result) VALUES (?,?,?,?)").run(i, `s-${i}`, i * 2, "ok");
       db.prepare("INSERT INTO jobs(rowid,id,token,session_key,state,watch,pgid,name,command,cwd,port,started_at,log) VALUES(?,?,?,?,?,?,?,?,'','',NULL,?,'')").run(
         i,
         i % 5 === 0 ? `remote_${i}` : `j${i}`,
@@ -612,12 +608,6 @@ function seedAll20KindsDb(path: string, archiveDir: string): void {
     for (let n = 1; n <= 70; n++) {
       db.prepare("INSERT INTO page_letter_rows(thread,token,n) VALUES (?,?,?)").run(th1, "stale-tok", n);
     }
-    db.exec("DROP INDEX IF EXISTS archive_policy_by_ws; DROP INDEX IF EXISTS decision_checks_lately; DROP INDEX IF EXISTS decision_checks_session");
-    installArchivePolicyIndex(db);
-    installDecisionTimeIndex(db);
-    installDecisionSessionIndex(db);
-    db.exec("DROP INDEX legacy_decision_session_by_session");
-    installDecisionSessionIndex(db);
 
     // Drop active_watch_jobs / active_other_jobs and process_job_* so active-jobs and process-jobs run cold
     for (const r of db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'process_job_%' OR name LIKE 'active_%')").all() as { name: string }[]) {
@@ -638,26 +628,25 @@ function seedAll20KindsDb(path: string, archiveDir: string): void {
   }
 }
 
-test("all 20 session-backfill kinds + unknown/default/empty lines as MoonBit answered them", async (t) => {
+test("all 16 session-backfill kinds + unknown/default/empty lines as MoonBit answered them", async (t) => {
   const bins = resolveBinaries(t);
   if (!bins) return;
 
-  const dir = freshDir("all-20-kinds-");
+  const dir = freshDir("all-16-kinds-");
   const seedPath = join(dir, "seed.db");
-  seedAll20KindsDb(seedPath, join(dir, "seed-archive"));
+  seedAll16KindsDb(seedPath, join(dir, "seed-archive"));
 
   const pionPath = join(dir, "pion.db");
   copyFileSync(seedPath, pionPath);
 
   const pionProc = new BuilderProc(bins.realPion, "session-backfill", pionPath);
 
-  const ALL_20_KINDS = [
+  const ALL_16_KINDS = [
     "activity",
     "recovery",
     "awake",
     "legacy-said",
     "legacy-edits",
-    "legacy-policy",
     "directory",
     "chat-share",
     "sandbox",
@@ -667,9 +656,6 @@ test("all 20 session-backfill kinds + unknown/default/empty lines as MoonBit ans
     "legacy-agent",
     "legacy-login",
     "page-letter-gc",
-    "legacy-decision-time",
-    "legacy-decision-session",
-    "legacy-decision-session-repair",
     "conversation-backfill",
     "job-ends",
   ] as const;
@@ -680,15 +666,15 @@ test("all 20 session-backfill kinds + unknown/default/empty lines as MoonBit ans
     pionProc.writeRaw("\n");
     for (const edge of ['{"kind":"bogus-kind"}', '{"kind":123}', '{}', 'not-json']) {
       const pionR = await pionProc.ask(edge);
-      GOLDEN.check(`all 20 kinds: edge ${edge}`, pionR, `edge request ${edge} must match MB 0-diff`);
+      GOLDEN.check(`all 16 kinds: edge ${edge}`, pionR, `edge request ${edge} must match MB 0-diff`);
     }
 
-    for (const kind of ALL_20_KINDS) {
+    for (const kind of ALL_16_KINDS) {
       const req = JSON.stringify({ kind });
       let done = false;
       for (let step = 0; step < 30 && !done; step++) {
         const pionR = await pionProc.ask(req);
-        GOLDEN.check(`all 20 kinds: ${kind} step ${step}`, pionR, `kind=${kind} step=${step} reply 0-diff`);
+        GOLDEN.check(`all 16 kinds: ${kind} step ${step}`, pionR, `kind=${kind} step=${step} reply 0-diff`);
         assert.equal(pionR.error, undefined, `kind=${kind} step=${step} no error`);
         assert.equal(pionR.fallback, undefined, `kind=${kind} step=${step} no fallback`);
         done = pionR.done === true;
@@ -702,9 +688,9 @@ test("all 20 session-backfill kinds + unknown/default/empty lines as MoonBit ans
 
   // All tables but `thread_sessions` (whose `joined_at` uses the wall clock for conversation-backfill) as MoonBit left them.
   GOLDEN.check(
-    "all 20 kinds: tables but thread_sessions",
+    "all 16 kinds: tables but thread_sessions",
     snapshotAllTables(pionPath, new Set(["thread_sessions"])),
-    "all 20 kinds full SQLite tables + sqlite_master must match MB 0-diff",
+    "all 16 kinds full SQLite tables + sqlite_master must match MB 0-diff",
   );
 
   // `thread_sessions` as MoonBit left it, but the `joined_at` conversation-backfill stamps on the wall clock: in the
@@ -720,7 +706,7 @@ test("all 20 session-backfill kinds + unknown/default/empty lines as MoonBit ans
   const pionHomeBot2 = pionTs.filter((r) => r.session === "bot2:C99:1700000.1" && r.connect === "chat");
   assert.equal(pionHomeBot2.length, 1, "Pion must insert unique home thread_sessions row for merged bot2");
   GOLDEN.check(
-    "all 20 kinds: thread_sessions",
+    "all 16 kinds: thread_sessions",
     pionTs.map((r) => (r.session === "bot2:C99:1700000.1" && r.connect === "chat" ? { ...r, joined_at: "<wall>" } : { ...r })),
     "thread_sessions as MoonBit's, but the merged row's wall-clock joined_at",
   );

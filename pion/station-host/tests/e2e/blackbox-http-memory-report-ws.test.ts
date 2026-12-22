@@ -1,6 +1,6 @@
 // Black-box HTTP member-door parity tests (Batch 2B): memory-edit (413, BOM, 0600, joined symlink, 2-station sync),
 // feedback-notice (POST /threads/:id/report full payload, duplicate, 400/404, 502 cloud error),
-// workspaces-routes (multi-workspace isolation & per-workspace archive policy),
+// workspaces-routes (multi-workspace isolation),
 // and drive (pinned roots add/remove/reorder, stat, upload, range read, stage)
 // against the compiled `stillfail-station-pion` binary.
 import assert from "node:assert/strict";
@@ -221,7 +221,7 @@ test("blackbox HTTP: feedback-notice (POST /threads/:id/report on stable, payloa
   }
 });
 
-test("blackbox HTTP: workspaces-routes (w1 vs w2 list/batch/404 isolation & per-workspace archive policy)", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: workspaces-routes (w1 vs w2 list/batch/404 isolation)", { skip, timeout: 60000 }, async () => {
   const s = await bootSingle();
   try {
     const w1 = await s.ask(s.owner, "POST", "/sessions", { runtime: "claude", profile: "p", title: "Home chat" });
@@ -256,17 +256,6 @@ test("blackbox HTTP: workspaces-routes (w1 vs w2 list/batch/404 isolation & per-
     const batch = await s.ask(s.owner, "POST", "/batch", { gets: [`/sessions/${encodeURIComponent(k2)}`, `/sessions/${encodeURIComponent(k1)}`] });
     assert.equal(batch.status, 200, batch.text);
     assert.deepEqual(batch.json.answers.map((x: any) => x.status), [404, 200]);
-
-    // Per-workspace archive policy isolated between w1 and w2.
-    const opts = [{ name: "Archive", description: "Done", archive: true }, { name: "Keep", description: "Active", archive: false }];
-    const pol1 = await s.ask(s.owner, "PUT", "/automatic-decisions/policy", { policy: "Archive after 7 days in home.", options: opts });
-    assert.equal(pol1.status, 200, pol1.text);
-    const pol2 = await s.ask(s.joined, "PUT", "/automatic-decisions/policy", { policy: "Archive after 30 days in joined.", options: opts });
-    assert.equal(pol2.status, 200, pol2.text);
-    const ov1 = await s.ask(s.owner, "GET", "/overview");
-    const ov2 = await s.ask(s.joined, "GET", "/overview");
-    assert.equal(ov1.json.automaticDecisions?.policy?.policy ?? ov1.json.automaticDecisions?.policy?.text, "Archive after 7 days in home.");
-    assert.equal(ov2.json.automaticDecisions?.policy?.policy ?? ov2.json.automaticDecisions?.policy?.text, "Archive after 30 days in joined.");
   } finally {
     await s.close();
   }

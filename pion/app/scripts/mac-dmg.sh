@@ -3,11 +3,33 @@
 # a macOS drag-to-Applications .dmg from an already-signed .app bundle.
 # Zero AppleScript / Finder GUI dependency so headless CI runners never hang.
 #
-# Usage: mac-dmg.sh <path/to/App.app> <path/to/output.dmg> [VolumeName]
+# Usage: mac-dmg.sh --render-bg [cache_dir]
+#        mac-dmg.sh <path/to/App.app> <path/to/output.dmg> [VolumeName]
 set -euo pipefail
 
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SF_SRC="${SF_SRC:-$(cd "$D/../../.." && pwd)}"
+
+# Both brands read the same completed TIFF. Publish by rename, even on a cold cache.
+render_bg() {
+  local BG_CACHE_DIR=$1 BG_HASH
+  BG_HASH="$(shasum -a 256 "$D/mac-dmg-bg.swift" | cut -c1-12)"
+  BG_CACHE="$BG_CACHE_DIR/dmg-bg-$BG_HASH.tiff"
+  [ ! -f "$BG_CACHE" ] || return 0
+  (
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/sf-dmg-bg.XXXXXX")"
+    trap 'rm -rf "$WORK"; rm -f "$BG_CACHE.tmp.$$"' EXIT
+    swift "$D/mac-dmg-bg.swift" "$WORK/bg.png" "$WORK/bg@2x.png"
+    mkdir -p "$BG_CACHE_DIR"
+    tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$BG_CACHE.tmp.$$" >/dev/null
+    mv -f "$BG_CACHE.tmp.$$" "$BG_CACHE"
+  )
+}
+
+if [ "${1:-}" = --render-bg ]; then
+  render_bg "${2:-${SF_MAC_DMG_BG_CACHE_DIR:-.}}"
+  exit 0
+fi
 
 APP_PATH="${1:?usage: mac-dmg.sh <App.app> <output.dmg> [VolumeName]}"
 DMG_OUT="${2:?usage: mac-dmg.sh <App.app> <output.dmg> [VolumeName]}"
@@ -16,40 +38,56 @@ VOLNAME="${3:-$(basename "$APP_PATH" .app)}"
 [ -d "$APP_PATH" ] || { echo "mac-dmg.sh: app bundle not found: $APP_PATH" >&2; exit 1; }
 APP_BASENAME="$(basename "$APP_PATH")"
 
+# hdiutil tried again over SF_MAC_DMG_RETRY_SLEEPS' waits (seconds, one try after each: 2 4 6 8 10, six tries over 30 s,
+# as long as diskimagesiod on a macos-26 runner was seen to take to let an image go). A convert tried again first
+# detaches rw.dmg, should one EAGAIN have left it attached; the last failure says what hdiutil has attached.
+RETRY_SLEEPS="${SF_MAC_DMG_RETRY_SLEEPS:-2 4 6 8 10}"
 retry_hdiutil() {
-  local attempt
-  for attempt in 1 2 3; do
+  local attempt=1 tries wait
+  # shellcheck disable=SC2086 # (one word a wait)
+  tries=$(( $(printf '%s\n' $RETRY_SLEEPS | grep -c .) + 1 ))
+  # shellcheck disable=SC2086
+  for wait in $RETRY_SLEEPS ""; do
     if hdiutil "$@"; then
       return 0
     fi
-    if [ "$attempt" -lt 3 ]; then
-      echo "mac-dmg.sh: hdiutil $1 failed (attempt $attempt/3); retrying in 2s" >&2
-      sleep 2
-    fi
+    [ -n "$wait" ] || break
+    echo "mac-dmg.sh: hdiutil $1 failed (attempt $attempt/$tries); retrying in ${wait}s" >&2
+    [ "$1" != convert ] || detach_image || true
+    sleep "$wait"
+    attempt=$((attempt + 1))
   done
+  echo "mac-dmg.sh: hdiutil $1 failed $tries times; hdiutil info:" >&2
+  hdiutil info >&2 || true
   return 1
 }
 
+render_bg "${SF_MAC_DMG_BG_CACHE_DIR:-$(dirname "$DMG_OUT")}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/sf-dmg.XXXXXX")"
 RW_DMG="$WORK/rw.dmg"
 
-# hdiutil's create, attach, detach, convert and verify (a few seconds) run one image at a time on a Mac: two at once
-# (.github/release-desktop-both.sh makes still.fail's and monoid's beside each other) leave diskimagesiod answering
-# EAGAIN or an eject unfinished. A flock on one file (fd 9) is held from create to verify alone, never over the
-# signing and notarizing after it, and is let go by the kernel with the last process holding it: one killed leaves
-# nothing to reclaim. Waited for SF_MAC_DMG_LOCK_WAIT_S (90) at most, then gone on without, as before there was one;
+# Keep create through detach serial across brands to avoid diskimagesiod EAGAIN and incomplete ejects.
+# Once detached, each brand can compress and verify its own image while the other mounts its volume.
+# The kernel releases fd 9 on exit. After SF_MAC_DMG_LOCK_WAIT_S (90), proceed without the lock.
 # SF_MAC_DMG_LOCK names another lock file (a test's own).
 HDIUTIL_LOCK="${SF_MAC_DMG_LOCK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sf-mac-dmg-hdiutil.lock}"
 HDIUTIL_LOCK_WAIT_S="${SF_MAC_DMG_LOCK_WAIT_S:-90}"
 LOCKED=""
 lock_hdiutil() {
-  exec 9>>"$HDIUTIL_LOCK"
+  # (read and write: the holder writes itself into the lock file the moment it has it, through fd 9, so one waiting
+  # names it rather than finding the file still empty)
+  exec 9<>"$HDIUTIL_LOCK"
   if python3 -c '
-import fcntl, signal, sys
-wait, path = max(1, int(sys.argv[1])), sys.argv[2]
+import fcntl, os, signal, sys
+wait, path, volname = max(1, int(sys.argv[1])), sys.argv[2], sys.argv[3]
+def mine():
+    os.ftruncate(9, 0)
+    os.lseek(9, 0, os.SEEK_SET)
+    os.write(9, f"{os.getppid()} {volname}\n".encode())
+    sys.exit(0)
 try:
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    sys.exit(0)
+    mine()
 except BlockingIOError:
     pass
 try:
@@ -62,9 +100,10 @@ def late(*_):
 signal.signal(signal.SIGALRM, late)
 signal.alarm(wait)
 fcntl.flock(9, fcntl.LOCK_EX)
-' "$HDIUTIL_LOCK_WAIT_S" "$HDIUTIL_LOCK"; then
+signal.alarm(0)
+mine()
+' "$HDIUTIL_LOCK_WAIT_S" "$HDIUTIL_LOCK" "$VOLNAME"; then
     LOCKED=1
-    printf '%s %s\n' "$$" "$VOLNAME" > "$HDIUTIL_LOCK"
   else
     echo "mac-dmg.sh: $HDIUTIL_LOCK still held after ${HDIUTIL_LOCK_WAIT_S} s; going on without it" >&2
     exec 9>&-
@@ -116,7 +155,17 @@ detach_image() {
 ATTACHED=""
 ATTACH_DEV=""
 MOUNT_POINT=""
+COMPRESS_SIGNALED=0
+signal_compress_done() {
+  local fifo=${SF_MAC_DMG_COMPRESS_DONE_FIFO:-}
+  if [ "$COMPRESS_SIGNALED" = 0 ] && [ -n "$fifo" ] && [ -p "$fifo" ]; then
+    COMPRESS_SIGNALED=1
+    # Open both ends so even a stale FIFO without a reader cannot block a standalone run.
+    printf 'go\n' 1<>"$fifo" || true
+  fi
+}
 cleanup() {
+  signal_compress_done
   if [ -n "$ATTACHED" ]; then
     detach_image || echo "mac-dmg.sh: $RW_DMG left attached" >&2
   fi
@@ -125,35 +174,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-STAGE="$WORK/stage"
-mkdir -p "$STAGE/.background"
-
-# 1. Render HiDPI background TIFF (cached by mac-dmg-bg.swift hash beside DMG_OUT to avoid recompiling Swift on warm hosts).
-BG_HASH="$(shasum -a 256 "$D/mac-dmg-bg.swift" | cut -c1-12)"
-BG_CACHE="$(dirname "$DMG_OUT")/dmg-bg-$BG_HASH.tiff"
-if [ ! -f "$BG_CACHE" ]; then
-  swift "$D/mac-dmg-bg.swift" "$WORK/bg.png" "$WORK/bg@2x.png"
-  mkdir -p "$(dirname "$BG_CACHE")"
-  # (its own name until whole: two runs beside each other on one directory never write into one file)
-  tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$BG_CACHE.tmp.$$" >/dev/null
-  mv -f "$BG_CACHE.tmp.$$" "$BG_CACHE"
-fi
-cp "$BG_CACHE" "$STAGE/.background/background.tiff"
-
-# 2. Stage signed .app bundle, /Applications symlink, and volume icon.
-ditto "$APP_PATH" "$STAGE/$APP_BASENAME"
-ln -s /Applications "$STAGE/Applications"
-if [ -f "$APP_PATH/Contents/Resources/AppIcon.icns" ]; then
-  cp "$APP_PATH/Contents/Resources/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
-fi
-
-# 3. Create writable HFS+ disk image sized with generous headroom for .DS_Store and HFS+ catalog.
-STAGE_KB="$(du -sk "$STAGE" | awk '{print $1}')"
+# Size the empty HFS+ image before taking the lock. Leave room for the catalog and layout.
+APP_KB="$(du -sk "$APP_PATH" | awk '{print $1}')"
+BG_KB="$(du -sk "$BG_CACHE" | awk '{print $1}')"
+STAGE_KB=$(( APP_KB + BG_KB ))
 IMAGE_KB=$(( STAGE_KB + STAGE_KB / 4 + 32768 ))
 lock_hdiutil
-retry_hdiutil create -quiet -ov -srcfolder "$STAGE" -volname "$VOLNAME" -fs HFS+ -size "${IMAGE_KB}k" -format UDRW "$RW_DMG"
+retry_hdiutil create -quiet -ov -volname "$VOLNAME" -fs HFS+ -size "${IMAGE_KB}k" -type UDIF "$RW_DMG"
 
-# 4. Attach read-write (nobrowse, no Finder GUI needed), hide metadata, set custom volume icon bit, and write .DS_Store.
+# Copy the app and write the layout in one mount to avoid a second eject under the lock.
 # The mount point stays /Volumes/<VOLNAME>: the background's alias names it (mac-dmg-layout.py).
 ATTACHED=1
 for attempt in 1 2 3; do
@@ -177,8 +206,16 @@ MOUNT_POINT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '$1 ~ /^\/dev\/disk/ && 
   exit 1
 }
 
-chflags hidden "$MOUNT_POINT/.background" 2>/dev/null || true
-if [ -f "$MOUNT_POINT/.VolumeIcon.icns" ]; then
+# Keep Spotlight off the volume before copying the app. Indexing can delay the eject.
+: > "$MOUNT_POINT/.metadata_never_index"
+chflags hidden "$MOUNT_POINT/.metadata_never_index" 2>/dev/null || true
+mkdir -p "$MOUNT_POINT/.background"
+cp "$BG_CACHE" "$MOUNT_POINT/.background/background.tiff"
+chflags hidden "$MOUNT_POINT/.background" "$MOUNT_POINT/.background/background.tiff" 2>/dev/null || true
+ditto "$APP_PATH" "$MOUNT_POINT/$APP_BASENAME"
+ln -s /Applications "$MOUNT_POINT/Applications"
+if [ -f "$APP_PATH/Contents/Resources/AppIcon.icns" ]; then
+  cp "$APP_PATH/Contents/Resources/AppIcon.icns" "$MOUNT_POINT/.VolumeIcon.icns"
   chflags hidden "$MOUNT_POINT/.VolumeIcon.icns" 2>/dev/null || true
   # Set kHasCustomIcon (0x0400) in the volume root's 32-byte FinderInfo xattr (bytes 8..9).
   xattr -wx com.apple.FinderInfo \
@@ -194,19 +231,21 @@ python3 "$D/mac-dmg-layout.py" \
 
 # Prevent Spotlight/fsevents clutter inside the read-only image.
 rm -rf "$MOUNT_POINT/.fseventsd" "$MOUNT_POINT/.Trashes" 2>/dev/null || true
-sync
 
 detach_image || { echo "mac-dmg.sh: $RW_DMG is still attached after 6 detaches" >&2; exit 1; }
 ATTACHED=""
 MOUNT_POINT=""
 ATTACH_DEV=""
+unlock_hdiutil
 
-# 5. Convert to compressed read-only UDZO image (zlib-level=6 balances speed and size) and verify integrity.
+# 5. Compress the read-only image with LZMA (ULMO) before signing.
 mkdir -p "$(dirname "$DMG_OUT")"
 rm -f "$DMG_OUT"
-retry_hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=6 -ov -o "$DMG_OUT" >/dev/null
-retry_hdiutil verify "$DMG_OUT" >/dev/null
-unlock_hdiutil
+retry_hdiutil convert "$RW_DMG" -format ULMO -ov -o "$DMG_OUT" >/dev/null
+# release.sh verifies the final signed image.
+if [ "${SF_MAC_DMG_SKIP_PRE_VERIFY:-}" != 1 ]; then
+  retry_hdiutil verify "$DMG_OUT" >/dev/null
+fi
 
 # 6. Sign DMG (Developer ID + timestamp when releasing, else ad-hoc) and single-pass notarize + best-effort staple.
 SIGN_HOW=(--timestamp=none)
@@ -215,6 +254,7 @@ case "${MAC_SIGN_IDENTITY:-}" in
 esac
 codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${SIGN_HOW[@]}" "$DMG_OUT"
 codesign --verify --verbose=2 "$DMG_OUT" 2>&1 | sed 's/^/dmg-codesign: /'
+signal_compress_done
 
 case "${MAC_SIGN_IDENTITY:-}" in
   "Developer ID Application:"*)

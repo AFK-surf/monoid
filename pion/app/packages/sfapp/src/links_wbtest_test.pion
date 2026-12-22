@@ -197,21 +197,101 @@ test "a link to this chat's own item with ?service=: only its web service over t
 }
 
 ///|
-test "a web service's own page's link (/w/…/s/…/services/<job>): the service over this chat; another workspace's, over its Home" {
+test "a web service's own page's link (/w/…/s/…/services/<job>): in-app keeps this chat and workspace (even cross-workspace); outside switches workspace over its Home" {
   let calls : Array[Made] = []
   let t = links_core(calls, "chat")
+  let here = top_chat()
   sfbase::open_link("https://app.still.fail/w/ws1/s/st1/services/j-web")
   let pages = sfbase::app.nav.pages()
   if !(pages.length() == 3) { panic("assert_eq failed at links_wbtest.mbt:182") }
   if !(pages[1] is .Chat(_)) { panic("assertion failed at links_wbtest.mbt:183: expected true") }
   if !(pages[2] == sfbase::Page::Service("ws1/st1", "j-web")) { panic("assertion failed at links_wbtest.mbt:184: expected true") }
   if !(t.opened().length() == 0) { panic("assert_eq failed at links_wbtest.mbt:185") }
+  if !(sfbase::go_back()) { panic("assertion failed: back from same-ws service link") }
+  t.run_for(ui::move_most_ms)
+  if !(top_chat() == here) { panic("assertion failed: back from same-ws service link returns to originating chat") }
+
+  let picked = sfbase::app.picked.get()
   sfbase::open_link("https://app.still.fail/w/ws2/s/st9/services/j-x")
+  if !(sfbase::app.picked.get() == picked) { panic("assertion failed: in-app cross-ws service link keeps workspace") }
+  let pages = sfbase::app.nav.pages()
+  if !(pages.length() == 3) { panic("assertion failed: in-app cross-ws service link pushes over originating chat") }
+  if !(pages[1] == sfbase::Page::Chat(collections::opt_unwrap(here))) { panic("assertion failed: originating chat stays under cross-ws service page") }
+  if !(pages[2] == sfbase::Page::Service("ws2/st9", "j-x")) { panic("assertion failed: cross-ws service page on top") }
+  if !(sfbase::go_back()) { panic("assertion failed: back from cross-ws service link") }
+  t.run_for(ui::move_most_ms)
+  if !(top_chat() == here) { panic("assertion failed: back from cross-ws service link returns to originating chat") }
+
+  sfbase::open_link_in(collections::opt_unwrap(sfbase::link_src.v), "https://app.still.fail/w/ws2/s/st9/services/j-x", outside=true)
   if !(sfbase::app.picked.get() == "ws2") { panic("assert_eq failed at links_wbtest.mbt:187") }
   let pages = sfbase::app.nav.pages()
   if !(pages.length() == 2) { panic("assert_eq failed at links_wbtest.mbt:189") }
   if !(pages[0] == .Home) { panic("assertion failed at links_wbtest.mbt:190: expected true") }
   if !(pages[1] == sfbase::Page::Service("ws2/st9", "j-x")) { panic("assertion failed at links_wbtest.mbt:191: expected true") }
+}
+
+///|
+test "iOS: returning from a failed service link (same-ws and cross-ws, narrow and wide) keeps the originating chat" {
+  for layout in [(390.0, 844.0, "narrow"), (1280.0, 800.0, "wide")] {
+    for path in ["/w/ws1/s/st1/services/j-fail", "/w/ws2/s/st9/services/j-fail"] {
+      new_run()
+      let base = sffixture::fixture("chat")
+      let err_json = codec::Json::Object(collections::ordered_map_from_array([
+        ("code", codec::Json::String("not_found")),
+        ("message", codec::Json::String("此 station 不在列表中")),
+      ]))
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "job" {
+          return sfbase::Topic::{ value: Option::None, error: Some(err_json), version: 1 }
+        }
+        base.topic(name, params).get().snapshot()
+      }, call: fn(name, params, done) {
+        if name == "link.parse" {
+          done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
+        } else {
+          (base.call)(name, params, done)
+        }
+      } }
+      let origin = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+      sfbase::open_chat(origin)
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=layout.0, h=layout.1, platform=1, loc="src/sfapp/links_wbtest_test.pion:service-fail@stillfail")
+      t.check_looks(false)
+      t.run_for(ui::move_most_ms)
+
+      let picked = sfbase::app.picked.get()
+      sfbase::open_link("https://app.still.fail" + path)
+      t.run_for(ui::move_most_ms)
+      if !(sfbase::app.picked.get() == picked) {
+        panic("\{layout.2} \{path}: workspace must stay \{picked}")
+      }
+      if !(sfbase::go_back()) {
+        panic("\{layout.2} \{path}: back must succeed")
+      }
+      t.run_for(ui::move_most_ms)
+      if !(top_chat() == Some(origin)) {
+        panic("\{layout.2} \{path}: expected originating chat s-c1 after back, got " + sfbase::page_kind(sfbase::app.nav.top()))
+      }
+    }
+  }
+}
+
+///|
+test "iOS narrow: returning from a screen link returns to the originating chat" {
+  let calls : Array[Made] = []
+  let t = links_core(calls, "chat", w=390.0, h=844.0, platform=1, as_host=true)
+  let origin = top_chat()
+  sfbase::open_link("https://app.still.fail/w/ws1/s/st1/screen/missing-screen")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Screen(_)) {
+    panic("expected Screen page on top")
+  }
+  if !(sfbase::go_back()) {
+    panic("expected back from Screen page to succeed")
+  }
+  t.run_for(ui::move_most_ms)
+  if !(top_chat() == origin) {
+    panic("expected originating chat after returning from Screen page")
+  }
 }
 
 ///|
@@ -728,7 +808,7 @@ test "the invitation's link is pasted in a field whose hint is one of this produ
 
 ///|
 test "a browser's tab loaded on a chat's link: said to the page as where the app starts, in place, and the act after it an entry" {
-  // (the page says its link before the app's first frame, as it loads: web/src/mbui/core.ts tellLink)
+  // (the page says its link before the app's first frame, as it loads: web/src/app/core.ts tellLink)
   let t = links_core([], "home", w=1280.0, h=840.0, platform=4)
   t.post(sfbase::web_page_channel, "{\"led\":true}")
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")

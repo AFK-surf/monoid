@@ -41,16 +41,17 @@ pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000)
       }
     }
     match proc::child_wait(w, child)? {
-      Exited(c) => { let m = code.lock(); m.set("code", c); code.unlock() }
-      _ => { let m = code.lock(); m.set("code", -1); code.unlock() }
+      Exited(c) => { code.with_lock(fn(m) { m.set("code", c) }) }
+      _ => { code.with_lock(fn(m) { m.set("code", -1) }) }
     }
     Ok(())
   })
   let said = station_common::bytes_concat_all(err).to_string()
   match ran { Err(e) => return Err(if said.trim() != "" { said.trim() } else { e }); Ok(_) => () }
-  let m = code.lock()
-  let c = m.get("code").unwrap_or(-1)
-  code.unlock()
+  let c = code.with_lock(fn(m) {
+    let c = m.get("code").unwrap_or(-1)
+    c
+  })
   if c != 0 { return Err(if said.trim() != "" { said.trim() } else { "git exited " + c.to_string() }) }
   Ok(station_common::bytes_concat_all(out).to_string())
 }
@@ -86,10 +87,7 @@ fn repos_made(w : World, data : String) -> Array[(String, base_codec::Json)] {
 }
 
 fn repos_made_change(w : World, data : String, change : (Array[(String, base_codec::Json)]) -> Unit) -> Result[Unit, String] {
-  let _ = MOVE_REPOS_LOCK.lock()
-  let r = repos_made_write(w, data, change)
-  MOVE_REPOS_LOCK.unlock()
-  r
+  MOVE_REPOS_LOCK.with_lock(fn(_) { repos_made_write(w, data, change) })
 }
 
 // (under MOVE_REPOS_LOCK)
@@ -125,20 +123,21 @@ pub fn move_repo_clone(w : World, data : String, url : String, named : String) -
   let cloned = repo_git(w, repos, args, ms=REPO_GIT_MS)
   match cloned { Err(e) => { repo_remove_tree(repos + "/" + temp); return Err(e) }; Ok(_) => () }
   // (its name chosen, put there and kept as made in one hold: two clones made at once never take one name)
-  let _ = MOVE_REPOS_LOCK.lock()
-  let mut name = base
-  let mut n = 2
-  while station_sys::lstat_raw(repos + "/" + name).is_some() {
-    name = base + "-" + n.to_string()
-    n = n + 1
-  }
-  let placed = station_sys::rename(repos + "/" + temp, repos + "/" + name)
-  let kept = if placed {
-    repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
-      base_codec::json_obj_set(made, url, base_codec::json_obj([("dir", base_codec::json_str(repos + "/" + name)), ("made", base_codec::json_bool(true))]))
-    })
-  } else { Err("the clone of " + url + " could not be put in place") }
-  MOVE_REPOS_LOCK.unlock()
+  let kept = MOVE_REPOS_LOCK.with_lock(fn(_) {
+    let mut name = base
+    let mut n = 2
+    while station_sys::lstat_raw(repos + "/" + name).is_some() {
+      name = base + "-" + n.to_string()
+      n = n + 1
+    }
+    let placed = station_sys::rename(repos + "/" + temp, repos + "/" + name)
+    let dir = repos + "/" + name
+    if placed {
+      repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
+        base_codec::json_obj_set(made, url, base_codec::json_obj([("dir", base_codec::json_str(dir)), ("made", base_codec::json_bool(true))]))
+      })
+    } else { Err("the clone of " + url + " could not be put in place") }
+  })
   repo_remove_tree(repos + "/" + temp)
   kept
 }

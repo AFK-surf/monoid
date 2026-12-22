@@ -6,7 +6,7 @@ import "ui"
 /// test before it: xshare_wbtest's menu was made in English after station_peek_wbtest's English screen (main b80ec9fc's
 /// day's run, 43674422230).
 test "a run begun after an English Tester says its words as a run with no language said does" {
-  let t = ui::Tester::new(fn(_c) { }, env=[("MBUI_LOCALE", "en")], loc="src/sfapp/new_run_host_wbtest.mbt:6:11-6:68@stillfail")
+  let t = ui::Tester::new(fn(_c) { }, env=[("STILLFAIL_LOCALE", "en")], loc="src/sfapp/new_run_host_wbtest.mbt:6:11-6:68@stillfail")
   t.frame()
   if !(sf::language() == "en") { panic("assert_eq failed at new_run_host_wbtest.mbt:8") }
   new_run()

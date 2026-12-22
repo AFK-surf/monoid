@@ -1,3 +1,4 @@
+import "station_sys"
 import "reader_serve"
 import "url"
 
@@ -285,7 +286,8 @@ fn lp_build_noisy_png(w : Int, h : Int) -> Bytes {
   ])
 }
 
-test "parity(link-preview): inline_picture boxes tall 500x2000 noisy PNG within 192 KiB JPEG data URL" {
+test "parity(link-preview): inline_picture boxes tall 500x2000 noisy PNG within 192 KiB JPEG data URL" (w : World) {
+  station_sys::set_world(w)
   let dir = lrm_tmp_dir("lp-thumb")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let png = lp_build_noisy_png(500, 2000)

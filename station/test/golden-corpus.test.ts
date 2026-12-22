@@ -391,6 +391,7 @@ test("golden-corpus pi: production piSetup/piProvider contract", () => {
   for (const c of cases) {
     const provider = piProvider(c.input.route, c.input.model, c.input.effort, c.input.sessionRoute);
     assert.equal(provider.compat?.supportsDeveloperRole, c.expected.supportsDeveloperRole, c.id);
+    assert.equal(provider.compat?.supportsStore, c.expected.supportsStore, c.id);
     const setup = piSetup(
       c.input.route,
       c.input.model,
@@ -481,8 +482,6 @@ test("golden-corpus steer -> unread cleanup -> real conversations.ts chatPost ho
         events: { emit: () => {} },
         cloud: { home: () => c.input.workspace },
         shared: () => {},
-        suggestArchive: () => {},
-        archive: { suggest: () => {} },
       };
 
       // 1. Before unread clears, real conversations.ts chatPost MUST hold the post back

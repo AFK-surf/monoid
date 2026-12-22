@@ -107,6 +107,13 @@ fn is_non_neg_json_int(n : Double, repr : String) -> Bool {
   n.to_int64().to_double() == n
 }
 
+pub fn json_non_neg_int64(v : base_codec::Json) -> Option[Int64] {
+  match v {
+    base_codec::Json::Num(n, repr) if is_non_neg_json_int(n, repr) && n <= 9007199254740991.0 => Some(n.to_int64())
+    _ => None
+  }
+}
+
 fn check_opt_str_field(obj : base_codec::Json, key : String, idx : Int) -> Result[Unit, String] {
   match base_codec::json_get(obj, key) {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => Ok(())
@@ -127,6 +134,36 @@ fn check_opt_str_array_field(obj : base_codec::Json, key : String, idx : Int) ->
       Ok(())
     }
     _ => Err("malformed /v1/me: workspaces[" + idx.to_string() + "]." + key + " must be string array")
+  }
+}
+
+/// A workspace's `ui_config` (cloud `WorkspaceUiConfig`) in `obj`, said in errors as of `ctx`: absent, null or an
+/// object; a switch a later cloud adds is let through, but one this core knows must be a boolean or null, and
+/// `hidden` (the features hidden from the reader) an array of strings or null.
+fn check_opt_ui_config(obj : base_codec::Json, ctx : String) -> Result[Unit, String] {
+  match base_codec::json_get(obj, "ui_config") {
+    None | Some(base_codec::Json::Null) => Ok(())
+    Some(base_codec::Json::Obj(fs)) => {
+      let c = base_codec::json_obj(fs)
+      match base_codec::json_get(c, "chats_mine_only") {
+        None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => ()
+        _ => return Err(ctx + ".ui_config.chats_mine_only must be boolean or null")
+      }
+      match base_codec::json_get(c, "hidden") {
+        None | Some(base_codec::Json::Null) => Ok(())
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              base_codec::Json::Str(_) => ()
+              _ => return Err(ctx + ".ui_config.hidden must be string array or null")
+            }
+          }
+          Ok(())
+        }
+        _ => Err(ctx + ".ui_config.hidden must be string array or null")
+      }
+    }
+    _ => Err(ctx + ".ui_config must be object or null")
   }
 }
 
@@ -213,6 +250,19 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       }
       _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].members must be non-negative integer")
     }
+    match base_codec::json_get(w, "rigs") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(base_codec::Json::Num(n, repr)) => if !is_non_neg_json_int(n, repr) {
+        return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+      }
+      _ => return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rigs must be non-negative integer")
+    }
+    match base_codec::json_get(w, "rev") {
+      None | Some(base_codec::Json::Null) => ()
+      Some(v) => if json_non_neg_int64(v).is_none() {
+        return Err("malformed /v1/me: workspaces[" + i.to_string() + "].rev must be non-negative integer")
+      }
+    }
     match check_opt_str_field(w, "emoji", i) {
       Err(e) => return Err(e)
       Ok(_) => ()
@@ -226,6 +276,10 @@ pub fn parse_cloud_me_strict(j : base_codec::Json) -> Result[CloudMe, String] {
       Ok(_) => ()
     }
     match check_opt_str_array_field(w, "ways_off", i) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    match check_opt_ui_config(w, "malformed /v1/me: workspaces[" + i.to_string() + "]") {
       Err(e) => return Err(e)
       Ok(_) => ()
     }
@@ -304,6 +358,10 @@ pub fn parse_cloud_workspace_strict(
     _ => return Err("malformed workspace: name must be string")
   }
   let rev = j_int(j, "rev")
+  match check_opt_ui_config(j, "malformed workspace") {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   let members : Array[CloudMember] = []
   match base_codec::json_get(j, "members") {
     None | Some(base_codec::Json::Null) => ()
@@ -370,7 +428,7 @@ pub fn parse_cloud_workspace_strict(
         stations.push(CloudStation::{
           id: sid,
           name: j_str(s, "name"),
-          online: j_bool(s, "online"),
+          online: cloud_station_online(s),
           url: j_opt_str(s, "url"),
           endpoint_id: endpoint_id,
           relay: relay,
@@ -395,6 +453,13 @@ pub fn parse_cloud_workspace_strict(
   })
 }
 
+/// Whether the cloud does not say `s` is offline: only an explicit `"online": false` does (`link.ts`
+/// `#cloudSaysOffline`). The cloud's `StationView` no longer carries `online` (`cloud/src/types.ts`), so a station
+/// listed without it is never taken for offline.
+pub fn cloud_station_online(s : base_codec::Json) -> Bool {
+  !(base_codec::json_get(s, "online") is Some(base_codec::Json::Bool(false)))
+}
+
 fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace {
   match parse_cloud_workspace_strict(j, ws_id) {
     Ok(ws) => ws
@@ -413,7 +478,7 @@ fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace
               stations.push(CloudStation::{
                 id: sid,
                 name: j_str(s, "name"),
-                online: j_bool(s, "online"),
+                online: cloud_station_online(s),
                 url: j_opt_str(s, "url"),
                 endpoint_id: match j_opt_str(s, "endpoint_id") { Some(v) => Some(v); None => j_opt_str(s, "endpointId") },
                 relay: match j_opt_str(s, "relay") { Some(v) => Some(v); None => match j_opt_str(s, "relay_url") { Some(v) => Some(v); None => j_opt_str(s, "relayUrl") } },
@@ -464,6 +529,11 @@ pub fn try_list_workspace_stations(db : sql::Sql, ws_id : String) -> Option[Arra
     }
     _ => return None
   }
+  stations_from_workspace_doc(ws_id, j)
+}
+
+/// Check every station before using any of the names in this record.
+fn stations_from_workspace_doc(ws_id : String, j : base_codec::Json) -> Option[Array[CloudStation]] {
   match j {
     base_codec::Json::Obj(_) => ()
     _ => return None
@@ -605,16 +675,17 @@ pub fn fetch_me_k(
         }
         let raw_json = base_codec::json_stringify(j)
         let now_ms = sh.rt.now()
+        // (one kept as it came is not written again)
+        match store::get_account_doc(db, "me") {
+          sql::SqlResult::Ok(Some(kept)) if kept == raw_json && !db.is_read_only() && !db.is_closed() => {
+            k(effect::Exit::Succeeded(me))
+            return
+          }
+          _ => ()
+        }
         let burst = sql::Burst::new(db)
         match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-          match b.run(sql_account_doc_put(), params=[
-            base_codec::json_str("me"),
-            base_codec::json_str(raw_json),
-            base_codec::json_int64(now_ms),
-          ]) {
-            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-          }
+          store::put_account_doc_in_burst(b, "me", raw_json, confirmed=Some(now_ms))
         }) {
           sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
           sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(me))
@@ -665,18 +736,19 @@ pub fn fetch_workspace_k(
         }
         let raw_json = base_codec::json_stringify(j)
         let now_ms = sh.rt.now()
+        // (one kept confirmed as it came is not written again)
+        match store::get_workspace(db, ws.id) {
+          sql::SqlResult::Ok(Some(r)) if r.confirmed.is_some() && r.json == raw_json && !db.is_read_only() && !db.is_closed() => {
+            k(effect::Exit::Succeeded(ws))
+            return
+          }
+          _ => ()
+        }
         let burst = sql::Burst::new(db)
         match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
           // Cloud MUST NEVER overwrite station-owned `station(address, "overview")` rows;
           // full Cloud workspace metadata (including station roster) lives strictly in `workspace.json`.
-          match b.run(sql_workspace_put(), params=[
-            base_codec::json_str(ws.id),
-            base_codec::json_str(raw_json),
-            base_codec::json_int64(now_ms),
-          ]) {
-            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-          }
+          store::upsert_workspace_in_burst(b, ws.id, raw_json, confirmed=Some(now_ms))
         }) {
           sql::SqlResult::Err(e) => k(effect::Exit::Failed(effect::EffectError::Custom(e.to_string())))
           sql::SqlResult::Ok(_) => k(effect::Exit::Succeeded(ws))
@@ -838,498 +910,6 @@ pub fn fetch_member_credential_k(
       }
     }
   })
-}
-
-/// Idle silence deadline (60s = `2 * 25000 + 10000`) on an open cloud `/v1/events` WebSocket,
-/// including before its first heartbeat (`client/core-ts/src/sync/cloud.ts` `SOCKET_IDLE_MS`).
-pub let CLOUD_SOCKET_IDLE_MS : Int = 60000
-
-/// Wake state shared between `CloudSync` and its active `/v1/events` WebSocket loop (`cloud.ts:2612, 2677`).
-pub struct CloudWsWake {
-  mut backoff_waiting : Option[effect::Deferred[Unit]]
-  mut suspect_waiting : Option[effect::Deferred[Unit]]
-}
-
-pub fn CloudWsWake::new() -> CloudWsWake {
-  CloudWsWake::{ backoff_waiting: None, suspect_waiting: None }
-}
-
-pub fn CloudWsWake::clear(self : CloudWsWake) -> Unit {
-  self.backoff_waiting = None
-  self.suspect_waiting = None
-}
-
-pub fn CloudWsWake::wake(self : CloudWsWake, suspect : Bool) -> Unit {
-  match self.backoff_waiting {
-    Some(d) => {
-      self.backoff_waiting = None
-      let _ = d.succeed(())
-    }
-    None => ()
-  }
-  if suspect {
-    match self.suspect_waiting {
-      Some(d) => {
-        self.suspect_waiting = None
-        let _ = d.succeed(())
-      }
-      None => ()
-    }
-  }
-}
-
-fn ws_read_loop_k(
-  sh : shell::Shell,
-  ws_id : Int64,
-  last_heard_ms : Array[Int64],
-  on_event : (CloudEvent) -> Unit,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if effect::is_interrupted() {
-    sh.ws_close(ws_id)
-    k(effect::Exit::Interrupted)
-    return
-  }
-  sh.ws_next_k(ws_id, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
-    match ex {
-      effect::Exit::Interrupted => {
-        sh.ws_close(ws_id)
-        k(effect::Exit::Interrupted)
-      }
-      effect::Exit::Failed(e) => {
-        sh.ws_close(ws_id)
-        k(effect::Exit::Failed(e))
-      }
-      effect::Exit::Succeeded(msg) => {
-        last_heard_ms[0] = sh.rt.now()
-        match msg {
-          shell::WsMessage::Text(txt) => {
-            match parse_cloud_event(txt) {
-              Some(ev) => on_event(ev)
-              None => ()
-            }
-            ws_read_loop_k(sh, ws_id, last_heard_ms, on_event, k)
-          }
-          shell::WsMessage::Ping | shell::WsMessage::Pong | shell::WsMessage::Binary(_) => {
-            ws_read_loop_k(sh, ws_id, last_heard_ms, on_event, k)
-          }
-          shell::WsMessage::Close(_, _) => {
-            sh.ws_close(ws_id)
-            k(effect::Exit::Succeeded(()))
-          }
-        }
-      }
-    }
-  })
-}
-
-fn cloud_ws_idle_wait_k(
-  sh : shell::Shell,
-  last_heard_ms : Array[Int64],
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  let due = last_heard_ms[0] + CLOUD_SOCKET_IDLE_MS.to_int64()
-  let now = sh.rt.now()
-  if now < due {
-    // timer: idle heartbeat deadline (`SOCKET_IDLE_MS`, including before the first heartbeat, `cloud.ts:2611`).
-    effect::sleep_k((due - now).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        _ => cloud_ws_idle_wait_k(sh, last_heard_ms, k)
-      }
-    })
-    return
-  }
-  k(effect::Exit::Succeeded(()))
-}
-
-fn cloud_ws_suspect_watch_k(
-  sh : shell::Shell,
-  origin_getter : () -> String,
-  token_getter : () -> String,
-  ws_wake : CloudWsWake,
-  socket_done : Array[Bool],
-  open_call_id : Array[Int64],
-  on_replaced : (Int64) -> Unit,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if socket_done[0] || effect::is_interrupted() {
-    k(effect::Exit::Succeeded(()))
-    return
-  }
-  let suspect_def : effect::Deferred[Unit] = effect::Deferred::new()
-  ws_wake.suspect_waiting = Some(suspect_def)
-  suspect_def.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
-    if socket_done[0] || effect::is_interrupted() {
-      k(effect::Exit::Interrupted)
-      return
-    }
-    match wex {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      _ => {
-        let cur_origin = origin_getter()
-        let cur_token = token_getter()
-        if cur_origin.length() == 0 {
-          k(effect::Exit::Succeeded(()))
-          return
-        }
-        let url = cloud_events_ws_url(cur_origin)
-        let protocols : Array[String] = if cur_token.length() > 0 {
-          ["stillfail-events", "stillfail-token." + cur_token]
-        } else {
-          ["stillfail-events"]
-        }
-        open_call_id[0] = 0L
-        sh.ws_open_k(
-          url,
-          [],
-          protocols,
-          fn(oex : effect::Exit[Int64]) -> Unit {
-            open_call_id[0] = 0L
-            match oex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Failed(_) => {
-                // Keep the open socket and re-arm for the next wake (`cloud.ts:2634-2636`).
-                cloud_ws_suspect_watch_k(sh, origin_getter, token_getter, ws_wake, socket_done, open_call_id, on_replaced, k)
-              }
-              effect::Exit::Succeeded(new_ws_id) => {
-                if socket_done[0] || effect::is_interrupted() {
-                  sh.ws_close(new_ws_id)
-                  k(effect::Exit::Succeeded(()))
-                } else {
-                  on_replaced(new_ws_id)
-                  k(effect::Exit::Succeeded(()))
-                }
-              }
-            }
-          },
-          called=fn(id : Int64) -> Unit { open_call_id[0] = id },
-        )
-      }
-    }
-  })
-}
-
-fn cloud_ws_sleep_or_wake_k(
-  delay : Int,
-  ws_wake : Option[CloudWsWake],
-  k : (effect::Exit[Bool]) -> Unit,
-) -> Unit {
-  match ws_wake {
-    None =>
-    // timer: exponential backoff on cloud `/v1/events` WebSocket connect/drop (1000ms..60000ms).
-    effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
-      match sex {
-        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        _ => k(effect::Exit::Succeeded(false))
-      }
-    })
-    Some(ww) => {
-      let woken : effect::Deferred[Unit] = effect::Deferred::new()
-      ww.backoff_waiting = Some(woken)
-      effect::race_first_k(
-        fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
-          // timer: exponential backoff on cloud `/v1/events` WebSocket connect/drop (1000ms..60000ms).
-          effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
-            match sex {
-              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-              _ => rk(effect::Exit::Succeeded(false))
-            }
-          })
-        },
-        fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
-          woken.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
-            match wex {
-              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-              _ => rk(effect::Exit::Succeeded(true))
-            }
-          })
-        },
-        fn(ex : effect::Exit[Bool]) -> Unit {
-          ww.backoff_waiting = None
-          k(ex)
-        },
-      )
-    }
-  }
-}
-
-fn is_ws_unauthorized_err(e : effect::EffectError) -> Bool {
-  match e {
-    effect::EffectError::Custom(m) => {
-      let low = ascii_lower(m)
-      low.contains("401") || low.contains("unauthorized")
-    }
-    _ => false
-  }
-}
-
-fn is_ws_wake_err(e : effect::EffectError) -> Bool {
-  match e {
-    effect::EffectError::Custom(m) => m == "gone" || m == "network" || m.contains("network")
-    _ => false
-  }
-}
-
-fn watch_open_cloud_ws_k(
-  sh : shell::Shell,
-  origin_getter : () -> String,
-  token_getter : () -> String,
-  ws_id : Int64,
-  attempt : Int,
-  on_event : (CloudEvent) -> Unit,
-  on_open : Option[() -> Unit],
-  on_unauthorized : Option[() -> Unit],
-  on_socket_down : Option[(String, Int64) -> Unit],
-  ws_wake : Option[CloudWsWake],
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if effect::is_interrupted() {
-    sh.ws_close(ws_id)
-    k(effect::Exit::Interrupted)
-    return
-  }
-  match on_open {
-    Some(cb) => cb()
-    None => ()
-  }
-  let opened_at = sh.rt.now()
-  let last_heard_ms : Array[Int64] = [opened_at]
-  let socket_done : Array[Bool] = [false]
-  let ended_again : Array[Bool] = [false]
-  let ended_msg : Array[String] = ["dropped"]
-  let replaced_ws_id : Array[Option[Int64]] = [None]
-  let wake_open_call_id : Array[Int64] = [0L]
-  let done_sig : effect::Deferred[Unit] = effect::Deferred::new()
-  let read_fiber = sh.rt.fork_quiet_named("cloud-ws-read", fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    ws_read_loop_k(sh, ws_id, last_heard_ms, on_event, fn(rex : effect::Exit[Unit]) -> Unit {
-      if !socket_done[0] {
-        socket_done[0] = true
-        match rex {
-          effect::Exit::Failed(e) => {
-            if is_ws_wake_err(e) {
-              ended_again[0] = true
-            }
-            ended_msg[0] = effect_error_text(e)
-          }
-          _ => ()
-        }
-        let _ = done_sig.succeed(())
-      }
-      match rex {
-        effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
-        _ => rk(effect::Exit::Succeeded(()))
-      }
-    })
-  })
-  let idle_fiber = sh.rt.fork_quiet_named("cloud-ws-idle", fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
-    cloud_ws_idle_wait_k(sh, last_heard_ms, fn(iex : effect::Exit[Unit]) -> Unit {
-      match iex {
-        effect::Exit::Succeeded(_) => if !socket_done[0] {
-          socket_done[0] = true
-          ended_again[0] = true
-          ended_msg[0] = "silent"
-          sh.ws_close(ws_id)
-          let _ = done_sig.succeed(())
-        }
-        _ => ()
-      }
-      match iex {
-        effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
-        _ => ik(effect::Exit::Succeeded(()))
-      }
-    })
-  })
-  let wake_fiber : Option[effect::Fiber[Unit]] = match ws_wake {
-    Some(ww) => Some(sh.rt.fork_quiet_named("cloud-ws-wake", fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      cloud_ws_suspect_watch_k(
-        sh,
-        origin_getter,
-        token_getter,
-        ww,
-        socket_done,
-        wake_open_call_id,
-        fn(new_ws_id : Int64) -> Unit {
-          if !socket_done[0] {
-            socket_done[0] = true
-            replaced_ws_id[0] = Some(new_ws_id)
-            sh.ws_close(ws_id)
-            let _ = done_sig.succeed(())
-          } else {
-            sh.ws_close(new_ws_id)
-          }
-        },
-        wk,
-      )
-    }))
-    None => None
-  }
-  done_sig.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
-    socket_done[0] = true
-    match ws_wake {
-      Some(ww) => ww.suspect_waiting = None
-      None => ()
-    }
-    if wake_open_call_id[0] > 0L {
-      sh.give_up(wake_open_call_id[0])
-      wake_open_call_id[0] = 0L
-    }
-    read_fiber.interrupt()
-    idle_fiber.interrupt()
-    match wake_fiber {
-      Some(wf) => wf.interrupt()
-      None => ()
-    }
-    match wex {
-      effect::Exit::Interrupted => {
-        sh.ws_close(ws_id)
-        match replaced_ws_id[0] {
-          Some(nw) => sh.ws_close(nw)
-          None => ()
-        }
-        k(effect::Exit::Interrupted)
-      }
-      _ => match replaced_ws_id[0] {
-        Some(next_ws_id) => {
-          watch_open_cloud_ws_k(
-            sh, origin_getter, token_getter, next_ws_id, 0,
-            on_event, on_open, on_unauthorized, on_socket_down, ws_wake, k,
-          )
-        }
-        None => {
-          if ended_again[0] {
-            events_ws_loop_k(sh, origin_getter, token_getter, on_event, 0, on_open, on_unauthorized, on_socket_down, ws_wake, k)
-            return
-          }
-          let held_ms = sh.rt.now() - opened_at
-          let next_attempt = if held_ms >= CLOUD_SOCKET_IDLE_MS.to_int64() { 0 } else { attempt }
-          let delay = cloud_ws_backoff_ms(next_attempt)
-          match on_socket_down {
-            Some(cb) => cb(ended_msg[0], sh.rt.now() + delay.to_int64())
-            None => ()
-          }
-          cloud_ws_sleep_or_wake_k(delay, ws_wake, fn(sex : effect::Exit[Bool]) -> Unit {
-            match sex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(true) => events_ws_loop_k(sh, origin_getter, token_getter, on_event, 0, on_open, on_unauthorized, on_socket_down, ws_wake, k)
-              _ => events_ws_loop_k(sh, origin_getter, token_getter, on_event, next_attempt + 1, on_open, on_unauthorized, on_socket_down, ws_wake, k)
-            }
-          })
-        }
-      }
-    }
-  })
-}
-
-fn events_ws_loop_k(
-  sh : shell::Shell,
-  origin_getter : () -> String,
-  token_getter : () -> String,
-  on_event : (CloudEvent) -> Unit,
-  attempt : Int,
-  on_open : Option[() -> Unit],
-  on_unauthorized : Option[() -> Unit],
-  on_socket_down : Option[(String, Int64) -> Unit],
-  ws_wake : Option[CloudWsWake],
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if effect::is_interrupted() {
-    k(effect::Exit::Interrupted)
-    return
-  }
-  let cur_origin = origin_getter()
-  let cur_token = token_getter()
-  if cur_origin.length() == 0 {
-    k(effect::Exit::Succeeded(()))
-    return
-  }
-  let url = cloud_events_ws_url(cur_origin)
-  let protocols : Array[String] = if cur_token.length() > 0 {
-    ["stillfail-events", "stillfail-token." + cur_token]
-  } else {
-    ["stillfail-events"]
-  }
-  let mut open_call_id = 0.to_int64()
-  sh.ws_open_k(
-    url,
-    [],
-    protocols,
-    fn(ex : effect::Exit[Int64]) -> Unit {
-      match ex {
-        effect::Exit::Interrupted => {
-          if open_call_id > 0.to_int64() {
-            sh.give_up(open_call_id)
-          }
-          k(effect::Exit::Interrupted)
-        }
-        effect::Exit::Failed(e) => {
-          let is_unauth = is_ws_unauthorized_err(e)
-          if is_unauth {
-            match on_unauthorized {
-              Some(cb) => cb()
-              None => ()
-            }
-          }
-          let delay = cloud_ws_backoff_ms(attempt)
-          if !is_unauth {
-            match on_socket_down {
-              Some(cb) => cb(effect_error_text(e), sh.rt.now() + delay.to_int64())
-              None => ()
-            }
-          }
-          cloud_ws_sleep_or_wake_k(delay, ws_wake, fn(sex : effect::Exit[Bool]) -> Unit {
-            match sex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(true) => events_ws_loop_k(sh, origin_getter, token_getter, on_event, 0, on_open, on_unauthorized, on_socket_down, ws_wake, k)
-              _ => events_ws_loop_k(sh, origin_getter, token_getter, on_event, attempt + 1, on_open, on_unauthorized, on_socket_down, ws_wake, k)
-            }
-          })
-        }
-        effect::Exit::Succeeded(ws_id) => {
-          watch_open_cloud_ws_k(
-            sh, origin_getter, token_getter, ws_id, attempt,
-            on_event, on_open, on_unauthorized, on_socket_down, ws_wake, k,
-          )
-        }
-      }
-    },
-    called=fn(id : Int64) -> Unit { open_call_id = id },
-  )
-}
-
-/// Start consuming `/v1/events` WebSocket with dynamic origin/token getters evaluated on EVERY
-/// connect and reconnect, invoking `on_open` on initial connect and every reconnect, and
-/// `on_unauthorized` when connect fails with 401.
-pub fn start_events_ws_dynamic(
-  sh : shell::Shell,
-  origin_getter : () -> String,
-  token_getter : () -> String,
-  on_event : (CloudEvent) -> Unit,
-  on_open : Option[() -> Unit] = None,
-  on_unauthorized : Option[() -> Unit] = None,
-  on_socket_down : Option[(String, Int64) -> Unit] = None,
-  ws_wake : Option[CloudWsWake] = None,
-) -> effect::Fiber[Unit] {
-  sh.rt.fork_quiet_named("cloud-events-ws", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    events_ws_loop_k(sh, origin_getter, token_getter, on_event, 0, on_open, on_unauthorized, on_socket_down, ws_wake, k)
-  })
-}
-
-/// Start consuming `/v1/events` WebSocket on a scoped fiber of `sh.rt` with exponential backoff (`1000ms..60000ms`).
-pub fn start_events_ws(
-  sh : shell::Shell,
-  origin : String,
-  token : String,
-  on_event : (CloudEvent) -> Unit,
-  on_reconnect : Option[() -> Unit] = None,
-) -> effect::Fiber[Unit] {
-  start_events_ws_dynamic(
-    sh,
-    fn() -> String { origin },
-    fn() -> String { token },
-    on_event,
-    on_open=on_reconnect,
-  )
 }
 
 /// Structured-error fetch for `GET <origin>/v1/me`, returning exact HTTP status in `CloudHttpError`

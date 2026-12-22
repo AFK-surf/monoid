@@ -25,9 +25,11 @@ import { zstdCompressSync } from "node:zlib";
 import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
+import { withoutCpuMs } from "./builder-cpu.ts";
 import { testClock } from "./hub-fakes.ts";
 import { bare, golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
+import { missing } from "./prereq.ts";
 
 const GOLDEN = golden("builders-usage");
 
@@ -51,7 +53,7 @@ function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; 
     assert.ok(realPion !== null, `STILLFAIL_PION_READER is required (${explicitPion}) but resolved to null`);
   } else if (realPion === null) {
     if (process.env.CI) assert.fail("stillfail-pion is required in CI");
-    t.skip("STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
+    missing(t, "STILLFAIL_PION_READER / built stillfail-pion binary not present in this environment");
     return null;
   }
   // (the MoonBit side of each pair is now a twin run of the station's reader)
@@ -605,10 +607,12 @@ test("wire protocol & edge cases: bad JSON, missing/arbitrary JSON id, empty lin
   const twinRes = await runWire("twin", bins.pion);
   const pionRes = await runWire("pion", bins.pion);
 
-  const normalizeErr = (ans: Record<string, unknown>) =>
-    typeof ans.error === "string"
-      ? { ...ans, error: ans.error.replace(/^src\/[^ ]+ FAILED: /, "") }
-      : ans;
+  const normalizeErr = (ans: Record<string, unknown>) => {
+    const body = withoutCpuMs(ans, "usage-counter wire");
+    return typeof body.error === "string"
+      ? { ...body, error: body.error.replace(/^src\/[^ ]+ FAILED: /, "") }
+      : body;
+  };
 
   assert.equal(pionRes.answers.length, 4, "empty line ignored; 4 requests -> 4 responses");
   GOLDEN.check("wire responses must be 0-diff between the twin and Pion", pionRes.answers.map(normalizeErr), "wire responses must be 0-diff between the twin and Pion");

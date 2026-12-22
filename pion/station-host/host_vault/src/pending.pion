@@ -235,7 +235,8 @@ fn pending_request_live(db : sql_db::Db, has_sessions : Bool, r : js_json::JValu
 
 // A request let go (`#settle(r, "expired")`): its status, its card closed and its outcome queued in one write, so
 // the card never waits on a request that no longer does (`session`: whose it is). `now_ms` 0: the store's clock.
-fn settle_pending_expired(db : sql_db::Db, ws : String, id : String, session : String, now_ms : Int64) -> Bool {
+// `settled`: where each one let go is put, to be told once what wrote it is committed (`VaultActor::expired_told`).
+fn settle_pending_expired(db : sql_db::Db, ws : String, id : String, session : String, now_ms : Int64, settled : Option[Array[(String, String)]] = None) -> Bool {
   if id == "" { return false }
   let sql = "UPDATE vault_requests SET status='expired', body=json_set(body,'$.status','expired') WHERE ws=? AND id=? AND status='pending'"
   let settle = fn(tx : sql_db::Db) -> Result[Bool, GrantError] {
@@ -250,9 +251,18 @@ fn settle_pending_expired(db : sql_db::Db, ws : String, id : String, session : S
   }
   let res = if db.autocommit() { db.tx_err(settle, storage) } else { db.savepoint_err("vault_expire", settle, storage) }
   match res {
-    Ok(b) => b
-    Err(_) => false
+    Ok(true) => {
+      match settled { Some(xs) => xs.push((ws, id)); None => () }
+      true
+    }
+    _ => false
   }
+}
+
+/// Request `id` of `ws` (of `session`) let go as `settle_pending_expired` does, from outside the vault (a card asked
+/// again after its day): whether this write let it go. Its caller tells it once committed.
+pub fn expire_request(db : sql_db::Db, ws : String, id : String, session : String, now_ms : Int64) -> Bool {
+  settle_pending_expired(db, ws, id, session, now_ms)
 }
 
 // The store's clock (ms), for a write asked with no time of its own.
@@ -289,13 +299,14 @@ fn save_request_needs_held(r : base_codec::Json) -> Bool {
 pub fn VaultDoor::is_save_lost(self : VaultDoor, ws : String, id : String, body : base_codec::Json) -> Bool {
   if !save_request_needs_held(body) { return false }
   if self.actor.handover.previous_gone.load() == 0 { return false }
-  let staged = self.actor.unsaved.lock()
-  let held = staged.contains(unsaved_key(ws, id)) || staged.contains(unsaved_key("", id))
-  self.actor.unsaved.unlock()
+  let held = self.actor.unsaved.with_lock(fn(staged) {
+    let held = staged.contains(unsaved_key(ws, id)) || staged.contains(unsaved_key("", id))
+    held
+  })
   !held
 }
 
-fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms : Int64, lost_save : Bool) -> Option[(String, Bool)] {
+fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms : Int64, lost_save : Bool, handover : VaultHandover) -> Option[(String, Bool)] {
   let row = match db.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
     Ok(Some(r)) => r
     _ => return None
@@ -335,7 +346,7 @@ fn expire_pending_request_core(db : sql_db::Db, ws : String, id : String, now_ms
   }
   let is_lost = lost_save && within_day
   let why = if is_lost {
-    "What it asked to keep was lost as the station restarted; ask again only if it is still needed."
+    handover.request_loss(r, "save")
   } else {
     "Nobody decided it within a day; ask again only if it is still needed."
   }
@@ -353,7 +364,9 @@ pub fn VaultDoor::expire_pending_request(self : VaultDoor, db : sql_db::Db, ws :
     }
     _ => false
   }
-  expire_pending_request_core(db, ws, id, now_ms, lost)
+  let res = expire_pending_request_core(db, ws, id, now_ms, lost, self.actor.handover)
+  if res.is_some() { self.actor.expired_told(db, ws, id) }
+  res
 }
 
 fn vault_contains_member_u16(
@@ -430,6 +443,7 @@ fn pending_requests_u16_checked(
   email_u16 : Array[Int],
   locked : Bool,
   now_sec : Int64,
+  settled : Option[Array[(String, String)]] = None,
 ) -> Result[(Array[js_json::JValue], Bool), sql_db::SqlError] {
   let (raw_bodies, was_ready) = collect_pending_rows(db, ws, sub_u16, email_u16, locked, now_sec)?
   let has_sessions = has_schema_table(db, "sessions")?
@@ -445,7 +459,7 @@ fn pending_requests_u16_checked(
       Some(r)
     } else {
       let id = js_json::text(jval_str_units(r.get("id")))
-      if settle_pending_expired(db, ws, id, js_json::text(jval_str_units(r.get("session"))), now_sec * 1000L) {
+      if settle_pending_expired(db, ws, id, js_json::text(jval_str_units(r.get("session"))), now_sec * 1000L, settled=settled) {
         None
       } else {
         // Another connection may have updated the request before expiration was written.
@@ -484,8 +498,9 @@ fn pending_requests_checked(
   m : Member,
   locked : Bool,
   now_sec : Int64,
+  settled : Option[Array[(String, String)]] = None,
 ) -> Result[(Array[js_json::JValue], Bool), sql_db::SqlError] {
-  pending_requests_u16_checked(db, ws, js_json::utf16_units(m.sub), js_json::utf16_units(m.email), locked, now_sec)
+  pending_requests_u16_checked(db, ws, js_json::utf16_units(m.sub), js_json::utf16_units(m.email), locked, now_sec, settled=settled)
 }
 
 fn pending_requests(
@@ -508,7 +523,7 @@ fn pending_prep_ready_in_db(db : sql_db::Db, ws : String, locked : Bool) -> Bool
 
 // Expire all pending vault requests belonging to an archived/removed session using
 // `vault_pending_session_v5` when installed (pending-index.ts `PENDING_SESSION`).
-fn expire_session_pending(db : sql_db::Db, session : String) -> Result[Int, sql_db::SqlError] {
+fn expire_session_pending(db : sql_db::Db, session : String, settled : Option[Array[(String, String)]] = None) -> Result[Int, sql_db::SqlError] {
   if session == "" { return Ok(0) }
   let use_idx = has_schema_table(db, "vault_pending_session_v5")?
   let sql = if use_idx {
@@ -519,7 +534,7 @@ fn expire_session_pending(db : sql_db::Db, session : String) -> Result[Int, sql_
   let rows = db.all(sql, [text(session)])?
   let mut expired = 0
   for r in rows {
-    if settle_pending_expired(db, row_text(r, "ws"), row_text(r, "id"), session, 0L) {
+    if settle_pending_expired(db, row_text(r, "ws"), row_text(r, "id"), session, 0L, settled=settled) {
       expired += 1
     }
   }

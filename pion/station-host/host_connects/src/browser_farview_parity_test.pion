@@ -10,7 +10,8 @@ import "station_sys"
 extern "C" fn system(cmd : Ptr) -> Int
 extern "C" fn usleep(usec : Int) -> Int
 
-test "parity(farview): browser_engine honors install presence, saved per-chat engine with session verification, and config engine/sessions allowlist" {
+test "parity(farview): browser_engine honors install presence, saved per-chat engine with session verification, and config engine/sessions allowlist" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-fv-cfg-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let install = Some(FarviewInstall::from_dir("/opt/farview"))
@@ -126,7 +127,8 @@ test "parity(browser-signin-revocation): browser_grant_row_sites fails closed on
   debug_assert(k1 != k2 && k1 != k3 && k2 != k3, "grant keys isolated across session, request, and engine")
 }
 
-test "parity(colab-cdp): run_login_passkeys_tab captures Page.frameNavigated arriving before WebAuthn reply" {
+test "parity(colab-cdp): run_login_passkeys_tab captures Page.frameNavigated arriving before WebAuthn reply" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-cdp-nav-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let script_path = dir + "/fake_cdp.py"
@@ -259,7 +261,8 @@ test "parity(farview): host.json validation, target id format, tab events, and c
   }
 }
 
-test "parity(browser-signin-revocation): BrowserGrantLedger CAS save conflict, ws-change context reset, forget_chrome_context, and browser_grant_site" {
+test "parity(browser-signin-revocation): BrowserGrantLedger CAS save conflict, ws-change context reset, forget_chrome_context, and browser_grant_site" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-bsr-cas-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(dir + "/browser"), "mkdir bsr-cas")
   let l1 = match browser_grant_ledger(dir) { Ok(l) => l; Err(e) => panic("l1: " + e) }
@@ -308,7 +311,8 @@ test "parity(browser-signin-revocation): BrowserGrantLedger CAS save conflict, w
   let _ = station_sys::rmdir(dir)
 }
 
-test "parity(colab-cdp): LoginPageLife::mark_closed and ChromeHost::take_closed_login_tab close only the settled login tab key" {
+test "parity(colab-cdp): LoginPageLife::mark_closed and ChromeHost::take_closed_login_tab close only the settled login tab key" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-tab-close-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let mgr = BrowserManager::new(dir, "", None)

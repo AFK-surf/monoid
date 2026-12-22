@@ -7,6 +7,7 @@ import "builders_replica"
 import "crypto"
 import "host_runtime"
 import "station_sys"
+import "host_shim"
 
 fn hg_real_git(repo : String, args : Array[String]) -> Result[String, String] {
   let stop = host_runtime::CancelToken::new()
@@ -19,7 +20,8 @@ fn hg_real_git(repo : String, args : Array[String]) -> Result[String, String] {
   res
 }
 
-test "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander" {
+test "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ho-gits-rb")
   let data = base + "/data"
   let from_dir = base + "/from"
@@ -116,13 +118,13 @@ test "parity(replica-node-hardening): gits.jsonl rollback removes worktree regis
 
   // Record entry A across two lines (testing merge of branch/ref/beside per handover.ts:2635).
   debug_assert(record_made_git(data, id_git, MadeGit::{
-    dir: repo_dir, repo: shared_repo, branch: None, ref_name: Some("refs/carried/aaa"), beside: Some(recorded_beside),
+    dir: repo_dir, repo: shared_repo, branch: None, ref_name: Some("refs/carried/aaa"), beside: Some(recorded_beside), local_admin: None, local_common: None, local_ptrs: None, local_dirs: None,
   }).is_ok(), "record git A line 1")
   debug_assert(record_made_git(data, id_git, MadeGit::{
-    dir: repo_dir, repo: shared_repo, branch: Some("feat/carried"), ref_name: None, beside: None,
+    dir: repo_dir, repo: shared_repo, branch: Some("feat/carried"), ref_name: None, beside: None, local_admin: None, local_common: None, local_ptrs: None, local_dirs: None,
   }).is_ok(), "record git A line 2")
   debug_assert(record_made_git(data, id_git, MadeGit::{
-    dir: fail_repo_dir, repo: shared_repo, branch: Some("feat/fail"), ref_name: None, beside: Some(bystander),
+    dir: fail_repo_dir, repo: shared_repo, branch: Some("feat/fail"), ref_name: None, beside: Some(bystander), local_admin: None, local_common: None, local_ptrs: None, local_dirs: None,
   }).is_ok(), "record git B")
 
   let git_calls : Array[String] = []
@@ -178,7 +180,8 @@ test "parity(replica-node-hardening): gits.jsonl rollback removes worktree regis
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside" {
+test "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ho-real-git")
   let data = base + "/data"
   let repo = data + "/repos/realrepo"
@@ -209,6 +212,10 @@ test "parity(replica-node-hardening): real git repo rollback handles already-del
     branch: Some("feat/already-gone"),
     ref_name: Some("refs/carried/" + head_sha),
     beside: None,
+    local_admin: None,
+    local_common: None,
+    local_ptrs: None,
+    local_dirs: None,
   }).is_ok(), "record real git worktree")
   // Detach worktree HEAD so we can delete the branch beforehand (simulating already-deleted branch before rollback).
   debug_assert(hg_real_git(wt_dir, ["checkout", "-q", "--detach", head_sha]).is_ok(), "detach wt")

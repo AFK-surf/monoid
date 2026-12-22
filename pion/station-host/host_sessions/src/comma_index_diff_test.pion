@@ -1,0 +1,389 @@
+import "station_sys"
+import "base_codec"
+import "sql_db"
+
+// `RevIndex::write` comparing a batch in SQLite (`diff_active`) leaves what the write that read every kept body out
+// did, row for row: keys with their NULs, rows removed and given again, a key given twice in one batch or two,
+// candidates given or not. Its statement probes the key's index alone, and the builder's kept connections are taken
+// again only while their files are the ones they opened.
+
+// (the reference: `RevIndex::write` as it was before its rows were compared in SQLite, kept to hold the new one to it)
+// The active bodies of `keys` (at most `INDEX_LOOKUP_BATCH`, each once) read into `into` by their keys' hex.
+fn RevIndex::oracle_prefetch_active(self : RevIndex, keys : Array[String], into : Map[String, String]) -> Result[Unit, String] {
+  if keys.length() == 0 { return Ok(()) }
+  let sb = StringBuilder::new()
+  sb.write_string("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM ")
+  sb.write_string(self.name)
+  sb.write_string(" WHERE removed IS 0 AND key IN (")
+  let params : Array[base_codec::Json] = []
+  for i in 0..<keys.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("?")
+    sb.write_string((i + 1).to_string())
+    // (bound with its length: a key's NULs are kept)
+    params.push(base_codec::json_str(keys[i]))
+  }
+  sb.write_string(")")
+  ix(self.db.each_row(sb.to_string(), params, fn(cur : sql_db::RowCursor) -> Unit { into.set(cur.str(0), cur.str(1)) }))
+}
+
+// The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says
+// (`scan`: false looks at none, a chats-only build's Stats rows: stats.ts `write(stats, () => false, () => [])`).
+// The rows looked at for tombstones are `each_candidate`'s when given (active rows read in this transaction, in rowid
+// order, each its key's hex and its body read only when asked), else `candidates`', else with `scan` every active row.
+// Inside the caller's transaction; how many rows changed.
+//
+// Nothing of the whole index is held at once: the given rows are compared a batch at a time with what the index keeps
+// of that batch's keys (a key given twice in two batches reads what the first wrote, in this transaction), and the rows
+// looked at for tombstones are read one at a time, a given key's body never read. The tombstones go after that read, in
+// its order, so revisions, counts and errors are as when every row was read before any write.
+fn RevIndex::oracle_write(
+  self : RevIndex,
+  given : Array[(String, String, String)],
+  drop : (base_codec::Json) -> Bool,
+  scan : Bool = true,
+  candidates : Option[Array[(String, String)]] = None,
+  drop_err : Option[(base_codec::Json) -> Result[Bool, String]] = None,
+  each_candidate : Option[((String, () -> String) -> Unit) -> Result[Unit, String]] = None,
+) -> Result[Int, String] {
+  let mut rev = self.rev()
+  let mut changed = 0
+  // (candidates given whole stand for what the index keeps of their keys, as they did before any write)
+  let known : Map[String, String] = Map::new()
+  match candidates {
+    Some(cs) => { for c in cs { known.set(c.0, c.1) } }
+    None => ()
+  }
+  let keys : Map[String, Bool] = Map::new()
+  let mut off = 0
+  while off < given.length() {
+    let end = if off + INDEX_LOOKUP_BATCH < given.length() { off + INDEX_LOOKUP_BATCH } else { given.length() }
+    let kept : Map[String, String] = Map::new()
+    let asked : Map[String, Bool] = Map::new()
+    let lookup : Array[String] = []
+    let batch_hex : Array[String] = []
+    for i in off..<end {
+      let key = given[i].0
+      let hex = bytes_hex_lower(key.to_bytes())
+      batch_hex.push(hex)
+      match known.get(hex) {
+        Some(t) => kept.set(hex, t)
+        None => if !asked.contains(hex) { asked.set(hex, true); lookup.push(key) }
+      }
+    }
+    self.oracle_prefetch_active(lookup, kept)?
+    for i in off..<end {
+      let (key, kind, json) = given[i]
+      let hex = batch_hex[i - off]
+      keys.set(hex, true)
+      let same = match kept.get(hex) {
+        Some(t) => t == json
+        None => false
+      }
+      if same { continue }
+      rev = rev + 1L
+      let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
+      kept.set(hex, json)
+      if known.contains(hex) { known.set(hex, json) }
+      changed = changed + 1
+    }
+    off = end
+  }
+  let to_drop : Array[String] = []
+  let mut first_err : Option[String] = None
+  let look = fn(hex : String, body : () -> String) -> Unit {
+    if first_err is Some(_) || keys.contains(hex) { return }
+    let row = match base_codec::json_parse(body()) {
+      Ok(j) => j
+      Err(e) => { first_err = Some("malformed stored index row: " + e); return }
+    }
+    let should_drop = match drop_err {
+      Some(f) => match f(row) { Ok(b) => b; Err(e) => { first_err = Some(e); return } }
+      None => drop(row)
+    }
+    if should_drop { to_drop.push(hex) }
+  }
+  match each_candidate {
+    Some(each) => each(look)?
+    None => match candidates {
+      Some(cs) => { for c in cs { let raw = c.1; look(c.0, fn() -> String { raw }) } }
+      None => if scan {
+        ix(self.db.each_row("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed IS 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+          look(cur.str(0), fn() -> String { cur.str(1) })
+        }))?
+      }
+    }
+  }
+  match first_err { Some(e) => return Err(e); None => () }
+  for hex in to_drop {
+    rev = rev + 1L
+    // (the key as its bytes are kept: a text bound from here would stop at a NUL)
+    let _ = ix(self.db.run("UPDATE " + self.name + " SET removed = 1, rev = ?1 WHERE key = CAST(x'" + hex + "' AS TEXT)", [sql_db::int64_to_json(rev)]))?
+    changed = changed + 1
+  }
+  if changed > 0 { self.set_meta("rev", rev.to_string())? }
+  Ok(changed)
+}
+
+fn dt_db() -> sql_db::Db { match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) } }
+
+fn dt_dump(db : sql_db::Db, name : String) -> String {
+  let sb = StringBuilder::new()
+  match db.each_row("SELECT lower(hex(CAST(key AS BLOB))), source, kind, rev, removed, json FROM " + name + " ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit {
+    sb.write_string(cur.str(0))
+    sb.write_string("|")
+    sb.write_string(cur.str(1))
+    sb.write_string("|")
+    sb.write_string(cur.str(2))
+    sb.write_string("|")
+    sb.write_string(cur.i64(3, -1L).to_string())
+    sb.write_string("|")
+    sb.write_string(cur.i64(4, -1L).to_string())
+    sb.write_string("|")
+    sb.write_string(cur.str(5))
+    sb.write_string("\n")
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  match db.each_row("SELECT key, value FROM meta ORDER BY key", [], fn(cur : sql_db::RowCursor) -> Unit {
+    let k = cur.str(0)
+    if !k.ends_with(".epoch") {
+      sb.write_string(k)
+      sb.write_string("=")
+      sb.write_string(cur.str(1))
+      sb.write_string("\n")
+    }
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
+  sb.to_string()
+}
+
+// A small generator of its own: the same rows on every run.
+struct DtRand {
+  mut s : Int64
+}
+
+fn DtRand::next(self : DtRand, n : Int) -> Int {
+  self.s = (self.s * 6364136223846793005L + 1442695040888963407L)
+  let v = (self.s >> 33).to_int()
+  (if v < 0 { -v } else { v }) % n
+}
+
+// Keys alike up to a NUL and apart after it, with keys of no NUL among them.
+fn dt_key(i : Int) -> String {
+  match i % 3 {
+    0 => "stillfail\u{0}usage\u{0}@st\u{0}" + (i / 3).to_string()
+    1 => "stillfail\u{0}usage\u{0}@st\u{0}" + (i / 3).to_string() + "\u{0}"
+    _ => "k" + i.to_string()
+  }
+}
+
+fn dt_body(i : Int, v : Int) -> String { "{\"day\":\"2026-12-" + (10 + i % 9).to_string() + "\",\"n\":" + i.to_string() + ",\"v\":" + v.to_string() + "}" }
+
+// Both writes, each on a database of its own seeded alike, given the same rows; their dumps and counts.
+fn dt_both(seed : Array[(String, String, String)], tomb : Array[String], given : Array[(String, String, String)], cands : Bool, name : String) -> (String, String, Int, Int) {
+  let run = fn(new : Bool) -> (String, Int) {
+    let db = dt_db()
+    let index = match RevIndex::open(db, name) { Ok(i) => i; Err(e) => panic(e) }
+    let none = fn(_r : base_codec::Json) -> Bool { false }
+    match index.write(seed, none) { Ok(_) => (); Err(e) => panic(e) }
+    for k in tomb { let _ = db.run("UPDATE " + name + " SET removed = 1 WHERE key = ?1", [base_codec::json_str(k)]) }
+    let cs : Option[Array[(String, String)]] = if cands {
+      let out : Array[(String, String)] = []
+      match db.each_row("SELECT lower(hex(CAST(key AS BLOB))), json FROM " + name + " WHERE removed IS 0 AND rowid % 2 = 0 ORDER BY rowid", [], fn(cur : sql_db::RowCursor) -> Unit { out.push((cur.str(0), cur.str(1))) }) { Ok(_) => (); Err(e) => panic(e.message) }
+      Some(out)
+    } else { None }
+    // (a row given none of is tombstoned when its `n` is odd)
+    let drop = fn(r : base_codec::Json) -> Bool { match prop(r, "n") { Num(d, _) => d.to_int() % 2 == 1; _ => false } }
+    let got = match db.tx_err(fn(_t : sql_db::Db) -> Result[Int, String] {
+      if new { index.write(given, drop, candidates=cs) } else { index.oracle_write(given, drop, candidates=cs) }
+    }, index_db_err) { Ok(n) => n; Err(e) => panic(e) }
+    let out = (dt_dump(db, name), got)
+    db.close()
+    out
+  }
+  let (a, an) = run(false)
+  let (b, bn) = run(true)
+  (a, b, an, bn)
+}
+
+test "comma-index-diff: a batch compared in SQLite writes what the write reading every body did, row for row" {
+  for name in ["stats_index", "task_index"] {
+    // Seeded with 700 rows (three batches given), 40 of them tombstoned.
+    let seed : Array[(String, String, String)] = []
+    for i in 0..<700 { seed.push((dt_key(i), "usage", dt_body(i, 0))) }
+    let tomb : Array[String] = []
+    for i in 0..<40 { tomb.push(dt_key(i * 17)) }
+    let r = DtRand::{ s: 7L }
+    for round in 0..<6 {
+      let given : Array[(String, String, String)] = []
+      for _ in 0..<900 {
+        let i = r.next(760)
+        // (most unchanged; some with a new body; keys past the seed new)
+        let v = match r.next(10) { 0 => 1; 1 => 2; _ => 0 }
+        given.push((dt_key(i), "usage", dt_body(i, v)))
+        // a key given again at once: changed back, changed twice, or the same again
+        match r.next(12) {
+          0 => given.push((dt_key(i), "usage", dt_body(i, 0)))
+          1 => given.push((dt_key(i), "usage", dt_body(i, v + 3)))
+          2 => given.push((dt_key(i), "usage", dt_body(i, v)))
+          _ => ()
+        }
+      }
+      for cands in [false, true] {
+        let (old, new, on, nn) = dt_both(seed, tomb, given, cands, name)
+        debug_assert(on == nn, name + " round " + round.to_string() + " cands " + cands.to_string() + ": changed " + nn.to_string() + " vs " + on.to_string())
+        debug_assert(old == new, name + " round " + round.to_string() + " cands " + cands.to_string() + ": rows differ")
+        debug_assert(nn > 0, "something changed")
+      }
+    }
+  }
+}
+
+test "comma-index-diff: keys alike but after a NUL, rows removed and given again, keys given twice in one batch and in two" {
+  let k0 = "stillfail\u{0}usage\u{0}a"
+  let k1 = "stillfail\u{0}usage\u{0}a\u{0}"
+  let k2 = "stillfail\u{0}usage\u{0}a\u{0}b"
+  let k3 = "stillfail"
+  let seed = [(k0, "usage", "{\"n\":0}"), (k1, "usage", "{\"n\":2}"), (k2, "usage", "{\"n\":4}"), (k3, "usage", "{\"n\":6}"), ("gone", "usage", "{\"n\":8}")]
+  // `gone` removed, then given again with its body as it was: revived.
+  let given : Array[(String, String, String)] = [
+    (k0, "usage", "{\"n\":0}"), // unchanged
+    (k1, "usage", "{\"n\":2,\"x\":1}"), // changed
+    (k2, "usage", "{\"n\":4}"), // unchanged, though a key before it changed
+    ("gone", "usage", "{\"n\":8}"), // revived
+    ("new\u{0}", "usage", "{\"n\":10}"), // new
+    (k1, "usage", "{\"n\":2}"), // changed back in the same batch
+    ("new\u{0}", "usage", "{\"n\":10}"), // the same again in the same batch: nothing
+    (k0, "usage", "{\"n\":0,\"y\":1}"), // changed, then
+    (k0, "usage", "{\"n\":0,\"y\":2}"), // changed again
+  ]
+  // a batch and more of filler, then the keys again in the next batch
+  for i in 0..<300 { given.push(("f" + i.to_string(), "usage", "{\"n\":12}")) }
+  given.push((k0, "usage", "{\"n\":0,\"y\":2}")) // as the batch before left it: nothing
+  given.push((k1, "usage", "{\"n\":2,\"z\":1}")) // changed
+  given.push(("gone", "usage", "{\"n\":8}")) // as revived: nothing
+  for cands in [false, true] {
+    let (old, new, on, nn) = dt_both(seed, ["gone"], given, cands, "stats_index")
+    debug_assert(old == new && on == nn, "as before (cands " + cands.to_string() + "): " + nn.to_string() + " vs " + on.to_string() + "\n" + new + "\n---\n" + old)
+    // k1 changed, gone revived, new, k1 back, k0 twice, the 300 fillers, k1 again; k3 tombstoned (n 6 is even: kept)
+    debug_assert(nn == 307, "changed " + nn.to_string())
+  }
+  // a key bound with its NULs is compared whole: the one cut at its NUL is another key
+  let db = dt_db()
+  let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  match index.write(seed, fn(_r : base_codec::Json) -> Bool { false }) { Ok(_) => (); Err(e) => panic(e) }
+  let d = match index.diff_active([(k0, "{\"n\":0}"), (k1, "{\"n\":2}"), (k2, "{\"n\":4}"), ("stillfail\u{0}usage", "{\"n\":0}"), (k3, "{\"n\":7}")]) { Ok(m) => m; Err(e) => panic(e) }
+  let at : Array[String] = []
+  for i in 0..<5 { if d.contains(i) { at.push(i.to_string()) } }
+  debug_assert(at == ["3", "4"], "only the cut key and the changed body differ: " + at.join(","))
+  db.close()
+}
+
+fn dt_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) { Ok(r) => r; Err(e) => panic(e.message) }
+  let out : Array[String] = []
+  for r in rows { match sql_db::row_val(r, "detail") { Str(s) => out.push(s); _ => () } }
+  out.join("\n")
+}
+
+test "comma-index-diff: each given row probes the key's index, with and without ANALYZE: no scan, no temporary B-tree" {
+  for name in ["stats_index", "task_index"] {
+    let db = dt_db()
+    let index = match RevIndex::open(db, name) { Ok(i) => i; Err(e) => panic(e) }
+    let seed : Array[(String, String, String)] = []
+    for i in 0..<2000 { seed.push((dt_key(i), "usage", dt_body(i, 0))) }
+    match index.write(seed, fn(_r : base_codec::Json) -> Bool { false }) { Ok(_) => (); Err(e) => panic(e) }
+    for analyzed in [false, true] {
+      if analyzed { match db.exec("ANALYZE") { Ok(_) => (); Err(e) => panic(e.message) } }
+      for n in [8, 64, 256] {
+        let params : Array[base_codec::Json] = []
+        for i in 0..<n { params.push(base_codec::json_str(dt_key(i))); params.push(base_codec::json_str(dt_body(i, 0))) }
+        let plan = dt_plan(db, index_diff_sql(name, n), params)
+        let what = name + " n=" + n.to_string() + " analyzed=" + analyzed.to_string() + ":\n" + plan
+        debug_assert(plan.contains("SEARCH s USING INDEX sqlite_autoindex_" + name + "_1 (key=?) LEFT-JOIN"), "the key's index: " + what)
+        debug_assert(!plan.contains("SCAN s") && !plan.contains("SCAN " + name), "no scan of the index: " + what)
+        debug_assert(!plan.contains("TEMP B-TREE") && !plan.contains("AUTOMATIC"), "no temporary B-tree or automatic index: " + what)
+      }
+    }
+    // padded to few sizes, so few statements are prepared
+    debug_assert(index_diff_size(1) == 8 && index_diff_size(8) == 8 && index_diff_size(9) == 16 && index_diff_size(129) == 256 && index_diff_size(256) == 256, "padded sizes")
+    db.close()
+  }
+}
+
+test "comma-index-diff: the builder's connections are taken again while their files are the ones they opened" (w : World) {
+  station_sys::set_world(w)
+  let root = age_test_tmp("comma-builder-conns")
+  let data = root + "/data"
+  let _ = station_sys::mkdir_p(data)
+  let store = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = store.exec("CREATE TABLE t (v TEXT)")
+  let _ = store.exec("INSERT INTO t VALUES ('one')")
+  store.close()
+  let conns = BuilderConns::new()
+  let read_v = fn(db : sql_db::Db) -> Result[String, String] {
+    match db.first("SELECT v FROM t", []) { Ok(Some(r)) => match sql_db::row_val(r, "v") { Str(s) => Ok(s); _ => Ok("") }; Ok(None) => Ok(""); Err(e) => Err(e.message) }
+  }
+  let mut first : Option[sql_db::Db] = None
+  debug_assert(comma_with_store(Some(conns), data, fn(db : sql_db::Db) -> Result[String, String] { first = Some(db); read_v(db) }) == Ok("one"), "read")
+  debug_assert(comma_with_store(Some(conns), data, read_v) == Ok("one") && conns.opened == 1 && conns.reused == 1, "taken again")
+  // 1. Removed and made again at its path: the kept connection is closed and another opened.
+  let _ = station_sys::unlink(data + "/stillfail.db")
+  let _ = station_sys::unlink(data + "/stillfail.db-wal")
+  let _ = station_sys::unlink(data + "/stillfail.db-shm")
+  let again = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = again.exec("CREATE TABLE t (v TEXT)")
+  let _ = again.exec("INSERT INTO t VALUES ('two')")
+  again.close()
+  debug_assert(comma_with_store(Some(conns), data, read_v) == Ok("two") && conns.opened == 2, "a file made again is opened anew")
+  debug_assert(match first { Some(d) => d.is_closed(); None => false }, "the connection to the file removed is closed")
+  // 2. Renamed over: opened anew too.
+  let other = match sql_db::Db::create(root + "/other.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = other.exec("CREATE TABLE t (v TEXT)")
+  let _ = other.exec("INSERT INTO t VALUES ('three')")
+  other.close()
+  debug_assert(station_sys::rename(root + "/other.db", data + "/stillfail.db"), "renamed over")
+  debug_assert(comma_with_store(Some(conns), data, read_v) == Ok("three") && conns.opened == 3, "a file renamed over is opened anew")
+  // 3. A build that failed closes its connection: the next opens another.
+  debug_assert(comma_with_store(Some(conns), data, fn(_db : sql_db::Db) -> Result[String, String] { Err("failed") }) == Err("failed"), "the failure is the build's")
+  debug_assert(conns.store is None, "a connection a build failed on is not kept")
+  debug_assert(comma_with_store(Some(conns), data, read_v) == Ok("three") && conns.opened == 4, "opened again after a failure")
+  // 4. Index databases: the last BUILDER_INDEX_DBS kept, the one used longest ago closed.
+  let held : Array[sql_db::Db] = []
+  for i in 0..<BUILDER_INDEX_DBS + 1 {
+    let got = comma_with_index(Some(conns), data, "ws" + i.to_string(), 500, fn(db : sql_db::Db) -> Result[Int, String] {
+      held.push(db)
+      match RevIndex::open(db, "stats_index") { Ok(_) => Ok(1); Err(e) => Err(e) }
+    })
+    debug_assert(got == Ok(1), "index " + i.to_string())
+  }
+  // (each file made by its first open is told only after: none kept yet)
+  debug_assert(conns.index.length() == 0 && held[0].is_closed(), "an index database made by its open is used for the build alone")
+  let kept : Array[sql_db::Db] = []
+  for i in 0..<BUILDER_INDEX_DBS + 1 {
+    let _ = comma_with_index(Some(conns), data, "ws" + i.to_string(), 500, fn(db : sql_db::Db) -> Result[Int, String] { kept.push(db); Ok(0) })
+  }
+  debug_assert(conns.index.length() == BUILDER_INDEX_DBS, "at most BUILDER_INDEX_DBS kept")
+  debug_assert(kept[0].is_closed() && !kept[BUILDER_INDEX_DBS].is_closed(), "the one used longest ago closed")
+  let before = conns.reused
+  let _ = comma_with_index(Some(conns), data, "ws" + BUILDER_INDEX_DBS.to_string(), 500, fn(db : sql_db::Db) -> Result[Int, String] {
+    debug_assert(db.is_closed() == false && match db.first("PRAGMA journal_mode", []) { Ok(Some(r)) => sql_db::row_val(r, "journal_mode") is Str("wal"); _ => false }, "kept in WAL")
+    Ok(0)
+  })
+  debug_assert(conns.reused == before + 1, "the kept one taken again")
+  // 5. Idle they let go of their pages; the end closes every one.
+  conns.release_memory()
+  let mut store_db : Option[sql_db::Db] = None
+  let _ = comma_with_store(Some(conns), data, fn(db : sql_db::Db) -> Result[Int, String] { store_db = Some(db); Ok(0) })
+  conns.close()
+  debug_assert(conns.index.length() == 0 && conns.store is None, "none kept")
+  for i in 1..<kept.length() { debug_assert(kept[i].is_closed(), "index database " + i.to_string() + " closed") }
+  debug_assert(match store_db { Some(d) => d.is_closed(); None => false }, "the store closed")
+  // (nothing left open in the directory: it is removed whole)
+  age_test_rm(root)
+  debug_assert(station_sys::stat_raw(root).is_none(), "removed")
+  // No connections given: each opened and closed for its use alone, as a test's builds do.
+  let root2 = age_test_tmp("comma-builder-none")
+  let mut alone : Option[sql_db::Db] = None
+  debug_assert(comma_with_index(None, root2, "w", 500, fn(db : sql_db::Db) -> Result[Int, String] { alone = Some(db); Ok(0) }) == Ok(0), "built")
+  debug_assert(match alone { Some(d) => d.is_closed(); None => false }, "closed after")
+  age_test_rm(root2)
+}

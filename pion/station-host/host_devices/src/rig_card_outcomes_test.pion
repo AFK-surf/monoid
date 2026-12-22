@@ -10,7 +10,7 @@ import "station_sys"
 let RCO_DDL : String =
 "DROP TABLE IF EXISTS sessions;" +
 "CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, archived_by TEXT, title TEXT, created_by TEXT, conv TEXT);" +
-"CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, home TEXT, hidden_at INTEGER, hidden_by TEXT);" +
+"CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_by TEXT, created_at INTEGER NOT NULL, home TEXT, hidden_at INTEGER, hidden_by TEXT);" +
 "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (thread, session));" +
 "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT, PRIMARY KEY (thread, n));" +
 "CREATE TABLE deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER);" +
@@ -50,7 +50,8 @@ fn rco_id(said : StationUseSaid) -> String {
   said.said.slice(at, end)
 }
 
-test "station_use answers of a request still asking only once its card is there, or why it is not" {
+test "station_use answers of a request still asking only once its card is there, or why it is not" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-outcomes-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(store.db.exec(RCO_DDL).is_ok(), "chats")
@@ -96,7 +97,8 @@ test "station_use answers of a request still asking only once its card is there,
   let _ = station_sys::unlink(path)
 }
 
-test "a still.fail chat that cannot be made for an external thread's card is an error, never no card on purpose" {
+test "a still.fail chat that cannot be made for an external thread's card is an error, never no card on purpose" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-home-fail-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(store.db.exec(RCO_DDL).is_ok(), "chats")
@@ -111,7 +113,8 @@ test "a still.fail chat that cannot be made for an external thread's card is an 
   let _ = station_sys::unlink(path)
 }
 
-test "a still.fail chat its session cannot join is an error, and one made for it is not kept" {
+test "a still.fail chat its session cannot join is an error, and one made for it is not kept" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-home-join-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(store.db.exec(RCO_DDL).is_ok(), "chats")
@@ -126,7 +129,8 @@ test "a still.fail chat its session cannot join is an error, and one made for it
   let _ = station_sys::unlink(path)
 }
 
-test "a request whose card was not posted is let go of as it ends" {
+test "a request whose card was not posted is let go of as it ends" (w : World) {
+  station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/sf-rig-unposted-end-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
   let store = match DevicesStore::open(path, "ws-a", station_id="st-a") { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(store.db.exec(RCO_DDL).is_ok(), "chats")

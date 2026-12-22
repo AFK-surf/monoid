@@ -1,0 +1,479 @@
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn summary_chat(c : ClientCore, summary : Bool) -> base_codec::Json {
+  let params = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("compact", base_codec::json_bool(true))]
+  if summary { params.push(("openedSummary", base_codec::json_bool(true))) }
+  match c.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params }, c.own_topic_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("missing chat")
+  }
+}
+
+fn summary_list(c : ClientCore, q : String = "") -> base_codec::Json {
+  let topic = protocol::Topic::{ name: "chatSubchats", params: [
+    ("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)),
+    ("q", base_codec::json_str(q)), ("places", base_codec::json_bool(true)),
+  ] }
+  match c.evaluate_chat_subchats_topic(2L, topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_get(v, "items").unwrap_or(base_codec::Json::Null)
+    _ => panic("missing subchats")
+  }
+}
+
+test "opened summary: led active marks follow the bar priority and old-core fallbacks" {
+  let items : Array[base_codec::Json] = [b6a_q("{'led':true,'archived':true,'tone':'alert'}"), b6a_q("{'mark':'failed'}")]
+  om_must(opened_summary_tone_of_items(items) == "", "archived and not led")
+  for pair in [
+    ("'tone':'busy','stateLead':'wait'", "waiting"), ("'mark':'run','stateLead':'wait'", "waiting"),
+    ("'mark':'run'", "run"), ("'tone':'busy'", "run"), ("'stateLead':'need'", "need"),
+    ("'stateLead':'decision'", "need"), ("'mark':'block'", "need"), ("'tone':'wait'", "need"),
+    ("'mark':'failed'", "fail"), ("'tone':'alert'", "fail"),
+  ] {
+    let o = b6a_q("{'led':true," + pair.0 + "}")
+    items.push(o)
+    om_must(opened_item_tone(o) == pair.1 && opened_summary_tone_of_items(items) == pair.1, pair.0)
+  }
+}
+
+test "opened summary: compact and full subscriptions, live changes and placed results" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-live", 0)
+  let raw = [pack_child(2, led=true), pack_child(3)]
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, raw)])))
+  let _ = c.db.flush_soon()
+  let small = summary_chat(c, true)
+  om_must(present::cj_arr(small, "opened").length() == 0, "empty list")
+  let expected = b6a_q("{'count':2,'ledCount':1,'tone':'run'}")
+  om_must(protocol::json_equal(base_codec::json_get(small, "openedSummary").unwrap_or(base_codec::Json::Null), expected), "summary " + b6a_json(small).slice(0, 120))
+  let placed = summary_list(c)
+  let legacy = summary_chat(c, false)
+  om_must(!j_has(legacy, "openedSummary") && j_str(legacy, "openedText") == j_str(small, "openedText"), "old clients")
+  om_must(b6a_json(placed) == b6a_json(base_codec::json_get(legacy, "opened").unwrap_or(base_codec::Json::Null)), "full field order")
+  om_must(b6a_json(placed).contains("Station A") && b6a_json(placed).contains("agents"), "marks and agents")
+  om_must(b6a_json(summary_list(c, q="子会话")).contains("Station A"), "placed search")
+  let draw = DrawReads::new()
+  let _ = c.with_opened_summary(base_codec::json_obj([]), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
+  let names : Map[String, Bool] = Map::new()
+  names.set("sub-2", true)
+  om_must(draw.summary_touched(CO_ST + "\u{1}", names, false), "led dependency")
+  om_run(c.db, "UPDATE chat SET archived=1 WHERE id='sub-2'")
+  let archived = summary_chat(c, true)
+  om_must(protocol::json_equal(base_codec::json_get(archived, "openedSummary").unwrap_or(base_codec::Json::Null), b6a_q("{'count':2,'ledCount':1}")), "archive clears tone")
+  om_run(c.db, "UPDATE chat SET archived=0 WHERE id='sub-2'")
+  om_must(protocol::json_equal(base_codec::json_get(summary_chat(c, true), "openedSummary").unwrap_or(base_codec::Json::Null), expected), "restore tone")
+  sh.dispose()
+}
+
+test "opened summary: harmless workspace writes preserve a pending pack, changed places discard it" {
+  for arm in ["before", "after", "rename"] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = co_open(rt, sh, "summary-pack", 0)
+    let _ = pack_show(c, pack_children(32))
+    let doc = if arm == "rename" { co_workspace().replace("Station A", "Another") } else { co_workspace().replace("WS", "Other") }
+    let _ = pcb_ok(store::upsert_workspace(c.db, CO_WS, doc, confirmed=Some(1002L)))
+    if arm == "before" { c.opened_pack.flush(c.db) } else { c.flush_all_md_stores() }
+    let n = om_int(c.db, "SELECT count(*) FROM chat_opened_pack")
+    om_must(n == (if arm == "after" { 1 } else { 0 }), arm + " packs " + n.to_string())
+    sh.dispose()
+  }
+}
+
+test "opened summary: restoring an archived session alias by id touches its parent" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-alias", 0)
+  let raw = [b6a_q("{'session':'s-alias','led':true}")]
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([co_parent("parent-0", 7, raw)])))
+  om_run(c.db, "UPDATE chat SET id='child-alias', session='s-alias', archived=1 WHERE station='ws/a' AND id='sub-2'")
+  let _ = c.db.flush_soon()
+  let _ = summary_chat(c, true)
+  om_run(c.db, "UPDATE chat SET archived=0 WHERE id='child-alias'")
+  let touched = c.forget_drawn_chats_pages(CO_ST, ["child-alias"])
+  om_must(touched.contains(chat_page_key(CO_ST, 7)), "alias restored by id")
+  sh.dispose()
+}
+
+test "opened summary: column decisions agree with full records" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-columns", 0)
+  let child = pack_child(2, led=true)
+  let parent = co_parent("parent-0", 7, [child])
+  let run = "{'key':'agent','runtime':'claude','model':'test','process':'running'}"
+  let wait = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'ending':'waiting','endedAt':3}}"
+  let watch = "{'key':'agent','runtime':'claude','model':'test','watch':{},'lastTurn':{'ending':'waiting','endedAt':3}}"
+  let fail = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'outcome':'failed','endedAt':3}}"
+  let block = "{'key':'agent','runtime':'claude','model':'test','lastTurn':{'ending':'block','endedAt':3}}"
+  let card = ",'card':{'seq':1,'card':{},'message':{'text':'go'}}"
+  let done = "{'runtime':'claude','lastTurn':{'ending':'all_done','endedAt':3,'need':'已完成'}}"
+  let aborted = "{'runtime':'claude','lastTurn':{'outcome':'aborted','endedAt':3}"
+  let queued = "{'runtime':'claude','pending':1}"
+  for row in [
+    ("'failed',0,8", fail, card, false), ("'run',0,-8", run, "", false),
+    ("'run',1,8", wait, "", false), ("'run',1,8", watch + "," + wait, "", false),
+    ("'run',1,8", fail + "," + wait, "", false), ("'run',0,8", run, card, false),
+    ("'block',0,8", block, card, false), ("'block',0,8", block, ",'decision':{'seq':3,'dismissed':true}", false),
+    ("NULL,0,8", "", card, false), ("NULL,0,8", "", ",'decision':{'seq':1}", false),
+    ("NULL,0,8", "", ",'need':{'seq':1,'message':{}}", false), ("NULL,0,8", "", "", true),
+    ("'failed',0,8", "{'lastTurn':{'outcome':'failed','endedAt':3}}", card, false),
+    ("'run',0,8", "{'process':'running'}", "", false),
+    ("'failed',0,8", fail.replace("claude", "future"), "", false),
+    ("'run',0,8", run.replace("claude", "future"), "", false),
+    ("NULL,0,7", run, "", false), ("NULL,0,8", "", ",'\\u0064ecision':{'seq':1}", false),
+    ("NULL,0,8", done, "", true), ("NULL,0,8", done, ",'title':'\\u0061','last':{'seq':1,'text':'\\u0062'}", false),
+    ("NULL,0,8", done, ",'card':null", true), ("'run',0,8", run, ",'last':{}", false),
+    ("'run',0,8", run, ",'last':{'seq':0.5}", false),
+    ("'run',0,8", run.replace("'running'", "'running','lastTurn':{'startedAt':0.5}"), "", false),
+    ("NULL,0,8", aborted + "}", "", true), ("NULL,0,8", aborted + ",'statusLead':'need'}", "", false),
+    ("NULL,0,8", aborted + ",'\\u0073tatusLead':'need'}", "", false),
+    ("'run',1,8", aborted + ",'statusLead':'wait'}," + wait, "", false),
+    ("NULL,0,8", aborted + ",'statusLead':'need'}", ",'decision':{'seq':1,'dismissed':true}", false),
+    ("NULL,0,8", "{'runtime':'claude','watch':{}}", "", true), ("'run',0,8", queued, "", false),
+    ("NULL,0,8", "", "array", false),
+  ] {
+    let doc = if row.2 == "array" { "[]" } else { ("{'agents':[" + row.1 + "]" + row.2 + "}").replace("'", "\"") }
+    om_run(c.db, "UPDATE chat SET json='" + doc + "' WHERE id='sub-2'")
+    om_run(c.db, "UPDATE chat SET (state,waiting,made)=(" + row.0 + ") WHERE id='sub-2'")
+    let pairs = [(CO_ST, "sub-2")]
+    let key = CO_ST + "\u{1}sub-2"
+    let rows = pcb_ok(store::chat_opened_summary_active(c.db, pairs))
+    om_must(rows.get(key) is Some(hit) && hit.record.is_none() == row.3, "projection " + doc)
+    let full = pcb_ok(store::chat_named_many(c.db, pairs, false))
+    let f = c.opened_kept.opened_found_of(key, full.get(key))
+    let item = present::opened_item_shaped_ctx(child, CO_ST, "sub-2", f, None, present::OpenedItemCtx::of(c.lang), None).0
+    let tone = opened_item_tone(item)
+    let malformed = row.1 == "{'process':'running'}" || row.1.starts_with("{'lastTurn'") || row.1.contains("'future'") ||
+    row.2.starts_with(",'last'") || doc.contains("startedAt")
+    om_must(present::opened_row_summary_tone(b6a_q(doc)) == (if malformed { None } else { Some(tone) }), "row tone " + doc + " item=" + b6a_json(item))
+    if row.3 || row.1 == done { om_must(tone == "", "empty tone " + doc) }
+    if row.1 == queued { om_must(tone == "run", "queued " + doc) }
+    if row.1.starts_with(aborted) && row.1.contains("'need'") { om_must(tone == "need", "aborted lead " + doc) }
+    let view = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, None)
+    om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + b6a_json(item))
+  }
+  sh.dispose()
+}
+
+test "opened summary: page reuse follows aliases, access, moves and direct writes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-held", 0)
+  let _ = summary_chat(c, true)
+  let d = match c.chat_pages.get(chat_page_key(CO_ST, 7)) { Some(p) => p.draw; None => panic("page") }
+  om_run(c.db, "UPDATE chat SET session='alias' WHERE id='sub-2'")
+  om_run(c.db, "UPDATE chat SET station='ws/b' WHERE id='sub-4'")
+  let parent = co_parent("parent-0", 7, [b6a_q("{'session':'alias','led':true}")])
+  let read = fn(row : base_codec::Json) -> String {
+    let v = c.with_opened_summary(base_codec::json_obj([]), CO_ST, row, c.lang, Some(d))
+    j_str(base_codec::json_get(v, "openedSummary").unwrap_or(base_codec::Json::Null), "tone")
+  }
+  om_must(read(parent) == "run", "cold")
+  let start = sh.ran.length()
+  for _ in 0..<36 { om_must(read(parent) == "run", "refresh") }
+  om_must(sh.ran.length() == start, "no refresh reads")
+  let before = c.chat_gen_now()
+  let first = opened_chat_gen(c.db)
+  om_run(c.db, "UPDATE chat SET title='other' WHERE station='ws/b' AND id='sub-4'")
+  om_must(c.chat_gen_now() == before + 1L, "observed unrelated write")
+  c.advance_opened_lists("ws/b", Map::new(), false, (first, opened_chat_gen(c.db)), (before, c.chat_gen_now()), 1L)
+  let next = sh.ran.length()
+  om_must(read(parent) == "run" && sh.ran.length() == next, "unrelated write")
+  for name in ["sub-2", "alias"] {
+    let _ = c.forget_drawn_chats_pages(CO_ST, [name])
+    guard c.opened_kept.summaries.get(c.opened_parent_keys(CO_ST, parent, c.lang).3) is Some(h) else { panic("missing parent") }
+    om_must(h.dirty_reqs.length() == 1 && read(parent) == "run", "invalidate " + name)
+  }
+  c.membership.set_unauthenticated(true)
+  om_must(read(parent) == "", "lost access")
+  c.membership.set_unauthenticated(false)
+  om_must(read(parent) == "run", "access restored")
+  om_run(c.db, "INSERT INTO moved(station,session,there_station) VALUES ('ws/a','alias','ws/b')")
+  om_must(read(parent) == "", "moved")
+  om_run(c.db, "DELETE FROM moved WHERE session='alias'")
+  om_must(read(parent) == "run", "move cleared")
+  om_run(c.db, "UPDATE chat SET archived=1 WHERE id='sub-2'")
+  om_must(read(parent) == "", "direct archive")
+  let split = b6a_q("{'id':'split','~opened':[1,0,0]}")
+  om_run(c.db, "INSERT INTO chat_opened VALUES('ws/a','split',0,'[{\"session\":\"sub-3\",\"led\":true}]')")
+  om_must(read(split) == "run", "split")
+  let hot = sh.ran.length()
+  om_must(read(split) == "run" && sh.ran.length() == hot, "split reuse")
+  let og = opened_table_gen(c.db)
+  om_run(c.db, "INSERT INTO chat_opened VALUES('ws/a','unrelated',0,'[]')")
+  c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "unrelated", 0)], og, opened_table_gen(c.db))
+  let carried = sh.ran.length()
+  om_must(read(split) == "run" && sh.ran.length() == carried, "carry unrelated split")
+  let first_split = opened_table_gen(c.db)
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-2\",\"led\":true}]' WHERE id='split'")
+  c.advance_opened_table(CO_ST, [opened_raw_key(CO_ST, "split", 0)], first_split, opened_table_gen(c.db))
+  om_must(!c.opened_kept.summaries.contains(c.opened_parent_keys(CO_ST, split, c.lang).3) && read(split) == "", "tracked split replacement")
+  om_run(c.db, "UPDATE chat_opened SET json='[{\"session\":\"sub-3\",\"led\":true}]' WHERE id='split'")
+  om_must(read(split) == "run", "direct split replacement")
+  om_run(c.db, "UPDATE chat_opened SET json='[]' WHERE id='split'")
+  om_must(read(split) == "", "direct split change")
+  sh.dispose()
+}
+
+fn summary_bytes(view : base_codec::Json) -> String {
+  b6a_json(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null))
+}
+
+fn summary_fixture(c : ClientCore, others : Int) -> base_codec::Json {
+  let refs : Array[base_codec::Json] = []
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<200 {
+    refs.push(pack_child(i, led=true))
+    rows.push(oi_sub(i, "child", i >= 10))
+  }
+  for i in 0..<others {
+    let id = "other-" + i.to_string()
+    rows.push(oc_row(id, id, 9000 + i, "Other"))
+  }
+  om_run(c.db, "DELETE FROM chat WHERE station='ws/a' AND id LIKE 'sub-%'")
+  rows.push(co_parent("parent-0", 7, refs))
+  let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
+  let _ = pcb_ok(c.db.flush_soon())
+  om_must(om_int(c.db, "SELECT count(*) FROM chat_opened WHERE id='parent-0'") == 1, "split list")
+  b6a_q("{'id':'parent-0','~opened':[200,200,0]}")
+}
+
+test "opened summary: switching chats reuses a split summary through both entry points" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-switch", 0)
+  let parent = summary_fixture(c, 400)
+  let first = summary_bytes(summary_chat(c, true))
+  om_must(first.contains("200"), "fixture has 200 children " + first)
+  c.forget_chat_pages(chat_page_key(CO_ST, 7))
+  let start = sh.ran.length()
+  let second = summary_bytes(summary_chat(c, true))
+  om_must(first == second, "same summary after switching")
+  fsb_say("summary switch whole-page SQL=" + (sh.ran.length() - start).to_string())
+  for i in start..<sh.ran.length() {
+    for word in ["chat_opened", "moved", "chat_counts", "INDEXED BY chat_listed", "INDEXED BY chat_named_id", "INDEXED BY chat_session", "c.state IS NULL AND c.made"] {
+      om_must(!sh.ran[i].contains(word), "switch SQL " + sh.ran[i])
+    }
+  }
+  c.forget_chat_pages(chat_page_key(CO_ST, 7))
+  let direct = sh.ran.length()
+  let got = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, Some(DrawReads::new()))
+  om_must(summary_bytes(got) == first && sh.ran.length() == direct, "new draw reuses summary")
+  sh.dispose()
+}
+
+fn summary_child(id : String, session : String, state : String, archived : Bool) -> base_codec::Json {
+  let row = oc_row(id, session, 1000, "Child")
+  let agents = match state {
+    "run" => "[{'key':'worker','runtime':'claude','model':'test','process':'running'}]"
+    "fail" => "[{'key':'worker','runtime':'claude','model':'test','lastTurn':{'outcome':'failed','endedAt':3}}]"
+    "malformed" => "[{'process':'running'}]"
+    _ => "[]"
+  }
+  present::cj_with(present::cj_with(row, "agents", b6a_q(agents)), "archived", base_codec::json_bool(archived))
+}
+
+fn summary_read(c : ClientCore, parent : base_codec::Json) -> String {
+  summary_bytes(c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, Some(DrawReads::new())))
+}
+
+test "opened summary: SSE patches single targets including changed aliases" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "summary-patch"
+  let c = co_open(rt, sh, name, 0)
+  let parent = summary_fixture(c, 400)
+  carry_sse(c, summary_child("sub-0", "sub-0", "run", false))
+  let _ = summary_read(c, parent)
+  for change in [("sub-0", "sub-0", "", false), ("sub-0", "sub-0", "fail", false), ("sub-0", "sub-0", "fail", true),
+    ("sub-0", "sub-0", "run", false), ("other-alias", "sub-192", "fail", false), ("other-alias", "elsewhere", "fail", false)] {
+    if change.3 {
+      let _ = pcb_ok(c.events.apply_sse_batch([wire::Event::{ name: "chat-shared-removed", id: None, data: "{\"id\":\"sub-0\"}" }]))
+    }
+    carry_sse(c, summary_child(change.0, change.1, change.2, change.3))
+    let _ = pcb_ok(c.db.flush_soon())
+    let start = sh.ran.length()
+    let got = summary_read(c, parent)
+    for word in ["chat_opened", "FROM moved", "INDEXED BY chat_listed"] {
+      om_must(co_ran(sh, start, word) == 0, "SSE " + change.1 + " reread " + word)
+    }
+    let wanted = if change.3 { "" } else if change.1 == "elsewhere" { "run" } else { change.2 }
+    om_must(j_str(b6a_q(got), "tone") == wanted, "expected tone " + wanted + " after " + change.1 + ": " + got)
+    let cold = om_core_again(rt, sh, name)
+    om_must(got == summary_read(cold, parent), "cold bytes after " + change.1 + " " + got)
+    cold.db.close()
+  }
+  sh.dispose()
+}
+
+test "opened summary: broad changes and unprojectable rows rebuild from source" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "summary-fallback"
+  let c = co_open(rt, sh, name, 0)
+  let parent = summary_fixture(c, 400)
+  let _ = summary_read(c, parent)
+  for i in 0..<17 { carry_sse(c, oi_sub(i, "Updated", false)) }
+  let broad = sh.ran.length()
+  let got = summary_read(c, parent)
+  om_must(co_ran(sh, broad, "INDEXED BY chat_listed") > 0, "17 children require a rebuild")
+  carry_sse(c, summary_child("sub-0", "sub-0", "malformed", false))
+  let malformed = sh.ran.length()
+  let repaired = summary_read(c, parent)
+  om_must(co_ran(sh, malformed, "INDEXED BY chat_listed") > 0, "unprojectable row uses full source")
+  let _ = pcb_ok(c.db.flush_soon())
+  let cold = om_core_again(rt, sh, name)
+  om_must(got.contains("200") && repaired == summary_read(cold, parent), "full rendering of malformed row")
+  cold.db.close()
+  sh.dispose()
+}
+
+test "opened summary: LRU touches, evictions and invalidation after the page is gone" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-lru", 0)
+  let list = [pack_child(2, led=true)]
+  let parents : Array[base_codec::Json] = []
+  for i in 0..<65 { parents.push(co_parent("lru-" + i.to_string(), 7, list)) }
+  for i in 0..<64 { let _ = summary_read(c, parents[i]) }
+  let _ = summary_read(c, parents[0])
+  let _ = summary_read(c, parents[64])
+  let key = fn(i : Int) -> String { c.opened_parent_keys(CO_ST, parents[i], c.lang).3 }
+  let k = c.opened_kept
+  om_must(k.summary_order.length() == 64 && k.summaries.length() == 64 && k.summaries.contains(key(0)) && !k.summaries.contains(key(1)), "LRU")
+  om_run(c.db, "UPDATE chat SET archived=1 WHERE id='sub-2'")
+  let _ = c.forget_drawn_chats_pages(CO_ST, ["sub-2"])
+  om_must(k.summaries.length() == 0, "explicit invalidation off page")
+  let _ = summary_read(c, parents[0])
+  c.opened_kept_dirty_prefix(CO_ST)
+  om_must(k.summaries.length() == 0, "station invalidation")
+  let _ = summary_read(c, parents[0])
+  c.opened_kept_forget_workspace(CO_WS, [CO_ST])
+  om_must(k.summaries.length() == 0, "workspace invalidation")
+  let _ = summary_read(c, parents[0])
+  let _ = summary_read(c, co_parent("lru-0", 7, []))
+  om_must(k.summaries.length() == 0, "empty parent")
+  let _ = summary_read(c, parents[0])
+  k.clear()
+  om_must(k.summary_order.length() == 0 && k.summaries.length() == 0, "clear cache")
+  sh.dispose()
+}
+
+fn summary_held(c : ClientCore, parent : base_codec::Json) -> OpenedSummaryHeld {
+  let key = c.opened_parent_keys(CO_ST, parent, c.lang).3
+  guard c.opened_kept.summaries.get(key) is Some(h) else { panic("missing kept summary") }
+  h
+}
+
+test "opened summary: a stale generation drops off-page dependencies without a session query" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-stale", 0)
+  let parent = co_parent("stale", 7, [pack_child(2, led=true)])
+  let _ = summary_read(c, parent)
+  let h = summary_held(c, parent)
+  om_run(c.db, "UPDATE chat SET title='changed' WHERE id='sub-3'")
+  om_must(h.chat_gen != c.chat_gen_now(), "untracked update")
+  let start = sh.ran.length()
+  let _ = c.forget_drawn_chats_pages(CO_ST, ["sub-3"])
+  om_must(!c.opened_kept.summaries.contains(h.parent_key) && co_ran(sh, start, CHAT_SESSIONS_OF_IDS) == 0, "stale session lookup")
+  sh.dispose()
+}
+
+test "opened summary: sixteen point lookups and seventeen changes rebuild" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-limit", 0)
+  let parent = summary_fixture(c, 400)
+  let expected = summary_read(c, parent)
+  for n in [16, 17] {
+    let ids : Array[String] = []
+    for i in 0..<n { ids.push("sub-" + i.to_string()) }
+    let _ = c.forget_drawn_chats_pages(CO_ST, ids, known_sessions=Some(Map::new()))
+    if n == 16 { om_must(summary_held(c, parent).dirty_reqs.length() == 16, "sixteen distinct requests") }
+    let start = sh.ran.length()
+    om_must(summary_read(c, parent) == expected, "boundary bytes")
+    if n == 16 {
+      om_must(co_ran(sh, start, "SELECT c.station, c.id, c.id, c.ord,") > 0 && co_ran(sh, start, "INDEXED BY chat_listed") == 0, "point patch")
+    } else { om_must(co_ran(sh, start, "INDEXED BY chat_listed") > 0, "cold rebuild") }
+  }
+  sh.dispose()
+}
+
+test "opened summary: a child id marks both its direct request and its session alias" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-two-names", 0)
+  carry_sse(c, summary_child("both", "alias", "run", false))
+  let parent = co_parent("two-names", 7, [b6a_q("{'session':'both','led':true}"), b6a_q("{'session':'alias','led':true}")])
+  om_must(j_str(b6a_q(summary_read(c, parent)), "tone") == "run", "initial tone")
+  let h = summary_held(c, parent)
+  carry_sse(c, summary_child("both", "alias", "fail", false))
+  om_must(h.dirty_reqs.contains(CO_ST + "\u{1}both") && h.dirty_reqs.contains(CO_ST + "\u{1}alias"), "both dirty")
+  let patched = summary_read(c, parent)
+  om_must(h.dirty_reqs.length() == 0 && h.active_tones.length() == 2 && j_str(b6a_q(patched), "tone") == "fail", "both patched")
+  for key in h.active_tones.keys() { om_must(h.active_tones.get(key) == Some("fail"), "alias tone") }
+  c.opened_kept.drop_summary(h.parent_key)
+  om_must(summary_read(c, parent) == patched, "cold agreement")
+  sh.dispose()
+}
+
+test "opened summary: a failed point query leaves no partial patch or failed cached result" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-read-error", 0)
+  let parent = co_parent("query-error", 7, [pack_child(2, led=true)])
+  let expected = summary_read(c, parent)
+  let h = summary_held(c, parent)
+  let _ = c.forget_drawn_chats_pages(CO_ST, ["sub-2"])
+  let old = h.result
+  sh.refuse.set("sql.all", "point query refused")
+  om_must(!c.patch_summary(h) && h.dirty_reqs.length() == 1 && h.result == old, "failed patch")
+  let _ = summary_read(c, parent)
+  sh.refuse.remove("sql.all")
+  om_must(!c.opened_kept.summaries.contains(h.parent_key), "failed rebuild cached")
+  let start = sh.ran.length()
+  om_must(summary_read(c, parent) == expected && sh.ran.length() > start, "retry reads source")
+  sh.dispose()
+}
+
+test "opened summary: a rolled back soon transaction forces a fresh read" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-rollback", 0)
+  let parent = co_parent("rollback", 7, [pack_child(2, led=true)])
+  let expected = summary_read(c, parent)
+  let _ = pcb_ok(c.db.run_soon("UPDATE chat SET archived=1 WHERE id='sub-2'", [], history_commit_timer(rt)))
+  om_must(summary_read(c, parent) != expected, "transaction visible")
+  let h = summary_held(c, parent)
+  sh.fail_commits = 1
+  om_must(c.db.flush_soon() is sql::SqlResult::Err(_), "forced rollback")
+  let start = sh.ran.length()
+  om_must(summary_read(c, parent) == expected && sh.ran.length() > start && !physical_equal(h, summary_held(c, parent)), "rolled back summary reused")
+  sh.dispose()
+}
+
+test "opened summary: forgetting only a moved child's workspace drops its parent dependency" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = co_open(rt, sh, "summary-child-workspace", 0)
+  om_run(c.db, "INSERT INTO moved(station,session,there_station) VALUES ('ws/a','sub-2','other/b')")
+  let parent = co_parent("moved-child", 7, [pack_child(2, led=true)])
+  let local = co_parent("local-child", 8, [pack_child(3, led=true)])
+  let _ = summary_read(c, parent)
+  let _ = summary_read(c, local)
+  let h = summary_held(c, parent)
+  let kept = summary_held(c, local)
+  om_must(h.station == CO_ST && h.auth.contains("other/b"), "child dependency")
+  c.opened_kept_forget_workspace("other", ["other/b"])
+  om_must(!c.opened_kept.summaries.contains(h.parent_key) && c.opened_kept.summaries.contains(kept.parent_key), "only affected parent")
+  sh.dispose()
+}

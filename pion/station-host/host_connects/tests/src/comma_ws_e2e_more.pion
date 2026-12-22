@@ -74,9 +74,7 @@ fn test_w6_comma_ws_adaptive_surface(w : World, base : String) -> Result[Unit, S
           if m == "stats.index" && rows.length() > 0 {
             let rows_bytes = base_codec::json_stringify(base_codec::json_arr(rows)).to_bytes().length()
             if rows.length() > 200 || rows_bytes > 61440 { bad_bound.store(1) }
-            let ps = pages.lock()
-            ps.push(base_codec::json_stringify(p))
-            pages.unlock()
+            pages.with_lock(fn(ps) { ps.push(base_codec::json_stringify(p)) })
             if refused.load() == 0 {
               refused.store(1)
               let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"error\",\"error\":\"rate_limited\"}")
@@ -85,15 +83,15 @@ fn test_w6_comma_ws_adaptive_surface(w : World, base : String) -> Result[Unit, S
           }
           if m == "stats.index" {
             if p_reset || (p_ep == s_ep && p_since <= s_th) {
-              let cm = copy.lock()
-              if p_reset { cm.clear() }
-              for r in rows {
-                let rk = e2e_jstr(r, "key")
-                let rrem = match base_codec::json_get(r, "removed") { Some(Bool(true)) => true; _ => false }
-                if rrem { let _ = cm.remove(rk) } else { cm.set(rk, rk) }
-              }
-              copy_cnt.store(cm.length())
-              copy.unlock()
+              copy.with_lock(fn(cm) {
+                if p_reset { cm.clear() }
+                for r in rows {
+                  let rk = e2e_jstr(r, "key")
+                  let rrem = match base_codec::json_get(r, "removed") { Some(Bool(true)) => true; _ => false }
+                  if rrem { let _ = cm.remove(rk) } else { cm.set(rk, rk) }
+                }
+                copy_cnt.store(cm.length())
+              })
               s_ep = p_ep
               s_th = if p_reset || p_th > s_th { p_th } else { s_th }
             }
@@ -131,9 +129,7 @@ fn test_w6_comma_ws_adaptive_surface(w : World, base : String) -> Result[Unit, S
   if bad_bound.load() != 0 { return Err("comma-adaptive-surface: page exceeded 200 rows or 61440 bytes") }
   if refused.load() != 1 { return Err("comma-adaptive-surface: rate_limited refusal never triggered") }
   if copy_cnt.load() != 32 { return Err("comma-adaptive-surface: expected 32 rows converged, got " + copy_cnt.load().to_string()) }
-  let ps = pages.lock()
-  let ok_retry = ps.length() > 2 && ps[0] == ps[1]
-  pages.unlock()
+  let ok_retry = pages.with_lock(fn(ps) { ps.length() > 2 && ps[0] == ps[1] })
   if !ok_retry { return Err("comma-adaptive-surface: rate-limited page was not retried unchanged") }
   Ok(())
 }
@@ -189,6 +185,7 @@ fn test_w6_comma_ws_index_refusal(w : World, base : String) -> Result[Unit, Stri
           let conn = E2eWsBuf::new(cfd)
           if !e2e_ws_handshake(w, conn) { tcp_close(w, cfd); return }
           let _ = e2e_ws_send(w, cfd, "{\"type\":\"connected\",\"connector_run_id\":\"one\",\"device_id\":\"one\"}")
+          let held : Map[String, String] = Map::new()
           let mut did_refuse = false
           while !host_runtime::cancelled(stop) {
             let raw = match e2e_ws_recv(w, conn) { Some(t) => t; None => break }
@@ -216,7 +213,15 @@ fn test_w6_comma_ws_index_refusal(w : World, base : String) -> Result[Unit, Stri
                 }
               }
             }
-            let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":{\"epoch\":null,\"through\":0}}")
+            // A reset can arrive before the first build. Accept it even when empty. Probes only read the copy.
+            let reset = match base_codec::json_get(p, "reset") { Some(Bool(true)) => true; _ => false }
+            let through = w6_jnum(p, "through")
+            if reset || through > w6_jnum(p, "since") {
+              let epoch = base_codec::json_stringify(base_codec::json_str(e2e_jstr(p, "epoch")))
+              held.set(m, "{\"epoch\":" + epoch + ",\"through\":" + through.to_string() + "}")
+            }
+            let result = held.get(m).unwrap_or("{\"epoch\":null,\"through\":0}")
+            let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + id + "\",\"type\":\"response\",\"result\":" + result + "}")
           }
           tcp_close(w, cfd)
         })
@@ -499,7 +504,7 @@ fn test_w6_comma_ws_metadata_push_and_unsubscribe(w : World, base : String) -> R
           let msg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
           let mt = e2e_jstr(msg, "type")
           if mt == "metadata" {
-            let ms = metas.lock(); ms.push(raw); metas.unlock()
+            metas.with_lock(fn(ms) { ms.push(raw) })
             let _ = meta_cnt.fetch_add(1)
           } else if mt == "request" {
             let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + e2e_jstr(msg, "id") + "\",\"type\":\"response\",\"result\":{}}")
@@ -535,11 +540,12 @@ fn test_w6_comma_ws_metadata_push_and_unsubscribe(w : World, base : String) -> R
   })
   match wc { Err(e) => return Err(e); Ok(_) => () }
   match err { Some(e) => return Err(e); None => () }
-  let ms = metas.lock()
-  let n = ms.length()
-  let ok1 = n == 2 && !ms[0].contains("stillfail_workspace") && ms[0].contains("claude-a") && !ms[0].contains("claude-b")
-  let ok2 = n == 2 && ms[1].contains("claude-b")
-  metas.unlock()
+  let (n, ok1, ok2) = metas.with_lock(fn(ms) {
+    let n = ms.length()
+    let ok1 = n == 2 && !ms[0].contains("stillfail_workspace") && ms[0].contains("claude-a") && !ms[0].contains("claude-b")
+    let ok2 = n == 2 && ms[1].contains("claude-b")
+    (n, ok1, ok2)
+  })
   if !ok1 || !ok2 { return Err("comma-metadata-push: expected 2 metadata frames with task_models update, got " + n.to_string()) }
   Ok(())
 }

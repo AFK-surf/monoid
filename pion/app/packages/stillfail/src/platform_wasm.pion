@@ -1,4 +1,4 @@
-// Wasm32 host-link hooks for `pion/app/packages/stillfail` (mirrors `apps/mbui/src/stillfail/link_js.mbt`), supplied
+// Wasm32 host-link hooks for `pion/app/packages/stillfail` (mirrors `stillfail/link_js.mbt`), supplied
 // by `pion/app/web/pion_mbcore_bridge.mjs`.
 
 import "sfbase"
@@ -16,12 +16,12 @@ extern "C" fn web_stillfail_tell(
   m : Int,
 ) -> Int = "mb_stillfail_web_tell"
 
-/// Whether the page gives the core (still.fail's `web/src/mbui/core.ts`: `globalThis.__mbcore`).
+/// Whether the page gives the core (still.fail's `web/src/app/core.ts`: `globalThis.__mbcore`).
 fn core_linked() -> Int {
   web_core_linked()
 }
 
-/// What the web host is told (`web/src/mbui/reports.ts`: `globalThis.__mbreports`): 0 when none is attached.
+/// The web host keeps the legacy reporting preference and uses the shared bar timer.
 fn host_tell(what : String, a : String, b : String, n : Int, m : Int) -> Int {
   web_stillfail_tell(
     str_data_ptr(what),

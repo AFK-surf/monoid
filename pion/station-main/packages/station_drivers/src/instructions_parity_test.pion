@@ -227,3 +227,10 @@ test "parity(instructions): format_card_choices, ago_words, recalled_question Un
     panic("continued_here mismatch: " + ch)
   }
 }
+
+test "manual tagging instructions respect capability" {
+  let manual = session_instructions("/ws", None, "/repos", "/memory", "", "", "", true, true, "", auto_project=false)
+  debug_assert(!manual.contains("project_manage") && !manual.contains("silently classify"), "manual project instructions")
+  let off = session_instructions("/ws", None, "/repos", "/memory", "", "", "", true, false, "", auto_project=false)
+  debug_assert(!off.contains("project_manage") && !off.contains(TAGS_MANUAL_BLOCK) && manual.contains(TAGS_MANUAL_BLOCK), "projects off")
+}

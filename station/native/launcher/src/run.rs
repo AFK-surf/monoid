@@ -36,8 +36,9 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 
 use crate::data::{self, Config};
-use crate::lifecycle::{Lifecycle, Os, Process, Times, detect_system_wake};
+use crate::lifecycle::{BreakerFallback, Lifecycle, Os, Process, Times, detect_system_wake};
 pub use crate::lifecycle::Options;
+use crate::line_buffer::LineBuffer;
 use crate::log;
 
 /// One Node process and its end of the control socket.
@@ -45,7 +46,7 @@ struct Node {
     pid: i32,
     control: OwnedFd,
     /// What came in on the control socket after the last whole line; `open` until it closes.
-    pending: Vec<u8>,
+    pending: LineBuffer,
     /// What it was told and has not read yet, written on as its socket takes more (`flush`, serve()'s poll).
     outgoing: RefCell<Vec<u8>>,
     open: bool,
@@ -105,7 +106,7 @@ impl Node {
                     self.open = false;
                     break;
                 }
-                n if n > 0 => self.pending.extend_from_slice(&buf[..n as usize]),
+                n if n > 0 => self.pending.push(&buf[..n as usize]),
                 _ => {
                     let error = Error::last_os_error();
                     match error.kind() {
@@ -120,13 +121,11 @@ impl Node {
             }
         }
         let mut said = vec![];
-        while let Some(at) = self.pending.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=at).collect();
-            match serde_json::from_slice::<Value>(&line) {
-                Ok(value) => said.push(value),
-                Err(error) => log::warn(&format!("Node {} said a line that does not read ({error}): {}", self.pid, String::from_utf8_lossy(&line).trim_end())),
-            }
-        }
+        let pid = self.pid;
+        self.pending.drain_lines(|line| match serde_json::from_slice::<Value>(line) {
+            Ok(value) => said.push(value),
+            Err(error) => log::warn(&format!("Node {pid} said a line that does not read ({error}): {}", String::from_utf8_lossy(line).trim_end())),
+        });
         said
     }
 }
@@ -155,8 +154,11 @@ struct System {
     probed: Probed,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
-    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to Node.
-    breaker_tripped: Cell<bool>,
+    /// Whether the last spawn started the last known good Pion (`Os::last_spawn_was_prev`).
+    last_prev: Cell<bool>,
+    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to the last known
+    /// good Pion or Node.
+    fallback: BreakerFallback,
 }
 
 impl System {
@@ -240,13 +242,9 @@ impl Os for System {
         self.end_front_not_in_release();
         let app = &self.options.app;
         let (ours, theirs) = socketpair()?;
-        let resolved = if self.breaker_tripped.get() {
-            crate::station(app)
-        } else {
-            crate::station_of(app, &self.options.data, crate::Invocation::Run)
-                .map_err(Error::other)?
-        };
+        let resolved = crate::station_while(app, &self.options.data, &self.fallback).map_err(Error::other)?;
         self.last_engine.set(resolved.engine_label());
+        self.last_prev.set(resolved.is_pion_prev());
         let mut command = resolved.command();
         command
             .arg("run")
@@ -287,7 +285,7 @@ impl Os for System {
         let pid = child.id() as i32;
         // Reaped by waitpid in serve(), not by std.
         drop(child);
-        Ok(Node { pid, control: ours, pending: vec![], outgoing: RefCell::new(vec![]), open: true })
+        Ok(Node { pid, control: ours, pending: LineBuffer::new(), outgoing: RefCell::new(vec![]), open: true })
     }
 
     fn kill(&mut self, node: &mut Node) {
@@ -305,7 +303,7 @@ impl Os for System {
     }
 
     fn program(&self) -> String {
-        crate::station_of(&self.options.app, &self.options.data, crate::Invocation::Run)
+        crate::station_while(&self.options.app, &self.options.data, &self.fallback)
             .map(|s| s.program.display().to_string())
             .unwrap_or_else(|e| format!("station ({e})"))
     }
@@ -314,16 +312,32 @@ impl Os for System {
         self.last_engine.get()
     }
 
+    fn last_spawn_was_prev(&self) -> bool {
+        self.last_prev.get()
+    }
+
     fn pion_status(&self) -> data::PionStatus {
         crate::pion_status(&self.options.app, &self.options.data)
     }
 
-    fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {
-        self.breaker_tripped.set(true);
+    fn installed_pion_identity(&self) -> Option<data::PionIdentity> {
+        crate::installed_pion_identity(&self.options.app)
+    }
+
+    fn on_pion_breaker_tripped(&mut self, record: &data::EngineCircuitBreakerRecord) {
+        self.fallback = BreakerFallback::of(record);
     }
 
     fn on_pion_breaker_reset(&mut self) {
-        self.breaker_tripped.set(false);
+        self.fallback = BreakerFallback::None;
+    }
+
+    fn record_pion_known_good(&mut self, id: &data::PionIdentity) {
+        crate::save_pion_known_good(&self.options.app, &self.options.data, id);
+    }
+
+    fn pion_last_good(&self, failing: &data::PionIdentity) -> Option<data::PionIdentity> {
+        crate::pion_last_good(&self.options.data, failing)
     }
 
     fn has_front(&self) -> bool {
@@ -413,7 +427,7 @@ impl Os for System {
             "parent": self.parent,
             "front": self.front.as_ref().map(|f| f.state()),
             "linkedFront": linked_front,
-            "node": {"pid": serving.pid, "control": serving.control.as_raw_fd(), "pending": serving.pending, "outgoing": *serving.outgoing.borrow(), "version": version, "served": served, "heartbeats": heartbeats, "engine": self.last_engine.get()},
+            "node": {"pid": serving.pid, "control": serving.control.as_raw_fd(), "pending": serving.pending.pending(), "outgoing": *serving.outgoing.borrow(), "version": version, "served": served, "heartbeats": heartbeats, "engine": self.last_engine.get()},
         });
         let mut args = vec![release.as_os_str().to_owned()];
         args.extend(resumed_args(std::env::args_os().skip(1)));
@@ -496,7 +510,7 @@ impl Resumed {
         inheritable(&[lock, mcp, admin, control], false);
         // SAFETY: the descriptors the launcher before handed on, owned by this one from here.
         let (lock, mcp, admin, control) = unsafe { (File::from_raw_fd(lock), OwnedFd::from_raw_fd(mcp), OwnedFd::from_raw_fd(admin), OwnedFd::from_raw_fd(control)) };
-        Some(Resumed { lock, mcp, admin, parent, front, linked_front, node: Node { pid, control, pending, outgoing: RefCell::new(outgoing), open: true }, version, served, heartbeats, engine })
+        Some(Resumed { lock, mcp, admin, parent, front, linked_front, node: Node { pid, control, pending: LineBuffer::from_pending(pending), outgoing: RefCell::new(outgoing), open: true }, version, served, heartbeats, engine })
     }
 }
 
@@ -745,7 +759,7 @@ pub fn run(mut options: Options) -> i32 {
     let own_file = exe.as_deref().and_then(file_of);
     let front = crate::front::Front::start(&options.app, &options.data);
     let wanted = front.is_none() && crate::front::Front::in_release(&options.app);
-    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) }, Times::of_env(), run, with_parent);
+    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new("Node"), last_prev: Cell::new(false), fallback: BreakerFallback::None }, Times::of_env(), run, with_parent);
     // One the release has that did not start: tried again later (no Node is linked to it, so none hands over for it).
     if wanted {
         station.schedule_front_retry();
@@ -791,7 +805,7 @@ fn resume(options: Options, run: PathBuf, state: &str) -> i32 {
         crate::front::clean_orphans(&options.data, Some(kept.pid));
     }
     let wanted = front.is_none() && crate::front::Front::in_release(&options.app);
-    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) }, Times::of_env(), run, with_parent);
+    let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, own_file, front, probed: channel(), last_engine: Cell::new(engine), last_prev: Cell::new(false), fallback: BreakerFallback::None }, Times::of_env(), run, with_parent);
     station.adopt(node, version, served, heartbeats);
     if linked_front && !station.os.has_front() {
         station.mark_front_gone_from_resume();
@@ -1019,7 +1033,7 @@ mod tests {
                 std::mem::size_of_val(&sndbuf) as libc::socklen_t,
             );
         }
-        let node = Node { pid: 0, control: ours, pending: vec![], outgoing: RefCell::new(vec![]), open: true };
+        let node = Node { pid: 0, control: ours, pending: LineBuffer::new(), outgoing: RefCell::new(vec![]), open: true };
         let carried = json!({ "op": "carried", "carried": { "grants": "g".repeat(200_000) } });
         node.send(&carried);
         assert!(node.telling(), "more than the socket takes at once");

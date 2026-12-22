@@ -20,7 +20,8 @@ TABLE_WRITERS = {"stq_open", "stq_close", "stq_prepare", "stq_finalize", "stq_ta
 # The hot path: every step, bind, column read, reset, and the lookups each of them makes. Each must be in the file.
 HOT = {"lookup_db", "lookup_stmt", "stq_step", "stq_reset", "stq_clear_bindings", "stq_meter_note", "stq_meter_note_exec"}
 HOT_PREFIXES = ("stq_column_", "stq_bind_")
-NOT_FUNCTIONS = re.compile(r"^\s*(typedef|struct|enum|union|static\s+const|const)\b|=")
+# (a function may return a const pointer: data defined at the top level is told by its `=`)
+NOT_FUNCTIONS = re.compile(r"^\s*(typedef|struct|enum|union)\b|=")
 
 
 def blank(text):

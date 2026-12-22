@@ -427,6 +427,10 @@ fn ClientCore::adb_hydrate(self : ClientCore, st : String, sub : String, list : 
       }
     }
     self.adb.buckets.set(st, AdbBucket::{ sub, gen: self.adb_gen_of(st), grants })
+    // (a live grant kept of a station whose stream opening left it unread: read now, `cc_adb_open.pion`)
+    if self.adb_grant_live(st) {
+      self.adb_read_one_deferred(st)
+    }
   }
 }
 
@@ -638,12 +642,23 @@ fn ClientCore::adb_heard(self : ClientCore, st : String, d : base_codec::Json, c
   self.adb.retell(st, d, c.1)
   let had_grant = self.adb_grant_live(st)
   let id = adb_str(d, "id").unwrap_or("")
-  let was_granted = match self.adb_bucket(st) {
-    Some(b) => match b.grants.get(id) { Some(g) => adb_str(g, "status") == Some("granted"); None => false }
-    None => false
+  let prev = self.adb_grant_of(st, id)
+  let session = match adb_str(d, "session") {
+    Some(v) if v != "" => v
+    _ => match prev { Some(g) => adb_str(g, "session").unwrap_or(""); None => "" }
   }
+  let previous_status = match prev { Some(g) => adb_str(g, "status").unwrap_or(""); None => "" }
+  let was_granted = previous_status == "granted"
+  let was_settled = previous_status != "" && previous_status != "pending"
   if !self.adb_put_grant(c, st, d) {
     return
+  }
+  let status = adb_str(d, "status").unwrap_or("")
+  let answered = status == "granted" || (status == "denied" && adb_str(d, "why").unwrap_or("") == "")
+  if !was_settled && answered {
+    self.ask_answered(st, "phone:" + id, session=session)
+  } else if status != "" && status != "pending" {
+    self.ask_mark_settled("phone:" + id)
   }
   // (a grant of a station the Hub carries asked for or given: a decision the person's own lock makes, whose stations
   // are not read for a stream opening any more, every one of them read now, `#readPersonalWhole`)
@@ -1099,14 +1114,16 @@ fn ClientCore::adb_ask_k(
 fn ClientCore::adb_read_grants_k(self : ClientCore, st : String, k : () -> Unit) -> Unit {
   let cap = self.adb_cap(st)
   let read = self.adb.asked()
+  // (the stream opening noted as it is asked: a later one stays noted whatever this read brings)
+  let noted = self.adb.deferred.get(st)
   self.adb_ask_k(st, [("op", base_codec::json_str("grants"))], None, fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
-    self.adb_grants_read(st, cap, read, match r { Ok(j) => Some(j); Err(_) => None })
+    self.adb_grants_read(st, cap, read, match r { Ok(j) => Some(j); Err(_) => None }, noted=noted)
     self.adb.read_over(read)
     k()
   })
 }
 
-fn ClientCore::adb_grants_read(self : ClientCore, st : String, cap : Option[(String, Int64)], read : Int, r : Option[base_codec::Json]) -> Unit {
+fn ClientCore::adb_grants_read(self : ClientCore, st : String, cap : Option[(String, Int64)], read : Int, r : Option[base_codec::Json], noted~ : Option[Int] = None) -> Unit {
   let c = match cap {
     Some(c) => c
     None => return
@@ -1135,6 +1152,10 @@ fn ClientCore::adb_grants_read(self : ClientCore, st : String, cap : Option[(Str
     }
   }
   self.adb.buckets.set(st, AdbBucket::{ sub: c.0, gen: c.1, grants })
+  // (read: no longer waiting on the stream opening it began after, `cc_adb_open.pion`)
+  if noted.is_some() && self.adb.deferred.get(st) == noted {
+    self.adb.deferred.remove(st)
+  }
   // (a change heard while the read was out is newer than what it brought)
   let since = self.adb.told_since(read, st)
   for i in 0..<since.length() {
@@ -1291,6 +1312,11 @@ fn ClientCore::adb_account_cleared(self : ClientCore) -> Unit {
 
 /// A workspace let go of: its stations' grants with it (kept on the device as they were, its account's no more).
 fn ClientCore::adb_workspace_dropped(self : ClientCore, ws : String) -> Unit {
+  for st in self.adb.deferred.keys() {
+    if adb_ws_of(st) == Some(ws) {
+      self.adb.deferred.remove(st)
+    }
+  }
   let stations = self.adb.buckets.keys()
   let mut dropped = false
   for i in 0..<stations.length() {
@@ -1387,11 +1413,9 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
       state: p.state,
       what: p.what,
       why: p.why,
-      cloud_mirrored: p.cloud_mirrored,
-      tries: p.tries,
       shown_as: p.shown_as,
     }
-    rows.push(views::pending_row_json(row, [], "", self.lang))
+    rows.push(views::pending_row_json(row, self.lang))
   }
   let out : Array[(String, base_codec::Json)] = [
     ("sub", base_codec::json_str(sub)),

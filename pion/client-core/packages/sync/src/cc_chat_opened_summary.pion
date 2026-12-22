@@ -1,0 +1,325 @@
+fn ClientCore::opened_parent_keys(self : ClientCore, station : String, row : base_codec::Json, lang : String) -> (String, String, String, String) {
+  let brand_name = i18n::product_of(self.cloud_origin).name
+  let parent_id = match present::hw_str(row, "id") {
+    Some(id) if id.length() > 0 => id
+    _ => match present::hw_str(row, "session") {
+      Some(se) if se.length() > 0 => se
+      _ => match base_codec::json_get(row, "thread") {
+        Some(base_codec::Json::Num(n, _)) => "t:" + n.to_int().to_string()
+        _ => ""
+      }
+    }
+  }
+  let prefix = lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}"
+  let parent_key = if parent_id.length() > 0 { prefix + "p:" + parent_id } else { "" }
+  (brand_name, parent_id, prefix, parent_key)
+}
+
+fn DrawReads::summary_touched(self : DrawReads, prefix : String, changed : Map[String, Bool], all : Bool) -> Bool {
+  if self.opened_summary.length() == 0 { return false }
+  if all {
+    for k in self.opened_summary.keys() { if k.starts_with(prefix) { return true } }
+  } else {
+    for id in changed.keys() { if self.opened_summary.contains(prefix + id) { return true } }
+  }
+  false
+}
+
+// The bar follows the sub-chat row mark, with waiting below active work.
+fn opened_item_tone(item : base_codec::Json) -> String {
+  if !j_bool(item, "led") || j_bool(item, "archived") { return "" }
+  let lead = j_str(item, "stateLead")
+  let running = if lead == "wait" { "waiting" } else { "run" }
+  match j_str(item, "tone") {
+    "alert" => "fail"
+    "wait" => "need"
+    "busy" => running
+    _ => {
+      let mark = j_str(item, "mark")
+      if mark == "failed" { "fail" }
+      else if lead == "need" || lead == "decision" || mark == "block" { "need" }
+      else if mark == "run" { running }
+      else { "" }
+    }
+  }
+}
+
+fn opened_summary_tone_of_items(items : Array[base_codec::Json]) -> String {
+  let mut tone = ""
+  for item in items {
+    match opened_item_tone(item) {
+      "fail" => return "fail"
+      "need" => tone = "need"
+      "run" if tone != "need" => tone = "run"
+      "waiting" if tone == "" => tone = "waiting"
+      _ => ()
+    }
+  }
+  tone
+}
+
+let SUMMARY_PATCH_MAX : Int = 16
+
+struct OpenedSummaryHeld {
+  db_guard : store::DbGuard
+  station : String
+  parent_key : String
+  inline : Option[Array[base_codec::Json]]
+  split_raw : String
+  mut opened_gen : Int64
+  mut chat_gen : Int64
+  moved_gen : Int64
+  auth : Map[String, Bool]
+  mut result : (Int, Int, String)
+  req_pairs : Map[String, (String, String)]
+  active_tones : Map[String, String]
+  id_to_reqs : Map[String, Array[String]]
+  req_id : Map[String, String]
+  dirty_reqs : Map[String, Bool]
+  deps : Map[String, Bool]
+  stations : Map[String, Bool]
+}
+
+fn OpenedKeptState::drop_summary(self : OpenedKeptState, key : String) -> Unit {
+  self.summaries.remove(key)
+  remove_opened_key(self.summary_order, key)
+}
+
+fn OpenedSummaryHeld::advance_chat(self : OpenedSummaryHeld, station : String, prefix : String, keys : Map[String, Bool], all : Bool, drop_raw : Bool, deleted : Map[String, Bool], first : Int64, last : Int64) -> Bool {
+  if deleted.contains(self.split_raw) || (drop_raw && self.split_raw != "" && (station == "" || station == self.station)) ||
+  (all && (station == self.station || self.stations.contains(prefix))) { return false }
+  if self.chat_gen != first || !self.mark_summary(prefix, keys) { return false }
+  self.chat_gen = last
+  true
+}
+
+fn OpenedSummaryHeld::mark_summary(self : OpenedSummaryHeld, prefix : String, keys : Map[String, Bool]) -> Bool {
+  for key in keys.keys() {
+    let tk = prefix + key
+    if !self.deps.contains(tk) { continue }
+    let aliases = self.id_to_reqs.get(tk).unwrap_or([])
+    if self.req_pairs.contains(tk) { self.dirty_reqs.set(tk, true) } else if aliases.length() == 0 { return false }
+    for req in aliases { self.dirty_reqs.set(req, true) }
+    if self.dirty_reqs.length() > SUMMARY_PATCH_MAX { return false }
+  }
+  true
+}
+
+fn OpenedSummaryHeld::alias(self : OpenedSummaryHeld, tk : String, actual : String) -> Unit {
+  if self.req_id.get(tk) is Some(old) && old != actual && self.id_to_reqs.get(old) is Some(names) {
+    remove_opened_key(names, tk)
+    if names.length() == 0 { self.id_to_reqs.remove(old); if !self.req_pairs.contains(old) { self.deps.remove(old) } }
+    self.req_id.remove(tk)
+  }
+  if actual != "" && actual != tk && !self.req_id.contains(tk) {
+    let names = self.id_to_reqs.get(actual).unwrap_or([])
+    names.push(tk)
+    self.id_to_reqs.set(actual, names)
+    self.req_id.set(tk, actual)
+    self.deps.set(actual, true)
+  }
+}
+
+fn ClientCore::summary_current(self : ClientCore, h : OpenedSummaryHeld, station : String, key : String, inline : Option[Array[base_codec::Json]], split : String) -> Bool {
+  if h.station != station || h.parent_key != key || h.split_raw != split || !h.db_guard.is_current(self.db) ||
+  h.chat_gen != self.chat_gen_now() || h.moved_gen != self.station_searches.moved_table_gen.gen || h.opened_gen != opened_table_gen(self.db) { return false }
+  match (inline, h.inline) {
+    (Some(a), Some(b)) => if !physical_equal(a, b) { return false }
+    (None, None) => if split == "" || !store::row_cache_trusted(self.db) { return false }
+    _ => return false
+  }
+  for at in h.auth.keys() { if h.auth.get(at) != Some(self.can_read_station(at)) { return false } }
+  true
+}
+
+fn ClientCore::with_opened_summary(
+  self : ClientCore, related : base_codec::Json, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads],
+) -> base_codec::Json {
+  let inline = match base_codec::json_get(row, "opened") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+  let empty = match inline { Some(xs) => xs.length() == 0; None => !j_has(row, "~opened") || views::opened_counts(row).0 == 0 }
+  let (_, _, _, key) = self.opened_parent_keys(station, row, lang)
+  if empty {
+    if self.opened_kept.summaries.contains(key) { self.opened_kept.drop_summary(key) }
+    if draw is Some(d) {
+      d.opened_summary = Map::new()
+      d.opened_summary_stations = Map::new()
+    }
+    return related
+  }
+  self.ensure_search_chat_observer()
+  let split = if inline.is_none() { opened_raw_cache_key(station, row) } else { "" }
+  let (count, led, tone) = self.timed_part("chat.opened", fn() -> (Int, Int, String) {
+    let k = self.opened_kept
+    let held = k.summaries.get(key)
+    if held is Some(h) && self.summary_current(h, station, key, inline, split) && self.patch_summary(h) {
+      if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
+      if k.summary_order[k.summary_order.length() - 1] != key {
+        remove_opened_key(k.summary_order, key)
+        k.summary_order.push(key)
+      }
+      return h.result
+    }
+    if held.is_some() { k.drop_summary(key) }
+    let h = OpenedSummaryHeld::{ db_guard: store::DbGuard::new([], require_trusted=inline.is_none()), station, parent_key: key, inline, split_raw: split,
+      opened_gen: opened_table_gen(self.db), chat_gen: self.chat_gen_now(), moved_gen: self.station_searches.moved_table_gen.gen,
+      auth: Map::new(), deps: Map::new(), stations: Map::new(), result: (0, 0, ""), req_pairs: Map::new(), active_tones: Map::new(),
+      id_to_reqs: Map::new(), req_id: Map::new(), dirty_reqs: Map::new() }
+    let failed = [false]
+    h.result = self.chat_opened_summary(station, row, lang, inline, h, failed)
+    let _ = h.db_guard.settle(self.db)
+    let keep = !failed[0] && h.result.0 > 0 && key != "" && h.chat_gen >= 0L && h.db_guard.is_valid()
+    if keep {
+      if k.summary_order.length() == OPENED_KEPT_MAX { k.drop_summary(k.summary_order[0]) }
+      k.summaries.set(key, h)
+      k.summary_order.push(key)
+    }
+    if draw is Some(d) { d.opened_summary = h.deps; d.opened_summary_stations = h.stations }
+    h.result
+  })
+  if count == 0 { return related }
+  let fields = [("count", base_codec::json_int(count)), ("ledCount", base_codec::json_int(led))]
+  if tone != "" { fields.push(("tone", base_codec::json_str(tone))) }
+  let view = present::cj_with(related, "openedSummary", base_codec::json_obj(fields))
+  let text = i18n::tr(lang, "core-views.opened", args=[("n", count.to_string())])
+  present::cj_with(view, "openedText", base_codec::json_str(text))
+}
+
+fn ClientCore::chat_opened_summary(
+  self : ClientCore, station : String, row : base_codec::Json, lang : String,
+  inline : Option[Array[base_codec::Json]], h : OpenedSummaryHeld, failed : Array[Bool],
+) -> (Int, Int, String) {
+  let (deps, stations, auth, key) = (h.deps, h.stations, h.auth, h.parent_key)
+  let obs = self.station_searches
+  if self.opened_kept.entries.get(key) is Some(e) && e.dirty_targets.length() == 0 &&
+  self.opened_entry_valid(e, obs.chat_table_gen.gen, obs.moved_table_gen.gen, obs.workspace_table_gen.gen) {
+    let exact = match inline {
+      Some(xs) => physical_equal(e.raw_prefix, opened_raw_prefix_of(xs, Some(e)))
+      None => e.split_raw != "" && store::row_cache_trusted(self.db) && e.split_raw == opened_raw_cache_key(station, row)
+    }
+    if exact {
+      let mut led = 0
+      for asked in e.asked {
+        let (o, at, session) = asked
+        if !j_bool(o, "led") { continue }
+        led += 1
+        let tk = at + "\u{1}" + session
+        stations.set(at + "\u{1}", true)
+        deps.set(tk, true)
+        if !auth.contains(at) { auth.set(at, self.can_read_station(at)) }
+        match e.dep_targets.get(tk) {
+          Some(Some(hit)) if hit.id != "" => deps.set(at + "\u{1}" + hit.id, true)
+          _ => ()
+        }
+      }
+      failed[0] = true // The full-list cache owns reuse on this path.
+      return (e.items.length(), led, opened_summary_tone_of_items(e.items))
+    }
+  }
+  let raw = match inline { Some(xs) => xs; None => self.chat_opened_raw(station, row) }
+  let origins : Array[(String, String)] = []
+  let led : Array[base_codec::Json] = []
+  let mut valid = 0
+  for o in raw {
+    let sig = opened_raw_sig_fast(o)
+    let req = match sig.1 { Some(s) => s; None => continue }
+    valid += 1
+    if !sig.3 { continue }
+    let named = if sig.0 == "" { station } else { choose_scope_of(station) + "/" + sig.0 }
+    origins.push((named, req))
+    led.push(o)
+  }
+  if led.length() == 0 { return (valid, 0, "") }
+  let moved = self.moved_stations_cached(origins, Some(failed))
+  let pairs : Array[(String, String)] = []
+  let source : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<origins.length() {
+    let (named, req) = origins[i]
+    let at = moved.get(named + "\u{1}" + req).unwrap_or(named)
+    let tk = at + "\u{1}" + req
+    stations.set(at + "\u{1}", true)
+    deps.set(tk, true)
+    if !auth.contains(at) { auth.set(at, self.can_read_station(at)) }
+    if auth.get(at) is Some(true) {
+      h.req_pairs.set(tk, (at, req))
+      pairs.push((at, req))
+      source.set(tk, led[i])
+    }
+  }
+  let mut tone = ""
+  let mut ctx : Option[present::OpenedItemCtx] = None
+  match store::chat_opened_summary_active(self.db, pairs) {
+    sql::SqlResult::Ok(found) => {
+      for pair in pairs {
+        let (at, req) = pair
+        let tk = at + "\u{1}" + req
+        let hit = match found.get(tk) { Some(h) => h; None => continue }
+        if hit.id != "" { h.alias(tk, at + "\u{1}" + hit.id) }
+        let mark = match hit.record {
+          None => ""
+          Some(doc) => match self.opened_kept.parsed(tk, doc) {
+            Some(row) => match present::opened_row_summary_tone(row) {
+              Some(t) => t
+              None => {
+                let o = match source.get(tk) { Some(x) => x; None => continue }
+                let c = match ctx {
+                  Some(c) => c
+                  None => { let c = present::OpenedItemCtx::of(lang); ctx = Some(c); c }
+                }
+                let f = present::OpenedFound::{ row: Some(row), title: None, thread: None, archived: false }
+                opened_item_tone(present::opened_item_shaped_ctx(o, at, req, Some(f), None, c, None).0)
+              }
+            }
+            None => ""
+          }
+        }
+        if mark != "" { h.active_tones.set(tk, mark) }
+        if tone == "fail" { continue }
+        if mark == "fail" || mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
+      }
+    }
+    sql::SqlResult::Err(_) => {
+      let ctx = present::OpenedItemCtx::of(lang)
+      failed[0] = true
+      let items : Array[base_codec::Json] = []
+      if store::chat_named_many(self.db, pairs, false, opened_meta=Some(self.opened_meta)) is sql::SqlResult::Ok(found) {
+        for pair in pairs {
+          let (at, req) = pair
+          let tk = at + "\u{1}" + req
+          if found.get(tk) is Some(hit) && source.get(tk) is Some(o) {
+            if hit.id != "" { deps.set(at + "\u{1}" + hit.id, true) }
+            let f = self.opened_kept.opened_found_of(tk, Some(hit))
+            items.push(present::opened_item_shaped_ctx(o, at, req, f, None, ctx, None).0)
+          }
+        }
+      }
+      tone = opened_summary_tone_of_items(items)
+    }
+  }
+  (valid, led.length(), tone)
+}
+
+fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
+  if h.dirty_reqs.length() == 0 { return true }
+  let pairs : Array[(String, String)] = []
+  for key in h.dirty_reqs.keys() { if h.req_pairs.get(key) is Some(pair) { pairs.push(pair) } }
+  guard store::chat_opened_summary_active(self.db, pairs) is sql::SqlResult::Ok(found) else { return false }
+  for pair in pairs {
+    let tk = pair.0 + "\u{1}" + pair.1
+    let hit = found.get(tk)
+    h.alias(tk, match hit { Some(n) if n.id != "" => pair.0 + "\u{1}" + n.id; _ => "" })
+    h.active_tones.remove(tk)
+    if hit is Some(n) && n.record is Some(doc) {
+      guard self.opened_kept.parsed(tk, doc) is Some(row) && present::opened_row_summary_tone(row) is Some(mark) else { return false }
+      if mark != "" { h.active_tones.set(tk, mark) }
+    }
+  }
+  let mut tone = ""
+  for key in h.active_tones.keys() {
+    let mark = h.active_tones.get(key).unwrap_or("")
+    if mark == "fail" { tone = mark; break }
+    if mark == "need" || (mark == "run" && tone != "need") || tone == "" { tone = mark }
+  }
+  h.result = (h.result.0, h.result.1, tone)
+  h.dirty_reqs.clear()
+  true
+}

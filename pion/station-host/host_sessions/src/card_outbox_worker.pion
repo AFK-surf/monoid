@@ -28,6 +28,8 @@ pub struct CardOutcomeWorker {
   pub mut cursor : String
   pub mut again : Bool
   pub mut next_at : Int64
+  mut vault_repair_at : Int64
+  mut vault_through : base_codec::Json
   pub deferred : Map[String, Int64]
   pub scanning : Map[String, Bool]
   pub active_scans : Map[String, station_store::CardEditScan]
@@ -41,6 +43,8 @@ pub fn CardOutcomeWorker::new() -> CardOutcomeWorker {
     cursor: "0",
     again: false,
     next_at: 0L,
+    vault_repair_at: 0L,
+    vault_through: base_codec::json_null(),
     deferred: Map::new(),
     scanning: Map::new(),
     active_scans: Map::new(),
@@ -337,12 +341,29 @@ pub fn run_card_scan_pages(
   Some(station_store::CardEditPrepared::{ scan: scan, card: found_card, edit: edit_opt })
 }
 
+/// A card's edit scan, on its own read connection, told back to the actor.
+fn card_scan_run(db_path : String, key : String, item : station_store::CardOutcome, scan : station_store::CardEditScan, legacy_ready : Bool, stop : host_runtime::CancelToken, finished_ch : Channel[CardScanFinished], box : host_runtime::Mailbox[Request]) -> Unit {
+  let prepared = match sql_db::Db::attach(db_path) {
+    Ok(rdb) => {
+      let p = run_card_scan_pages(rdb, scan, stop, legacy_ready)
+      rdb.close()
+      p
+    }
+    Err(_) => None
+  }
+  let ok = prepared.is_some()
+  let _ = finished_ch.send(CardScanFinished::{ key: key, item: item, scan: scan, prepared: prepared, ok: ok })
+  if box.try_send(Request::ReplaySiteSignins) {
+    wake()
+  }
+}
+
 /// Production host step called from `host_sessions/src/actor.pion` on each actor tick.
-/// Only runs after `ready` (handover complete). Long scans run in `s` on a separate
-/// SQLite read connection so the sessions actor never blocks.
+/// Only runs after `ready` (handover complete). Long scans run in `on` on a separate
+/// SQLite read connection so the sessions actor never blocks (None: tests, run as asked).
 pub fn CardOutcomeWorker::step_host(
   self : CardOutcomeWorker,
-  spawn_fn : (() -> Unit) -> Unit,
+  on : Option[Scope],
   db : sql_db::Db,
   db_path : String,
   now : Int64,
@@ -377,21 +398,10 @@ pub fn CardOutcomeWorker::step_host(
     }
     active_map.set(key, scan)
     let legacy_ready = station_store::legacy_merged_read_ready(db).unwrap_or(true)
-    spawn_fn(fn() -> Unit {
-      let prepared = match sql_db::Db::attach(db_path) {
-        Ok(rdb) => {
-          let p = run_card_scan_pages(rdb, scan, stop, legacy_ready)
-          rdb.close()
-          p
-        }
-        Err(_) => None
-      }
-      let ok = prepared.is_some()
-      let _ = finished_ch.send(CardScanFinished::{ key: key, item: item, scan: scan, prepared: prepared, ok: ok })
-      if box.try_send(Request::ReplaySiteSignins) {
-        wake()
-      }
-    })
+    match on {
+      Some(s) => spawn(s, fn() -> Unit { card_scan_run(db_path, key, item, scan, legacy_ready, stop, finished_ch, box) })
+      None => card_scan_run(db_path, key, item, scan, legacy_ready, stop, finished_ch, box)
+    }
     true
   }
   self.tick(db, now, restate_fn, restate_prepared, start_scan_fn)
@@ -402,7 +412,7 @@ pub fn CardOutcomeWorker::step_host(
 /// 2. Enables `card_worker` once `serving` is true and advances `card_worker.step_host(...)`.
 /// Returns `(outcomes_ready_now, next_wait_ms)`.
 pub fn actor_card_tick(
-  spawn_fn : (() -> Unit) -> Unit,
+  on : Option[Scope],
   db : sql_db::Db,
   db_path : String,
   now_tick : Int64,
@@ -427,7 +437,21 @@ pub fn actor_card_tick(
   if !card_worker.ready {
     card_worker.set_ready(true, now_tick)
   }
-  let card_wait = card_worker.step_host(spawn_fn, db, db_path, now_tick, stop, box)
+  if card_worker.vault_repair_at >= 0L && now_tick >= card_worker.vault_repair_at {
+    match repair_vault_cards(db, card_worker.vault_through) {
+      Ok(VaultRepair::Done) => card_worker.vault_repair_at = -1L
+      Ok(VaultRepair::More(through)) => {
+        card_worker.vault_through = through
+        card_worker.wake(now_tick)
+        card_worker.vault_repair_at = now_tick
+      }
+      Ok(VaultRepair::Wait) | Err(_) => card_worker.vault_repair_at = now_tick + CARD_OUTBOX_RETRY_MS
+    }
+  }
+  if card_worker.vault_repair_at >= 0L && card_worker.vault_repair_at - now_tick < outcomes_wait {
+    outcomes_wait = card_worker.vault_repair_at - now_tick
+  }
+  let card_wait = card_worker.step_host(on, db, db_path, now_tick, stop, box)
   let wait = if outcomes_wait < card_wait { outcomes_wait } else { card_wait }
   (next_outcomes, wait)
 }

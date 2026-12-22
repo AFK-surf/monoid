@@ -5,7 +5,7 @@ import { type Bytes, bytesOf, guardBytes, withBytes } from "../mesh/bus.ts";
 import { oneBytes } from "../mesh/files.ts";
 import { wall } from "../ops/fibers.ts";
 import type { Lang } from "../ops/i18n.ts";
-import { FAST_SETTLE_MS, MOVED_MOST, type Moved, type Read, SETTLE_MS, type StationRows } from "./stats.ts";
+import { FAST_SETTLE_MS, type Moved, noteMoved, type Read, SETTLE_MS, type StationRows } from "./stats.ts";
 
 type Json = any;
 
@@ -81,6 +81,21 @@ export type WorkspaceReads = {
   there: (station: string, op: string, args: Json) => Promise<string>;
 };
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/// An `outflowUsage` answer, refused where any row is short of what is indexed: a partial answer must not make this
+/// station's previously indexed rows look absent.
+function usageAnswer(text: string): Json {
+  const usage = JSON.parse(text);
+  const nullableText = (value: unknown) => value === null || typeof value === "string";
+  if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
+    typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
+    !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
+    throw new Error("that station's usage answer is incomplete");
+  }
+  return usage;
+}
+
 /// One station's usage (when `includeUsage`) and chats of the workspace from `from` until `to`, by `ask`; with `moved`
 /// (not whole), only the chats that moved, by key, and `gone` those asked that it no longer gives. A station from before
 /// keys answers every chat (no `gone`): taken as a whole read of it, its pages read on. Without `chats`, none of its
@@ -92,16 +107,20 @@ async function stationRows(
   includeUsage = true,
   moved?: Moved,
   readChats = true,
+  usageFrom = from,
 ): Promise<{ usage?: Json; chats: Json[]; gone?: number[] }> {
   let usage: Json | undefined;
   if (includeUsage) {
-    usage = JSON.parse(await ask("outflowUsage", { from, to, tz: 0 }));
-    // A partial answer must not make this station's previously indexed rows look absent.
-    const nullableText = (value: unknown) => value === null || typeof value === "string";
-    if (!Array.isArray(usage?.rows) || usage.rows.some((row: Json) =>
-      typeof row?.day !== "string" || typeof row?.session !== "string" || typeof row?.runtime !== "string" ||
-      !nullableText(row?.person) || !nullableText(row?.account) || !nullableText(row?.model))) {
-      throw new Error("that station's usage answer is incomplete");
+    usage = usageAnswer(await ask("outflowUsage", { from: usageFrom, to, tz: 0 }));
+    // A station from before reads 31 days at most, a day short of what a build reads after midnight (stats.ts
+    // buildFrom): the rest read once more, from where it stopped. (Gone once stations from before are: 7 days after
+    // this ships.)
+    if (typeof usage.to === "number" && usage.to > usageFrom && usage.to < to) {
+      // (its days apart from the first part's: the first part ends at the start of a UTC day)
+      if (usage.to % DAY_MS !== 0) throw new Error("that station's usage answer is incomplete");
+      const tail = usageAnswer(await ask("outflowUsage", { from: usage.to, to, tz: 0 }));
+      if (tail.from !== usage.to || tail.to !== to) throw new Error("that station's usage answer is incomplete");
+      usage = { ...usage, to, rows: [...usage.rows, ...tail.rows], people: { ...usage.people, ...tail.people } };
     }
   }
   if (!readChats) return includeUsage ? { usage, chats: [], gone: [] } : { chats: [], gone: [] };
@@ -138,13 +157,14 @@ export function workspaceRead(w: WorkspaceReads): Read {
     const includeUsage = options?.usage !== false;
     const moved = options?.moved;
     const usageOf = options?.usageOf;
+    const usageFrom = options?.usageFrom ?? from;
     const chatsOf = (at: string) => moved === undefined || moved.has(at);
     const reads = (at: string) => chatsOf(at) || usageOf?.has(at) === true;
     const usageAt = (at: string) => includeUsage || usageOf?.has(at) === true;
     const of = w.of();
     const ws = of === null ? {} : { ws: of };
     const stations: StationRows[] = [];
-    if (reads("")) stations.push(await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, usageAt(""), moved?.get(""), chatsOf("")));
+    if (reads("")) stations.push(await stationRows((op, args) => w.here(op, { ...args, ...ws }), from, to, usageAt(""), moved?.get(""), chatsOf(""), usageFrom));
     const unread: string[] = [];
     const named = moved === undefined ? null : [...moved.keys(), ...(usageOf ?? [])];
     const others = of === null || (named !== null && named.every((at) => at === "")) ? [] : (await w.others()).filter(reads);
@@ -156,7 +176,7 @@ export function workspaceRead(w: WorkspaceReads): Read {
         const station = others[at];
         if (station === undefined) return;
         try {
-          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, usageAt(station), moved?.get(station), chatsOf(station))) };
+          results[at] = { station, ...(await stationRows((op, args) => w.there(station, op, args), from, to, usageAt(station), moved?.get(station), chatsOf(station), usageFrom)) };
         } catch {
           // Keep this station's previous rows when it cannot answer.
         }
@@ -187,9 +207,12 @@ export type ChangedKeys = { threads: number[]; sessions: string[] } | null;
 /// Coalesces local chat changes over `settleMs` and notifies workspace peers with `comma.changed`, retrying peers
 /// whose delivery or roster lookup failed with bounded backoff so transient handovers do not leave Comma stale. What
 /// moved (`nudge`'s chats and sessions) is told with it while it is known and at most MOVED_MOST; a nudge that says
-/// none, more, or a telling that was not taken once its tries were spent makes the next one say none (any chat).
-/// This station's spending (`usage`) is told `usageSettleMs` after it changed, with what moved by then; a telling of it
-/// not taken says it again with the next.
+/// none or more says none (any chat). This station's spending (`usage`) is told `usageSettleMs` after it changed, with
+/// what moved by then.
+/// What a station did not take is kept for that station alone (`owed`, by workspace and peer): told again with its next
+/// telling, any chat once its tries were spent (its spending alone when that was all it said). Another station failing
+/// never widens what a station that took its telling is told next, so one station down cannot make every other read
+/// this one whole on every change.
 export function peerChangeNotifier(options: {
   workspaces: () => string[];
   others: (workspace: string) => Promise<string[]>;
@@ -208,66 +231,126 @@ export function peerChangeNotifier(options: {
   let generation = 0;
   let settle: (() => void) | null = null;
   let usageSettle: (() => void) | null = null;
+  // What moved and is not told yet (`whole`: any chat; `usage`: this station's spending).
+  let pending = emptyPending();
+  // Not taken yet, by workspace and station: owed from an earlier telling (`owed`), a workspace whose roster could not
+  // be read (`rosterOwed`), and what the telling under way still tries (`rosterTrying`: its roster not read yet;
+  // `peerTrying`: each station that has not taken it).
+  const owed = new Map<string, Map<string, PeerPending>>();
+  const rosterOwed = new Map<string, PeerPending>();
+  const rosterTrying = new Map<string, PeerPending>();
+  const peerTrying = new Map<string, Map<string, PeerPending>>();
   const retries = new Map<string, () => void>();
-  // What moved and is not told yet (`whole`: any chat; `usage`: this station's spending); what a telling still being
-  // tried again says, by workspace.
-  type Told = { keys: ChangedKeys; usage: boolean };
-  let pending = { threads: new Set<number>(), sessions: new Set<string>(), whole: false, usage: false };
-  const trying = new Map<string, Told>();
-  const merge = (told: Told) => {
-    if (told.usage) pending.usage = true;
-    if (told.keys === null) { pending.whole = true; return; }
-    for (const t of told.keys.threads) pending.threads.add(t);
-    for (const k of told.keys.sessions) pending.sessions.add(k);
+  const owe = (ws: string, peer: string, told: PeerPending) => {
+    if (!hasChats(told) && !told.usage) return;
+    let of = owed.get(ws);
+    if (of === undefined) owed.set(ws, of = new Map());
+    const had = of.get(peer);
+    if (had === undefined) of.set(peer, copyPending(told)); else mergePending(had, told);
+  };
+  const oweRoster = (ws: string, told: PeerPending) => {
+    if (!hasChats(told) && !told.usage) return;
+    const had = rosterOwed.get(ws);
+    if (had === undefined) rosterOwed.set(ws, copyPending(told)); else mergePending(had, told);
   };
   const clearRetries = () => {
     for (const stop of retries.values()) stop();
     retries.clear();
-    // (what they were trying to tell is told with the next telling, to every peer)
-    for (const told of trying.values()) merge(told);
-    trying.clear();
+    // (what the telling under way had not got taken is told with the next, to those stations alone)
+    for (const [ws, told] of rosterTrying) oweRoster(ws, told);
+    rosterTrying.clear();
+    for (const [ws, peers] of peerTrying) for (const [peer, told] of peers) owe(ws, peer, told);
+    peerTrying.clear();
   };
-  const scheduleRetry = (ws: string, targets: string[] | null, attempt: number, gen: number, told: Told) => {
+  const retry = (ws: string, attempt: number, gen: number, f: () => void): boolean => {
     const delay = retryMs[attempt];
-    if (closed || gen !== generation) return;
-    if (delay === undefined) {
-      // Its tries spent: the next telling says any chat moved, so the peers that did not take it read this one whole,
-      // and its spending again; one that said only spending, its spending alone.
-      trying.delete(ws);
-      if (told.keys === null || told.keys.threads.length > 0 || told.keys.sessions.length > 0) pending.whole = true;
-      if (told.usage) pending.usage = true;
-      return;
-    }
+    if (delay === undefined) return false;
     retries.get(ws)?.();
-    trying.set(ws, told);
     retries.set(ws, after(delay, () => { // timer: retry failed peer comma change with backoff
       retries.delete(ws);
-      void flush(ws, targets, attempt + 1, gen, told);
+      if (!closed && gen === generation) f();
     }));
+    return true;
   };
-  const flush = async (ws: string, targets: string[] | null, attempt: number, gen: number, told: Told) => {
+  // Tries spent: what it said is owed, any chat when it said chats (those not taken then read this station whole), its
+  // spending alone when that was all.
+  const spent = (told: PeerPending): PeerPending => {
+    const left = copyPending(told);
+    if (hasChats(left)) noteMoved(left);
+    return left;
+  };
+  const flushRoster = async (ws: string, attempt: number, gen: number, delta: PeerPending) => {
     if (closed || gen !== generation) return;
     let peers: string[];
-    if (targets !== null) {
-      peers = targets;
-    } else {
-      try {
-        peers = await options.others(ws);
-      } catch {
-        scheduleRetry(ws, null, attempt, gen, told);
-        return;
+    try {
+      peers = await options.others(ws);
+    } catch {
+      if (closed || gen !== generation) return;
+      if (!retry(ws, attempt, gen, () => void flushRoster(ws, attempt + 1, gen, delta))) {
+        rosterTrying.delete(ws);
+        oweRoster(ws, spent(delta));
       }
+      return;
     }
     if (closed || gen !== generation) return;
-    if (peers.length === 0) { trying.delete(ws); return; }
-    const msg = options.message(ws, told.keys, told.usage);
-    // (nothing for this workspace's stations: none of what moved is theirs, nothing spent, and no read to tell)
-    if (msg === null) { trying.delete(ws); return; }
-    const settled = await Promise.allSettled(peers.map((peer) => options.send(peer, msg)));
+    rosterTrying.delete(ws);
+    const of = owed.get(ws);
+    // (a station gone from the workspace is owed nothing any more)
+    if (of !== undefined) {
+      const here = new Set(peers);
+      for (const peer of [...of.keys()]) if (!here.has(peer)) of.delete(peer);
+      if (of.size === 0) owed.delete(ws);
+    }
+    if (peers.length === 0) return;
+    // (one message for every station owed nothing: built once, not once a station)
+    let base: Json | null | undefined;
+    const targets = new Map<string, { told: PeerPending; msg: Json }>();
+    const trying = new Map<string, PeerPending>();
+    for (const peer of new Set(peers)) {
+      const had = of?.get(peer);
+      let told = delta;
+      let msg: Json | null;
+      if (had === undefined) {
+        if (base === undefined) base = options.message(ws, keysOf(delta), delta.usage);
+        msg = base;
+      } else {
+        of!.delete(peer);
+        told = copyPending(had);
+        mergePending(told, delta);
+        msg = options.message(ws, keysOf(told), told.usage);
+      }
+      // (nothing for this station: none of what moved is this workspace's, nothing spent, and no read to tell)
+      if (msg === null) continue;
+      targets.set(peer, { told, msg });
+      trying.set(peer, told);
+    }
+    if (of !== undefined && of.size === 0) owed.delete(ws);
+    if (targets.size === 0) return;
+    peerTrying.set(ws, trying);
+    void sendTargets(ws, targets, attempt, gen);
+  };
+  const sendTargets = async (ws: string, targets: Map<string, { told: PeerPending; msg: Json }>, attempt: number, gen: number) => {
     if (closed || gen !== generation) return;
-    const failed = peers.filter((_, i) => settled[i]?.status === "rejected");
-    if (failed.length > 0) scheduleRetry(ws, failed, attempt, gen, told);
-    else trying.delete(ws);
+    const failed = new Map<string, { told: PeerPending; msg: Json }>();
+    await Promise.all([...targets].map(async ([peer, target]) => {
+      try {
+        await options.send(peer, target.msg);
+        // (taken: off the list at once, so a newer telling taking over while another station is slow does not say
+        // it to this one again)
+        if (!closed && gen === generation) peerTrying.get(ws)?.delete(peer);
+      } catch {
+        failed.set(peer, target);
+      }
+    }));
+    if (closed || gen !== generation) return;
+    if (failed.size === 0) { peerTrying.delete(ws); return; }
+    if (retry(ws, attempt, gen, () => void sendTargets(ws, failed, attempt + 1, gen))) return;
+    const trying = peerTrying.get(ws);
+    for (const [peer, target] of failed) {
+      trying?.delete(peer);
+      owe(ws, peer, spent(target.told));
+    }
+    if (trying !== undefined && trying.size === 0) peerTrying.delete(ws);
   };
   // What is pending, told to each workspace's stations now.
   const tell = () => {
@@ -277,27 +360,28 @@ export function peerChangeNotifier(options: {
     const gen = ++generation;
     clearRetries();
     const said = pending;
-    pending = { threads: new Set(), sessions: new Set(), whole: false, usage: false };
-    const keys: ChangedKeys = said.whole || said.threads.size + said.sessions.size > MOVED_MOST
-      ? null : { threads: [...said.threads].sort((a, b) => a - b), sessions: [...said.sessions].sort() };
-    const told: Told = { keys, usage: said.usage };
+    pending = emptyPending();
     const seen = new Set<string>();
     for (const ws of options.workspaces()) {
       if (typeof ws !== "string" || ws === "" || seen.has(ws)) continue;
       seen.add(ws);
-      // (kept as being told from the start: a newer telling taking over while this one is in flight says it too)
-      trying.set(ws, told);
-      void flush(ws, null, 0, gen, told);
+    }
+    // (a workspace left is owed nothing any more)
+    for (const ws of [...owed.keys()]) if (!seen.has(ws)) owed.delete(ws);
+    for (const ws of [...rosterOwed.keys()]) if (!seen.has(ws)) rosterOwed.delete(ws);
+    for (const ws of seen) {
+      const delta = copyPending(said);
+      const had = rosterOwed.get(ws);
+      if (had !== undefined) { rosterOwed.delete(ws); mergePending(delta, had); }
+      // (kept as being told from the start: a newer telling taking over before its roster is read says it too)
+      rosterTrying.set(ws, delta);
+      void flushRoster(ws, 0, gen, delta);
     }
   };
   return {
     nudge(moved) {
       if (closed) return;
-      if (moved === undefined || (moved.threads === undefined && moved.sessions === undefined)) pending.whole = true;
-      else {
-        for (const t of moved.threads ?? []) if (Number.isSafeInteger(t) && t > 0) pending.threads.add(t);
-        for (const k of moved.sessions ?? []) if (typeof k === "string") pending.sessions.add(k);
-      }
+      noteMoved(pending, moved);
       if (settle !== null) return;
       settle = after(settleMs, () => { // timer: burst debouncing
         settle = null;
@@ -324,3 +408,21 @@ export function peerChangeNotifier(options: {
     },
   };
 }
+
+/// What one station is still to be told (`whole`: any chat; `usage`: this station's spending).
+type PeerPending = Moved & { usage: boolean };
+
+const emptyPending = (): PeerPending => ({ threads: new Set(), sessions: new Set(), whole: false, usage: false });
+
+const hasChats = (p: PeerPending) => p.whole || p.threads.size > 0 || p.sessions.size > 0;
+
+const copyPending = (p: PeerPending): PeerPending => ({ threads: new Set(p.threads), sessions: new Set(p.sessions), whole: p.whole, usage: p.usage });
+
+/// `src` told with `dst`: any chat past MOVED_MOST, as `noteMoved`.
+function mergePending(dst: PeerPending, src: PeerPending): void {
+  if (src.usage) dst.usage = true;
+  noteMoved(dst, src.whole ? undefined : { threads: [...src.threads], sessions: [...src.sessions] });
+}
+
+const keysOf = (p: PeerPending): ChangedKeys =>
+  p.whole ? null : { threads: [...p.threads].sort((a, b) => a - b), sessions: [...p.sessions].sort() };

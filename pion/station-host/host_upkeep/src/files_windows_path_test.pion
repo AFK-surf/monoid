@@ -1,0 +1,18 @@
+test "resolved_parent keeps drive roots and follows existing ancestors" {
+  let seen : Array[String] = []
+  let kind = fn(p : String) -> Int {
+    seen.push(p)
+    if p.ends_with("/missing") { 0 } else if p.ends_with("/denied") { -1 } else { 1 }
+  }
+  let resolve = fn(p : String) -> Option[String] {
+    if p == "C:/Users/alice/link" { Some("D:/target") } else { Some(p) }
+  }
+  let missing = "C:/Users/alice/ws/missing"
+  debug_assert(resolved_parent_with(missing, kind, resolve) == Some(missing), "missing leaf")
+  debug_assert(seen == ["C:/", "C:/Users", "C:/Users/alice", "C:/Users/alice/ws", missing], "root first")
+  debug_assert(resolved_parent_with("C:\\Users\\alice\\ws\\a", kind, resolve) == Some("C:/Users/alice/ws/a"), "backslashes")
+  debug_assert(resolved_parent_with("C:/", kind, resolve) == Some("C:/"), "drive root")
+  debug_assert(resolved_parent_with("C:/Users/denied/a", kind, resolve).is_none(), "unreadable")
+  debug_assert(resolved_parent_with("C:/Users/alice/link/sub", kind, resolve) == Some("D:/target/sub"), "link")
+  debug_assert(resolved_parent_with("/a/b/c", kind, resolve) == Some("/a/b/c"), "POSIX")
+}

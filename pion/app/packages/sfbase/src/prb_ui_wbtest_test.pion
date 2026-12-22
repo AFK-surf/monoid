@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "ui"
 
 test "P1-10: cloud_origin and is_test_channel follow stillfail.page.origin and stillfail.page.beta on web host" {
@@ -33,7 +34,7 @@ test "Astra P2-4: open_found routes non-service job hits to shell.open_job with 
     open_job: fn(_src, r, jid) { opened_jobs.push((r, jid)) },
   })
   let fake_src = made_source()
-  let job_item = FoundItem::{
+  let job_item = core_bus::TypedFoundItem::{
     kind: "job",
     key: "j-42",
     station: "ws1/st1",
@@ -46,7 +47,7 @@ test "Astra P2-4: open_found routes non-service job hits to shell.open_job with 
     chat_title: "Release Chat",
     dir: false,
     ago: "1m",
-    open: Some(FoundOpen::{
+    open: Some(core_bus::TypedFoundOpen::{
       to: "task",
       station: "ws1/st1",
       chat: Some("s-chat1"),
@@ -61,10 +62,10 @@ test "Astra P2-4: open_found routes non-service job hits to shell.open_job with 
     panic("expected shell.open_job for non-service job j-42, got " + opened_jobs.length().to_string())
   }
   // Service jobs still open the Service page directly rather than open_job.
-  let svc_item = FoundItem::{
+  let svc_item = core_bus::TypedFoundItem::{
     ..job_item,
     key: "j-web",
-    open: Some(FoundOpen::{
+    open: Some(core_bus::TypedFoundOpen::{
       to: "service",
       station: "ws1/st1",
       chat: Some("s-chat1"),

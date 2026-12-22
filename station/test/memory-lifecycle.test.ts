@@ -248,8 +248,12 @@ test("POST and DELETE /memory through the admin API: their own refusals coded, a
     const again = await ask(m, "POST", [], { name: "release-notes", text: "y\n" });
     assert.equal(again.status, 409);
     assert.deepEqual(again.body, { error: "a skill of that name is there already", errorCode: { key: "station.refused.memory.exists" } });
-    assert.deepEqual(await ask(m, "POST", [], { name: "../x", text: "y\n" }), { status: 400, body: { error: "not a name of a skill a person makes" } });
+    assert.deepEqual(await ask(m, "POST", [], { name: "../x", text: "y\n" }), { status: 400, body: { error: "not a name of a skill a person makes", errorCode: { key: "station.refused.memory.badName" } } });
     await m.create(null, "shared-skill", "x\n");
+    assert.deepEqual(
+      await ask(m, "DELETE", [["path", "skills/shared-skill/SKILL.conflict-a.md"]], null),
+      { status: 404, body: { error: "no such file", errorCode: { key: "station.refused.memory.fileGone" } } },
+    );
     const sharedNow = await ask(m, "DELETE", [["path", "skills/shared-skill"]], null);
     assert.equal(sharedNow.status, 409);
     assert.deepEqual(sharedNow.body.errorCode, { key: "station.refused.memory.sharedSkill" });
@@ -257,7 +261,7 @@ test("POST and DELETE /memory through the admin API: their own refusals coded, a
     assert.equal((await ask(m, "DELETE", [["path", "MEMORY.md"]], null)).status, 400);
     assert.equal((await ask(m, "DELETE", [], null)).status, 400);
     assert.deepEqual(await ask(m, "DELETE", [["path", "skills/release-notes"]], null), { status: 200, body: { ok: true } });
-    assert.deepEqual(await ask(m, "DELETE", [["path", "skills/release-notes"]], null), { status: 404, body: { error: "no such skill" } });
+    assert.deepEqual(await ask(m, "DELETE", [["path", "skills/release-notes"]], null), { status: 404, body: { error: "no such skill", errorCode: { key: "station.refused.memory.skillGone" } } });
     // PUT's `resolveConflict`, through the route.
     writeFileSync(join(w.a.home, "skills", "shared-skill", "SKILL.conflict-laptop-studio.md"), "theirs\n");
     const taken = await ask(m, "PUT", [], { path: "skills/shared-skill/SKILL.md", text: "theirs\n", baseHash: sha("x\n"), resolveConflict: "skills/shared-skill/SKILL.conflict-laptop-studio.md" });

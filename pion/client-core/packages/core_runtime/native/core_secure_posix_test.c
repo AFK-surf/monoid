@@ -24,6 +24,7 @@ static int test_fsync(int fd) {
 #define CORE_SECURE_FSYNC(fd) test_fsync(fd)
 #include "core_secure_posix.c"
 #include "core_data_dir.h"
+#include "env_renamed.h"
 
 #include <stdio.h>
 
@@ -330,7 +331,7 @@ int main(void) {
   char here[4096];
   CHECK(realpath(root, here) != NULL, "the data directory's real path");
   setenv("XDG_DATA_HOME", "/nonexistent-xdg", 1);
-  setenv("MBUI_PRODUCT", "monoid", 1);
+  setenv("STILLFAIL_PRODUCT", "monoid", 1);
   // a plain file a session without one wrote: read while the Secret Service has none, then taken away by a set
   pion_core_secure_set(30, KEY("lock-signer"), 0, value, 3);
   t = take_one(30);
@@ -721,7 +722,7 @@ int main(void) {
   // and its default the one directory whose shared items are its own (cs_slot's default above)
   {
     char dir[600], want[600];
-    unsetenv("MBUI_CORE_DATA");
+    unsetenv("STILLFAIL_CORE_DATA");
     unsetenv("XDG_DATA_HOME");
     setenv("HOME", "/home/lin", 1);
     CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/home/lin/.local/share/fail.still.mbui/core"), "the default: %s\n", dir);
@@ -731,9 +732,31 @@ int main(void) {
     CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/home/lin/.local/share/fail.still.mbui/core"), "a relative XDG_DATA_HOME ignored: %s\n", dir);
     setenv("XDG_DATA_HOME", "", 1);
     CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/home/lin/.local/share/fail.still.mbui/core"), "an empty XDG_DATA_HOME: %s\n", dir);
-    setenv("MBUI_CORE_DATA", "/srv/core", 1);
-    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "MBUI_CORE_DATA: %s\n", dir);
+    setenv("STILLFAIL_CORE_DATA", "/srv/core", 1);
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "STILLFAIL_CORE_DATA: %s\n", dir);
+    unsetenv("STILLFAIL_CORE_DATA");
+    // the old name a launcher from before gives (env_renamed.h): carried to the new one as the host starts, and never
+    // over a new one given
+    setenv("MBUI_CORE_DATA", "/srv/old", 1);
+    pion_env_renamed_carry();
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/old"), "MBUI_CORE_DATA carried: %s\n", dir);
+    setenv("STILLFAIL_CORE_DATA", "/srv/core", 1);
+    pion_env_renamed_carry();
+    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "STILLFAIL_CORE_DATA kept: %s\n", dir);
+    // given empty, it is given: never the old name's in its place (as Invar's readers fall back only where it is unset)
+    setenv("STILLFAIL_CORE_DATA", "", 1);
+    pion_env_renamed_carry();
+    CHECK(getenv("STILLFAIL_CORE_DATA") && !*getenv("STILLFAIL_CORE_DATA"), "an empty one given kept: %s\n", getenv("STILLFAIL_CORE_DATA"));
     unsetenv("MBUI_CORE_DATA");
+    unsetenv("STILLFAIL_CORE_DATA");
+    setenv("MBUI_UPDATE_FEED", "linux/mbui", 1);
+    setenv("MBUI_BETA", "1", 1);
+    pion_env_renamed_carry();
+    CHECK(getenv("STILLFAIL_UPDATE_FEED") && !strcmp(getenv("STILLFAIL_UPDATE_FEED"), "linux/mbui") && getenv("STILLFAIL_APP_BETA") && !strcmp(getenv("STILLFAIL_APP_BETA"), "1"), "a Linux launcher's feed and channel carried\n");
+    unsetenv("MBUI_UPDATE_FEED");
+    unsetenv("MBUI_BETA");
+    unsetenv("STILLFAIL_UPDATE_FEED");
+    unsetenv("STILLFAIL_APP_BETA");
     unsetenv("XDG_DATA_HOME");
     unsetenv("HOME");
     const struct passwd *pw = getpwuid(getuid());

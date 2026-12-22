@@ -1,0 +1,139 @@
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "sync"
+
+// A person's ask to wake a serverless station (`client.wake {asleep}`, wake.pion): one the Hub keeps asleep is woken by
+// the Hub, in the slot of the account that holds its workspace, and the ask answered once the wake ends. Till then the
+// ask is under way on `doing` (its row's `asleep` the station, cc_call_doing.pion), so the page that asked shows it
+// under way; then the page is told how it ended: up, nothing to wake, refused, or failed.
+//
+// Bound: one wake a station at a time (a second ask joins the first, answered with it); at most `WAKE_ASLEEP_ASKS` asks
+// of the Hub, each the Hub's own wait (`HUB_WAKE_MS`, 30 s), none begun `WAKE_ASLEEP_MS` after the first. A Hub wait
+// that ends before the station is up (`station_wake_timeout`) leaves its wake going (the Hub published it before it
+// waited, monoid-hub `wait_for_wake`): asked again, the Hub waits on the same station starting.
+
+/// How long a person's ask waits for its station: as long as the Hub waits on the wake (monoid-hub
+/// `HUB_WAKE_DEADLINE_MS`, 20 min, and its last attempt after it), the Hub saying how it ended. A macOS station
+/// measured up three to five minutes after its wake (2026-12-17), longer when L4ES first adds a node for it.
+let WAKE_ASLEEP_MS : Int64 = 1260000L
+
+/// The most asks of the Hub one person's ask makes: one per Hub wait (30 s) over `WAKE_ASLEEP_MS`, and a few more.
+let WAKE_ASLEEP_ASKS : Int = 45
+
+/// A person's ask to wake a serverless station not yet answered: the calls that asked (answered together as it ends),
+/// the slot whose Hub pool wakes it, whether that slot's asks are under way.
+struct AsleepCall {
+  ids : Array[Int64]
+  owner : RuntimeSession
+  mut running : Bool
+}
+
+/// Call `id` asked to wake `asleep` (`<workspace>/<station>`): held for its answer on the primary, the slot that holds
+/// the workspace to wake it. False for an `asleep` that names no station (answered at once, as any wake).
+fn hold_asleep_call(sess : RuntimeSession, id : Int64, asleep : String) -> Bool {
+  let dev = slot_dev(sess)
+  let at = asleep.index_of("/")
+  if at <= 0 || at + 1 >= asleep.length() {
+    return false
+  }
+  match dev.asleep_calls.get(asleep) {
+    Some(call) => call.ids.push(id)
+    None => dev.asleep_calls.set(asleep, AsleepCall::{ ids: [id], owner: asleep_owner(dev, asleep.slice(0, at)), running: false })
+  }
+  true
+}
+
+/// The slot that wakes a station of workspace `ws`: the open slot of the account that holds it, else the primary (told
+/// the wake first, `handle_wake_call`; every other slot told it after, `tell_other_slots`).
+fn asleep_owner(dev : RuntimeSession, ws : String) -> RuntimeSession {
+  if !slots_multi(dev) {
+    return dev
+  }
+  match slots_owner_of(dev, ws) {
+    Some(sub) =>
+    match slot_of(dev, sub) {
+      Some(s) => if s.stopped { dev } else { s }
+      None => dev
+    }
+    None => dev
+  }
+}
+
+/// Serverless station `wake.asleep` woken where this slot is the one to wake it (`hold_asleep_call`) and no wake of it
+/// is under way: the Hub asked till the station is up or the wake ends, the asks then answered. Once the Hub says it is
+/// up, its stream and mesh link tried again (a wake of that station alone, `device=false`: the shell's connections,
+/// reset by the wake asked, are not reset twice). Told with no ask waiting (a slot opened after it): left be.
+fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
+  let dev = slot_dev(sess)
+  let call = match dev.asleep_calls.get(wake.asleep) {
+    Some(c) => c
+    None => return
+  }
+  if !physical_equal(call.owner, sess) || call.running {
+    return
+  }
+  call.running = true
+  let at = wake.asleep.index_of("/")
+  let ws = wake.asleep.slice(0, at)
+  let station = wake.asleep.slice(at + 1, wake.asleep.length())
+  match sess.hub_pool {
+    Some(pool) => ask_asleep(sess, pool, wake, ws, station, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
+    None => asleep_answered(dev, wake.asleep, None)
+  }
+}
+
+/// One ask of the Hub to wake `station` of `ws`, `left` asks left before `until`: a wait that ended with the station
+/// still starting (`station_wake_timeout`), or on a socket let go of meanwhile (`station_wake_dropped`), asked again.
+fn ask_asleep(
+  sess : RuntimeSession,
+  pool : sync::HubClientPool,
+  wake : Wake,
+  ws : String,
+  station : String,
+  epoch : Int64,
+  until : Int64,
+  left : Int,
+) -> Unit {
+  pool.wake_asleep_k(ws, station, fn(woke : effect::Exit[Bool]) -> Unit {
+    let dev = slot_dev(sess)
+    if sess.stopped || sess.core.account_epoch != epoch {
+      asleep_answered(dev, wake.asleep, None)
+      return
+    }
+    match woke {
+      effect::Exit::Succeeded(up) => {
+        asleep_answered(dev, wake.asleep, None)
+        if up {
+          runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: wake.asleep, asleep: "" }, device=false)
+        }
+      }
+      effect::Exit::Failed(effect::EffectError::Custom(code)) if (code == "station_wake_timeout" || code == "station_wake_dropped") && left > 1 && sess.sh.rt.now() < until =>
+      ask_asleep(sess, pool, wake, ws, station, epoch, until, left - 1)
+      effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) =>
+      asleep_answered(dev, wake.asleep, Some(("station_wake_forbidden", "station.core.wakeForbidden")))
+      _ => asleep_answered(dev, wake.asleep, Some(("station_wake_failed", "station.core.wakeFailed")))
+    }
+  })
+}
+
+/// The asks to wake `asleep` answered: done (`None`: up, or nothing to wake), else refused or failed, said in the
+/// core's words for it (`station.core.*`, as a write to the station says them).
+fn asleep_answered(dev : RuntimeSession, asleep : String, failed : Option[(String, String)]) -> Unit {
+  let call = match dev.asleep_calls.get(asleep) {
+    Some(c) => c
+    None => return
+  }
+  dev.asleep_calls.remove(asleep)
+  if dev.stopped {
+    return
+  }
+  for id in call.ids {
+    match failed {
+      Some((code, key)) => emit_call_err(dev, id, code, i18n::tr(sess_lang(dev), key))
+      None => emit_reply(dev, protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+    }
+  }
+  let _ = drain_and_emit(dev)
+}

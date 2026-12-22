@@ -1,3 +1,5 @@
+import "comma_ui"
+import "comma_tokens"
 import "dmath"
 import "glass"
 import "headless"
@@ -7,7 +9,7 @@ import "ui"
 import "utf16"
 import "view"
 
-// still.fail's toasts as nodes of the window's tree (made once): mbui's headless toaster (@headless.toaster: each toast's
+// still.fail's toasts as nodes of the window's tree (made once): Invar's headless toaster (@headless.toaster: each toast's
 // time, held while the pointer is over one or the focus on its action, swiped away, read out in a region) in the web's
 // look. Where they are is this look's: over all of the window, at its foot in its middle `bottom` over what the system's
 // bars leave of it (View::clear), as wide as that less 16 each side and `w` at most, the newest last, 8 apart. Each is
@@ -59,7 +61,7 @@ pub fn toast_rest(key : String) -> Option[Double] {
 pub fn toaster_node(parent : view::View, toasts : () -> Array[Toast], duration : (Toast) -> Double, bottom : () -> Double, acted : (String) -> Unit, gone : (String) -> Unit, key? : String, w? : Double, label? : String, loc~ : String = "") -> view::View {
   let key = match key { Some(x) => x, None => "toast" }
   let w = match w { Some(x) => x, None => toast_max }
-  let label = match label { Some(x) => x, None => "通知" }
+  let label = match label { Some(x) => x, None => signals::untracked(fn() { t("web-main.toasts.label") }) }
 
   parent.box(made_for=loc, fn(v) {
     // (the window less what the system's bars reach in over its sides: View::clear)
@@ -105,8 +107,9 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
   let id = signals::untracked(fn() { s.toast().id })
   // (how far in it is: in as it is made, out as it is no longer given, in again as it is given again as it goes)
   let shown = ToastWay::new(0.0, key + "/" + id)
-  let toast_in_ms = if comma_look_set.untracked() { 250.0 } else { motion::presence_in_ms }
-  let toast_out_ms = if comma_look_set.untracked() { 200.0 } else { motion::presence_out_ms }
+  let comma = comma_look_now()
+  let toast_in_ms = if comma { 250.0 } else { motion::presence_in_ms }
+  let toast_out_ms = if comma { 200.0 } else { motion::presence_out_ms }
   shown.go(row, 1.0, motion::tween(toast_in_ms, ease=.Out))
   let was_leaving = signals::ref_new(false)
   row.reacts(fn() { row.leaving() }, fn(l) {
@@ -171,8 +174,8 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
   }), from_foot=true, loc="src/controls/toast_node.pion@ui")
   |> ignore
   let action = fn() { s.toast().action }
-  // (its action while it is there: going out, none)
-  let acting = fn() { action() != "" && s.live() }
+  // (its action goes out with it, taking no press then: taken out at once, the toast would shrink as it goes)
+  let acting = fn() { action() != "" }
   // (its ground whole by half its way in, its words from there)
   let ground = fn() { dmin(1.0, 2.0 * t()) }
   let words = fn() {
@@ -184,21 +187,26 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
     }
   }
   b.box(made_for=loc, fn(tb) {
+    let action_in = if comma { comma_tokens::radius_xl - comma_tokens::radius_md } else { toast_action_in }
     tb
     .row(.Is(true), loc="src/controls/toast_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/toast_node.pion@ui")
     .gap(.Is(ui::Space::px(.S3)), loc="src/controls/toast_node.pion@ui")
-    .padding(.By(fn() { (toast_px, toast_action_in, if acting() { toast_action_in } else { toast_px }, toast_action_in) }), loc="src/controls/toast_node.pion@ui")
+    .padding(.By(fn() { (toast_px, action_in, if acting() { action_in } else { toast_px }, action_in) }), loc="src/controls/toast_node.pion@ui")
     .max_width(.Is(Some(toast_max)), loc="src/controls/toast_node.pion@ui")
     |> ignore
-    glass::liquid_toast_surface_decorate(tb, radius=if comma_look_set.untracked() { comma_float_corner } else { toast_r }, shadow=glass_overlay_shadow)
+    let shell = if comma {
+      comma_ui::host_surface_decorate(tb, radius=comma_tokens::radius_xl, ground=fn() { comma_ui::colors().bg_popup_primary }, level=.Lg)
+    } else { glass::liquid_toast_surface_decorate(tb, radius=toast_r, shadow=glass_overlay_shadow) }
+    shell
     .alpha(.By(ground), loc="src/controls/toast_node.pion@ui")
     // (in from below as it comes, moved across as it is swiped and put away: where it is, pressed and read out there
     // too)
     .offset(.By(fn() { (dx(), (1.0 - t()) * toast_rise) }), loc="src/controls/toast_node.pion@ui")
     |> ignore
     tb.box(fn(w) {
-      w.padding(.Is((0.0, toast_py - toast_action_in, 0.0, toast_py - toast_action_in)), loc="src/controls/toast_node.pion@ui").shrink(.Is(1.0), loc="src/controls/toast_node.pion@ui") |> ignore
+      let text_in = toast_py - toast_action_in
+      w.padding(.Is((0.0, text_in, 0.0, text_in)), loc="src/controls/toast_node.pion@ui").shrink(.Is(1.0), loc="src/controls/toast_node.pion@ui") |> ignore
       w.box(fn(x) {
         x
         .words(.By(fn() { s.toast().title }), look=toast_words_look(.Ui, .L6, 400, true), loc="src/controls/toast_node.pion@ui")
@@ -211,16 +219,21 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
     |> ignore
     // its action: a capsule in its end, concentric with it, while it has one
     tb.show(acting, fn(a) {
+      if comma {
+        let button = comma_ui::toast_action_node(a, "", false, fn() { }, words_now=action)
+        s.action(button, action).presses(.By(fn() { s.live() })).alpha(.By(words)) |> ignore
+        return
+      }
       let lit = fn() { a.pointed() || a.press_shown() }
       a
       .row(.Is(true), loc="src/controls/toast_node.pion@ui")
       .min_height(.Is(Some(toast_action_h)), loc="src/controls/toast_node.pion@ui")
       .padding(.Is((toast_px - toast_action_in, 1.0, toast_px - toast_action_in, 1.0)), loc="src/controls/toast_node.pion@ui")
-      .radius(.Is(if comma_look_set.untracked() { 6.0 } else { toast_action_h / 2.0 }), loc="src/controls/toast_node.pion@ui")
+      .radius(.Is(toast_action_h / 2.0), loc="src/controls/toast_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/toast_node.pion@ui")
       .ground(.By(fn() { alpha(library_theme().p.text, if lit() { 0.16 } else { 0.09 }) }), loc="src/controls/toast_node.pion@ui")
       |> ignore
-      s.action(a, action) |> ignore
+      s.action(a, action).presses(.By(fn() { s.live() })) |> ignore
       a.box(fn(w) {
         // (its words faded in after the ground, as the toast's are)
         w

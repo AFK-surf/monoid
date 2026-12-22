@@ -7,6 +7,7 @@ import "memory"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 // Parity tests for Track Test-Matrix-J (builders_search & memory skills):
 // - station/test/mb-search.test.ts
@@ -14,7 +15,7 @@ import "station_sys"
 // - station/test/mb-share-skills.test.ts
 
 fn mb_up_tmp(tag : String) -> String {
-  let dir = "/tmp/sf-mb-up-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let dir = station_sys::tmpdir() + "/sf-mb-up-" + tag + "-" + station_sys::proc_ppid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
 }
@@ -23,7 +24,8 @@ fn mb_up_write(path : String, body : String) -> Unit {
   debug_assert(station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
 }
 
-test "mb-search: builders_search ReadingStepper finds chats, messages, jobs, skills, memory, and profiles with Unicode case folding and scope isolation" {
+test "mb-search: builders_search ReadingStepper finds chats, messages, jobs, skills, memory, and profiles with Unicode case folding and scope isolation" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_up_tmp("search")
   debug_assert(station_sys::mkdir_p(dir + "/agent/skills/deploy"), "mkdir skill")
   debug_assert(station_sys::mkdir_p(dir + "/agent/workspaces/W1/skills/w1skill"), "mkdir w1skill")
@@ -76,7 +78,8 @@ test "mb-search: builders_search ReadingStepper finds chats, messages, jobs, ski
   host_native::release_shell()
 }
 
-test "mb-search-history: builders_search ActiveQuery searches Claude and DSH execution histories with workspace isolation" {
+test "mb-search-history: builders_search ActiveQuery searches Claude and DSH execution histories with workspace isolation" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_up_tmp("search-hist")
   debug_assert(station_sys::mkdir_p(dir + "/transcripts/claude/-w-cl"), "mkdir claude")
   debug_assert(station_sys::mkdir_p(dir + "/transcripts/dsh/-w/d1"), "mkdir dsh")
@@ -120,7 +123,8 @@ test "mb-search-history: builders_search ActiveQuery searches Claude and DSH exe
   host_native::release_shell()
 }
 
-test "mb-share-skills: memory skill_read/skill_write/skill_conflict enforce 200-file and 512KiB limits, skip symlinks/conflicts, reject bad paths" {
+test "mb-share-skills: memory skill_read/skill_write/skill_conflict enforce 200-file and 512KiB limits, skip symlinks/conflicts, reject bad paths" (w : World) {
+  host_shim::set_world(w)
   let dir = mb_up_tmp("skills")
   let sk = dir + "/skill"
   debug_assert(station_sys::mkdir_p(sk + "/a/b"), "mkdir skill/a/b")

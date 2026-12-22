@@ -1,0 +1,189 @@
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "station_sys"
+
+// Unit tests for `profile_mode: "console_only"` in host_upkeep (station/test/pool-profile-mode.test.ts):
+// parse_pool_config validation, pool.json restart persistence, pool_state reporting, slots_view sync,
+// pool_hosts_of local-only filtering, pool_proof_fields omission with acceptAutoChats: true,
+// peer share.changed refusal & skill/gone preservation, share.take*/borrow*/outbound profile refusals,
+// and transition cleanup of peer-borrowed profiles.
+
+let SPM_PEER : String = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+let SPM_HOST_LOCAL : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let SPM_HOST_CONSOLE : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let SPM_ZERO_SIG : String = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+
+fn spm_peer_req(peer : String, ws : String, body : String) -> (host_mesh::PeerRequest, host_mesh::PlaneInbox) {
+  let ans = host_mesh::PlaneInbox::new()
+  let req = host_mesh::PeerRequest::{
+    token: 1L,
+    peer: peer,
+    workspace: ws,
+    outside: false,
+    request: body,
+    raw: None,
+    spool: None,
+    allow_rig: false,
+    bootstrap_peer: false,
+    hub_inbox_scope: None,
+    hub_inbox_required: false,
+    inbox: ans,
+    cancelled: AtomicInt::new(0),
+  }
+  (req, ans)
+}
+
+test "profile_mode: parse_pool_config validation, pool.json persistence, pool_state, and slots_view sync" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"none\",\"leases\":[],\"trusted_hosts\":[]}").is_ok(), "default ok")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"none\",\"profile_mode\":null,\"leases\":[],\"trusted_hosts\":[]}").is_ok(), "null ok")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"standard\",\"leases\":[],\"trusted_hosts\":[]}").is_ok(), "standard ok")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"none\",\"profile_mode\":\"console_only\",\"leases\":[],\"trusted_hosts\":[]}").is_ok(), "none + console_only ok")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"console_only\",\"leases\":[],\"trusted_hosts\":[]}").is_ok(), "consumer + console_only ok")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"strict\",\"leases\":[],\"trusted_hosts\":[]}").is_err(), "invalid mode 400")
+  debug_assert(parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"profile_mode\":\"console_only\",\"leases\":[],\"trusted_hosts\":[]}").is_err(), "pool + console_only 400")
+
+  let (root, _, sharing) = spc_setup("pm-persist")
+  let st0 = sharing.pool_state(None)
+  debug_assert(jtrue(st0, "profile_mode_supported") && jstr(st0, "profile_mode") == "standard", "initial pool_state standard")
+
+  let put_res = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"none\",\"profile_mode\":\"console_only\",\"leases\":[],\"trusted_hosts\":[]}"))
+  debug_assert(put_res.is_ok(), "put console_only ok")
+  let st1 = sharing.pool_state(None)
+  debug_assert(jtrue(st1, "profile_mode_supported") && jstr(st1, "profile_mode") == "console_only", "pool_state console_only")
+
+  // slots_view synced by pool_said_role
+  let slot_mode = sharing.slots_view.with_lock(fn(v) { v.get("pool:profile_mode") })
+  debug_assert(slot_mode == Some("console_only"), "slots_view pool:profile_mode synced")
+
+  // Cold restart from same data dir: load_pool preserves console_only immediately
+  let reloaded = load_pool(None, root)
+  debug_assert(jstr(reloaded, "profile_mode") == "console_only", "pool.json persists console_only across restart")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "profile_mode: pool_hosts_of ignores consoles/member records and pool_proof_fields omits proof/accept_auto_chats" (w : World) {
+  station_sys::set_world(w)
+  let (root, _, sharing) = spc_setup("pm-hosts-proof")
+
+  // pool_hosts_of in console_only returns only local
+  let pool_j = share_json(
+    "{\"role\":\"consumer\",\"profile_mode\":\"console_only\",\"paused\":false,\"local\":[{\"station\":\"" +
+    SPM_HOST_LOCAL +
+    "\",\"workspace\":\"pool-local\",\"name\":\"Local\"}],\"records\":{\"cust-ws\":{\"consoles\":{\"default\":{\"at\":1,\"station\":\"" +
+    SPM_PEER +
+    "\",\"hosts\":[{\"station\":\"" +
+    SPM_HOST_CONSOLE +
+    "\",\"workspace\":\"pool-c\",\"name\":\"Console\"}],\"sig\":\"" +
+    SPM_ZERO_SIG +
+    "\"}},\"member\":{\"at\":1,\"station\":\"" +
+    SPM_PEER +
+    "\",\"hosts\":[{\"station\":\"" +
+    "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" +
+    "\",\"workspace\":\"pool-m\",\"name\":\"Member\"}],\"sig\":\"" +
+    SPM_ZERO_SIG +
+    "\"}}}}",
+  )
+  let only_local = pool_hosts_of(pool_j, "cust-ws")
+  debug_assert(only_local.length() == 1 && jstr(only_local[0], "station") == SPM_HOST_LOCAL, "console_only hostsOf only local")
+
+  // In standard mode, all 3 are returned
+  base_codec::json_obj_set(obj_fields(pool_j), "profile_mode", base_codec::json_str("standard"))
+  debug_assert(pool_hosts_of(pool_j, "cust-ws").length() == 3, "standard hostsOf returns all 3")
+
+  // pool_proof_fields with acceptAutoChats: true and valid membership token
+  sharing.pool_c.auto_last = 1
+  debug_assert(sharing.pool_proof_fields().length() == 2, "standard mode sends proof + accept_auto_chats")
+
+  let _ = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"consumer\",\"profile_mode\":\"console_only\",\"trusted_hosts\":[{\"station\":\"" + SPM_HOST_LOCAL + "\",\"workspace\":\"pool-local\"}]}"))
+  debug_assert(sharing.pool_proof_fields().length() == 0, "console_only omits proof and accept_auto_chats even with acceptAutoChats: true")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "profile_mode: mesh share.changed refuses peer profiles, allows skills & gone:true, refuses take*/borrow* and outbound profile shares" (w : World) {
+  station_sys::set_world(w)
+  let (root, _, sharing) = spc_setup("pm-mesh")
+  let own_share = "sh-aaaa111122223333"
+  let peer_before = "sh-dddd111122223333"
+  let peer_new = "sh-cccc111122223333"
+  let peer_skill = "sh-eeee111122223333"
+
+  // Seed an own shared profile in config.json
+  let cfg_txt = "{\"profiles\":[{\"id\":\"own-1\",\"name\":\"Own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/own-1\",\"share\":{\"id\":\"" + own_share + "\",\"allow\":null}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg_txt.to_bytes()), "write config")
+
+  // Receive a peer profile before switching to console_only
+  let r_before = sharing.heard(None, SPM_PEER, "cust-ws", peer_before, share_json("{\"method\":\"share.changed\",\"id\":\"" + peer_before + "\",\"kind\":\"profile\",\"name\":\"Peer Before\",\"version\":1,\"allow\":null}"))
+  debug_assert(r_before.is_ok() && sharing.state.borrowed.contains(peer_before), "standard mode accepts peer profile")
+
+  // Switch to console_only -> existing peer-borrowed profile is immediately dropped
+  let put_res = sharing.put_pool_config(None, sp_config("{\"revision\":1,\"role\":\"none\",\"profile_mode\":\"console_only\",\"leases\":[],\"trusted_hosts\":[]}"))
+  debug_assert(put_res.is_ok(), "switch to console_only ok")
+  debug_assert(!sharing.state.borrowed.contains(peer_before), "transition drops peer-borrowed profile")
+
+  // New peer share.changed for profile -> Ok({ heard: true, refused: "console_only" }) and not stored
+  match sharing.heard(None, SPM_PEER, "cust-ws", peer_new, share_json("{\"method\":\"share.changed\",\"id\":\"" + peer_new + "\",\"kind\":\"profile\",\"name\":\"Peer New\",\"version\":1,\"allow\":null}")) {
+    Ok(v) => debug_assert(jtrue(v, "heard") && jstr(v, "refused") == "console_only", "expected refused: console_only")
+    Err(e) => panic("unexpected err: " + e)
+  }
+  debug_assert(!sharing.state.borrowed.contains(peer_new), "peer profile not stored in state.borrowed")
+
+  // gone: true -> Ok({ heard: true }) without refused
+  match sharing.heard(None, SPM_PEER, "cust-ws", peer_new, share_json("{\"method\":\"share.changed\",\"id\":\"" + peer_new + "\",\"kind\":\"profile\",\"gone\":true}")) {
+    Ok(v) => debug_assert(jtrue(v, "heard") && jstr(v, "refused") == "", "gone: true allowed")
+    Err(e) => panic("unexpected err on gone: " + e)
+  }
+
+  // kind: "skill" -> accepted normally
+  match sharing.heard(None, SPM_PEER, "cust-ws", peer_skill, share_json("{\"method\":\"share.changed\",\"id\":\"" + peer_skill + "\",\"kind\":\"skill\",\"name\":\"team-skill\",\"version\":1,\"allow\":null}")) {
+    Ok(v) => debug_assert(jtrue(v, "heard") && jstr(v, "refused") == "", "skill share.changed allowed")
+    Err(e) => panic("unexpected err on skill: " + e)
+  }
+
+  // Peer trying to smuggle kind: "profile" under an existing skill share id -> refused
+  match sharing.heard(None, SPM_PEER, "cust-ws", peer_skill, share_json("{\"method\":\"share.changed\",\"id\":\"" + peer_skill + "\",\"kind\":\"profile\",\"name\":\"smuggled\",\"version\":2,\"allow\":null}")) {
+    Ok(v) => debug_assert(jtrue(v, "heard") && jstr(v, "refused") == "console_only", "profile smuggling on existing skill id must be refused")
+    Err(e) => panic("unexpected err on smuggled profile: " + e)
+  }
+
+  // share.take* and share.borrow* refused
+  for m in ["share.take", "share.takeModelPolicy", "share.takeSelector", "share.takeSelectorModelPolicy", "share.borrow", "share.borrowModelPolicy"] {
+    let (req, ans) = spm_peer_req(SPM_PEER, "cust-ws", "{\"method\":\"" + m + "\",\"id\":\"" + peer_new + "\",\"profile\":{}}")
+    sharing.serve(None, req)
+    match spc_take_ans(ans) {
+      Some(Err(e)) => debug_assert(e.contains("managed by Monoid Console"), "expected console refusal for " + m + ", got " + e)
+      _ => panic("expected Err for " + m)
+    }
+  }
+
+  // Outbound profile share.version / share.get / share.lend / share.slotClaim refused (shares() is empty for profiles)
+  debug_assert(sharing.shares(None).length() == 0, "console_only exposes no profile shares")
+  for m in ["share.version", "share.get", "share.lend", "share.slotClaim"] {
+    let (req, ans) = spm_peer_req(SPM_PEER, "cust-ws", "{\"method\":\"" + m + "\",\"id\":\"" + own_share + "\"}")
+    sharing.serve(None, req)
+    match spc_take_ans(ans) {
+      Some(Err(e)) => debug_assert(e == NOT_SHARED, "expected NOT_SHARED for outbound " + m + ", got " + e)
+      _ => panic("expected Err for outbound " + m)
+    }
+  }
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "profile_mode: ShareHandle::start seeds pool:profile_mode into slots_view before ShareMsg::Events" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/pm-cold-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(root + "/share")
+  let pool_json = "{\"version\":1,\"revision\":1,\"role\":\"none\",\"profile_mode\":\"console_only\",\"leases\":[],\"local\":[],\"records\":{},\"heard\":{},\"paused\":false,\"applied_profile_ops\":[]}"
+  debug_assert(station_sys::write_file_atomic(root + "/share/pool.json", pool_json.to_bytes()), "write pool.json")
+  scope(w, fn(s : Scope) -> Unit {
+    let inbox = host_mesh::PlaneInbox::new()
+    let handle = ShareHandle::start(w, s, root, inbox)
+    // Immediately after start, with zero ShareMsg::Events sent, console_only must already be active.
+    debug_assert(handle.profile_mode_console_only(), "cold start must expose console_only before ShareMsg::Events")
+    debug_assert(handle.profile_mode() == "console_only", "cold start profile_mode must be console_only")
+    handle.stop()
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

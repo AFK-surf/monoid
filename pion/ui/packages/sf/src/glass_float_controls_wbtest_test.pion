@@ -9,7 +9,7 @@ import "view"
 // 1. Default liquid glass mode in Light & Dark: exactly 1 `kind == 6` glass surface (single-layer, zero nesting),
 //    outside-only float shadow (`shadow_outside == true`), zero extra solid ground fill rects on the control, and clean
 //    `Tester::audit()`.
-// 2. `MBUI_GLASS=solid` (`@ui.set_glass_solid(Some(true))`) fallback mode in Light & Dark: 0 glass instances, opaque
+// 2. `INVAR_GLASS=solid` (`@ui.set_glass_solid(Some(true))`) fallback mode in Light & Dark: 0 glass instances, opaque
 //    fallback fill (`panel_ground()` for the pick bar, `glass_floating().solid` for the round button: the capsules'
 //    over the composer), 0.5pt `control_edge_w` hairline `theme().p.line` border, and clean `Tester::audit()`.
 // 3. The round button's glass is the composer-top capsules' (`glass_floating()`): its liquid instance's blur, tint,
@@ -46,7 +46,7 @@ fn float_control_tester(kind : String, dark : Bool, solid : Bool) -> ui::Tester 
 }
 
 ///|
-test "pick_bar_node and float_button_node use single-layer liquid glass with shadow_outside and degrade cleanly under MBUI_GLASS=solid" {
+test "pick_bar_node and float_button_node use single-layer liquid glass with shadow_outside and degrade cleanly under INVAR_GLASS=solid" {
   for kind in ["pick_bar", "float_button"] {
     for dark in [false, true] {
       // 1. Default liquid glass mode
@@ -92,7 +92,7 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
       let glass_audits = t.audit()
       if !((kind, dark, glass.length(), liquid_count, outside_shadow, has_shell_solid_fill, glass_edges.length(), glass_audits) == (kind, dark, 1, 1, true, false, 0, [])) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:100") }
 
-      // 2. Solid fallback mode (`MBUI_GLASS=solid`)
+      // 2. Solid fallback mode (`INVAR_GLASS=solid`)
       let ts = float_control_tester(kind, dark, true)
       let solid_glass_count = ts.drawn_glass().length()
       let has_solid_ground = collections::arr_iter(ts.drawn_rects()).any(fn(r) { r.4 == expected_solid })
@@ -112,11 +112,12 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
 ///|
 /// A float_pill_group_node of three float_pill_item_node buttons (bell, list, arrow-down) on a page `w` by 400,
 /// `platform`'s, dark or not, its glass solid or not, at rest; the capsule and the buttons.
-fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signals::Ref[Array[String]]) -> (ui::Tester, signals::Ref[Option[view::View]], Array[view::View]) {
+fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signals::Ref[Array[String]], comma~ : Bool = false) -> (ui::Tester, signals::Ref[Option[view::View]], Array[view::View]) {
   presenters_reset()
   let t = ui::Tester::new(fn(_c) { }, w=300.0, h=400.0, dark=dark, platform=platform, loc="src/controls/glass_float_controls_wbtest.mbt:135:11-135:75@ui")
   set_dark(Some(dark))
   ui::set_glass_solid(if solid { Some(true) } else { Option::None })
+  set_comma_look(comma)
   let pill : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let items : Array[view::View] = []
   ui::set_view_app(fn(root) {
@@ -138,7 +139,7 @@ fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signal
 }
 
 ///|
-test "float_pill_group_node: one capsule of glass_floating() liquid glass round three float_pill_item_node buttons, concentric, each pressed alone, lit where pressed; solid under MBUI_GLASS=solid" {
+test "float_pill_group_node: one capsule of glass_floating() liquid glass round three float_pill_item_node buttons, concentric, each pressed alone, lit where pressed; solid under INVAR_GLASS=solid" {
   for dark in [false, true] {
     for platform in [0, 2] {
       let at = "dark=\{dark} platform=\{platform}"
@@ -251,7 +252,7 @@ test "page_card_node glass=true decorates both layered=true and layered=false wi
       let liquid_count = collections::arr_filter(glass, fn(g) { g.4 == 6 }).length()
       if !((at, host_seen.v, glass.length(), liquid_count, has_outside_shadow(t), t.corner_faults(), t.audit()) == (at, true, 1, 1, true, [], [])) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:284") }
 
-      // MBUI_GLASS=solid fallback: 0 glass + 1pt overlay_solid_edge + panel_ground
+      // INVAR_GLASS=solid fallback: 0 glass + 1pt overlay_solid_edge + panel_ground
       presenters_reset()
       let ts = ui::Tester::new(fn(_c) { }, w=500.0, h=400.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:291:16-291:81@ui")
       set_dark(Some(dark))
@@ -434,5 +435,112 @@ test "pick_bar_node measured-width degradation keeps icons when fitting and drop
       _ => { { panic("abort: fail at glass_float_controls_wbtest.mbt:547: \{tag}: missing bar") } }
     }
   }
+  set_dark(Option::None)
+}
+
+test "Comma float_pill_group_node paints a 32pt full-pill capsule with concentric 28pt circular keys, 14pt muted->text icons, centered hover-fading hairlines, and 0 hairlines when single" {
+  for dark in [false, true] {
+    let at = "dark=\{dark}"
+    let (t, group, items) = float_pill_tester(dark, false, 0, signals::ref_new([]), comma=true)
+    let frame = collections::opt_unwrap(group.v).placed_window_now()
+    if !((at, frame.2, frame.3) == (at, 32.0, 92.0)) { panic("Comma 3-key pill frame expected 32x92, got \{frame.2}x\{frame.3} (\{at})") }
+    let painted = fn(rect : (Double, Double, Double, Double), corner : Double) {
+      collections::arr_iter(t.drawn_instances()).any(fn(a) {
+        a[5] == 0.0 && a[11] > 0.0 && (a[0] - rect.0).abs() < 0.5 && (a[1] - rect.1).abs() < 0.5 && (a[2] - rect.2).abs() < 0.5 && (a[3] - rect.3).abs() < 0.5 && (a[4] - corner).abs() < 0.1
+      })
+    }
+    let key = items[1].placed_window_now()
+    if !((at, key.2, key.3) == (at, 28.0, 28.0)) { panic("Comma float pill key expected 28x28, got \{key.2}x\{key.3} (\{at})") }
+    if !painted(frame, 16.0) { panic("missing Comma 16pt full-pill frame (\{at})") }
+    if painted(key, 14.0) { panic("idle key already has a hover ground (\{at})") }
+    // 1pt p.line edge, panel_ground, comma_shadow_xs outside
+    let edges = collections::arr_map(collections::arr_filter(t.boxes_held(), fn(b) { b.border_w > 0.0 && b.w >= 20.0 }), fn(b) { (b.border_w, b.border_c) })
+    if !((at, edges) == (at, [(comma_control_edge_w, theme().p.line)])) { panic("Comma float pill edge mismatch (\{at})") }
+    if !collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == panel_ground() && (r.2 - 32.0).abs() < 0.5 }) { panic("Comma float pill missing panel_ground (\{at})") }
+    if !((at, collections::arr_map(outside_shadows(t), fn(s) { (s.0, s.1, s.2) })) == (at, [comma_shadow_xs()])) { panic("Comma float pill shadow mismatch (\{at})") }
+    // 14pt icons at rest use p.muted
+    let icon_boxes = fn(tt : ui::Tester) {
+      collections::arr_filter(tt.boxes_held(), fn(b) { (b.w - 14.0).abs() < 0.5 && (b.h - 14.0).abs() < 0.5 })
+    }
+    if !(icon_boxes(t).length() == 3) { panic("expected 3x 14pt icons in Comma float pill, got \{icon_boxes(t).length()} (\{at})") }
+    let icon_tints = fn() -> Array[Int64] {
+      let tree = collections::opt_unwrap(ui::view_tree())
+      collections::arr_map(collections::arr_filter(tree.drawn(), fn(d) { (d.w - 14.0).abs() < 0.1 && (d.h - 14.0).abs() < 0.1 && d.tint != 0L }), fn(d) { d.tint })
+    }
+    let rest_tints = icon_tints()
+    if !(rest_tints.length() == 3 && collections::arr_iter(rest_tints).all(fn(c) { c == theme().p.muted })) {
+      panic("idle Comma float pill icons should be p.muted (\{at})")
+    }
+    // 2 centered 14x0.5pt hairlines between 3 keys at rest
+    let visible_seps = fn(tt : ui::Tester) {
+      collections::arr_filter(tt.drawn_rects(), fn(r) { (r.2 - 14.0).abs() < 0.2 && (r.3 - rule_w).abs() < 0.1 && (r.4 & 0xFFL) > 0L })
+    }
+    if !(visible_seps(t).length() == 2) { panic("expected 2 hairlines in 3-key Comma float pill, got \{visible_seps(t).length()} (\{at})") }
+    if !(t.corner_faults() == [] && t.audit() == []) { panic("Comma 3-key float pill corner/audit faults (\{at})") }
+
+    // Hover middle key: 14pt concentric circular hover ground, icon brightens to p.text, both adjacent hairlines fade out
+    t.move_to(key.0 + key.2 / 2.0, key.1 + key.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    if !painted(key, 14.0) { panic("missing Comma 14pt concentric circular hover ground (\{at})") }
+    let hover_tints = icon_tints()
+    if !(hover_tints.length() == 3 && hover_tints[0] == theme().p.muted && hover_tints[1] == theme().p.text && hover_tints[2] == theme().p.muted) {
+      panic("hovered Comma float pill key icon should brighten to p.text (\{at})")
+    }
+    if !(visible_seps(t).length() == 0) { panic("adjacent hairlines should fade out on hover, got \{visible_seps(t).length()} (\{at})") }
+
+    // Single-key Comma capsule: 32x32 circle, 0 hairlines, 0 corner_faults
+    presenters_reset()
+    let ts = ui::Tester::new(fn(_c) { }, w=300.0, h=400.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:460:14-460:78@ui")
+    set_dark(Some(dark))
+    set_comma_look(true)
+    let single_pill : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    ui::set_view_app(fn(root) {
+      root.box(fn(page) {
+        page.grow(.Is(1.0)).padding(.Is((48.0, 48.0, 48.0, 48.0))).lines_up(.Is(Some(view::Along::Start))).ground(.By(fn() { theme().p.bg })) |> ignore
+        single_pill.v = Some(float_pill_group_node(page, fn(g) {
+          float_pill_item_node(g, "arrow-down", fn() { "跳到最新" }, fn() { }) |> ignore
+        }))
+      }) |> ignore
+    }, theme=ui_theme_now)
+    ts.draw()
+    ts.run_for(ui::move_most_ms)
+    let sframe = collections::opt_unwrap(single_pill.v).placed_window_now()
+    if !((at, sframe.2, sframe.3) == (at, 32.0, 32.0)) { panic("single-key Comma pill expected 32x32, got \{sframe.2}x\{sframe.3} (\{at})") }
+    if !(visible_seps(ts).length() == 0) { panic("single-key Comma pill must have 0 hairlines (\{at})") }
+    if !(ts.corner_faults() == [] && ts.audit() == []) { panic("single-key Comma pill corner/audit faults (\{at})") }
+
+    // Comma float_button_node: 32pt full pill, 1pt p.line edge, panel_ground, comma_shadow_xs, 14pt muted->text icon, click fires press()
+    presenters_reset()
+    let btn_pressed : signals::Ref[Int] = signals::ref_new(0)
+    let tb = ui::Tester::new(fn(_c) { }, w=400.0, h=300.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:480:14-480:78@ui")
+    set_dark(Some(dark))
+    set_comma_look(true)
+    ui::set_view_app(fn(root) {
+      root.box(fn(page) {
+        page.grow(.Is(1.0)).padding(.Is((48.0, 48.0, 48.0, 48.0))).lines_up(.Is(Some(view::Along::Start))).ground(.By(fn() { theme().p.bg })) |> ignore
+        float_button_node(page, "arrow-down", fn() { "回到底部" }, fn() { btn_pressed.v = btn_pressed.v + 1 }, count=fn() { "3 条新消息" }) |> ignore
+      }) |> ignore
+    }, theme=ui_theme_now)
+    tb.draw()
+    tb.run_for(ui::move_most_ms)
+    let b_edges = collections::arr_map(collections::arr_filter(tb.boxes_held(), fn(b) { b.border_w > 0.0 && b.w >= 20.0 }), fn(b) { (b.border_w, b.border_c) })
+    if !((at, b_edges) == (at, [(comma_control_edge_w, theme().p.line)])) { panic("Comma float_button_node edge mismatch (\{at})") }
+    if !collections::arr_iter(tb.drawn_rects()).any(fn(r) { r.4 == panel_ground() && (r.3 - 32.0).abs() < 0.5 }) { panic("Comma float_button_node missing panel_ground (\{at})") }
+    if !((at, collections::arr_map(outside_shadows(tb), fn(s) { (s.0, s.1, s.2) })) == (at, [comma_shadow_xs()])) { panic("Comma float_button_node shadow mismatch (\{at})") }
+    let btn_tints_rest = icon_tints()
+    if !(btn_tints_rest == [theme().p.muted]) { panic("Comma float_button_node rest icon should be 14pt p.muted (\{at})") }
+    let btn = tb.get(.Button, label="回到底部")
+    tb.move_to(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+    tb.run_for(ui::move_most_ms)
+    if !(icon_tints() == [theme().p.text]) { panic("Comma float_button_node hover icon should be p.text (\{at})") }
+    tb.tap(btn.rect.0 + btn.rect.2 / 2.0, btn.rect.1 + btn.rect.3 / 2.0)
+    tb.run_for(ui::move_most_ms)
+    if !(btn_pressed.v == 1) { panic("Comma float_button_node click did not trigger press() (\{at})") }
+    if !(tb.corner_faults() == [] && tb.audit() == []) { panic("Comma float_button_node corner/audit faults (\{at})") }
+  }
+  for field in [bar_field_box(), desk_find_field()] {
+    if field.base.radius != Some(ui::Radius::Exact(8.0)) { panic("expected an 8pt search field") }
+  }
+  set_comma_look(false)
   set_dark(Option::None)
 }

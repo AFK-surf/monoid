@@ -1,0 +1,66 @@
+fn tclog_text() -> String {
+  "{\"app\":\"android\",\"build\":7,\"more\":3,\"tabs\":[],\"tabs\":[" +
+  "{\"part\":\"android\",\"label\":\"A\",\"label\":\"Android\",\"days\":[" +
+  "{\"day\":20,\"label\":\"Today\",\"entries\":[" +
+  "{\"version\":12,\"versionName\":\"0.1.12\",\"lines\":[{\"kind\":\"fix\",\"label\":\"L\",\"text\":\"T\"},{\"kind\":\"new\",\"label\":\"N\",\"text\":\"U\",\"text\":5},7],\"has\":false,\"note\":\"soon\"}," +
+  "{\"version\":\"13\",\"versionName\":1,\"lines\":[{\"label\":\"x\"}],\"lines\":null,\"has\":true,\"note\":null}," +
+  "{\"version\":null,\"has\":null},null]}," +
+  "{\"day\":\"21\",\"label\":\"Old\",\"entries\":{}},3]},7,{\"part\":\"station\",\"days\":null}]," +
+  "\"news\":{\"build\":\"0.1.12\",\"entries\":[{\"version\":12,\"text\":[\"a\",3,\"b\"],\"mine\":true,\"note\":\"n\"},{\"text\":\"c\"},{\"version\":11,\"text\":[\"d\"]}]},\"loading\":false}"
+}
+
+test "the changelog reads every field its pages read, repeated keys by their last" {
+  let read = fn(t : String) { typed_changelog_from_base(vi_base(t)) }
+  let text = tclog_text()
+  let a = read(text)
+  if !bus_json_equal(a.head, from_base(vi_base("{\"app\":\"android\",\"build\":7,\"more\":3,\"loading\":false}"))) { panic("head") }
+  if a.tabs.length() != 3 || a.tabs[0].part != "android" || a.tabs[0].label != "Android" || a.tabs[1] != TypedChangelogTab::{ part: "", label: "", days: [].take_imm() } { panic("tabs") }
+  if a.tabs[2].part != "station" || a.tabs[2].days.length() != 0 { panic("odd tab") }
+  let ds = a.tabs[0].days
+  if ds.length() != 3 || ds[0].day != Some(20) || ds[0].label != "Today" || ds[1].day != None || ds[1].entries.length() != 0 || ds[2].label != "" { panic("days") }
+  let es = ds[0].entries
+  if es.length() != 4 { panic("entries") }
+  let e = es[0]
+  if e.version != Some(12) || e.version_name != "0.1.12" || !e.has_false || e.note != "soon" || e.lines.length() != 3 { panic("change") }
+  if e.lines[0] != TypedChangelogLine::{ label: "L", text: "T", fresh: false } || e.lines[1] != TypedChangelogLine::{ label: "N", text: "", fresh: true } || e.lines[2].label != "" { panic("lines") }
+  if es[1].version != None || es[1].version_name != "" || es[1].lines.length() != 0 || es[1].has_false || es[1].note != "" { panic("mismatched fields") }
+  if es[2].version != None || es[2].has_false || es[3].lines.length() != 0 { panic("null change") }
+  guard a.news is Some(n) else { panic("news") }
+  if n.build != Some("0.1.12") || n.versions != [Some(12), None, Some(11)].take_imm() || n.lines != ["a", "b", "d"].take_imm() { panic("news fields") }
+  for none in ["null", "3", "[]"] {
+    if read(text.replace("\"news\":{\"build\"", "\"news\":" + none + ",\"x\":{\"build\"")).news is Some(_) { panic("news " + none) }
+  }
+  if read("{\"tabs\":[]}").news is Some(_) || read("{\"news\":{}}").news != Some(TypedChangelogNews::{ build: None, versions: [].take_imm(), lines: [].take_imm() }) { panic("no news") }
+  guard read("{\"news\":{\"build\":\"\"}}").news is Some(m) && m.build == Some("") else { panic("empty build") }
+  // (what no page reads changes no frame; what one reads does)
+  for h in [("\"kind\":\"fix\"", "\"kind\":\"improve\""), ("\"has\":true", "\"has\":null"), ("\"mine\":true", "\"mine\":false"), ("\"note\":\"n\"", "\"note\":\"m\"")] {
+    let changed = text.replace(h.0, h.1)
+    if changed == text || !typed_changelog_same(a, read(changed)) { panic("hidden " + h.0) }
+  }
+  for v in [
+    ("\"kind\":\"new\"", "\"kind\":\"fix\""), ("\"has\":false", "\"has\":true"), ("\"version\":12,\"versionName\"", "\"version\":14,\"versionName\""),
+    ("\"day\":20", "\"day\":19"), ("\"label\":\"Today\"", "\"label\":\"Now\""), ("\"note\":\"soon\"", "\"note\":\"\""), ("\"text\":\"T\"", "\"text\":\"S\""),
+    ("\"build\":\"0.1.12\"", "\"build\":\"0.1.13\""), ("\"version\":11", "\"version\":10"), ("\"d\"]", "\"e\"]"), ("\"more\":3", "\"more\":4"),
+    ("\"part\":\"station\"", "\"part\":\"web\""),
+  ] {
+    let changed = text.replace(v.0, v.1)
+    if changed == text || typed_changelog_same(a, read(changed)) { panic("visible " + v.0) }
+  }
+}
+
+test "a connect's candidates keep the head's null and hide what is not read" {
+  let read = fn(t : String) { typed_connect_candidates_from_base(vi_base(t)) }
+  let text = "{\"candidates\":[{\"key\":\"a\",\"key\":\"b\",\"titleText\":\"B\",\"description\":\"d\",\"current\":true,\"at\":1},7,{\"titleText\":3,\"current\":\"yes\"}],\"x\":1}"
+  let a = read(text)
+  if !bus_json_equal(a.head, from_base(vi_base("{\"x\":1}"))) || a.candidates.length() != 3 { panic("head") }
+  if a.candidates[0] != TypedConnectCandidate::{ key: "b", title_text: "B", description: "d", current: true } { panic("candidate") }
+  if a.candidates[1] != TypedConnectCandidate::{ key: "", title_text: "", description: "", current: false } || a.candidates[2].title_text != "" || a.candidates[2].current { panic("odd candidates") }
+  let none = read("null")
+  if none.candidates.length() != 0 || !bus_json_equal(none.head, from_base(vi_base("null"))) { panic("null") }
+  if read("{\"candidates\":null}").candidates.length() != 0 || !(read("{}").head is BusJson::Obj(_)) { panic("empty") }
+  if !typed_connect_candidates_same(a, read(text.replace("\"at\":1", "\"at\":2"))) { panic("hidden") }
+  for v in [("\"B\"", "\"C\""), ("\"d\"", "\"e\""), ("\"current\":true", "\"current\":false"), ("\"key\":\"b\"", "\"key\":\"c\""), ("\"x\":1", "\"x\":2")] {
+    if typed_connect_candidates_same(a, read(text.replace(v.0, v.1))) { panic("visible " + v.0) }
+  }
+  if typed_view_same(TypedView::ConnectCandidates(a), TypedView::Changelog(typed_changelog_from_base(vi_base("{}")))) { panic("kinds") }
+}

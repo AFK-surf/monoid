@@ -89,15 +89,31 @@ fn sched_policy_ensure(db : sql_db::Db) -> Result[Unit,String] {
   }
 }
 
-fn sched_policy_read(db : sql_db::Db, ws : String) -> Result[SchedPolicy,String] {
-  match db.first("SELECT epoch, policy_hash, json FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
+// `ws`'s row (`None`: it has none): kept of this connection where it still stands (scheduling_policy_kept.pion), else
+// read and kept as the table is. A read that fails is never kept: the next asks the store again.
+fn sched_policy_row(db : sql_db::Db, ws : String) -> Result[Option[SchedPolicy],String] {
+  let before = sched_policy_marks(db)
+  match sched_policy_try_cached_at(db,ws,before) {
+    Some(row) => return Ok(row)
+    None => ()
+  }
+  let row = match db.first("SELECT epoch, policy_hash, json FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
     Ok(Some(r)) => {
       let epoch = match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }
-      Ok(SchedPolicy::{epoch:epoch,hash:text_column(r,"policy_hash"),text:text_column(r,"json")})
+      Some(SchedPolicy::{epoch:epoch,hash:text_column(r,"policy_hash"),text:text_column(r,"json")})
     }
-    Ok(None) => Ok(SchedPolicy::none())
-    Err(e) => Err("cannot read the scheduling policy: " + e.message)
+    Ok(None) => None
+    Err(e) => return Err("cannot read the scheduling policy: " + e.message)
   }
+  match before {
+    Some(b) if sched_policy_still(db,b) => sched_policy_keep_ws(db.id(),b.0,b.1,ws,row)
+    _ => ()
+  }
+  Ok(row)
+}
+
+fn sched_policy_read(db : sql_db::Db, ws : String) -> Result[SchedPolicy,String] {
+  match sched_policy_row(db,ws)? { Some(p) => Ok(p); None => Ok(SchedPolicy::none()) }
 }
 
 // What stood for each workspace when its policy was last read (`sched_policy_standing`).

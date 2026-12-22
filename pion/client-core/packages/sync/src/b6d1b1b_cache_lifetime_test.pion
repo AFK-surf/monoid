@@ -10,7 +10,7 @@ test "dropping a workspace and stopping releases its chat and history caches wit
   for st in ["first/st","second/st"] {
     let p = ChatPage::new(false)
     p.draw.held.set("file",true)
-    p.draw.linked.set(st+"\u{1}missing",None)
+    p.draw.linked.set(core.drawn_named_seq, st+"\u{1}missing",None)
     p.messages.made = 1
     core.chat_pages.set(chat_page_key(st,7),p)
     core.transcripts.histories.set(tk(st,"session"),present::HistoryMemo::new())

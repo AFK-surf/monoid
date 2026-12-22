@@ -1,0 +1,124 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+import "store"
+
+fn owner_screens(keys : Array[String]) -> Array[base_codec::Json] {
+  let rows : Array[base_codec::Json] = []
+  for key in keys {
+    rows.push(base_codec::json_obj([("id", base_codec::json_str("browser:" + rows.length().to_string())), ("kind", base_codec::json_str("browser")), ("openedBy", base_codec::json_str(key))]))
+  }
+  rows
+}
+
+fn owner_sql(s : sqlite_shell::SqliteShell, start : Int, stmt : String) -> Int {
+  let mut n = 0
+  for i in start..<s.ran.length() { if s.ran[i] == stmt { n += 1 } }
+  n
+}
+
+test "screen owners prefer own sessions, order agents and cache misses only until a write or rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "screen-owner")
+  let db = c.db
+  let keys = ["own", "agent", "missing", "archived", "agent"]
+  let screens = owner_screens(keys)
+  for id in ["b", "a", "later"] {
+    owner_put(c, id, if id == "later" { 1.75 } else { 1.25 }, "own", "{\"title\":\"Test\",\"agents\":[{\"key\":\"agent\"}]}")
+  }
+  owner_put(c, "early", 0.0, "another", "{\"agents\":[{\"key\":\"own\"}]}")
+  dob_run(db, "INSERT INTO chat(station,id,archived,ord,session,json) VALUES ('ws-ems/st','gone',1,0,'archived','{}')")
+  let start = s.ran.length()
+  let names = c.screen_names(EMS_ST, screens)
+  ems_must(s.ran.length() == start + 2 && names.length() == 4, "two batch reads")
+  let hot = c.screen_names(EMS_ST, screens)
+  ems_must(s.ran.length() == start + 2, "no hot reads")
+  for k in keys {
+    let old = ems_ok(store::chat_named_of_agent(db, EMS_ST, k))
+    ems_must(names.get(k) == Some(old) && hot.get(k) == Some(old), "same as individual read for " + k)
+  }
+  ems_must(names.get("own") == Some(Some(("a", Some("Test")))) && names.get("agent") == names.get("own"), "tie and own precedence")
+  ems_must(names.get("archived") == Some(None) && names.get("missing") == Some(None), "negative hits")
+  let _ = ems_ok(db.exec("BEGIN"))
+  dob_run(db, "DELETE FROM chat_agent WHERE session = 'agent'")
+  ems_must(c.screen_names(EMS_ST, screens).get("agent") == Some(None), "agent write")
+  owner_put(c, "new", 0.0, "missing", "{}")
+  ems_must(c.screen_names(EMS_ST, screens).get("missing") == Some(Some(("new", None))), "chat write")
+  let _ = ems_ok(db.exec("ROLLBACK"))
+  let back = c.screen_names(EMS_ST, screens)
+  ems_must(back.get("agent") == names.get("agent") && back.get("missing") == Some(None), "rollback")
+  let _ = c.listed_owners(EMS_ST)
+  let _ = c.screen_names("other/st", screens)
+  let _ = c.listed_owners("other/st")
+  c.purge_workspace_memory(EMS_WS, [EMS_ST])
+  let kept_at = s.ran.length()
+  let _ = c.screen_names("other/st", screens)
+  let _ = c.listed_owners("other/st")
+  ems_must(s.ran.length() == kept_at && c.screens.names.length() == 4 && c.transcripts.listed_sessions_cache.length() == 1, "unrelated station stays hot")
+  c.purge_workspace_memory("other", ["other/st"])
+  ems_must(c.screens.names.length() == 0 && c.transcripts.listed_sessions_cache.length() == 0, "workspace purge")
+  let _ = c.screen_names(EMS_ST, screens)
+  let _ = c.listed_owners(EMS_ST)
+  ems_must(c.screens.names.length() == 4 && c.transcripts.listed_sessions_cache.length() == 1, "refilled")
+  c.clear_account_scoped_runtime_state()
+  ems_must(c.screens.names.length() == 0 && c.transcripts.listed_sessions_cache.length() == 0, "account switch")
+  s.dispose()
+}
+
+test "chat station reads dismissals only for a nonempty failed array" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "move-owner")
+  let show = fn(raw : String) -> base_codec::Json {
+    c.with_chat_station(nr_json("{}"), EMS_ST, Some("own"), outbox_kept_of([]), [], c.own_topic_host(), nr_json("{\"move\":{\"failed\":" + raw + "}}"))
+  }
+  let _ = show("[]")
+  dob_run(c.db, "DELETE FROM meta WHERE key = 'moveFailedDismissed'")
+  let start = s.ran.length()
+  for raw in ["[]", "null", "{}"] {
+    ems_must(present::cj_get(show(raw), "moveFailed").is_none(), "no failure")
+  }
+  ems_must(owner_sql(s, start, store::sql_meta_get()) == 0, "no dismissal lookup")
+  let failure = "[{\"sessions\":[\"own\"],\"at\":10,\"error\":\"failed\",\"to\":\"dest\",\"toName\":\"Target\"}]"
+  ems_must(present::cj_get(show(failure), "moveFailed").is_some() && owner_sql(s, start, store::sql_meta_get()) == 1, "shown")
+  dob_run(c.db, "INSERT INTO meta(key,value) VALUES ('moveFailedDismissed','[[\"ws-ems/st\",\"own\",10]]')")
+  ems_must(present::cj_get(show(failure), "moveFailed").is_none(), "dismissed")
+  s.dispose()
+}
+
+test "listed owners preserve string fields and order and follow session writes and rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "listed-owner")
+  let db = c.db
+  let values = ["{\"key\":\"z\",\"workspace\":\"/last\"}", "[]", "1", "\"str\"", "null", "{", "{\"key\":false,\"workspace\":23}", "{\"key\":3,\"workspace\":true}", "{\"key\":\"a\",\"workspace\":\"/first\"}"]
+  for i in 0..<values.length() {
+    let _ = ems_ok(db.run("INSERT INTO session(station,key,listed,ord,summary) VALUES (?, ?, 1, ?, ?)", params=[base_codec::json_str(EMS_ST), base_codec::json_str(i.to_string()), base_codec::json_int(10 - i), base_codec::json_str(values[i])]))
+  }
+  dob_run(db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','skip',0,0,'{}')")
+  let old = store::sessions_listed(db, EMS_ST)
+  let start = s.ran.length()
+  let cold = c.listed_owners(EMS_ST)
+  let hot = c.listed_owners(EMS_ST)
+  ems_must(s.ran.length() == start + 1 && old.length() == 8 && cold.length() == old.length() && hot.length() == old.length(), "one owner read")
+  for i in 0..<old.length() {
+    for field in ["key", "workspace"] {
+      let expected = present::hw_str(old[i], field)
+      ems_must(present::hw_str(cold[i], field) == expected && present::hw_str(hot[i], field) == expected, "same field in order")
+    }
+  }
+  let _ = ems_ok(db.exec("BEGIN"))
+  dob_run(db, "UPDATE session SET listed = 0")
+  ems_must(c.listed_owners(EMS_ST).length() == 0, "session write")
+  let _ = ems_ok(db.exec("ROLLBACK"))
+  ems_must(c.listed_owners(EMS_ST).length() == old.length(), "session rollback")
+  s.dispose()
+}
+
+fn owner_put(c : ClientCore, id : String, ord : Double, session : String, raw : String) -> Unit {
+  let _ = ems_ok(c.db.run("INSERT INTO chat(station,id,archived,ord,session,json,title) VALUES (?,?,0,?,?,?,json_extract(?5,'$.title'))", params=[
+    base_codec::json_str(EMS_ST), base_codec::json_str(id), base_codec::json_num(ord), base_codec::json_str(session), base_codec::json_str(raw),
+  ]))
+}

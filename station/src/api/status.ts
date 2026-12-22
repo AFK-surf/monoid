@@ -20,8 +20,13 @@
 //   GET    /v1/pool/logins/:id      that sign-in now
 //   POST   /v1/pool/logins/:id/code a code or project the person pasted, typed in once by its `seq`
 //   DELETE /v1/pool/logins/:id      that sign-in ended, its home removed
+//   GET    /v1/bootstrap            one-shot declarative local bootstrap state (updates/bootstrap.ts)
+//   PUT    /v1/bootstrap            apply one-shot local bootstrap (acceptAutoChats + default runtimes) by revision
 //
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
+import type { Duplex } from "node:stream";
+import { servePoolBrowser } from "../browser/pool-browser-stream.ts";
+import { POOL_BROWSER_CAPS_HEADER, POOL_BROWSER_UPGRADE, poolBrowserHasCap, poolBrowserUpgrade } from "../browser/pool-browser-wire.ts";
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -34,6 +39,7 @@ import type { FrontLink } from "../ops/health.ts";
 import { AgentsSide, ControlPlane, MeshNative, Paths, Store } from "../services.ts";
 import { parsePoolConfig, type PoolConfig, PoolConfigError, PoolNotKept } from "../share/pool.ts";
 import { parsePoolLoginCode, parsePoolLoginStart, POOL_NOT_POOL, PoolLoginRefused, type PoolLogins } from "../share/pool-login.ts";
+import { BOOTSTRAP_BODY_MOST, BootstrapError, BootstrapManager, type BootstrapRequest, type BootstrapSide, parseBootstrapRequest } from "../updates/bootstrap.ts";
 
 /// Where the socket is.
 export const statusSocket = (data: string) => join(data, "run", "status.sock");
@@ -66,6 +72,7 @@ export type LocalStatus = {
   workspace: string | null;
   workspaceName: string | null;
   station: string | null;
+  stationName: string | null;
   /// Whether it hears its control plane now.
   reached: boolean;
   agents: {
@@ -90,7 +97,7 @@ export type LocalStatus = {
 /// process's state (the hub's: `running` or `warm`), and the sessions waiting for a person.
 export type StatusInput = {
   version: string;
-  cloud: { origin?: string; workspace?: string; workspace_name?: string; station?: string; removed_at?: number } | null;
+  cloud: { origin?: string; workspace?: string; workspace_name?: string; station?: string; name?: string; removed_at?: number } | null;
   reached: boolean;
   running: { key: string; title: string | null; since: number | null }[];
   processes: Map<string, string>;
@@ -120,6 +127,7 @@ export function statusOf(i: StatusInput): LocalStatus {
     workspace: c?.workspace || null,
     workspaceName: c?.workspace_name || null,
     station: c?.station || null,
+    stationName: c?.name || null,
     reached: i.reached,
     agents: { busy: busyKeys.size, warm: warmKeys.length, total: all.size },
     waiting: waiting.length,
@@ -130,13 +138,15 @@ export function statusOf(i: StatusInput): LocalStatus {
 
 /// What a request on the socket is answered: the status, a stream of it, the account pool's state or config, or
 /// nothing.
-export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | "poolLogin" | null;
+export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | "poolLogin" | "bootstrapGet" | "bootstrapPut" | null;
 export function routeOf(method: string | undefined, url: string | undefined): StatusRoute {
   const u = new URL(url ?? "/", "http://station");
   if (method === "PUT" && u.pathname === "/v1/pool/config") return "poolConfig";
+  if (method === "PUT" && u.pathname === "/v1/bootstrap") return "bootstrapPut";
   if (poolLoginOf(method, u.pathname) !== null) return "poolLogin";
   if (method !== "GET") return null;
   if (u.pathname === "/v1/pool/state") return "poolState";
+  if (u.pathname === "/v1/bootstrap") return "bootstrapGet";
   if (u.pathname === "/healthz") return "health";
   if (u.pathname !== "/v1/status") return null;
   const watch = u.searchParams.get("watch");
@@ -144,7 +154,7 @@ export function routeOf(method: string | undefined, url: string | undefined): St
 }
 
 /// A pool sign-in's request: which, and of which id (none: a new one).
-export type PoolLoginAsk = { kind: "start" } | { kind: "get" | "code" | "cancel"; id: string };
+export type PoolLoginAsk = { kind: "start" } | { kind: "get" | "code" | "cancel" | "browser" | "stream"; id: string };
 export function poolLoginOf(method: string | undefined, pathname: string): PoolLoginAsk | null {
   if (pathname === "/v1/pool/logins") return method === "POST" ? { kind: "start" } : null;
   if (!pathname.startsWith("/v1/pool/logins/")) return null;
@@ -159,6 +169,10 @@ export function poolLoginOf(method: string | undefined, pathname: string): PoolL
   if (parts.length === 1 && method === "GET") return { kind: "get", id };
   if (parts.length === 1 && method === "DELETE") return { kind: "cancel", id };
   if (parts.length === 2 && parts[1] === "code" && method === "POST") return { kind: "code", id };
+  if (parts[1] === "browser") {
+    if (parts.length === 2 && method === "POST") return { kind: "browser", id };
+    if (parts.length === 3 && parts[2] === "stream" && method === "GET") return { kind: "stream", id };
+  }
   return null;
 }
 
@@ -239,6 +253,11 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
   }
   try {
     if (ask.kind === "start") return answerJson(res, 200, await logins.start(parsePoolLoginStart(body), gen));
+    if (ask.kind === "browser") {
+      const browser = await logins.openBrowser(ask.id, gen);
+      return answerJson(res, 200, { ok: true, id: ask.id, browser_open: true, ...browser.tabs() });
+    }
+    if (ask.kind === "stream") return answerJson(res, 400, { error: "a pool browser stream needs an HTTP upgrade" });
     if (ask.kind === "get") return answerJson(res, 200, await logins.get(ask.id));
     if (ask.kind === "code") {
       const { code, seq } = parsePoolLoginCode(body);
@@ -252,10 +271,74 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
   }
 }
 
+async function answerBootstrap(route: "bootstrapGet" | "bootstrapPut", req: IncomingMessage, res: ServerResponse, bootstrap: () => BootstrapSide | null) {
+  const side = bootstrap();
+  if (side === null) return answerJson(res, 503, { error: "the station is starting; ask again" });
+  if (route === "bootstrapPut") {
+    const body = await readBody(req, BOOTSTRAP_BODY_MOST);
+    if (body === null) return answerJson(res, 413, { error: "the bootstrap request is too large" });
+    let parsed: BootstrapRequest;
+    try {
+      parsed = parseBootstrapRequest(JSON.parse(body.toString("utf8") || "null"));
+    } catch (e) {
+      return answerJson(res, 400, { error: e instanceof BootstrapError ? e.message : "the bootstrap request is not JSON" });
+    }
+    try {
+      return answerJson(res, 200, await side.put(parsed));
+    } catch (e) {
+      if (e instanceof BootstrapError) return answerJson(res, e.status, { error: e.message });
+      log.warn("status", "the bootstrap request failed", { error: (e as Error).message });
+      return answerJson(res, 500, { error: "the bootstrap request failed" });
+    }
+  }
+  try {
+    return answerJson(res, 200, await side.get());
+  } catch (e) {
+    if (e instanceof BootstrapError) return answerJson(res, e.status, { error: e.message });
+    log.warn("status", "the bootstrap state was not read", { error: (e as Error).message });
+    return answerJson(res, 500, { error: "the bootstrap state was not read" });
+  }
+}
+
+function rejectUpgrade(socket: Duplex, status: number, words: string, body: unknown) {
+  const text = JSON.stringify(body);
+  socket.end(`HTTP/1.1 ${status} ${words}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
+}
+
+function upgradePoolBrowser(req: IncomingMessage, socket: Duplex, head: Buffer, pool: () => PoolSide | null) {
+  const ask = poolLoginOf(req.method, new URL(req.url ?? "/", "http://station").pathname);
+  if (ask?.kind !== "stream") return rejectUpgrade(socket, 404, "Not Found", { error: "not found" });
+  const logins = pool()?.logins;
+  if (!logins) return rejectUpgrade(socket, 503, "Service Unavailable", { error: "the station is starting; ask again" });
+  if (!logins.isPool()) return rejectUpgrade(socket, 409, "Conflict", { error: POOL_NOT_POOL });
+  if (req.httpVersion !== "1.1" || !poolBrowserUpgrade(req.headers.connection, req.headers.upgrade)) {
+    return rejectUpgrade(socket, 400, "Bad Request", { error: "a pool browser stream needs an HTTP upgrade" });
+  }
+  const gen = logins.leftGen();
+  try {
+    const browser = logins.browserForStream(ask.id, gen);
+    const clipboard = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "clipboard");
+    const h264 = poolBrowserHasCap(req.headers[POOL_BROWSER_CAPS_HEADER], "h264");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: ${POOL_BROWSER_UPGRADE}\r\nConnection: Upgrade\r\n\r\n`);
+    void servePoolBrowser(socket, head, browser, () => {
+      try { return logins.browserForStream(ask.id, gen) === browser; } catch { return false; }
+    }, { clipboard, h264 }).catch(() => socket.destroy());
+  } catch (e) {
+    if (e instanceof PoolLoginRefused) return rejectUpgrade(socket, e.status, "Conflict", e.body());
+    rejectUpgrade(socket, 500, "Internal Server Error", { error: "the pool login request failed" });
+  }
+}
+
 /// The socket's server: `now` makes the status; `changed` registers a listener for anything it is made of changing
 /// (the store's, the control plane's) and gives back how to take it off; `time` the debounce's clock; `pool` the
-/// account pool's side (none: 503).
-export function statusServer(now: () => LocalStatus, changed: (f: () => void) => () => void, time: Fibers, pool: () => PoolSide | null = () => null) {
+/// account pool's side (none: 503); `bootstrap` the local bootstrap side (none: 503).
+export function statusServer(
+  now: () => LocalStatus,
+  changed: (f: () => void) => () => void,
+  time: Fibers,
+  pool: () => PoolSide | null = () => null,
+  bootstrap: () => BootstrapSide | null = () => null,
+) {
   const watchers = new Set<ServerResponse>();
   let last = "";
   let pending: (() => void) | null = null;
@@ -287,6 +370,12 @@ export function statusServer(now: () => LocalStatus, changed: (f: () => void) =>
       });
       return;
     }
+    if (route === "bootstrapGet" || route === "bootstrapPut") {
+      void answerBootstrap(route, req, res, bootstrap).catch(() => {
+        if (!res.headersSent) answerJson(res, 500, { error: "the bootstrap request failed" });
+      });
+      return;
+    }
     let text: string;
     try {
       text = JSON.stringify(now());
@@ -301,6 +390,13 @@ export function statusServer(now: () => LocalStatus, changed: (f: () => void) =>
     watchers.add(res);
     res.on("close", () => void watchers.delete(res));
   });
+  const upgraded = new Set<Duplex>();
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    upgraded.add(socket);
+    socket.once("close", () => upgraded.delete(socket));
+    try { upgradePoolBrowser(req, socket, head, pool); } catch { socket.destroy(); }
+  });
   return {
     server,
     close: () => {
@@ -308,6 +404,7 @@ export function statusServer(now: () => LocalStatus, changed: (f: () => void) =>
       pending?.();
       for (const res of watchers) res.end();
       watchers.clear();
+      for (const socket of upgraded) socket.destroy();
       server.close();
     },
   };
@@ -447,6 +544,17 @@ export const StatusLive = Layer.effectDiscard(
     const plane = yield* ControlPlane;
     const side = yield* AgentsSide;
     const mesh = yield* MeshNative;
+    let bootstrapOwner: unknown = null;
+    let bootstrapMgr: BootstrapManager | null = null;
+    const bootstrap = () => {
+      const cur = side.current;
+      if (!cur || !cur.taken()) return null;
+      if (bootstrapOwner !== cur) {
+        bootstrapOwner = cur;
+        bootstrapMgr = new BootstrapManager({ data, config: cur.config, updates: () => side.current?.updates ?? null });
+      }
+      return bootstrapMgr;
+    };
     const time = yield* Effect.acquireRelease(Effect.sync(() => new Fibers("status")), (t) => Effect.promise(() => t.close()));
     const waiting = new WaitingTracker(store);
     const now = () => statusOf({
@@ -477,7 +585,7 @@ export const StatusLive = Layer.effectDiscard(
         const s = statusServer(now, changed, time, () => {
           const sharing = side.current?.sharing;
           return sharing ? { state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c), logins: sharing.poolLogins } : null;
-        });
+        }, bootstrap);
         // Any step that fails (a full disk refuses the rename: ENOSPC) leaves the station without its local status,
         // as a listen that fails does, never ends it: a defect here failed the whole layer and the station.
         try {
@@ -485,7 +593,7 @@ export const StatusLive = Layer.effectDiscard(
           await rm(own, { force: true });
           await new Promise<void>((resolve, reject) => {
             s.server.once("error", reject);
-            s.server.listen(own, () => resolve()); // path: a Unix socket in the data directory, this machine's only
+            s.server.listen(own, () => resolve()); // local-listen: a Unix socket in the data directory, this machine's only
           });
           await chmod(own, 0o600);
           await rename(own, path);

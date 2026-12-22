@@ -223,9 +223,9 @@ test "sessions_agents: Claude driver, DELTAS_MS=200 coalescing, async interrupt,
     None => panic("expected tcp.read 4")
   }
   complete_shell(host, read4.id, "{}", Some(runner_exit_line(0)))
-  // Last 3 stderr lines including trailing partial line: "e3\ne4\ntrailing"
+  // All 5 stderr lines (within the 24-line / 1200 UTF-16 unit budget), including trailing partial line
   assert(mem.stdout_lines[mem.stdout_lines.length() - 1].contains("\"exit\":1"))
-  assert(mem.stdout_lines[mem.stdout_lines.length() - 1].contains("\"stderr\":\"e3\\ne4\\ntrailing\""))
+  assert(mem.stdout_lines[mem.stdout_lines.length() - 1].contains("\"stderr\":\"e1\\ne2\\ne3\\ne4\\ntrailing\""))
 
   // EOF on tcp.read -> tcp.close -> {"ended":1}
   let (r5_idx, read5) = match find_shell_call(mem, r4_idx + 1, "tcp.read") {

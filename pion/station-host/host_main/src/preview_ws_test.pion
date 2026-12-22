@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_mesh"
 import "host_native"
@@ -10,8 +11,8 @@ test "parity(preview): member duplex classifies and authorizes preview WebSocket
     ("path", base_codec::json_str("/admin/api/preview/8080/hmr")),
   ])
   debug_assert(host_mesh::classify_member_duplex(head) is Some(host_mesh::MemberDuplexKind::PreviewSocket), "socket:true classified as PreviewSocket")
-  let member = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let ro = host_mesh::Viewer::{ sub: "u2", email: "ro@example.com", name: "RO", role: "viewer", workspace: "ws-1", device: "d2", home: true, lock_base: None, lock_proof: None }
+  let member = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ro = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "ro@example.com", name: "RO", role: "viewer", workspace: "ws-1", device: "d2", home: true, lock_base: None, lock_proof: None }
   debug_assert(host_mesh::authorize_member_duplex(host_mesh::MemberDuplexKind::PreviewSocket, member, "GET", "/admin/api/preview/8080/hmr?t=1").is_ok(), "member preview socket allowed")
   match host_mesh::authorize_member_duplex(host_mesh::MemberDuplexKind::PreviewSocket, ro, "GET", "/admin/api/preview/8080/hmr") {
     Err((403, _)) => ()
@@ -23,18 +24,46 @@ test "parity(preview): member duplex classifies and authorizes preview WebSocket
   }
 }
 
-test "parity(preview): open_preview_ws rejects invalid ports and returns 502 with zh message on unreachable port" {
-  match open_preview_ws([], 0, "/", true, -1) {
+test "parity(preview): open_preview_ws rejects invalid ports and returns 502 with zh message on unreachable port" (w : World) {
+  station_sys::set_world(w)
+  match open_preview_ws([], 0, "/", host_upkeep::words_for("zh"), -1) {
     Err((400, _)) => ()
     Ok(c) => { host_native::sock_close(c.conn); panic("port 0 must be rejected") }
     Err((st, _)) => panic("expected 400 for port 0, got " + st.to_string())
   }
   // Port 1 on loopback is unused and refuses immediately with 502.
-  match open_preview_ws([], 1, "/", true, -1) {
+  match open_preview_ws([], 1, "/", host_upkeep::words_for("zh"), -1) {
     Err((st, msg)) => {
       debug_assert(st == 502, "unreachable port returns 502, got " + st.to_string())
       debug_assert(msg.contains("localhost:1 无响应"), "zh no-answer message: " + msg)
     }
+    Ok(c) => { host_native::sock_close(c.conn); panic("expected 502 on unreachable port") }
+  }
+}
+
+test "parity(preview): a preview's words come in the request's language (stillfail-lang, else Accept-Language's first tag), else the station's" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(preview_request_lang("", "ja,en-US;q=0.9") == "ja", "ja first tag")
+  debug_assert(preview_request_lang("", "ko,en;q=0.8") == "ko", "ko first tag")
+  debug_assert(preview_request_lang("", "zh-TW,zh;q=0.9") == "zh-TW", "zh-TW first tag")
+  debug_assert(preview_request_lang("", "en-US;q=0.9") == "en-US", "a quality on the first tag")
+  debug_assert(preview_request_lang("", " ja ") == "ja", "trimmed")
+  debug_assert(preview_request_lang("", "*") == "" && preview_request_lang("", "") == "", "none says nothing")
+  debug_assert(preview_request_lang("ko", "ja,en;q=0.9") == "ko", "stillfail-lang first")
+  let says = fn(config : String, said : String) -> String {
+    host_upkeep::Words::{ lang: station_ops::lang_of(Some(config)), product: station_ops::stillfail_product() }.in_lang(said).tr("station.preview.noAnswer", [("port", "1")])
+  }
+  let in_lang = fn(l : String) -> String { host_upkeep::words_for(l).tr("station.preview.noAnswer", [("port", "1")]) }
+  debug_assert(says("zh", preview_request_lang("", "ja,en-US;q=0.9")) == in_lang("ja"), "ja asked of a zh station")
+  debug_assert(says("zh", preview_request_lang("", "ko,en;q=0.8")) == in_lang("ko"), "ko asked")
+  debug_assert(says("en", preview_request_lang("", "zh-TW,zh;q=0.9")) == in_lang("zh-TW"), "zh-TW asked")
+  debug_assert(says("ja", preview_request_lang("", "")) == in_lang("ja"), "no header: the station's ja")
+  debug_assert(says("ko", preview_request_lang("", "*")) == in_lang("ko"), "no header: the station's ko")
+  debug_assert(says("zh-TW", "") == in_lang("zh-TW"), "no header: the station's zh-TW")
+  debug_assert(in_lang("ja") != in_lang("en") && in_lang("zh-TW") != in_lang("zh") && in_lang("ko") != in_lang("en"), "five languages say it apart")
+  // A socket refused is said in the language it is given, whichever of the five.
+  match open_preview_ws([], 1, "/", host_upkeep::words_for("ja"), -1) {
+    Err((st, msg)) => debug_assert(st == 502 && msg.contains("localhost:1") && !msg.contains("无响应"), "ja no-answer message: " + msg)
     Ok(c) => { host_native::sock_close(c.conn); panic("expected 502 on unreachable port") }
   }
 }

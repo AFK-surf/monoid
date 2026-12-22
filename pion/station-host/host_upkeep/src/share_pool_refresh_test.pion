@@ -1,0 +1,154 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn refresh_host(runtime : String, target : String) -> (Sharing, String) {
+  let root = station_sys::tmpdir() + "/pool-refresh-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/homes/local"), "host")
+  let cfg = "{\"profiles\":[{\"id\":\"local\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/local\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "local profile")
+  let host = sp_sharing(root)
+  let pool = sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"local\",\"share_id\":null,\"targets\":[{\"workspace\":\"cust-ws\",\"station\":\"" + target + "\"}]}]}")
+  debug_assert(host.put_pool_config(None, pool).is_ok(), "lease")
+  let id = jstr(host.pool_leases()[0], "share_id")
+  debug_assert(id != "" && !host.state.hosted.contains(id), "not reconciled yet")
+  host.again = false
+  (host, id)
+}
+
+fn refresh_ask(s : Sharing, method : String) -> base_codec::Json {
+  for msg in spc_drain_asks(s) {
+    if jstr(msg.2, "method") == method { return msg.2 }
+  }
+  panic("missing " + method)
+}
+
+fn refresh_copy(host : Sharing, consumer : Sharing, id : String, v : Int, model : String, notified~ : Bool = true) -> Unit {
+  if notified { debug_assert(host.again, "requested another pass") }
+  host.again = false
+  host.tell_pool(None, host.sync_hosted(None))
+  let notice = refresh_ask(host, "share.changed")
+  let version = base_codec::json_int(v)
+  debug_assert(jstr(notice, "id") == id && base_codec::json_eq(jget(notice, "version"), version), "announced version")
+  debug_assert(base_codec::json_eq(version_of(load_state(None, host.data).hosted[id]), version), "persisted version")
+  let (changed, ack) = spc_peer_req(SPC_HOST_A, "cust-ws", base_codec::json_stringify(notice))
+  consumer.serve(None, changed)
+  let get = refresh_ask(consumer, "share.get")
+  let (req, reply) = spc_peer_req(consumer.rosters.station, "pool-ws", base_codec::json_stringify(get))
+  host.serve(None, req)
+  let got = match spc_take_ans(reply) { Some(Ok(a)) => a; Some(Err(e)) => panic(e); _ => panic("no copy") }
+  debug_assert(base_codec::json_stringify(jget(got.json(), "status")).contains(model), "host status")
+  let queue : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(1)
+  consumer.statuses = Some(queue)
+  for k in consumer.asks.keys() {
+    if consumer.asks[k] is PoolGet(_, _, _) {
+      let asked = consumer.asks[k]
+      let _ = consumer.asks.remove(k)
+      consumer.answered(None, asked, Ok(got), false)
+      break
+    }
+  }
+  debug_assert(base_codec::json_eq(version_of(consumer.state.borrowed[id]), version), "placed version")
+  debug_assert(match queue.try_recv() { Ok(Some(item)) => item.written.load() == 1 && item.status.contains(model); _ => false }, "placed models")
+  let result = match spc_take_ans(ack) { Some(Ok(a)) => a; _ => panic("missing placement acknowledgement") }
+  let key = pool_target_key("cust-ws", consumer.rosters.station)
+  host.pool_told(None, id, key, version, Ok(result), false)
+  let account = pool_array(host.pool_state(None), "accounts")[0]
+  debug_assert(base_codec::json_eq(jget(pool_array(account, "active_targets")[0], "told_version"), version), "target acknowledged")
+}
+
+test "pool status changes refresh models and quota on an existing copy without a direct share" (w : World) {
+  station_sys::set_world(w)
+  let (root, me, consumer) = spc_setup("refresh")
+  debug_assert(consumer.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws\",\"name\":\"Pool\"}").status == 200, "trusted host")
+  let (host, id) = refresh_host("claude", me)
+  let db = match sql_db::Db::create(host.data + "/stillfail.db") { Ok(d) => d; Err(_) => panic("db") }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO profile_status VALUES ('local','{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}',NULL)").is_ok(), "initial status")
+  host.status_updated(None, "local")
+  refresh_copy(host, consumer, id, 1, "claude-opus-5-5")
+  debug_assert(db.exec("UPDATE profile_status SET check_json='{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\",\"claude-opus-5-6\"]}'").is_ok(), "new model")
+  db.close()
+  host.status_updated(None, "local")
+  refresh_copy(host, consumer, id, 2, "claude-opus-5-6")
+  host.record_quota_reset(None, "local", "reset-1")
+  refresh_copy(host, consumer, id, 3, "claude-opus-5-6")
+  debug_assert(jget(base_codec::json_obj(consumer.state.borrowed[id]), "quotaRevision") is Num(n, _) && n == 1.0, "reset reached copy")
+  debug_assert(host.share_profile(None, "local", "{}", "").status == 200, "share directly")
+  debug_assert(jstr(jget(sa_prof(host.data, "local"), "share"), "id") == id, "kept lease identity")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "pool reconciliation updates a copy acknowledged before model fingerprints" (w : World) {
+  station_sys::set_world(w)
+  let (root, me, consumer) = spc_setup("upgrade")
+  debug_assert(consumer.put_pool_host(None, "cust-ws", "{\"station\":\"" + SPC_HOST_A + "\",\"workspace\":\"pool-ws\",\"name\":\"Pool\"}").status == 200, "trusted host")
+  let (host, id) = refresh_host("claude", me)
+  let db = match sql_db::Db::create(host.data + "/stillfail.db") { Ok(d) => d; Err(_) => panic("db") }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "schema")
+  debug_assert(db.exec("INSERT INTO profile_status VALUES ('local','{\"models\":[\"claude-opus-5-5\"]}',NULL)").is_ok(), "old models")
+  refresh_copy(host, consumer, id, 1, "claude-opus-5-5", notified=false)
+  let hosted = host.state.hosted[id]
+  debug_assert(jstr(base_codec::json_obj(hosted), "modelsHash") != "", "first pass fingerprint")
+  remove_key(hosted, "modelsHash")
+  debug_assert(host.state.save(None, host.data).is_ok(), "legacy state")
+  debug_assert(db.exec("UPDATE profile_status SET check_json='{\"models\":[\"claude-opus-5-5\",\"claude-opus-5-6\"]}'").is_ok(), "current host models")
+  db.close()
+  refresh_copy(host, consumer, id, 2, "claude-opus-5-6", notified=false)
+  host.tell_pool(None, host.sync_hosted(None))
+  debug_assert(version_of(host.state.hosted[id]) is Num(v, _) && v == 2.0, "stable version")
+  for msg in spc_drain_asks(host) { debug_assert(jstr(msg.2, "method") != "share.changed", "duplicate notice") }
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "pool share id follows only local profiles and current leases" (w : World) {
+  station_sys::set_world(w)
+  let (host, id) = refresh_host("claude", SP_C)
+  let local = sa_prof(host.data, "local")
+  debug_assert(host.share_id_of(local) == id, "current lease")
+  debug_assert(host.share_id_of(share_json("{}")) == "", "missing local id")
+  debug_assert(host.share_id_of(share_json("{\"id\":\"other\"}")) == "", "different profile")
+  host.pool = share_json("{\"role\":\"consumer\",\"leases\":[{\"profile_id\":\"local\",\"share_id\":\"stale\"}]}")
+  debug_assert(host.share_id_of(local) == "", "not a pool")
+  debug_assert(host.share_id_of(share_json("{\"id\":\"local\",\"share\":{\"id\":\"direct\"}}")) == "direct", "direct share")
+  debug_assert(host.share_id_of(share_json("{\"id\":\"local\",\"share\":{\"id\":\"direct\",\"borrowed\":true}}")) == "", "borrowed")
+  host.pool = share_json("{\"role\":\"pool\",\"leases\":[]}")
+  debug_assert(host.share_id_of(local) == "", "removed lease")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
+}
+
+test "pool login update invalidates Copilot leases and announces a new version" (w : World) {
+  station_sys::set_world(w)
+  let (host, id) = refresh_host("copilot", SP_C)
+  let _ = host.sync_hosted(None)
+  host.copilot_leases.put("local", "old", CopilotLease::{ token: "example", expires_at: 1L, api: "" })
+  host.login_updated(None, "local")
+  debug_assert(host.again && !host.copilot_leases.current.contains("local"), "forgot login")
+  debug_assert(jstr(refresh_ask(host, "share.copilotInvalidate"), "id") == id, "invalidate target")
+  host.tell_pool(None, host.sync_hosted(None))
+  debug_assert(jget(refresh_ask(host, "share.changed"), "version") is Num(n, _) && n == 2.0, "new login version")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
+}
+
+test "pool lend waiting for renewal rechecks the lease against the fresh roster" (w : World) {
+  station_sys::set_world(w)
+  let (host, id) = refresh_host("claude", SP_C)
+  let (req, reply) = spc_peer_req(SP_C, "pool-ws", "{\"as\":\"cust-ws\"}")
+  host.lending.renewing.set("local", sh_now(None))
+  host.lend(None, req, sa_prof(host.data, "local"), "")
+  let pending = host.lending.waiting[0]
+  debug_assert(pending.share == id, "kept lease while waiting")
+  debug_assert(station_sys::write_file_atomic(host.data + "/homes/local/.credentials.json", sp_claude_creds(sh_now(None) + 7200000L).to_bytes()), "renewed")
+  host.lend_waited(None, pending)
+  let roster = share_json("{\"current\":true,\"station\":\"st-pool\",\"home\":\"pool-ws\",\"workspaces\":[{\"workspace\":\"pool-ws\",\"stations\":[\"st-pool\"]}]}")
+  match host.asks[host.next] {
+    Fresh(what) => host.fresh(None, what, Ok(host_mesh::PeerAnswer::of(roster, None)))
+    _ => panic("missing roster request")
+  }
+  debug_assert(match spc_take_ans(reply) { Some(Ok(a)) => jstr(a.json(), "runtime") == "claude"; _ => false }, "lent after renewal")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), host.data)
+}

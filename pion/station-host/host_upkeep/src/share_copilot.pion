@@ -405,18 +405,32 @@ fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id :
     Some(lease) => { let _ = reply.send(Ok(lease)); self.wake_sessions(); return }
     None => ()
   }
-  let ws = self.ask_in(w, share_id)
+  let pgen = self.pool_c.pool_gen.get(share_id).unwrap_or(0)
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.copilotLease")),
-    ("caps", MODEL_POLICY_CAPS),
+    ("caps", model_policy_caps()),
     ("policyFingerprint", base_codec::json_str(policy_fingerprint(p))),
     ("id", base_codec::json_str(share_id)),
   ]
   if rejected != "" { fields.push(("rejected", base_codec::json_str(rejected))) }
-  self.ask(host, ws, base_codec::json_obj(fields), CopilotLeaseAsked(share_id, host, reply))
+  let req = base_codec::json_obj(fields)
+  if self.is_pool_borrowed(share_id) {
+    match self.pool_link_of(host, id=share_id) {
+      Some((host_ws, as_ws)) => self.ask(host, Some(host_ws), self.pool_decorate_request(req, as_ws), CopilotLeaseAsked(share_id, host, pgen, reply))
+      None => { let _ = reply.send(Err("The shared Copilot subscription is no longer available")); self.wake_sessions() }
+    }
+    return
+  }
+  let ws = self.ask_in(w, share_id)
+  self.ask(host, ws, req, CopilotLeaseAsked(share_id, host, pgen, reply))
 }
 
-fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, pgen : Int, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+  if self.pool_c.pool_gen.get(share_id).unwrap_or(0) != pgen {
+    let _ = reply.send(Err("The shared Copilot subscription is no longer available"))
+    self.wake_sessions()
+    return
+  }
   let now = sh_now(w)
   let res = match result {
     Ok(ans) => self.borrowed_copilot.accept(share_id, ans.json(), now)
@@ -439,5 +453,19 @@ fn Sharing::notify_copilot_invalidate(self : Sharing, share_id : String) -> Unit
       }
     }
     None => ()
+  }
+  match self.pool_lease(share_id) {
+    Some(l) if self.rosters.home != "" => {
+      for t in pool_concrete(self.pool, l) {
+        let req = base_codec::json_obj([
+          ("method", base_codec::json_str("share.copilotInvalidate")),
+          ("id", base_codec::json_str(share_id)),
+          ("from", base_codec::json_str(self.rosters.home)),
+          ("pool", base_codec::json_bool(true)),
+        ])
+        self.ask(t.1, Some(t.0), req, CopilotInvalidated)
+      }
+    }
+    _ => ()
   }
 }

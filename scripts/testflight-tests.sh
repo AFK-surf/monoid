@@ -1,5 +1,5 @@
 #!/bin/bash
-# The release job builds and signs while this run's tests run beside it (mbui-testflight.yml), and uploads only once
+# The release job builds and signs while this run's tests run beside it (testflight.yml), and uploads only once
 # they all passed: waits for every `tests / …` job of this run (pion-ui.yml's, a fixed set of jobs all there from its
 # start), failing at the first that did not succeed: over once each is completed, pion-ui-check among them.
 set -euo pipefail

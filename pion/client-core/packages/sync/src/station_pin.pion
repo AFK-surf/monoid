@@ -1,0 +1,70 @@
+import "base_codec"
+import "sql"
+import "store"
+
+/// Find rowids by ID and session before reading JSON. To merge a UNION of full rows in order, SQLite can
+/// scan every chat at the station for the session. Each index covers its rowids, and IN reads each match once
+/// even if both keys match. Leave the session index optional so the query also works while it is rebuilt.
+let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat WHERE rowid IN (SELECT rowid FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION ALL SELECT rowid FROM chat WHERE station = ?1 AND session = ?2)"
+
+/// `CHAT_OF_ID_OR_SESSION`'s keys alone.
+let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
+
+// Store the pair together so replay cannot mix timestamps and ids from two moves.
+fn folder_mark_value(pair : base_codec::Json) -> Option[String] {
+  guard j_opt_str(pair,"folder") is Some(fid) && fid != "" && j_opt_u64(pair,"at") is Some(at) else { return None }
+  Some(base_codec::json_stringify(base_codec::json_obj([("folder",base_codec::json_str(fid)),("at",base_codec::json_int64(at))])))
+}
+
+fn pin_event_folder(payload : base_codec::Json) -> Option[String] {
+  if j_opt_u64(payload,"at").is_some() { return None }
+  folder_mark_value(j_set_field(payload,"at",shared_field(payload,"folderAt")))
+}
+
+fn with_folder_mark(row : base_codec::Json,value : Option[String]) -> base_codec::Json {
+  if value is Some(text) && base_codec::json_parse(text) is Ok(pair) {
+    return j_set_field(j_set_field(row,"pinFolder",shared_field(pair,"folder")),"pinFolderAt",shared_field(pair,"at"))
+  }
+  if j_has(row,"pinFolder") { return j_without_keys(row,["pinFolder","pinFolderAt"]) }
+  row
+}
+
+fn StationEvents::apply_sse_pin(
+  self : StationEvents,
+  b : sql::Burst,
+  payload : base_codec::Json,
+  changed_chats : Array[String],
+) -> sql::SqlResult[Int] {
+  let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+  let at_val = j_opt_u64(payload, "at")
+  // (read whole before any is written: what is read is the rows as they were)
+  match store::rows_typed(b.db, CHAT_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(sess)], fn(r : sql::SqlRow) -> (Int, String, String) {
+    (r.col_int(0), r.col_text(1), r.col_text(2))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for ri in 0..<rows.length() {
+        let (arch, cid, json) = rows[ri]
+        match base_codec::json_parse(json) {
+          base_codec::JsonParseResult::Ok(cj) => {
+            let updated = with_folder_mark(j_set_field(cj,"pinned",opt_i64_json(at_val)),pin_event_folder(payload))
+            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), [
+              match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
+              sql::SqlParam::Text(self.station),
+              sql::SqlParam::Int(arch),
+              sql::SqlParam::Text(cid),
+            ]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => {
+                self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"))
+                changed_chats.push(cid)
+              }
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(1)
+}

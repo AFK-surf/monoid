@@ -39,7 +39,7 @@ test "chat_page_nodes smoothness: decision card pick enters once and never repla
     #|tap =一起换
     #|wait 2600
     #|exit
-    let min_y = if w >= sf::page_narrow_most { sf::wide_bar_h + 8.0 } else { 120.0 }
+    let min_y = if w >= sf::page_narrow_most { sf::wide_bar_h() + 8.0 } else { 120.0 }
     t.drive(script, each=fn(t) {
       for wd in t.words() {
         let (txt, x, y, ww, _, a) = wd

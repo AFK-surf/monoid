@@ -160,6 +160,9 @@ fn screen_href_link_card_node(v : view::View, href : String, mark : () -> Option
 fn screen_peek_card_node(v : view::View, src : Source, key : String, href : String, to : sf::LinkTo, card : () -> Option[ScreenCard], title : () -> String) -> Unit {
   v.box(fn(b) {
     sf::style_node(b, fn() { peek_card }, loc="src/sfbase/screen_links_node.pion@stillfail")
+    if sf::comma_look_now() {
+      b.radius(.Is(sf::look_corner(sf::message_file_corner)), loc="src/sfbase/screen_links_node.pion@stillfail").edge(.By(fn() { sf::surface_outline() }), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
+    }
     sf::presses_node(b, fn() { open_link(href) })
     b.says(.By(fn() { Some(view::said(.Link, label=title())) }), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
     screen_peek_node(b, src, key, to.station, to.screen, card)
@@ -183,7 +186,7 @@ fn screen_peek_card_node(v : view::View, src : Source, key : String, href : Stri
 /// from the top, a newer one drawn over it once decoded and the older let go of then; a video's decoder over them all,
 /// filling it the same way (nothing of it drawn till a frame shows). A browser's 16:10; another screen's as its picture
 /// is (its video's, once one shows), its listed size till one is decoded, within peek_ratio_least and peek_ratio_most.
-fn screen_peek_node(v : view::View, src : Source, key : String, station : String, screen : String, card : () -> Option[ScreenCard]) -> Unit {
+fn screen_peek_node(v : view::View, src : Source, key : String, station : String, screen : String, card : () -> Option[ScreenCard], corners? : (Double, Double, Double, Double), fixed_ratio? : Bool) -> Unit {
   let p = peek_for(key, station, screen)
   p.made = true
   let shows = match v.lent(page_shows_lent) {
@@ -201,7 +204,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
   }, wake=fn() { resting.set(false) })
   |> ignore
   // (asked while all of it holds; stopped as any stops: nothing of its ending kept to ask again by)
-  v.reacts(fn() { shows() && ui::app_visible() && !resting.get() }, fn(want) {
+  v.reacts(fn() { shows() && ui::this_window_visible() && !resting.get() }, fn(want) {
     if want {
       if p.run == .PeekOff {
         peek_start(src, p)
@@ -216,7 +219,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
     guard now.0 else { return }
     let view = now.1
     v.at_moment(v.cause_at() + peek_again_ms, fn() {
-      if p.run == .PeekEnded && p.view == view && signals::untracked(fn() { shows() && ui::app_visible() && !resting.get() }) {
+      if p.run == .PeekEnded && p.view == view && signals::untracked(fn() { shows() && ui::this_window_visible() && !resting.get() }) {
         peek_start(src, p)
       }
     }, later=true, loc="src/sfbase/screen_links_node.pion@stillfail")
@@ -264,7 +267,10 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
   v.box(fn(f) {
     // (peek_frame's, its corners concentric with the card's said here: no node lays radius=Inner)
     sf::style_node(f, fn() { peek_frame_node() }, loc="src/sfbase/screen_links_node.pion@stillfail")
-    f.radius(.Is(sf::dmax(0.0, sf::message_file_corner - sf::peek_card_in_px)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
+    match corners {
+      Some(k) => f.corners(.Is(Some(k)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
+      Option::None => f.radius(.Is(sf::dmax(0.0, sf::look_corner(sf::message_file_corner) - sf::peek_card_in_px)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
+    }
     // (where among its pictures the newest decoded is, -1 none: followed as the host says a decode is ready)
     let newest = fn() {
       p.told.get() |> ignore
@@ -309,7 +315,8 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
       let listed = if k.width > 0.0 && k.height > 0.0 { k.width / k.height } else { 0.0 }
       // (a simulator's panel, and so its shape, may have changed since it was listed: as its picture has it)
       let own = if natural > 0.0 { natural } else { listed }
-      if k.kind != "browser" && own > 0.0 {
+      // (`fixed_ratio`: 16:10 whatever its picture, a card among others the same: 远程's)
+      if !fixed_ratio.unwrap_or(false) && k.kind != "browser" && own > 0.0 {
         sf::dclamp(own, peek_ratio_least, peek_ratio_most)
       } else {
         peek_ratio
@@ -350,6 +357,16 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
     }, at_once=true, loc="src/sfbase/screen_links_node.pion@stillfail")
   }, loc="src/sfbase/screen_links_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A screen its station previews (`peek`: never asked of one that does not, which would wake a sleeping display) live
+/// in `v` as a link's card has it (screen_peek_node: asked while it shows, its page shows and the app is shown,
+/// stopped and let go of with it), 16:10 and round by `corners` (top left, then round it), its mark (a tab of a
+/// browser's globe, else a display) till a picture comes: 远程's cards of what is open. `key` its preview's own.
+pub fn screen_peek_thumb_node(v : view::View, src : Source, key : String, station : String, screen : String, is_browser : Bool, corners : (Double, Double, Double, Double)) -> Unit {
+  let card = ScreenCard::{ kind: if is_browser { "browser" } else { "desktop" }, title: "", line: "", gone: false, peek: true, width: 16.0, height: 10.0 }
+  screen_peek_node(v, src, key, station, screen, fn() { Some(card) }, corners=corners, fixed_ratio=true)
 }
 
 ///|

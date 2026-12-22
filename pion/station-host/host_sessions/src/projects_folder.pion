@@ -1,0 +1,23 @@
+// A folder name in an attribute (`folderAttr`).
+fn folder_attr(name : String) -> String {
+  name.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+// What the agent of a chat in folder `name` is told of it (`folderInstructions`): "" with no note and no refs.
+fn folder_instructions(name : String, note : String, refs : Array[String]) -> String {
+  if name == "" || (note == "" && refs.length() == 0) { return "" }
+  let lines : Array[String] = [
+    "This chat belongs to the folder \"" + name + "\". Follow its context and instructions below (priority: current user turn > preset instructions > folder instructions > global MEMORY.md):",
+    "<folder-instructions name=\"" + folder_attr(name) + "\">",
+  ]
+  if note != "" { lines.push(note) }
+  if refs.length() > 0 {
+    lines.push("References:")
+    for r in refs { lines.push("- " + r) }
+  }
+  lines.push("</folder-instructions>")
+  lines.join("\n")
+}
+
+// Its folder's prompt as put after the station's instructions ("\n\n" before it), "" for none.
+fn folder_block(text : String) -> String { if text == "" { "" } else { "\n\n" + text } }

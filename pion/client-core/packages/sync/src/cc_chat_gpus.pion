@@ -1,0 +1,425 @@
+// Active and warm-kept Google Colab pool GPUs serving a chat (`chatGpus` topic,
+// 1:1 with `client/core-ts/src/views/views.ts` `#chatGpus`), aggregating across all
+// readable stations in the chat's workspace. What each station's `profiles` part says of its pool machines serving a
+// chat is kept apart, station by station (`ChatGpusKept`): read again only as the part's row generations move, parsed
+// again only as its text moves, so a refresh on one station's overview parses none of the others'. That text is the part
+// cut by SQLite to what is read of it, or none where the row a station's stream holds parsed makes it.
+
+import "base_codec"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+/// One pool machine a station's `profiles` part says serves a chat, as it is read whatever chat asks: the chat's
+/// station as the machine names it (`None`: the station itself; `Some(id)`: a station of the asking chat's workspace).
+struct ChatGpusMachine {
+  profile : String
+  account : String
+  checked_at : Option[Double]
+  session : String
+  chat_station : Option[String]
+  machine : base_codec::Json
+}
+
+/// What a station's `profiles` part was read as: by the generations of its trigger and profiles column on one handle
+/// (`stamp`, "" where none holds it: never taken as known), its text where it names a machine serving a chat and
+/// the texts kept stay within `CHAT_GPUS_RAW_BUDGET` (`raw`, compared whole as the generations move; "" where not
+/// kept, so it is parsed again), and its machines serving a chat in the order it says them.
+struct ChatGpusStation {
+  mut stamp : String
+  raw : String
+  machines : Array[ChatGpusMachine]
+}
+
+/// The most text, in UTF-16 units, kept of every station's parts together: a digest that costs less than a parse may
+/// collide (two texts of one length and one CRC-32), and one that does not costs as much as the parse it spares.
+let CHAT_GPUS_RAW_BUDGET : Int = 2 * 1024 * 1024
+
+/// The stations' pool machines serving chats, kept apart from any one chat (every `chatGpus` page shares them).
+/// `raw_bytes` is the length of the texts kept; `parsed` and `read` count the parts parsed and their texts read since
+/// it was made.
+pub struct ChatGpusKept {
+  stations : Map[String, ChatGpusStation]
+  mut raw_bytes : Int
+  mut parsed : Int
+  mut read : Int
+}
+
+pub fn ChatGpusKept::new() -> ChatGpusKept {
+  ChatGpusKept::{ stations: Map::new(), raw_bytes: 0, parsed: 0, read: 0 }
+}
+
+/// Lets go of every station's (the account gone, the core stopped).
+pub fn ChatGpusKept::clear(self : ChatGpusKept) -> Unit {
+  self.stations.clear()
+  self.raw_bytes = 0
+}
+
+fn ChatGpusKept::remove(self : ChatGpusKept, station : String) -> Unit {
+  match self.stations.get(station) {
+    Some(e) => {
+      self.raw_bytes -= e.raw.length()
+      self.stations.remove(station)
+    }
+    None => ()
+  }
+}
+
+/// Keeps `machines` for `station`, with its text `raw` only where it names a machine and the texts kept stay within
+/// the budget.
+fn ChatGpusKept::put(self : ChatGpusKept, station : String, stamp : String, raw : String, machines : Array[ChatGpusMachine]) -> Unit {
+  self.remove(station)
+  let kept_raw = if machines.length() > 0 && self.raw_bytes + raw.length() <= CHAT_GPUS_RAW_BUDGET { raw } else { "" }
+  self.raw_bytes += kept_raw.length()
+  self.stations.set(station, ChatGpusStation::{ stamp: stamp, raw: kept_raw, machines: machines })
+}
+
+/// A station's part read again before it is used (`""`: every station's); its text still spares a parse where the
+/// same.
+pub fn ChatGpusKept::stale(self : ChatGpusKept, station : String) -> Unit {
+  if station.length() == 0 {
+    for k in self.stations.keys() {
+      match self.stations.get(k) { Some(e) => e.stamp = ""; None => () }
+    }
+  } else {
+    match self.stations.get(station) { Some(e) => e.stamp = ""; None => () }
+  }
+}
+
+/// Lets go of a station's, or every station's of workspace `ws` and `stations` (the station or workspace dropped).
+pub fn ChatGpusKept::forget(self : ChatGpusKept, ws : String, stations : Array[String] = []) -> Unit {
+  let prefix = if ws.length() > 0 { ws + "/" } else { "" }
+  for k in self.stations.keys() {
+    if stations.contains(k) || (prefix.length() > 0 && k.starts_with(prefix)) { self.remove(k) }
+  }
+}
+
+pub fn ChatGpusKept::parsed(self : ChatGpusKept) -> Int {
+  self.parsed
+}
+
+pub fn ChatGpusKept::read(self : ChatGpusKept) -> Int {
+  self.read
+}
+
+pub fn ChatGpusKept::raw_bytes(self : ChatGpusKept) -> Int {
+  self.raw_bytes
+}
+
+/// Where the part of `station` stands on `db`: its trigger and profiles column generations, as `store::station_part_source`
+/// keeps its own text by them (any write that may move it, by this core, an older core's triggers, a raw statement or a
+/// rollback, moves one of them), on this handle alone; "" where they are not to be trusted.
+fn chat_gpus_stamp(db : sql::Sql, station : String) -> String {
+  if db.is_read_only() || !store::row_cache_trusted(db) { return "" }
+  let trig_gen = store::station_part_trig_gen_sync(db, station)
+  let part_gen = store::station_part_col_gen_sync(db, station, "profiles")
+  db.id.to_string() + "\u{1}" + trig_gen.to_string() + "\u{1}" + part_gen.to_string()
+}
+
+/// A station's `profiles` part's pool machines serving a chat, in the order it says them.
+fn chat_gpus_machines(parsed : base_codec::Json) -> Array[ChatGpusMachine] {
+  let out : Array[ChatGpusMachine] = []
+  let ps : Array[base_codec::Json] = match parsed {
+    base_codec::Json::Obj(fields) => {
+      let xs : Array[base_codec::Json] = []
+      for f in fields {
+        xs.push(f.1)
+      }
+      xs
+    }
+    base_codec::Json::Arr(xs) => xs
+    _ => return out
+  }
+  for p in ps {
+    let quota = present::cj_at(p, "quota")
+    let machines = present::cj_arr(quota, "machines")
+    if machines.length() == 0 { continue }
+    let checked_at = present::cj_num(quota, "checkedAt")
+    let pid = j_str(p, "id")
+    let email = j_str(p, "email")
+    let pname = j_str(p, "name")
+    let account = if email.length() > 0 { email } else if pname.length() > 0 { pname } else { pid }
+    for m in machines {
+      let c = present::cj_at(present::cj_at(m, "pool"), "chat")
+      let msess = j_str(c, "session")
+      if msess.length() == 0 { continue }
+      let chat_station = match present::cj_get(c, "station") {
+        None | Some(base_codec::Json::Null) => None
+        Some(base_codec::Json::Str(sid)) if sid.length() > 0 && !sid.contains("/") => Some(sid)
+        _ => continue
+      }
+      out.push(ChatGpusMachine::{ profile: pid, account: account, checked_at: checked_at, session: msess, chat_station: chat_station, machine: m })
+    }
+  }
+  out
+}
+
+/// The profiles of an overview's fields as its `profiles` part reads them once parsed: those that are objects naming
+/// an `id` as text (`store`'s `project_part`), one an `id`, where the first of that `id` stood and as the last of it
+/// says (`base_codec::json_parse` keeps a key's last value at its first place).
+fn chat_gpus_part_profiles(fs : Array[(String, base_codec::Json)]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let at : Map[String, Int] = Map::new()
+  match base_codec::json_obj_get(fs, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for p in ps {
+        match p {
+          base_codec::Json::Obj(_) =>
+          match base_codec::json_get(p, "id") {
+            Some(base_codec::Json::Str(id)) =>
+            match at.get(id) {
+              Some(i) => out[i] = p
+              None => {
+                at.set(id, out.length())
+                out.push(p)
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The last parsed station row, only while this connection can prove both it and the `profiles` part made of it in the
+/// same write are current (`kept_profiles_part`): a part written apart from its row (a raw statement, its row deleted,
+/// a rollback) or a row read again here is never taken as made of it.
+fn ClientCore::warm_overview_profiles_fields(self : ClientCore, station : String) -> Option[Array[(String, base_codec::Json)]] {
+  if self.db.is_read_only() || !self.db.verified_tables.contains("station_part") || !store::row_cache_trusted(self.db) { return None }
+  let events = if self.events.station == station { Some(self.events) } else { self.extra_events.get(station) }
+  match events {
+    Some(ev) => {
+      let ov_gen = store::station_overview_row_gen_sync(self.db, station)
+      match (ev.rd.kept, ev.rd.kept_profiles_part) {
+        (Some((id, at, fs)), Some((pid, pat, spp))) if id == self.db.id && at == ov_gen && pid == id && pat == ov_gen && spp == store::station_part_row_gen_sync(self.db, station, true) => Some(fs)
+        _ => None
+      }
+    }
+    None => None
+  }
+}
+
+/// What station `station`'s `profiles` part says of its pool machines serving a chat, as kept where it stands as it was
+/// read (no statement), else made of the row its stream holds parsed (`warm_overview_profiles_fields`), else read again cut to
+/// what is read of it (`store::station_chat_gpus_source`) and parsed only where that text moved; `None` where it
+/// cannot be read or holds none.
+fn ClientCore::chat_gpus_station(self : ClientCore, station : String, preloaded : Option[sql::SqlResult[Map[String, (Option[String], Bool)]]] = None) -> Option[Array[ChatGpusMachine]] {
+  let kept = self.chat_gpus_kept
+  let stamp = chat_gpus_stamp(self.db, station)
+  let held = kept.stations.get(station)
+  match held {
+    Some(e) if stamp.length() > 0 && e.stamp == stamp => return Some(e.machines)
+    _ => ()
+  }
+  // (the row a station's stream holds parsed, while it and the part made of it in the same write are provably current:
+  // the part as `project_part` makes it, nothing read or parsed; never where the generations cannot hold them)
+  if stamp.length() > 0 {
+    match self.warm_overview_profiles_fields(station) {
+      Some(fs) => {
+        let machines = chat_gpus_machines(base_codec::json_arr(chat_gpus_part_profiles(fs)))
+        kept.put(station, stamp, "", machines)
+        return Some(machines)
+      }
+      None => ()
+    }
+  }
+  kept.read += 1
+  let source = match preloaded {
+    None => store::station_chat_gpus_source(self.db, station)
+    Some(sql::SqlResult::Err(_)) => return None
+    Some(sql::SqlResult::Ok(parts)) => match parts.get(station) { Some(v) => sql::SqlResult::Ok(v); None => store::station_chat_gpus_source(self.db, station) }
+  }
+  let (raw, from_part) = match source {
+    sql::SqlResult::Ok((Some(text), from_part)) => (text, from_part)
+    sql::SqlResult::Ok((None, _)) => {
+      kept.remove(station)
+      return None
+    }
+    // (a failed read is never taken as none: what was kept stands, asked again next time)
+    sql::SqlResult::Err(_) => return None
+  }
+  // (a text the store does not hold by its generations, an overview's fallback, is never held by them here either)
+  let now_stamp = if from_part { stamp } else { "" }
+  if !raw.contains("\"machines\"") {
+    kept.put(station, now_stamp, "", [])
+    return Some([])
+  }
+  match held {
+    Some(e) if e.raw.length() > 0 && e.raw == raw => {
+      e.stamp = now_stamp
+      return Some(e.machines)
+    }
+    _ => ()
+  }
+  kept.parsed += 1
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => {
+      let machines = chat_gpus_machines(v)
+      kept.put(station, now_stamp, raw, machines)
+      Some(machines)
+    }
+    base_codec::JsonParseResult::Err(_) => {
+      kept.put(station, now_stamp, "", [])
+      None
+    }
+  }
+}
+
+fn ClientCore::chat_gpus_empty(id : Int64, lang : String) -> Option[protocol::CoreEvent] {
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus([], lang)), None))
+}
+
+fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let st = topic_text(topic, "station")
+  let ws0 = present::choose_scope_of(st)
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws0.length() == 0 || !self.can_read_workspace(ws0) || !self.can_read_station(st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let mut th : Option[Int] = match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+  let mut sess : Option[String] = match topic.param("session") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+  match sess {
+    Some(key) if key.starts_with("new:") => {
+      match self.resolve_made_pending_session(st, key) {
+        Some((made, made_th)) => {
+          sess = Some(made)
+          if th.is_none() && made_th > 0 {
+            th = Some(made_th)
+          }
+        }
+        None => return ClientCore::chat_gpus_empty(id, self.lang)
+      }
+    }
+    _ => ()
+  }
+  let (fst, fth, fsess) = match self.resolve_consistent_chat_target(st, th, sess) {
+    Ok(t) => t
+    Err(_) => (views::resolve_station_now(self.db, st), th, sess)
+  }
+  if fsess.is_none() && sess.is_none() && fth.is_none() {
+    return ClientCore::chat_gpus_empty(id, self.lang)
+  }
+  // Station resolution walks one hop. The destination can itself have moved.
+  let now_of : Map[String, String] = Map::new()
+  let target_station = match self.station_now_cached(fst) {
+    sql::SqlResult::Ok(target) => {
+      now_of.set(fst, target)
+      target
+    }
+    sql::SqlResult::Err(_) => fst
+  }
+  let ws = present::choose_scope_of(target_station)
+  if ws.length() == 0 || !self.can_read_workspace(ws) || !self.can_read_station(target_station) {
+    return ClientCore::chat_gpus_empty(id, self.lang)
+  }
+  let stations : Array[(String, String)] = []
+  let mut has_target = false
+  match self.pc_roster(ws) {
+    Some(roster) if roster.list.length() > 0 => {
+      for rs in roster.list {
+        let nm = if rs.name.length() > 0 { rs.name } else { rs.id }
+        stations.push((rs.address, nm))
+        if rs.address == target_station {
+          has_target = true
+        }
+      }
+    }
+    _ => ()
+  }
+  if !has_target {
+    let slash = target_station.index_of("/")
+    let sid = if slash >= 0 { target_station.slice(slash + 1, target_station.length()) } else { target_station }
+    stations.push((target_station, sid))
+  }
+  let candidates : Array[(String, String, ChatGpusMachine)] = []
+  let station_now = fn(a : String) -> String {
+    match now_of.get(a) {
+      Some(n) => n
+      None =>
+      match self.station_now_cached(a) {
+        sql::SqlResult::Ok(n) => {
+          now_of.set(a, n)
+          n
+        }
+        sql::SqlResult::Err(_) => a
+      }
+    }
+  }
+  let missing : Map[String, Bool] = Map::new()
+  for info in stations {
+    let addr = info.0
+    if !self.can_read_station(addr) { continue }
+    let stamp = chat_gpus_stamp(self.db, addr)
+    let hit = match self.chat_gpus_kept.stations.get(addr) { Some(e) => stamp.length() > 0 && e.stamp == stamp; None => false }
+    if !hit && (stamp.length() == 0 || self.warm_overview_profiles_fields(addr).is_none()) { missing.set(addr, true) }
+  }
+  let preloaded = if missing.length() >= 2 { Some(store::station_chat_gpus_batch(self.db, missing.keys())) } else { None }
+  for st_info in stations {
+    let (s_addr, s_name) = st_info
+    if !self.can_read_station(s_addr) { continue }
+    let machines = match self.chat_gpus_station(s_addr, preloaded~) {
+      Some(ms) => ms
+      None => continue
+    }
+    for m in machines {
+      let raw_chat_addr = match m.chat_station {
+        None => s_addr
+        Some(sid) => ws + "/" + sid
+      }
+      if station_now(raw_chat_addr) != target_station { continue }
+      candidates.push((s_addr, s_name, m))
+    }
+  }
+  if candidates.length() == 0 { return ClientCore::chat_gpus_empty(id, self.lang) }
+  let target_sessions : Array[String] = []
+  let add_sess = fn(k : String) -> Unit {
+    if k.length() > 0 && !k.starts_with("new:") && !target_sessions.contains(k) {
+      target_sessions.push(k)
+    }
+  }
+  match fsess { Some(k) => add_sess(k); None => () }
+  match sess { Some(k) => add_sess(k); None => () }
+  match store::chat_gpus_session_keys(self.db, target_station, fth, fsess) {
+    sql::SqlResult::Ok(Some(keys)) => { for key in keys { add_sess(key) } }
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Err(_) => match self.chat_opened_source(target_station, fth, fsess) {
+      Some(row) => {
+        add_sess(j_str(row, "id"))
+        add_sess(j_str(row, "session"))
+        for a in present::cj_arr(row, "agents") {
+          add_sess(j_str(a, "key"))
+        }
+      }
+      None => ()
+    }
+  }
+  if target_sessions.length() == 0 {
+    return ClientCore::chat_gpus_empty(id, self.lang)
+  }
+  let entries : Array[present::ChatGpuInput] = []
+  for candidate in candidates {
+    let (s_addr, s_name, m) = candidate
+    if !target_sessions.contains(m.session) { continue }
+    entries.push(present::ChatGpuInput::{
+      station: s_addr,
+      station_name: s_name,
+      profile: m.profile,
+      account: m.account,
+      is_cross_station: station_now(s_addr) != target_station,
+      machine: m.machine,
+      checked_at: m.checked_at,
+    })
+  }
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus(entries, self.lang)), None))
+}

@@ -358,7 +358,8 @@ test "B6e-2a drive-kept: cache usage groups files under chat titles and forgets 
   dl_must(disk.parts_of(film).is_empty() && station.seen.is_empty(), "forget the chat's remaining attachment locally")
 }
 
-/// A `DriveKept` over `disk` whose `sql.all` reads are counted (total, `KEPT_UNFINISHED_ROWS`, `KEPT_UNFINISHED_PARTS`, `KEPT_WANTED_ALL`).
+/// A `DriveKept` over `disk` whose `sql.all` reads are counted (total, `KEPT_UNFINISHED_ROWS[_RECENT]`,
+/// `KEPT_UNFINISHED_PARTS[_RECENT]`, `KEPT_WANTED_ALL`).
 fn b6e2a_counted_kept(rt : effect::Runtime, disk : KeptSim) -> (DriveKept, Array[Int], Array[Int], Array[Int], Array[Int]) {
   let reads = [0]
   let rows_q = [0]
@@ -371,9 +372,9 @@ fn b6e2a_counted_kept(rt : effect::Runtime, disk : KeptSim) -> (DriveKept, Array
       if op == "sql.all" {
         reads[0] += 1
         let q = cj_string(args, "sql").unwrap_or("")
-        if q == KEPT_UNFINISHED_ROWS {
+        if q == KEPT_UNFINISHED_ROWS || q == KEPT_UNFINISHED_ROWS_RECENT {
           rows_q[0] += 1
-        } else if q == KEPT_UNFINISHED_PARTS {
+        } else if q == KEPT_UNFINISHED_PARTS || q == KEPT_UNFINISHED_PARTS_RECENT {
           parts_q[0] += 1
         } else if q == KEPT_WANTED_ALL {
           wanted_q[0] += 1
@@ -414,7 +415,8 @@ test "B6e-2a drive-kept: unfinished cache hits with 0 SQL on monotonic since, mi
   wanted_q[0] = 0
   let r0 = kept.unfinished(["chat", "played"], 0L)
   dl_must(r0.length() == 3 && r0[0].id == wanted_only && r0[1].id == fresh && r0[2].id == old, "initial unfinished list")
-  dl_must(reads[0] > 0 && rows_q[0] == 2 && parts_q[0] == 2 && wanted_q[0] == 1, "initial call queries SQLite")
+  // ("played" lists no file, so its parts are not read)
+  dl_must(reads[0] > 0 && rows_q[0] == 2 && parts_q[0] == 1 && wanted_q[0] == 1, "initial call queries SQLite")
 
   // Second call with t1 >= t0 hits cache with 0 SQL and filters out expired non-wanted file while keeping wanted file.
   let before_hit = reads[0]
@@ -494,7 +496,8 @@ test "B6e-2a drive-kept: unfinished cache hits with 0 SQL on monotonic since, mi
   dl_must(reads[0] > before_post_rename && r_renamed.length() == 0, "rename_k alone invalidates cache and reflects complete replacement")
 }
 
-/// A `DriveKept` over `disk` with injectable transient SQLite read faults on `KEPT_UNFINISHED_ROWS`, `sum_parts`, or `KEPT_ORIGIN_OF`.
+/// A `DriveKept` over `disk` with injectable transient SQLite read faults on `KEPT_UNFINISHED_ROWS[_RECENT]`, `sum_parts`,
+/// or `KEPT_ORIGIN_OF`.
 fn b6e2a_fault_kept_ex(
   rt : effect::Runtime,
   disk : KeptSim,
@@ -510,7 +513,7 @@ fn b6e2a_fault_kept_ex(
       if op == "sql.all" {
         reads[0] += 1
         let q = cj_string(args, "sql").unwrap_or("")
-        if fail_rows[0] && q == KEPT_UNFINISHED_ROWS {
+        if fail_rows[0] && (q == KEPT_UNFINISHED_ROWS || q == KEPT_UNFINISHED_ROWS_RECENT) {
           return shell::AskResult::Err(shell::ShellError::{ message: "sqlite busy" })
         }
         if fail_sum[0] && q.starts_with("SELECT coalesce(sum(") {

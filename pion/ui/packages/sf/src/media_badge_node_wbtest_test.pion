@@ -21,7 +21,7 @@ fn video_shade_u64() -> Int64 {
 }
 
 ///|
-fn media_badge_tester(duration : Double, coming : Option[() -> Option[Double]], dark? : Bool, scale? : Double) -> ui::Tester {
+fn media_badge_tester(duration : Double, coming : Option[() -> Option[Double]], dark? : Bool, scale? : Double, waiting? : () -> Bool) -> ui::Tester {
   let dark = match dark { Some(v) => v, None => false }
   let scale = match scale { Some(v) => v, None => 1.0 }
 
@@ -39,8 +39,8 @@ fn media_badge_tester(duration : Double, coming : Option[() -> Option[Double]], 
       .clips(.Is(true), loc="src/controls/media_badge_node_wbtest.mbt:27:7-32:23@ui")
       |> ignore
       match coming {
-        Some(f) => video_capsule_node(card, duration, corner=message_file_corner, coming=f, loc="src/controls/media_badge_node_wbtest.mbt:35:20-35:92@ui")
-        Option::None => video_capsule_node(card, duration, corner=message_file_corner, loc="src/controls/media_badge_node_wbtest.mbt:36:17-36:79@ui")
+        Some(f) => video_capsule_node(card, duration, corner=message_file_corner, coming=f, waiting?=waiting, loc="src/controls/media_badge_node_wbtest.mbt:35:20-35:92@ui")
+        Option::None => video_capsule_node(card, duration, corner=message_file_corner, waiting?=waiting, loc="src/controls/media_badge_node_wbtest.mbt:36:17-36:79@ui")
       }
     }, loc="src/controls/media_badge_node_wbtest.mbt:26:5-38:7@ui")
     |> ignore
@@ -120,9 +120,14 @@ test "media_ring_node: smooth SDF border track and round-capped arc line ease sm
   })
   t.draw()
   if !(t.drawn_lines().length() == 0) { panic("assert_eq failed at media_badge_node_wbtest.mbt:131: at 0%: no arc line yet (track is SDF border)") }
-  part.set(0.5)
+  part.set(0.96)
   t.run_for(motion::progress_ms)
-  if !(t.drawn_lines().length() > 0) { panic("assertion failed at media_badge_node_wbtest.mbt:134: at 50%: round-capped arc line drawn") }
+  let arcs = t.drawn_arcs()
+  if arcs.length() != 1 || t.drawn_lines().length() != 1 { panic("expected one media progress arc") }
+  let a = arcs[0]
+  if (a.2 - 5.2).abs() > 0.001 || (a.4 - 0.96 * spin_pi).abs() > 0.001 || (a.5 - 1.6).abs() > 0.001 || a.6 != white {
+    panic("wrong media arc at 96%")
+  }
   let ring_audit = t.audit()
   if !(ring_audit == []) { panic("assert_eq failed at media_badge_node_wbtest.mbt:136: ring audit=\{repr_array(collections::arr_map(ring_audit, fn(x) { utf16::debug_quote(x) }))}") }
 }
@@ -158,5 +163,29 @@ test "video_capsule_node: download pill holds steady width across 5% -> 37% -> 8
       if !(t.fixed_outgrown() == []) { panic("assert_eq failed at media_badge_node_wbtest.mbt:184: scale=\{dmath::format_double_shortest(scale)} \{label}: fixed_outgrown") }
     }
     t.set_font_scale(1.0)
+  }
+}
+
+///|
+test "video_capsule_node keeps the duration while the poster waits and prioritizes download progress" {
+  for downloads in [false, true] {
+    let wait = signals::signal(false)
+    let part : signals::Signal[Option[Double]] = signals::signal(None)
+    let t = media_badge_tester(21000.0, if downloads { Some(fn() { part.get() }) } else { None }, waiting=fn() { wait.get() })
+    let capsule = fn() { collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == video_shade_u64() })[0] }
+    let idle = capsule()
+    wait.set(true)
+    t.run_for(ui::move_most_ms)
+    let badge = capsule()
+    if t.get(.ProgressBar).rect.2 != video_capsule_mark || t.find("0:21") is None || badge.2 != idle.2 || badge.3 != idle.3 { panic("poster wait changed the duration capsule") }
+    if downloads {
+      part.set(Some(0.4))
+      t.run_for(ui::move_most_ms)
+      if t.find("40%") is None || t.all(.ProgressBar).length() != 1 { panic("download must take over the leading slot") }
+      part.set(None)
+    }
+    wait.set(false)
+    t.run_for(ui::move_most_ms)
+    if !t.all(.ProgressBar).is_empty() || t.find("0:21") is None || capsule().2 != idle.2 { panic("poster ready did not restore the duration capsule") }
   }
 }

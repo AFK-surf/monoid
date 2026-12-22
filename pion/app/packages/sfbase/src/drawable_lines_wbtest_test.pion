@@ -1,0 +1,53 @@
+import "collections"
+import "sf"
+
+///|
+/// Each line's name, in its order.
+fn dl_names(text : String) -> Array[String] {
+  let out : Array[String] = []
+  for l in text.split("\n") {
+    out.push(collections::arr_map(l.split(" "), fn(p) { p })[0])
+  }
+  out
+}
+
+///|
+/// Whether `names` (ASCII: their UTF-8 bytes' order is their code units') are each once, in that order (one a line in
+/// key order: two changes adding different names touch different lines).
+fn dl_in_order(names : Array[String]) -> Bool {
+  for i in 1..<names.length() {
+    let a = names[i - 1]
+    let b = names[i]
+    let mut j = 0
+    while j < a.length() && j < b.length() && a.code_unit_at(j) == b.code_unit_at(j) {
+      j += 1
+    }
+    let less = if j < a.length() && j < b.length() { a.code_unit_at(j) < b.code_unit_at(j) } else { a.length() < b.length() }
+    if !less {
+      return false
+    }
+  }
+  true
+}
+
+///|
+test "every drawable line reads as a drawable, one a name in their order" {
+  let names = dl_names(drawable_lines)
+  if names.length() < 80 { panic("drawables: \{names.length()}") }
+  if !dl_in_order(names) { panic("the drawables' lines are not each once in their names' order") }
+  for name in names {
+    guard sf::drawable_vector(name) is Some(d) && d.w > 0.0 && d.h > 0.0 && d.layers.length() > 0 else { panic("not a drawable: " + name) }
+    if !sf::has_drawable(name) { panic("not had: " + name) }
+  }
+  if sf::has_drawable("maker_none_such") || sf::drawable_vector("maker_none_such") is Some(_) { panic("a drawable not registered") }
+}
+
+///|
+test "every station glyph line is a name and its emoji, lines and dots, one a name in their order" {
+  let names = dl_names(station_glyph_lines)
+  if names.length() < 300 { panic("glyphs: \{names.length()}") }
+  if !dl_in_order(names) { panic("the glyphs' lines are not each once in their names' order") }
+  for l in station_glyph_lines.split("\n") {
+    if collections::arr_map(l.split("|"), fn(p) { p }).length() != 3 { panic("not emoji|lines|dots: " + l) }
+  }
+}

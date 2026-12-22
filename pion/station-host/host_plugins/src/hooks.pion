@@ -158,40 +158,41 @@ pub fn HookQueue::new() -> HookQueue {
 
 /// Puts `e` in the queue at `now_ms` (the writer's clock); never waits.
 pub fn HookQueue::put(self : HookQueue, e : HookEvent, now_ms : Int64) -> Queued {
-  let st = self.state.lock()
-  let key = e.key()
-  let out = if st.closed {
-    Queued::Dropped
-  } else if st.events.contains(key) {
-    st.events.set(key, e)
-    Queued::Merged
-  } else {
-    let subject = e.subject()
-    let (began, n) = match st.bursts.get(subject) {
-      Some((b, n)) if now_ms - b < HOOK_BURST_MS && now_ms >= b => (b, n)
-      _ => (now_ms, 0)
-    }
-    if !st.bursts.contains(subject) && st.bursts.keys().length() >= HOOK_BURST_SUBJECTS {
-      for k in st.bursts.keys() {
-        match st.bursts.get(k) {
-          Some((b, _)) if now_ms - b >= HOOK_BURST_MS || now_ms < b => {
-            let _ = st.bursts.remove(k)
+  let out = self.state.with_lock(fn(st) {
+    let key = e.key()
+    let out = if st.closed {
+      Queued::Dropped
+    } else if st.events.contains(key) {
+      st.events.set(key, e)
+      Queued::Merged
+    } else {
+      let subject = e.subject()
+      let (began, n) = match st.bursts.get(subject) {
+        Some((b, n)) if now_ms - b < HOOK_BURST_MS && now_ms >= b => (b, n)
+        _ => (now_ms, 0)
+      }
+      if !st.bursts.contains(subject) && st.bursts.length() >= HOOK_BURST_SUBJECTS {
+        for k in st.bursts.keys() {
+          match st.bursts.get(k) {
+            Some((b, _)) if now_ms - b >= HOOK_BURST_MS || now_ms < b => {
+              let _ = st.bursts.remove(k)
+            }
+            _ => ()
           }
-          _ => ()
         }
       }
+      if n >= HOOK_BURST_MOST {
+        Queued::Limited
+      } else if st.events.length() >= HOOK_QUEUE_MOST || (!st.bursts.contains(subject) && st.bursts.length() >= HOOK_BURST_SUBJECTS) {
+        Queued::Dropped
+      } else {
+        st.bursts.set(subject, (began, n + 1))
+        st.events.set(key, e)
+        Queued::Fresh(key)
+      }
     }
-    if n >= HOOK_BURST_MOST {
-      Queued::Limited
-    } else if st.events.keys().length() >= HOOK_QUEUE_MOST || (!st.bursts.contains(subject) && st.bursts.keys().length() >= HOOK_BURST_SUBJECTS) {
-      Queued::Dropped
-    } else {
-      st.bursts.set(subject, (began, n + 1))
-      st.events.set(key, e)
-      Queued::Fresh(key)
-    }
-  }
-  self.state.unlock()
+    out
+  })
   match out {
     Queued::Merged => {
       let _ = self.merged.fetch_add(1)
@@ -209,10 +210,11 @@ pub fn HookQueue::put(self : HookQueue, e : HookEvent, now_ms : Int64) -> Queued
 
 /// The event waiting under `key`, taken out (None: the queue was closed since).
 pub fn HookQueue::take(self : HookQueue, key : String) -> Option[HookEvent] {
-  let st = self.state.lock()
-  let e = st.events.get(key)
-  let _ = st.events.remove(key)
-  self.state.unlock()
+  let e = self.state.with_lock(fn(st) {
+    let e = st.events.get(key)
+    let _ = st.events.remove(key)
+    e
+  })
   e
 }
 
@@ -225,19 +227,21 @@ pub fn HookQueue::forget(self : HookQueue, key : String) -> Unit {
 
 /// How many events wait.
 pub fn HookQueue::waiting(self : HookQueue) -> Int {
-  let st = self.state.lock()
-  let n = st.events.keys().length()
-  self.state.unlock()
+  let n = self.state.with_lock(fn(st) {
+    let n = st.events.length()
+    n
+  })
   n
 }
 
 /// Closes the queue: what waits is dropped, and what is put after.
 pub fn HookQueue::close(self : HookQueue) -> Unit {
-  let st = self.state.lock()
-  st.closed = true
-  let n = st.events.keys().length()
-  st.events.clear()
-  self.state.unlock()
+  let n = self.state.with_lock(fn(st) {
+    st.closed = true
+    let n = st.events.length()
+    st.events.clear()
+    n
+  })
   let _ = self.dropped.fetch_add(n)
 }
 
@@ -256,7 +260,7 @@ pub struct HookRan {
 /// only for a plugin granted `chats.meta`.
 pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeModePolicy, e : HookEvent, title : () -> Option[String], env : CallEnv) -> Array[HookRan] {
   let out : Array[HookRan] = []
-  if !proto::HOOK_EVENTS.contains(e.event) {
+  if !base_codec::string_in(proto::HOOK_EVENTS, e.event) {
     return out
   }
   let deadline = (env.clock)() + CALL_DEADLINE_MS

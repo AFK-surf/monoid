@@ -192,11 +192,11 @@ pub fn picked_sig(v : Option[codec::Json]) -> String {
 }
 
 ///|
-/// What is picked now (`v`, the newChat view): the chat made for it before (of new chat `of`, else the page's) is let
-/// go if it was made with other picks and nothing was sent to it yet.
-pub fn fresh_picked(v : Option[codec::Json], of? : FreshChat) -> Unit {
+/// Compare sig, the current newChat selection signature, with the one used to create the draft.
+/// Discard an unsent draft for different picks unless the chat is starting.
+pub fn fresh_picked_sig(sig : String, of? : FreshChat) -> Unit {
   let f = match of { Some(x) => x, None => fresh }
-  if !f.sent.get() && !f.starting.get() && picked_sig(v) != f.made_sig.get() {
+  if !f.sent.get() && !f.starting.get() && sig != f.made_sig.get() {
     f.made.set("")
   }
 }

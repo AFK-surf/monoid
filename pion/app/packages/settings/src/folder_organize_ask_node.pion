@@ -1,0 +1,336 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "text"
+import "ui"
+import "view"
+
+// An agent's proposal to reorganize a member's personal folders and chat pins as an in-chat approval card:
+// two zones of Liquid Glass matching `enroll_ask_node.pion`, displaying summary count pills, reason,
+// compact itemized change lines, and an Apply / Deny action tray backed by `folders.decideOrganize`.
+
+///|
+/// What a folder organization proposal card says, as its message has it now.
+
+#derive(Eq)
+pub struct FolderOrganizeCard {
+  pub request : String
+  pub ws : String
+  pub reason : String
+  pub create_count : Int
+  pub update_count : Int
+  pub delete_count : Int
+  pub move_count : Int
+  pub creates : Array[String]
+  pub updates : Array[String]
+  pub deletes : Array[String]
+  pub moves : Array[String]
+  pub mine : Bool
+  pub who : Option[String]
+  pub status : String
+  pub by : String
+  pub session : String
+}
+
+///|
+/// Who the viewer is to a folder organization proposal, as the core says it now.
+
+#derive(Eq)
+enum FolderOrganizeStanding {
+  /// Workspace role not loaded yet.
+  Unknown
+  /// Card targets another person's personal folders.
+  NotAssignee
+  /// Viewer is a read-only member: cannot approve or deny.
+  Viewer
+  /// This device can apply or decline the proposal.
+  Approves
+}
+
+///|
+/// Evaluate viewer standing for `card` on `station`.
+fn folder_organize_viewer(core : Core, station : String, card : FolderOrganizeCard) -> FolderOrganizeStanding {
+  if !card.mine {
+    return FolderOrganizeStanding::NotAssignee
+  }
+  let ws = if card.ws != "" { card.ws } else { workspace_of(station) }
+  let w = (core.topic)("workspace", collections::ordered_map_from_array([("workspace", str(ws))])).get()
+  let role = match w.value {
+    Some(_) => text(w.value, "role")
+    Option::None => return if w.error is Some(_) { FolderOrganizeStanding::Viewer } else { FolderOrganizeStanding::Unknown }
+  }
+  if role == "viewer" {
+    return FolderOrganizeStanding::Viewer
+  }
+  FolderOrganizeStanding::Approves
+}
+
+///|
+/// Outcome summary words for a decided folder organization proposal.
+pub fn folder_organize_outcome_words(status : String, by : String) -> String {
+  match status {
+    "approved" =>
+    if by != "" {
+      fill("web-pages.folders.organizeAsk.approvedBy", [("by", by)])
+    } else {
+      tr("web-pages.folders.organizeAsk.approved")
+    }
+    "denied" =>
+    if by != "" {
+      fill("web-pages.folders.organizeAsk.deniedBy", [("by", by)])
+    } else {
+      tr("web-pages.folders.organizeAsk.denied")
+    }
+    "expired" => tr("web-pages.folders.organizeAsk.expired")
+    "withdrawn" => tr("web-pages.folders.organizeAsk.withdrawn")
+    _ => ""
+  }
+}
+
+///|
+/// Compact itemized preview lines shown inside the card (capped to keep card height tidy; full list in details).
+fn folder_organize_preview_text(card : FolderOrganizeCard, max_lines : Int) -> String {
+  let lines : Array[String] = []
+  let mut omitted = 0
+  let push = fn(s : String) {
+    if max_lines <= 0 || lines.length() < max_lines {
+      lines.push(s)
+    } else {
+      omitted += 1
+    }
+  }
+  for name in card.creates {
+    push("+ " + name)
+  }
+  if card.create_count > card.creates.length() {
+    omitted += card.create_count - card.creates.length()
+  }
+  for item in card.updates {
+    push("~ " + item)
+  }
+  if card.update_count > card.updates.length() {
+    omitted += card.update_count - card.updates.length()
+  }
+  for name in card.deletes {
+    push("- " + name)
+  }
+  if card.delete_count > card.deletes.length() {
+    omitted += card.delete_count - card.deletes.length()
+  }
+  for item in card.moves {
+    push("→ " + item)
+  }
+  if card.move_count > card.moves.length() {
+    omitted += card.move_count - card.moves.length()
+  }
+  if omitted > 0 {
+    lines.push(fill("web-pages.folders.organizeAsk.more", [("n", omitted.to_string())]))
+  }
+  lines.join("\n")
+}
+
+///|
+/// Send `folders.decideOrganize` for proposal `card` (`yes`: apply folder & pin changes, else decline).
+fn folder_organize_decide(core : Core, station : String, card : () -> FolderOrganizeCard, yes : Bool) -> Unit {
+  if core.read_only != "" {
+    (core.say)(core.read_only)
+    return
+  }
+  let now = signals::untracked(card)
+  let request = now.request
+  let k = "folderOrganize/" + request
+  if request == "" || vault_pending.contains(k) {
+    return
+  }
+  vault_pending.put(k, yes)
+  let params : Array[(String, codec::Json)] = [
+    ("station", str(station)),
+    ("request", str(request)),
+    ("allow", if yes { codec::Json::True } else { codec::Json::False }),
+  ]
+  if now.session != "" {
+    params.push(("session", str(now.session)))
+  }
+  (core.call)("folders.decideOrganize", obj(params), fn(r) {
+    match r {
+      Err(e) => {
+        vault_pending.remove(k, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        let what = tr(if yes { "web-pages.folders.organizeAsk.allow" } else { "android-settings.vault.act.denyWhat" })
+        (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
+      }
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
+/// The card of folder organization proposal `card` in `v`.
+pub fn folder_organize_card_node(v : view::View, core : Option[Core], station : String, card : () -> FolderOrganizeCard) -> Unit {
+  let key = fn() { "folderOrganize/" + card().request }
+  let pending = fn() { vault_pending.get(key()) }
+  let under = fn() {
+    match core {
+      Some(c) => pending() is Option::Some(_) || is_doing(c, ["folders.decideOrganize"], [("station", station), ("request", card().request)])
+      Option::None => pending() is Option::Some(_)
+    }
+  }
+  let viewer = fn() {
+    match core {
+      Some(c) => folder_organize_viewer(c, station, card())
+      Option::None => FolderOrganizeStanding::NotAssignee
+    }
+  }
+  let waits = fn() { card().status == "" }
+  let comma = sf::comma_look_now()
+  let can_act = fn() { viewer() == FolderOrganizeStanding::Approves }
+  let top_deny = fn() { waits() && can_act() && !comma }
+  let has_pills = fn() {
+    let c = card()
+    c.create_count > 0 || c.update_count > 0 || c.delete_count > 0 || c.move_count > 0
+  }
+  let preview = fn() { folder_organize_preview_text(card(), 6) }
+  vault_pass_card_node(v, comma_card=comma, fn(k) {
+    k.box(fn(what) {
+      sf::style_node(what, fn() { sf::ask_what }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      what.padding(.Is(if comma { (16.0, 16.0, 16.0, 12.0) } else { (sf::card_pad_now(), 18.0, sf::card_pad_now(), 12.0) }), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+      what.box(fn(head) {
+        sf::style_node(head, fn() { vault_head_wrap() }, in_row=true, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        head.box(fn(title_col) {
+          sf::style_node(title_col, fn() { vault_head_title() }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          title_col
+          .words_runs(.By(fn() { [text::span(tr("web-pages.folders.organizeAsk.title"), weight=600, color=sf::theme().p.text)] }), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          .words_look(.By(fn() { ui::style_words(sf::ask_title) }), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          .ink(.By(fn() { ui::style_ink(sf::ask_title) }), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          |> ignore
+        }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        |> ignore
+        match core {
+          Some(c) =>
+          ask_top_dismiss_node(head, top_deny, fn() { tr("android-settings.vault.act.deny") }, fn() { pending() == Some(false) }, under, fn() { folder_organize_decide(c, station, card, false) }, comma_pad=comma)
+          Option::None => ()
+        }
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      |> ignore
+      what.show(has_pills, fn(pw) {
+        pw.width_share(.Is(1.0), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+        pw.box(fn(pill_row) {
+          sf::style_node(pill_row, fn() { ui::css("row gap=S1 align=ACenter w=Full") }, in_row=true, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          pill_row.wraps(.Is(Some(6.0)), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+          pill_row.show(fn() { card().create_count > 0 }, fn(at) {
+            sf::pill_node(at, fn() { fill("web-pages.folders.organizeAsk.createCount", [("n", card().create_count.to_string())]) }, tone=sf::PillTone::Accented, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          pill_row.show(fn() { card().update_count > 0 }, fn(at) {
+            sf::pill_node(at, fn() { fill("web-pages.folders.organizeAsk.updateCount", [("n", card().update_count.to_string())]) }, tone=sf::PillTone::Neutral, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          pill_row.show(fn() { card().delete_count > 0 }, fn(at) {
+            sf::pill_node(at, fn() { fill("web-pages.folders.organizeAsk.deleteCount", [("n", card().delete_count.to_string())]) }, tone=sf::PillTone::Neutral, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+          pill_row.show(fn() { card().move_count > 0 }, fn(at) {
+            sf::pill_node(at, fn() { fill("web-pages.folders.organizeAsk.moveCount", [("n", card().move_count.to_string())]) }, tone=sf::PillTone::Neutral, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+          }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      what.show(fn() { card().reason != "" }, fn(n) {
+        sf::words_node(n, fn() { card().reason }, fn() { sf::ask_note }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      what.show(fn() { preview() != "" }, fn(n) {
+        sf::words_node(n, preview, fn() { sf::ask_note }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      what.show(waits, fn(n) {
+        sf::words_node(n, fn() { tr("web-pages.folders.organizeAsk.note") }, fn() { sf::ask_note }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+    }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+    |> ignore
+    match core {
+      Some(c) =>
+      k.show(fn() { !waits() || viewer() != FolderOrganizeStanding::Unknown }, fn(s) {
+        s.width_share(.Is(1.0), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+        answered_in_place_node(s, fn() {
+          let a = card()
+          if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(folder_organize_outcome_words(a.status, a.by))])) }
+        }, fn(a) {
+          ask_tray_node(a, words_in=comma, fn(tray) { folder_organize_foot_node(tray, c, station, card, viewer, under, pending, comma=comma) })
+        })
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      Option::None =>
+      k.show(fn() { !waits() }, fn(s) {
+        s.width_share(.Is(1.0), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+        answered_in_place_node(s, fn() {
+          let a = card()
+          if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(folder_organize_outcome_words(a.status, a.by))])) }
+        }, fn(a) {
+          ask_tray_node(a, words_in=comma, fn(tray) {
+            ask_tray_note_node(tray, fn() { folder_organize_outcome_words(card().status, card().by) }, standalone=fn() { true }, words_in=comma)
+          })
+        })
+      }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+    }
+  })
+}
+
+///|
+/// Answer tray for a folder organization proposal in `v`.
+fn folder_organize_foot_node(v : view::View, core : Core, station : String, card : () -> FolderOrganizeCard, viewer : () -> FolderOrganizeStanding, under : () -> Bool, pending : () -> Option[Bool], comma? : Bool) -> Unit {
+  let comma = match comma { Some(c) => c, None => false }
+  let note = fn() {
+    match viewer() {
+      FolderOrganizeStanding::Unknown => {
+        let a = card()
+        if a.status != "" { folder_organize_outcome_words(a.status, a.by) } else { "" }
+      }
+      FolderOrganizeStanding::NotAssignee => card().who.unwrap_or("")
+      FolderOrganizeStanding::Viewer => tr("web-pages.folders.organizeAsk.viewersCannot")
+      FolderOrganizeStanding::Approves => ""
+    }
+  }
+  let has_buttons = fn() { viewer() == FolderOrganizeStanding::Approves }
+  v.show(fn() { note() != "" }, fn(s) {
+    s.width_share(.Is(1.0), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+    ask_tray_note_node(s, note, standalone=fn() { !has_buttons() }, words_in=comma)
+  }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+  v.show(has_buttons, fn(act) {
+    act.width_share(.Is(1.0), loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+    if comma {
+      comma_ask_foot(act, Option::None, fn(g) {
+        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { folder_organize_decide(core, station, card, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        |> ignore
+        sf::button_node(g, fn() { tr("web-pages.folders.organizeAsk.allow") }, fn() { folder_organize_decide(core, station, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+        |> ignore
+      })
+      return
+    }
+    act.box(fn(f) {
+      sf::style_node(f, fn() { sf::ask_foot.then(ui::css("w=Full")) }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail") |> ignore
+      sf::button_node(f, fn() { tr("web-pages.folders.organizeAsk.allow") }, fn() { folder_organize_decide(core, station, card, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=true, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+}
+
+///|
+/// Outcome line in `v` for a decided folder organization proposal.
+pub fn folder_organize_outcome_node(v : view::View, status : () -> String, by : () -> String, inline : () -> Bool, history? : Option[(view::View) -> Unit]) -> Unit {
+  let history = match history { Some(x) => x, None => Option::None }
+  ask_outcome_node(v, fn() { status() == "approved" }, fn() { [text::span(folder_organize_outcome_words(status(), by()))] }, inline, history=history)
+}
+
+///|
+/// Details panel for a decided folder organization proposal.
+pub fn folder_organize_ask_details_node(v : view::View, card : () -> FolderOrganizeCard) -> Unit {
+  sf::ask_words_node(v, fn() { tr("web-pages.folders.organizeAsk.title") }, fn() {
+    let c = card()
+    let lines = folder_organize_preview_text(c, 0)
+    if c.reason != "" && lines != "" {
+      c.reason + "\n\n" + lines
+    } else if c.reason != "" {
+      c.reason
+    } else {
+      lines
+    }
+  }, loc="src/sfapp/settings/folder_organize_ask_node.pion@stillfail")
+  |> ignore
+}

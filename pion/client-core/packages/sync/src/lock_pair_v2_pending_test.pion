@@ -403,6 +403,7 @@ test "pair pendingApprovals: persists on cancellation, approves via approvePendi
 test "pair pendingApprovals: real SQLite close/reopen persists TS-format pair-pending-joins and survives restart without reviving dismissed" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "pending-real-sqlite")
   let db1 = match store::open_account_db(sh.sh, "pending-real-sqlite") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("open db1: " + e.message)
@@ -437,6 +438,7 @@ test "pair pendingApprovals: written by its own path on real SQLite, the connect
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let open = fn() -> sql::Sql {
+    seed_empty_account(sh, "pending-restart")
     match store::open_account_db(sh.sh, "pending-restart") {
       sql::SqlResult::Ok(h) => h.db
       sql::SqlResult::Err(e) => panic("open: " + e.message)
@@ -595,6 +597,7 @@ test "pair pendingApprovals: approved from what was kept while the new device st
 }
 
 fn pt_pending_db(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  seed_empty_account(sh, name)
   match store::open_account_db(sh.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("open pending database: " + e.message)

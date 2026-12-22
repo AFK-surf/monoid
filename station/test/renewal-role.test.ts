@@ -41,7 +41,7 @@ const armed = () => timers.filter((t) => !t.off);
 /// eve's device, connected and not yet said hello: a member of A as the control plane signs it; of B it calls her an
 /// owner, and B's lock does not name her device. `own`: a lock of A she signed herself, its owner, her device on it
 /// (what A's owner would bring this station to turn A's lock on).
-async function setUp(t: TestContext) {
+async function setUp(t: TestContext, power: Pick<Parameters<typeof serve>[0], "darkWake" | "onDarkWake"> = {}) {
   now = START;
   timers.length = 0;
   const mesh = memoryMesh();
@@ -83,7 +83,7 @@ async function setUp(t: TestContext) {
     for (;;) {
       const conn = await at.accept();
       if (!conn) return;
-      served.push(serve({ cloud, admin, up: () => true }, conn).catch(() => {}));
+      served.push(serve({ cloud, admin, up: () => true, ...power }, conn).catch(() => {}));
     }
   })();
   t.after(async () => {
@@ -179,4 +179,18 @@ test("a hello the lock refuses is told as before: the lock's code, how far it go
   assert.deepEqual(armed().map((x) => x.ms), [200]);
   armed()[0]!.fire();
   assert.equal(await conn.closed(), "lock_unconfirmed");
+});
+
+test("dark wake closes an admitted device and refuses a new connection with code zero", async (t) => {
+  const listeners = new Set<(paused: boolean) => void>();
+  const { conn, credential, say, lock } = await setUp(t, {
+    onDarkWake: (cb) => { listeners.add(cb); return () => { listeners.delete(cb); }; },
+  });
+  assert.ok((await say({ credential: credential(A, "member", 600), protocol: 2, lock })).ok);
+  for (const cb of listeners) cb(true);
+  assert.equal(await conn.closed(), "station_sleeping");
+  const closed: unknown[] = [];
+  await assert.rejects(serve({ darkWake: () => true } as Parameters<typeof serve>[0],
+    { remoteId: () => "a".repeat(64), close: (...args: unknown[]) => closed.push(args) } as unknown as Parameters<typeof serve>[1]), /station_sleeping/);
+  assert.deepEqual(closed, [[0, "station_sleeping"]]);
 });

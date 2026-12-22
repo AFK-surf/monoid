@@ -1,26 +1,54 @@
 import "base_codec"
 import "sql"
 
-pub fn sql_station_link_previews_prune() -> String {
-  "DELETE FROM station AS old WHERE old.address = ?1 AND old.kind >= ?2 AND old.kind < ?3 AND (?4 <= 0 OR EXISTS (" +
-  "SELECT 1 FROM station AS recent WHERE recent.address = old.address AND recent.kind >= ?2 AND recent.kind < ?3 " +
-  "AND (recent.confirmed > old.confirmed OR (old.confirmed IS NULL AND recent.confirmed IS NOT NULL) " +
-  "OR (recent.confirmed IS old.confirmed AND recent.kind < old.kind)) LIMIT 1 OFFSET max(0, ?4 - 1)))"
+pub fn sql_station_link_previews_scan(covered : Bool) -> String {
+  if covered {
+    "SELECT k.kind, c.confirmed FROM station AS k CROSS JOIN station AS c INDEXED BY station_kind_addr_confirmed ON c.kind = k.kind AND c.address = k.address WHERE k.address = ?1 AND k.kind >= ?2 AND k.kind < ?3"
+  } else {
+    "SELECT kind, confirmed FROM station WHERE address = ?1 AND kind >= ?2 AND kind < ?3"
+  }
 }
 
-/// Retain the latest confirmations of one station's link-preview documents.
-pub fn prune_station_link_previews(db : sql::Sql, station : String, most : Int) -> sql::SqlResult[Unit] {
-  prune_station_memory_kind(db, station, "linkPreview", most)
+pub fn sql_station_link_previews_prune() -> String {
+  "DELETE FROM station WHERE address = ?1 AND kind IN (SELECT value FROM json_each(?2))"
 }
 
 /// Retain the latest `most` confirmations of one station's memory documents of `kind` (`memory\n<kind>\n…`,
 /// `docs.ts` `boundStationDocs`: `linkPreview`, `filePeek`, `messagePeek`).
 pub fn prune_station_memory_kind(db : sql::Sql, station : String, kind : String, most : Int) -> sql::SqlResult[Unit] {
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text("memory\n" + kind + "\n"), sql::SqlParam::Text("memory\n" + kind + "\u{b}")]
+  let decode = fn(r : sql::SqlRow) -> (String, Option[Int64]) { (r.col_text(0), r.col_opt_int64(1)) }
+  let covered = !db.indexes_later.contains(STATION_CONFIRMED_NAME)
+  let read = match rows_typed(db, sql_station_link_previews_scan(covered), params, decode) {
+    sql::SqlResult::Err(e) if covered && e.message.contains("no such index: " + STATION_CONFIRMED_NAME) => rows_typed(db, sql_station_link_previews_scan(false), params, decode)
+    other => other
+  }
+  let rows = match read { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+  if rows.length() == 0 || rows.length() <= most { return sql::SqlResult::Ok(()) }
+  let evicted : Array[String] = []
+  if most <= 0 {
+    for row in rows { evicted.push(row.0) }
+  } else {
+    // Only kinds tied at the last retained timestamp need the SQLite BINARY tie-break.
+    let times : Array[Int64] = []
+    for row in rows { if row.1 is Some(t) { times.push(t) } }
+    times.sort()
+    let cutoff = if most <= times.length() { Some(times[times.length() - most]) } else { None }
+    let ties : Array[String] = []
+    let mut keep = most
+    for row in rows {
+      match (row.1, cutoff) {
+        (Some(t), Some(c)) if t > c => keep -= 1
+        (Some(_), None) => keep -= 1
+        _ if row.1 == cutoff => ties.push(row.0)
+        _ => evicted.push(row.0)
+      }
+    }
+    ties.sort()
+    for i in keep..<ties.length() { evicted.push(ties[i]) }
+  }
   let before_gen = db.table_generation("station")
-  match db.run(sql_station_link_previews_prune(), params=[
-    base_codec::json_str(station), base_codec::json_str("memory\n" + kind + "\n"),
-    base_codec::json_str("memory\n" + kind + "\u{b}"), base_codec::json_int(most),
-  ]) {
+  match db.run_typed(sql_station_link_previews_prune(), [sql::SqlParam::Text(station), sql::SqlParam::Text(json_str_array(evicted))]) {
     sql::SqlResult::Ok(_) => {
       station_brief_cache_preserved(db, before_gen)
       station_usage_cache_preserved(db, before_gen)
@@ -37,7 +65,7 @@ pub fn sql_slack_app_get() -> String {
 }
 
 pub fn sql_slack_app_put() -> String {
-  "INSERT INTO slack_app (station, connect, json, confirmed) VALUES (?, ?, ?, ?) ON CONFLICT (station, connect) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed)"
+  "INSERT INTO slack_app (station, connect, json, confirmed) VALUES (?, ?, ?, ?) ON CONFLICT (station, connect) DO UPDATE SET json = excluded.json, confirmed = coalesce(excluded.confirmed, confirmed) WHERE slack_app.json IS NOT excluded.json OR slack_app.confirmed IS NOT coalesce(excluded.confirmed, slack_app.confirmed)"
 }
 
 /// A Slack connect's app as its station said it last (`docs.ts` `slackApp`): none where none is kept.

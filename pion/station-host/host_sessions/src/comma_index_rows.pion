@@ -30,6 +30,19 @@ struct StationRows {
   chats : Array[base_codec::Json]
 }
 
+// What a build keeps of one station's answer: its Stats and Task rows, made as the answer comes, so the answer's parsed
+// tree (several times its text) is let go before the next station's is read, never every station's held at once.
+struct StationIndexRows {
+  station : Option[String]
+  spent : Bool
+  stats : Array[(String, String, String)]
+  tasks : Array[(String, String, String)]
+}
+
+fn StationRows::index_rows(self : StationRows, from_day : String) -> StationIndexRows {
+  StationIndexRows::{ station: self.station, spent: self.usage is Some(_), stats: comma_stats_rows_of(self, from_day), tasks: comma_task_rows_of(self) }
+}
+
 // The first `max` characters (code points) of a non-empty string, else None (stats.ts `cut`).
 fn comma_cut(v : base_codec::Json, max : Int) -> Option[String] {
   let s = match v { Str(s) if s != "" => s; _ => return None }
@@ -104,6 +117,9 @@ fn comma_build_from(now : Int64, span_ms : Int64) -> Int64 {
   let day = if back >= 0L { back / COMMA_DAY_MS } else { (back - COMMA_DAY_MS + 1L) / COMMA_DAY_MS }
   day * COMMA_DAY_MS
 }
+
+// Where a spending-only refresh reads usage from (stats.ts `recentUsageFrom`): yesterday's UTC midnight (two UTC days).
+fn comma_recent_usage_from(now : Int64) -> Int64 { comma_build_from(now, COMMA_DAY_MS) }
 
 // The day (`YYYY-MM-DD`, UTC) of a time in ms.
 fn comma_day_of(ms : Int64) -> String { js_json::format_iso_ms((ms / COMMA_DAY_MS) * COMMA_DAY_MS).slice(0, 10) }

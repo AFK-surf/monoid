@@ -46,7 +46,8 @@ fn akp_strs(j : base_codec::Json, key : String) -> Array[String] {
   }
 }
 
-test "agy_kept: the same paths as agy-kept.ts for every case of the shared fixture" {
+test "agy_kept: the same paths as agy-kept.ts for every case of the shared fixture" (w : World) {
+  station_sys::set_world(w)
   let root = match base_codec::json_parse(akp_fixture()) {
     Ok(j) => j
     Err(e) => panic("fixture: " + e)

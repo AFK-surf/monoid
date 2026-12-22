@@ -1,6 +1,8 @@
 #!/bin/bash
-# After the release's upload (mbui-testflight-distribute.yml): waits for Apple to process the build (it has no event to
-# wait for), then adds it to the internal group, whose testers have it at once. With RELEASE_EXTERNAL=true also adds it to
+# After the release's upload (testflight-distribute.yml): waits for Apple to process the build (it has no event to
+# wait for), then gives it to the internal group, whose testers have it at once: App Store Connect does so itself for a
+# group with access to all builds, the build is added to any other (AFK-surf/release-guide ios-testflight.md §5). With
+# RELEASE_EXTERNAL=true also adds it to
 # the external group and submits it to Beta App Review; its testers have it once Apple approves, which is not waited for.
 # A job has five minutes: a run waits four, then dispatches the next round, ten rounds in all.
 # The groups by name, each checked to be the kind it should be, so a build never reaches external testers by a wrong id.
@@ -20,7 +22,7 @@ INTERNAL_GROUP='Internal Testers'
 EXTERNAL_GROUP='external default'
 [[ $IOS_ASC_APP_ID =~ ^[1-9][0-9]+$ ]] || fail 'configure the product App Store Connect app ID'
 APP=$IOS_ASC_APP_ID
-T=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-testflight-distribute.XXXXXX")
+T=$(mktemp -d "${RUNNER_TEMP:-/tmp}/testflight-distribute.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 umask 077
 export API_PRIVATE_KEYS_DIR=$T/private_keys
@@ -36,7 +38,7 @@ jq -e --arg app "$APP" --arg bid "$IOS_BUNDLE_ID" '.data.type == "apps" and .dat
 # What is not done yet is left to the next round, ten in all.
 next_round() {
   [ "$RELEASE_ROUND" -lt 10 ] || fail "build $RELEASE_BUILD $1 after ten rounds; add it by hand once it can be"
-  gh workflow run mbui-testflight-distribute.yml --repo "$GITHUB_REPOSITORY" --ref main \
+  gh workflow run testflight-distribute.yml --repo "$GITHUB_REPOSITORY" --ref main \
     -f product="$RELEASE_PRODUCT" -f version="$RELEASE_VERSION" -f build="$RELEASE_BUILD" -f external="$RELEASE_EXTERNAL" -f round=$((RELEASE_ROUND + 1))
   summary "Build $RELEASE_BUILD $1: round $((RELEASE_ROUND + 1)) dispatched."
   exit 0
@@ -100,12 +102,39 @@ add_to_group() {
       return 0
     fi
     printf '%s\n' "$said" >&2
-    printf '%s' "$said" | grep -q "no resource of type 'builds'" || exit 1
+    # §5: Apple's one 422 refusing a build to an internal group (status, code and detail in the same error; curl's own
+    # lines set aside) is success only once the same group is seen to give it every build. Any other error fails.
+    if [ "$2" = internal ] && grep -v '^curl: ' <<< "$said" | jq -e -s 'any(.[] | objects | .errors[]? | objects;
+      .status == "422" and .code == "ENTITY_UNPROCESSABLE" and .detail == "Cannot add internal group to a build.")' >/dev/null 2>&1; then
+      asc_get "betaGroups/$1" > "$T/group-again.json" || fail "internal group $1 could not be read again after Apple's 422"
+      jq -e --arg id "$1" '.data.type == "betaGroups" and .data.id == $id and .data.attributes.isInternalGroup == true and .data.attributes.hasAccessToAllBuilds == true' \
+        "$T/group-again.json" >/dev/null || fail "Apple refused build $RELEASE_BUILD to internal group $1 (422), which does not distribute it automatically"
+      echo "internal group $1: Apple answered 422 and the group has access to all builds" >&2
+      automatic=true
+      return 0
+    fi
+    grep -q "no resource of type 'builds'" <<< "$said" || exit 1
+    echo "$2 group $1: build $build not yet to be added (404)" >&2
+    [ -n "$diagnosed" ] || build_beta_detail
     tries=$((tries - 1))
-    [ "$tries" != 0 ] || next_round "VALID but not yet to be added to a group"
+    [ "$tries" != 0 ] || next_round "VALID but not yet to be added to the $2 group"
     sleep "${ASC_POLL_SECONDS:-30}"
   done
 }
+# Once a run, on the first 404: what Apple says of the build's beta states, read-only, bounded to 5 s so it never eats the
+# round's wait, and never a step of its own (any failure here only says it is unavailable). A 404 is never taken for the build being added.
+build_beta_detail() {
+  local states
+  diagnosed=1
+  states=$(asc_get "builds/$build/buildBetaDetail?fields[buildBetaDetails]=internalBuildState,externalBuildState" 5 2>/dev/null |
+    jq -r '[.data.attributes.internalBuildState, .data.attributes.externalBuildState] |
+      map(if type == "string" and test("^[A-Z_]{1,64}$") then . else "unavailable" end) | "internalBuildState=\(.[0]) externalBuildState=\(.[1])"' 2>/dev/null) ||
+    states='unavailable'
+  [ -n "$states" ] || states='unavailable'
+  echo "build $build buildBetaDetail: $states" >&2
+}
+diagnosed=
+automatic=
 
 # Apple requires a description for every beta localization before a build can join an external group. Fill only
 # missing descriptions with the app's basic purpose; descriptions already written in App Store Connect stay as they are.
@@ -177,11 +206,20 @@ asc_token
 if [ "$RELEASE_EXTERNAL" = true ]; then beta_descriptions; fi
 if [ "${RELEASE_PREPARE_MONOID:-false}" = true ]; then prepare_monoid; fi
 group=$(group_id "$INTERNAL_GROUP" true)
-add_to_group "$group"
-summary "Build $RELEASE_BUILD added to \"$INTERNAL_GROUP\"."
+# group_id left the one internal group it checked in group.json; only a strict true is automatic distribution.
+if jq -e --arg id "$group" '.data[0].id == $id and .data[0].attributes.isInternalGroup == true and .data[0].attributes.hasAccessToAllBuilds == true' "$T/group.json" >/dev/null; then
+  summary "Build $RELEASE_BUILD: \"$INTERNAL_GROUP\" has access to all builds, so App Store Connect distributes it automatically; not added by hand."
+else
+  add_to_group "$group" internal
+  if [ -n "$automatic" ]; then
+    summary "Build $RELEASE_BUILD: Apple refused adding it to \"$INTERNAL_GROUP\" (422) and the group was confirmed to have access to all builds, so App Store Connect distributes it automatically."
+  else
+    summary "Build $RELEASE_BUILD added to \"$INTERNAL_GROUP\"."
+  fi
+fi
 if [ "$RELEASE_EXTERNAL" = true ]; then
   group=$(group_id "$EXTERNAL_GROUP" false)
-  add_to_group "$group"
+  add_to_group "$group" external
   jq -cn --arg id "$build" '{data:{type:"betaAppReviewSubmissions",relationships:{build:{data:{type:"builds",id:$id}}}}}' |
     asc_post betaAppReviewSubmissions
   summary "Build $RELEASE_BUILD added to \"$EXTERNAL_GROUP\" and submitted to Beta App Review; its testers have it once Apple approves."

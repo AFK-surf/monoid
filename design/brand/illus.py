@@ -4,7 +4,7 @@ only for what is joined (a live wire, the dots running on it) and a station's li
 dashed grey wire, what is not there yet a dashed outline. No ground, no backdrop; a station has still.fail's face (its
 eyes and cheeks, the app icon's), its eyes shut when it is asleep.
 
-make.py writes them and mbui's VectorDrawables of them, as `python3 design/brand/illus.py` alone does.
+make.py writes them and the Android app's VectorDrawables of them, as `python3 design/brand/illus.py` alone does.
 Dashes are drawn as their own strokes, not stroke-dasharray, which VectorDrawables do not have.
 """
 import json
@@ -136,16 +136,6 @@ def card(x, y):
             + stroke(f"M{f(x + 34)} {f(y + 28)}H{f(x + 52)}", "var(--line)"))
 
 
-def bubble(x, y):
-    """A team chat: a speech bubble, its lines."""
-    w, h = 70, 44
-    d = (f"M{f(x + 7)} {f(y)}H{f(x + w - 7)}a7 7 0 0 1 7 7V{f(y + h - 7)}a7 7 0 0 1-7 7H{f(x + 24)}l-10 9v-9H{f(x + 7)}"
-         f"a7 7 0 0 1-7-7V{f(y + 7)}a7 7 0 0 1 7-7Z")
-    return (stroke(d, "var(--ink)", "var(--panel)")
-            + stroke(f"M{f(x + 12)} {f(y + 14)}H{f(x + 56)}M{f(x + 12)} {f(y + 24)}H{f(x + 44)}", "var(--line)")
-            + stroke(f"M{f(x + 12)} {f(y + 34)}H{f(x + 30)}", "var(--ink)"))
-
-
 # ---- the wires ----
 
 def wire(p0, p1, p2, p3, live=True, dots=(0.5,)):
@@ -193,8 +183,6 @@ def scenes():
     s = (sx2 + sw, sy2 + sh / 2)
     yield "no-profile", svg(320, 160, "A station waiting for an account", station(sx2, sy2)
                             + wire(s, (s[0] + 40, s[1]), (194 - 40, 80), (194, 80), live=False) + card(194, 57))
-    yield "no-connect", svg(320, 160, "A station waiting for a team chat", station(sx2, sy2)
-                            + wire(s, (s[0] + 40, s[1]), (194 - 40, 80), (194, 80), live=False) + bubble(194, 58))
     # signing in: a phone, a laptop and a station, all joined
     px, py = 46, 96
     lx, ly = 138, 34
@@ -209,7 +197,7 @@ def scenes():
                          + phone(px, py) + laptop(lx, ly) + station(sx, sy))
 
 
-# the ones mbui draws, as its VectorDrawables
+# the ones the app draws, as its VectorDrawables
 VD = {"new-chat": "illus_new_chat", "no-station": "illus_no_station", "no-profile": "illus_no_profile",
       "sign-in": "illus_sign_in", "station-offline": "illus_station_offline"}
 

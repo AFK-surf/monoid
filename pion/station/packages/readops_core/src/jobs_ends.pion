@@ -49,31 +49,35 @@ pub fn jobs_ends(db : sql_db::Db, args : base_codec::Json) -> Result[base_codec:
     Err(e) => return Err(e)
   }
   let sql = if ready {
-    "SELECT id, state, ended_at FROM job_ends WHERE id IN (SELECT value FROM json_each(?1))"
+    "SELECT job_ends.id, job_ends.state, job_ends.ended_at FROM json_each(?1) k CROSS JOIN job_ends ON job_ends.id = k.value"
   } else {
-    "SELECT id, state, ended_at FROM jobs WHERE id IN (SELECT value FROM json_each(?1))"
+    "SELECT jobs.id, jobs.state, jobs.ended_at FROM json_each(?1) k CROSS JOIN jobs ON jobs.id = k.value"
   }
-  let rows = match db.all(sql, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]) {
-    Ok(r) => r
-    Err(e) => return Err(ReadError::Sql(e))
-  }
-  // (a job's place in `out`: one there twice keeps its first place and its last end, as a JS object does)
+  // (a job's place in `out`: one there twice keeps its first place and its last end, as a JS object does; rows are
+  // streamed, never a map a row)
   let items : Array[(String, base_codec::Json, base_codec::Json)] = []
   let at : Map[String, Int] = Map::new()
-  for i in 0..<rows.length() {
-    let row = rows[i]
-    let id = match row.get("id") {
-      Some(base_codec::Json::Str(id)) => id
-      _ => continue
-    }
-    let item = (id, field(row, "state"), field(row, "ended_at"))
-    match at.get(id) {
-      Some(k) => items[k] = item
-      None => {
-        at.set(id, items.length())
-        items.push(item)
+  match db.each_row(
+    sql,
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      match cur.opt_str(0) {
+        Some(id) => {
+          let item = (id, cur.json(1), cur.json(2))
+          match at.get(id) {
+            Some(k) => items[k] = item
+            None => {
+              at.set(id, items.length())
+              items.push(item)
+            }
+          }
+        }
+        None => ()
       }
-    }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(ReadError::Sql(e))
   }
   let notices_by_id : Map[String, Array[base_codec::Json]] = Map::new()
   if with_notices && items.length() > 0 {

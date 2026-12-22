@@ -1,0 +1,631 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_mesh"
+import "station_sys"
+
+test "multi-bot same-workspace thread does not shadow migrated connect thread, while new bot still shares" (w : World) {
+  host_shim::set_world(w)
+  let dir_b = rc_test_dir("hhp-multibot-b")
+  let db_b = hhp_init_station(dir_b)
+
+  let room_bot = dir_b + "/sessions/slack/C_MULTI-300-1/workspace"
+  let room_other = dir_b + "/sessions/slack/C_MULTI-300-1-other/workspace"
+  hhp_check(station_sys::mkdir_p(room_bot), "mkdir room_bot")
+  hhp_check(station_sys::mkdir_p(room_other), "mkdir room_other")
+
+  let hub_desc_bot = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-slack-bot")),
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Migrated Slack Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_b, "bot@st-a", station_mesh::HUB_PEER, hub_desc_bot, wire_id="hc-slack-bot").is_ok(), "learn bot@st-a")
+
+  // Thread 1: migrated thread for bot@st-a (surface slack:bot@st-a).
+  // Thread 2: existing same-workspace thread on slack:T1 owned by another connect `other`.
+  hhp_check(
+    db_b.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_MULTI:300.1','bot@st-a','slack:C_MULTI:300.1','claude','cc','" + room_bot + "','tok-1',1000,1000,NULL);" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_MULTI:300.1:other','other','slack:C_MULTI:300.1:other','claude','cc','" + room_other + "','tok-2',1000,1000,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:bot@st-a','C_MULTI','300.1',1000,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(2,'slack:T1','C_MULTI','300.1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:C_MULTI:300.1','bot@st-a',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'slack:C_MULTI:300.1:other','other',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'300.1','message','person','lin@example.com','migrated start','[]',1001);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(2,1,'300.1','message','person','lin@example.com','other bot start','[]',1001);",
+    ).is_ok(),
+    "seed two threads in w1",
+  )
+
+  let count_of = fn(sql : String) -> Int {
+    match db_b.first(sql, []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+      _ => -1
+    }
+  }
+
+  // Inbound slack:T1 event for bot@st-a must hit thread 1 (not thread 2!).
+  let req_bot = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-slack-bot@hub")),
+    ("described", hub_desc_bot),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_MULTI")),
+        ("threadTs", base_codec::json_str("300.1")),
+        ("ts", base_codec::json_str("300.2")),
+        ("user", base_codec::json_str("U_LIN")),
+        ("userName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("reply to migrated bot")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  match handle_connect_event_db(db_b, dir_b, "st-b", Some("w1"), 2000L, station_mesh::HUB_PEER, "w1", req_bot) {
+    Ok(_) => ()
+    Err(e) => panic("bot@st-a inbound failed: " + e)
+  }
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 2, "bot@st-a reply must land on thread 1")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=2") == 1, "other bot thread 2 must remain untouched")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM sessions") == 2, "no duplicate session created")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM threads") == 2, "no duplicate thread created")
+
+  // A new connect `gpt` in w1 (not yet in any thread) still shares thread 2 on slack:T1.
+  match find_workspace_thread_in_tx(db_b, "slack:T1", "C_MULTI", "300.1", "w1", "w1", "gpt") {
+    Ok((Some((tid, _)), _)) => hhp_check(tid == 2L, "new bot gpt must still share thread 2, got " + tid.to_string())
+    Ok((None, _)) => panic("new bot gpt expected to share thread 2")
+    Err(e) => panic(e.message)
+  }
+
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "cross-workspace import of same Slack thread isolates threads and keeps inbound routing intact for both workspaces" (w : World) {
+  host_shim::set_world(w)
+  let dir_a = rc_test_dir("hhp-xws-a")
+  let dir_b = rc_test_dir("hhp-xws-b")
+  let db_a = hhp_init_station(dir_a)
+  let db_b = hhp_init_station(dir_b)
+
+  // Pre-seed st-b with workspace w2 already owning (slack:T1, C_SHARED, 200.1).
+  let desc_w2 = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-slack-w2")),
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str("w2")),
+    ("name", base_codec::json_str("Slack W2 Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_b, "sl-w2", station_mesh::HUB_PEER, desc_w2, wire_id="hc-slack-w2").is_ok(), "learn sl-w2 on st-b")
+  let room_w2 = dir_b + "/sessions/slack/C_SHARED-200-1-w2/workspace"
+  hhp_check(station_sys::mkdir_p(room_w2), "mkdir room_w2")
+  hhp_check(
+    db_b.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_SHARED:200.1:w2','sl-w2','slack:C_SHARED:200.1:w2','claude','cc','" + room_w2 + "','tok-w2',1000,1000,'w2');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:T1','C_SHARED','200.1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:C_SHARED:200.1:w2','sl-w2',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'200.1','message','person','lin@example.com','w2 original','[]',1001);",
+    ).is_ok(),
+    "seed w2 thread on st-b",
+  )
+  db_b.close()
+
+  // Seed st-a with workspace w1 (home ws) owning the same (slack:T1, C_SHARED, 200.1).
+  let desc_w1 = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-slack-w1")),
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Slack W1 Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_a, "sl-w1", station_mesh::HUB_PEER, desc_w1, wire_id="hc-slack-w1").is_ok(), "learn sl-w1 on st-a")
+  let key_w1 = "slack:C_SHARED:200.1"
+  let room_w1 = dir_a + "/sessions/slack/C_SHARED-200-1/workspace"
+  hhp_check(station_sys::mkdir_p(room_w1), "mkdir room_w1")
+  hhp_check(
+    db_a.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + key_w1 + "','sl-w1','" + key_w1 + "','claude','cc','" + room_w1 + "','tok-w1',1000,1000,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:T1','C_SHARED','200.1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key_w1 + "','sl-w1',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'200.1','message','person','lin@example.com','w1 original','[]',1001);",
+    ).is_ok(),
+    "seed w1 thread on st-a",
+  )
+
+  let packed = match pack_chat_connects_described(dir_a, "st-a", "w1", "w1", hhp_words(), key_w1, [("sl-w1", "slack:T1")]) {
+    Ok(v) => v
+    Err(e) => panic("pack_chat_connects_described failed: " + e)
+  }
+  let ins = host_upkeep::HandIns::{
+    data: dir_b,
+    here: "st-b",
+    home: "w1",
+    lang: hhp_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let hooks = host_upkeep::HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = host_upkeep::HandOut::{
+    data: dir_a,
+    here: "st-a",
+    home: "w1",
+    id: "h-xws-slack",
+    to: "st-b",
+    to_name: "beta",
+    ws: "w1",
+    keys: [key_w1],
+    lang: hhp_words(),
+    stopped_for: "",
+    no_history: false,
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let res = host_upkeep::hand_over(
+    w,
+    out,
+    hooks,
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+      if field(req, "method") == "handover.begin" {
+        let req_with_desc = with_key(req, "described", base_codec::json_arr(packed))
+        let peer_req = host_mesh::PeerRequest::local("w1", "st-a", base_codec::json_stringify(req_with_desc), plane)
+        let (prepared, _, _) = match hub_handover_in_with(
+          dir_b,
+          "st-b",
+          "w1",
+          peer_req,
+          fn(_ws : String) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("connects", base_codec::json_arr([]))])) },
+          validate=Some(fn(p : base_codec::Json) -> Result[Unit, String] { ins.check_begin_repeat(w, "st-a", "w1", p) }),
+        ) {
+          Ok(Some(v)) => v
+          Ok(None) => panic("expected Some prepared req")
+          Err(e) => return Err(e)
+        }
+        ins.answer_from(w, "st-a", "w1", prepared.request, bytes, flushing=Some(hhp_noop_flush))
+      } else {
+        ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
+      }
+    },
+    fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
+    },
+  )
+  ins.release_all_update_holds()
+  match res {
+    Ok(_) => ()
+    Err(e) => panic("cross-ws handover failed: " + e)
+  }
+
+  let dst_db = match sql_db::Db::attach(dir_b + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let count_of = fn(sql : String) -> Int {
+    match dst_db.first(sql, []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+      _ => -1
+    }
+  }
+  // 1. Two distinct threads: slack:T1 for w2, slack:T1@w1 for w1, with isolated thread_sessions.
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM threads WHERE channel='C_SHARED' AND thread_ts='200.1'") == 2, "must split into 2 distinct threads")
+  let tid_w2 = match dst_db.first("SELECT id FROM threads WHERE surface='slack:T1' AND channel='C_SHARED' AND thread_ts='200.1'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => panic("bad tid_w2") }
+    _ => panic("w2 thread slack:T1 missing")
+  }
+  let tid_w1 = match dst_db.first("SELECT id FROM threads WHERE surface='slack:T1@w1' AND channel='C_SHARED' AND thread_ts='200.1'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(d, _) => d.to_int64(); _ => panic("bad tid_w1") }
+    _ => panic("w1 isolated thread slack:T1@w1 missing")
+  }
+  hhp_check(tid_w1 != tid_w2, "w1 and w2 must have distinct thread ids")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM thread_sessions WHERE thread=" + tid_w2.to_string()) == 1, "w2 thread has only w2 member")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM thread_sessions WHERE thread=" + tid_w1.to_string()) == 1, "w1 thread has only w1 member")
+
+  // 2. Subsequent Hub inbound events for w1 and w2 each hit their own thread & session.
+  let ev_w1 = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-slack-w1@hub")),
+    ("described", desc_w1),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_SHARED")),
+        ("threadTs", base_codec::json_str("200.1")),
+        ("ts", base_codec::json_str("200.2")),
+        ("user", base_codec::json_str("U_LIN")),
+        ("userName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("reply for w1")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  match handle_connect_event_db(dst_db, dir_b, "st-b", Some("w1"), 2000L, station_mesh::HUB_PEER, "w1", ev_w1) {
+    Ok(_) => ()
+    Err(e) => panic("w1 inbound failed: " + e)
+  }
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=" + tid_w1.to_string()) == 2, "w1 inbound landed on w1 thread")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=" + tid_w2.to_string()) == 1, "w2 thread untouched by w1 inbound")
+
+  let ev_w2 = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-slack-w2@hub")),
+    ("described", desc_w2),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_SHARED")),
+        ("threadTs", base_codec::json_str("200.1")),
+        ("ts", base_codec::json_str("200.3")),
+        ("user", base_codec::json_str("U_LIN")),
+        ("userName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("reply for w2")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  match handle_connect_event_db(dst_db, dir_b, "st-b", Some("w1"), 3000L, station_mesh::HUB_PEER, "w2", ev_w2) {
+    Ok(_) => ()
+    Err(e) => panic("w2 inbound failed: " + e)
+  }
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=" + tid_w2.to_string()) == 2, "w2 inbound landed on w2 thread")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=" + tid_w1.to_string()) == 2, "w1 thread untouched by w2 inbound")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM sessions") == 2, "no duplicate sessions created")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM threads") == 2, "no extra threads created")
+
+  dst_db.close()
+  db_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "hub_handover_in_with rejects mismatched repeat begin before writing remote-connects.json" (w : World) {
+  host_shim::set_world(w)
+  let dir_b = rc_test_dir("hhp-repeat-guard-b")
+  let db_b = hhp_init_station(dir_b)
+  db_b.close()
+
+  let ins = host_upkeep::HandIns::{
+    data: dir_b,
+    here: "st-b",
+    home: "w1",
+    lang: hhp_words(),
+    shown: fn(_ : Array[String]) -> Unit { () },
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    machines: fn() -> Map[String, Bool] { Map::new() },
+    update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+    stop: host_runtime::CancelToken::new(),
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let key = "feishu:oc_test:om_guard1"
+
+  let make_begin = fn(kind : String, wire_id : String, name : String) -> host_mesh::PeerRequest {
+    let desc = base_codec::json_obj([
+      ("id", base_codec::json_str(wire_id)),
+      ("kind", base_codec::json_str(kind)),
+      ("workspace", base_codec::json_str("w1")),
+      ("name", base_codec::json_str(name)),
+    ])
+    let entry = base_codec::json_obj([
+      ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+      ("hubConnectId", base_codec::json_str(wire_id)),
+      ("known", base_codec::json_obj([("id", base_codec::json_str("bot")), ("origin", base_codec::json_str("st-a"))])),
+      ("described", desc),
+    ])
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("handover.begin")),
+      ("workspace", base_codec::json_str("w1")),
+      ("origin", base_codec::json_str("st-a")),
+      ("id", base_codec::json_str("h-guard-repeat")),
+      ("keys", station_common::json_str_arr([key])),
+      ("ws", base_codec::json_str("w1")),
+      ("dataDir", base_codec::json_str("/src")),
+      ("accounts", base_codec::json_obj([("cc", base_codec::json_obj([("share", base_codec::json_str("S-DEMO")), ("name", base_codec::json_str("Demo"))]))])),
+      ("nowhere", base_codec::json_arr([])),
+      ("machines", base_codec::json_obj([])),
+      ("connects", base_codec::json_obj([])),
+      ("described", base_codec::json_arr([entry])),
+      ("stoppedFor", base_codec::json_null()),
+      ("bindings", base_codec::json_obj([])),
+      ("runtimeSessions", base_codec::json_arr([])),
+    ])
+    host_mesh::PeerRequest::local("w1", "st-a", base_codec::json_stringify(req), plane)
+  }
+
+  let check_hub = fn(_ws : String) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("connects", base_codec::json_arr([]))]))
+  }
+  let validate = Some(fn(prepared : base_codec::Json) -> Result[Unit, String] {
+    ins.check_begin_repeat(w, "st-a", "w1", prepared)
+  })
+
+  // 1. First begin succeeds and records Feishu bot description in remote-connects.json.
+  let req1 = make_begin("feishu", "hc-feishu-1", "Original Feishu Bot")
+  let (prep1, _, _) = match hub_handover_in_with(dir_b, "st-b", "w1", req1, check_hub, validate=validate) {
+    Ok(Some(v)) => v
+    Ok(None) => panic("expected Some prepared req1")
+    Err(e) => panic("first hub_handover_in_with failed: " + e)
+  }
+  hhp_check(ins.answer_from(w, "st-a", "w1", prep1.request, None).is_ok(), "first HandIns::begin ok")
+
+  // 2. Conflicting repeat begin (changed kind to slack + new name) must be rejected BEFORE overwriting remote-connects.json.
+  let req2 = make_begin("slack", "hc-slack-evil", "Tampered Slack Bot")
+  match hub_handover_in_with(dir_b, "st-b", "w1", req2, check_hub, validate=validate) {
+    Err(e) => hhp_check(e.contains("another hand-over of that id"), "expected repeat conflict error, got: " + e)
+    Ok(_) => panic("conflicting repeat begin must be rejected by hub_handover_in_with validate")
+  }
+  // 3. Same-platform (feishu -> feishu) repeat begin with different hubConnectId must also be rejected BEFORE overwriting remote-connects.json.
+  let req3 = make_begin("feishu", "hc-feishu-2", "Renamed Feishu Bot")
+  match hub_handover_in_with(dir_b, "st-b", "w1", req3, check_hub, validate=validate) {
+    Err(e) => hhp_check(e.contains("another hand-over of that id"), "expected same-kind hubConnectId conflict error, got: " + e)
+    Ok(_) => panic("same-kind repeat begin with different hubConnectId must be rejected")
+  }
+  match remote_connect_of(dir_b, "bot@st-a") {
+    Some((st, d)) => {
+      hhp_check(st == station_mesh::HUB_PEER, "remote connect station preserved")
+      hhp_check(field(d, "kind") == "feishu", "remote-connects.json kind must remain feishu, got: " + field(d, "kind"))
+      hhp_check(field(d, "name") == "Original Feishu Bot", "remote-connects.json name must not be overwritten, got: " + field(d, "name"))
+    }
+    None => panic("original remote connect bot@st-a missing")
+  }
+  hhp_check(remote_hub_alias(dir_b, "w1", "hc-feishu-1") == Some("bot@st-a"), "original wireId hc-feishu-1 must remain bound to bot@st-a")
+  hhp_check(remote_hub_alias(dir_b, "w1", "hc-feishu-2").is_none(), "tampered wireId hc-feishu-2 must not be written")
+
+  ins.release_all_update_holds()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "incoming coming:<ws> peer on shared thread does not block active bot or wake early" (w : World) {
+  host_shim::set_world(w)
+  let dir_b = rc_test_dir("hhp-coming-b")
+  let db_b = hhp_init_station(dir_b)
+
+  let room_a = dir_b + "/sessions/slack/C_COMING-500-1-a/workspace"
+  let room_b = dir_b + "/sessions/slack/C_COMING-500-1-b/workspace"
+  let room_only = dir_b + "/sessions/slack/C_COMING-500-2/workspace"
+  hhp_check(station_sys::mkdir_p(room_a), "mkdir room_a")
+  hhp_check(station_sys::mkdir_p(room_b), "mkdir room_b")
+  hhp_check(station_sys::mkdir_p(room_only), "mkdir room_only")
+
+  let desc_a = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-slack-a")),
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Active Bot A")),
+  ])
+  hhp_check(remote_connect_learn(dir_b, "bot-a", station_mesh::HUB_PEER, desc_a, wire_id="hc-slack-a").is_ok(), "learn bot-a")
+
+  // Thread 1: active w1 bot-a + incoming w1 bot-b (ws='coming:w1', rows imported before show).
+  // Thread 2: ONLY incoming w1 bot-only (ws='coming:w1', no active member).
+  hhp_check(
+    db_b.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_COMING:500.1:a','bot-a','slack:C_COMING:500.1:a','claude','cc','" + room_a + "','tok-a',1000,1000,NULL);" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_COMING:500.1:b','bot-b@st-a','slack:C_COMING:500.1:b','claude','cc','" + room_b + "','tok-b',1000,1000,'coming:w1');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_COMING:500.2:c','bot-c@st-a','slack:C_COMING:500.2:c','claude','cc','" + room_only + "','tok-c',1000,1000,'coming:w1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:T1','C_COMING','500.1',1000,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(2,'slack:T1','C_COMING','500.2',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:C_COMING:500.1:a','bot-a',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:C_COMING:500.1:b','bot-b@st-a',1000);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'slack:C_COMING:500.2:c','bot-c@st-a',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'500.1','message','person','lin@example.com','start','[]',1001);",
+    ).is_ok(),
+    "seed active + coming:w1 threads",
+  )
+
+  let count_of = fn(sql : String) -> Int {
+    match db_b.first(sql, []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+      _ => -1
+    }
+  }
+
+  // 1. Non-@ message to active bot-a on thread 1 succeeds (entries +1, delivery for A, zero deliveries for coming B).
+  let req_a = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("connect", base_codec::json_str("hc-slack-a@hub")),
+    ("described", desc_a),
+    ("event", base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", base_codec::json_obj([
+        ("channel", base_codec::json_str("C_COMING")),
+        ("threadTs", base_codec::json_str("500.1")),
+        ("ts", base_codec::json_str("500.2")),
+        ("user", base_codec::json_str("U_LIN")),
+        ("userName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("reply while peer is coming")),
+        ("addressed", base_codec::json_bool(false)),
+      ])),
+    ])),
+  ])
+  match handle_connect_event_db(db_b, dir_b, "st-b", Some("w1"), 2000L, station_mesh::HUB_PEER, "w1", req_a) {
+    Ok(_) => ()
+    Err(e) => panic("active bot-a inbound failed during coming:w1 window: " + e)
+  }
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM entries WHERE thread=1") == 2, "bot-a reply appended to thread 1")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM deliveries WHERE thread=1 AND session='slack:C_COMING:500.1:a'") == 1, "active bot-a got exactly 1 delivery")
+  hhp_check(count_of("SELECT COUNT(*) AS n FROM deliveries WHERE session='slack:C_COMING:500.1:b'") == 0, "coming:w1 bot-b must NOT be woken early")
+
+  // 2. Thread with ONLY coming:w1 member must NOT match in find_workspace_thread_in_tx.
+  match find_workspace_thread_in_tx(db_b, "slack:T1", "C_COMING", "500.2", "w1", "w1", "bot-c@st-a") {
+    Ok((None, _)) => ()
+    Ok((Some(_), _)) => panic("coming:w1-only thread must return None")
+    Err(e) => panic(e.message)
+  }
+
+  // 3. Another workspace w2 still returns None on thread 1.
+  match find_workspace_thread_in_tx(db_b, "slack:T1", "C_COMING", "500.1", "w2", "w1", "bot-a") {
+    Ok((None, _)) => ()
+    Ok((Some(_), _)) => panic("foreign workspace w2 must return None")
+    Err(e) => panic(e.message)
+  }
+
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
+
+test "roundtrip A -> B -> A reuses original slack:T1 thread on A instead of duplicating slack:T1@w1" (w : World) {
+  host_shim::set_world(w)
+  let dir_a = rc_test_dir("hhp-rt-a")
+  let dir_b = rc_test_dir("hhp-rt-b")
+  let db_a = hhp_init_station(dir_a)
+  let db_b = hhp_init_station(dir_b)
+
+  // Pre-seed B with workspace w2 occupying (slack:T1, C_ROUND, 400.1).
+  let desc_w2 = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-slack-w2")),
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str("w2")),
+    ("name", base_codec::json_str("Slack W2 Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_b, "sl-w2", station_mesh::HUB_PEER, desc_w2, wire_id="hc-slack-w2").is_ok(), "learn sl-w2 on B")
+  let room_w2 = dir_b + "/sessions/slack/C_ROUND-400-1-w2/workspace"
+  hhp_check(station_sys::mkdir_p(room_w2), "mkdir room_w2")
+  hhp_check(
+    db_b.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('slack:C_ROUND:400.1:w2','sl-w2','slack:C_ROUND:400.1:w2','claude','cc','" + room_w2 + "','tok-w2',1000,1000,'w2');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:T1','C_ROUND','400.1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'slack:C_ROUND:400.1:w2','sl-w2',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'400.1','message','person','lin@example.com','w2 msg','[]',1001);",
+    ).is_ok(),
+    "seed w2 on B",
+  )
+  db_b.close()
+
+  // Seed A with workspace w1 (home ws) on (slack:T1, C_ROUND, 400.1).
+  let desc_w1 = base_codec::json_obj([
+    ("id", base_codec::json_str("hc-slack-w1")),
+    ("kind", base_codec::json_str("slack")),
+    ("team", base_codec::json_str("T1")),
+    ("workspace", base_codec::json_str("w1")),
+    ("name", base_codec::json_str("Slack W1 Bot")),
+  ])
+  hhp_check(remote_connect_learn(dir_a, "sl-w1", station_mesh::HUB_PEER, desc_w1, wire_id="hc-slack-w1").is_ok(), "learn sl-w1 on A")
+  let key = "slack:C_ROUND:400.1"
+  let room_w1 = dir_a + "/sessions/slack/C_ROUND-400-1/workspace"
+  hhp_check(station_sys::mkdir_p(room_w1), "mkdir room_w1 on A")
+  hhp_check(
+    db_a.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('" + key + "','sl-w1','" + key + "','claude','cc','" + room_w1 + "','tok-w1',1000,1000,NULL);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'slack:T1','C_ROUND','400.1',1000,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + key + "','sl-w1',1000);" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'400.1','message','person','lin@example.com','w1 msg','[]',1001);",
+    ).is_ok(),
+    "seed w1 on A",
+  )
+  db_a.close()
+
+  let hooks = host_upkeep::HandoverHooks::{
+    hold: fn(_ : String) -> Bool { true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let run_move = fn(src_dir : String, src_st : String, dst_dir : String, dst_st : String, id : String, conn_local : String, surface : String) -> Unit {
+    let packed = match pack_chat_connects_described(src_dir, src_st, "w1", "w1", hhp_words(), key, [(conn_local, surface)]) {
+      Ok(v) => v
+      Err(e) => panic("pack failed (" + id + "): " + e)
+    }
+    let ins = host_upkeep::HandIns::{
+      data: dst_dir,
+      here: dst_st,
+      home: "w1",
+      lang: hhp_words(),
+      shown: fn(_ : Array[String]) -> Unit { () },
+      hold: fn(_ : String) -> Bool { true },
+      release: fn(_ : String) -> Unit { () },
+      machines: fn() -> Map[String, Bool] { Map::new() },
+      update_holds: Mutex::new(Map::new()),
+      in_index: Mutex::new(host_upkeep::HandInIndex::new()),
+      stop: host_runtime::CancelToken::new(),
+    }
+    let out = host_upkeep::HandOut::{
+      data: src_dir,
+      here: src_st,
+      home: "w1",
+      id: id,
+      to: dst_st,
+      to_name: dst_st,
+      ws: "w1",
+      keys: [key],
+      lang: hhp_words(),
+      stopped_for: "",
+      no_history: false,
+    }
+    let res = host_upkeep::hand_over(
+      w,
+      out,
+      hooks,
+      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+        if field(req, "method") == "handover.begin" {
+          let req_with_desc = with_key(req, "described", base_codec::json_arr(packed))
+          let peer_req = host_mesh::PeerRequest::local("w1", src_st, base_codec::json_stringify(req_with_desc), plane)
+          let (prepared, _, _) = match hub_handover_in_with(
+            dst_dir,
+            dst_st,
+            "w1",
+            peer_req,
+            fn(_ws : String) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("connects", base_codec::json_arr([]))])) },
+            validate=Some(fn(p : base_codec::Json) -> Result[Unit, String] { ins.check_begin_repeat(w, src_st, "w1", p) }),
+          ) {
+            Ok(Some(v)) => v
+            Ok(None) => panic("expected Some prepared req")
+            Err(e) => return Err(e)
+          }
+          ins.answer_from(w, src_st, "w1", prepared.request, bytes, flushing=Some(hhp_noop_flush))
+        } else {
+          ins.answer_from(w, src_st, "w1", base_codec::json_stringify(req), bytes, flushing=Some(hhp_noop_flush))
+        }
+      },
+      fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+        ins.answer_from(w, src_st, "w1", base_codec::json_stringify(req), None, spool=hhp_spooled(dst_dir, f), flushing=Some(hhp_noop_flush))
+      },
+    )
+    ins.release_all_update_holds()
+    match res {
+      Ok(_) => ()
+      Err(e) => panic("hand_over " + id + " failed: " + e)
+    }
+  }
+
+  // Step 1: A -> B (isolated on B as slack:T1@w1 because w2 occupies slack:T1).
+  run_move(dir_a, "st-a", dir_b, "st-b", "h-rt-ab", "sl-w1", "slack:T1")
+  // Step 2: B -> A (must reuse A's original slack:T1 thread without creating a duplicate slack:T1@w1).
+  run_move(dir_b, "st-b", dir_a, "st-a", "h-rt-ba", "sl-w1@st-a", "slack:T1@w1")
+
+  let final_a = match sql_db::Db::attach(dir_a + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let count_a = fn(sql : String) -> Int {
+    match final_a.first(sql, []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => -1 }
+      _ => -1
+    }
+  }
+  hhp_check(count_a("SELECT COUNT(*) AS n FROM threads WHERE channel='C_ROUND' AND thread_ts='400.1'") == 1, "A must still have only 1 thread after A -> B -> A")
+  hhp_check(count_a("SELECT COUNT(*) AS n FROM threads WHERE surface='slack:T1' AND channel='C_ROUND' AND thread_ts='400.1'") == 1, "A's single thread must remain slack:T1")
+  hhp_check(count_a("SELECT COUNT(*) AS n FROM thread_sessions WHERE session='" + key + "'") == 1, "session on A must be linked to only 1 thread")
+
+  final_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}

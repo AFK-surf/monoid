@@ -1,0 +1,257 @@
+// The device's speech-to-text runner (plugin_stt_device.pion) as the core is handed it, on the real example modules
+// (`stt_fixture_*_test.pion`) and a stood-in shell: a session begun is a station's spelling of an id and its manifest's
+// mode, a module that is not the registry's or not granted begins none, a provider that needs a key is told none here
+// (it ends as an error, its socket never asked), what no session holds is refused, and no more than two run at once.
+
+import "base_codec"
+import "crypto"
+import "effect"
+import "plugin_proto" as proto
+import "shell"
+import "sync"
+
+struct SdSaid {
+  heard : Array[String]
+  ended : Array[String]
+}
+
+fn sd_told(s : SdSaid) -> sync::SttDeviceTold {
+  sync::SttDeviceTold::{
+    heard: fn(seg, words, fin) { s.heard.push(seg.to_string() + (if fin { "F:" } else { "p:" }) + words) },
+    ended: fn(reason, code, _m) { s.ended.push(reason + ":" + code) },
+  }
+}
+
+fn sd_ask(text : String, b64 : String, granted? : String, alpha? : Bool) -> sync::SttDeviceAsk {
+  let bytes = sth_wasm(b64)
+  let m = sth_manifest(text)
+  sync::SttDeviceAsk::{
+    account: "u-alice",
+    ws: "ws-sd",
+    plugin: m.id,
+    sha256: crypto::sha256_hex(bytes),
+    manifest: text,
+    granted: granted.unwrap_or(proto::full_grants(m)),
+    module: bytes,
+    encoding: "pcm_s16le",
+    sample_rate: 16000L,
+    channels: 1L,
+    locale: "en-US",
+    hints: [],
+    ports: [],
+    alpha: alpha.unwrap_or(true),
+    builtin: false,
+    config: base_codec::json_obj([]),
+  }
+}
+
+/// A store of keys in memory, as the device's secure one answers (its names as kept, for a test to look at).
+fn sd_store(kept : Map[String, Bytes]) -> SttSecretStore {
+  SttSecretStore::{
+    get_many: fn(names, k) {
+      let out : Array[Option[Bytes]] = []
+      for n in names {
+        out.push(kept.get(n))
+      }
+      k(Ok(out))
+    },
+    set: fn(name, value, k) {
+      kept.set(name, value)
+      k(Ok(()))
+    },
+    delete: fn(name, k) {
+      kept.remove(name)
+      k(Ok(()))
+    },
+  }
+}
+
+/// What the stood-in shell was asked: each op, its arguments and id.
+struct SdShell {
+  sh : shell::Shell
+  asked : Array[(String, base_codec::Json)]
+  ids : Array[Int64]
+}
+
+fn sd_shell(rt : effect::Runtime) -> SdShell {
+  let asked : Array[(String, base_codec::Json)] = []
+  let ids : Array[Int64] = []
+  let drawn : Array[Int] = [0]
+  let sh = shell::Shell::stood_in(rt, fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+    asked.push((op, args))
+    ids.push(id)
+  }, fn(_op : String, _a : base_codec::Json) -> shell::AskResult { shell::AskResult::Ok(base_codec::Json::Null) }, fn(n : Int) -> Bytes {
+    // (each draw another, as the system's are)
+    drawn[0] = drawn[0] + 1
+    let b = Bytes::new(n)
+    b[n - 1] = (drawn[0] & 0xFF) as Byte
+    b
+  })
+  SdShell::{ sh, asked, ids }
+}
+
+fn sd_host(rt : effect::Runtime) -> (sync::SttDeviceHost, SdShell) {
+  let s = sd_shell(rt)
+  (stt_device_host_with(s.sh, sd_store(Map::new())), s)
+}
+
+/// The names of what the shell was asked.
+fn sd_ops(s : SdShell) -> Array[String] {
+  let out : Array[String] = []
+  for a in s.asked {
+    out.push(a.0)
+  }
+  out
+}
+
+/// A session begun, as the core asks one: its answer (here at once, the store in memory).
+fn sd_open(host : sync::SttDeviceHost, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold) -> Result[(String, String), (String, String)] {
+  let got : Array[Result[(String, String), (String, String)]] = []
+  (host.open_k)(ask, told, fn(r) { got.push(r) })
+  if got.length() != 1 {
+    panic("stt device: answered " + got.length().to_string() + " times")
+  }
+  got[0]
+}
+
+fn sd_secret_status(host : sync::SttDeviceHost, account : String, ws : String, plugin : String, keys : Array[String]) -> Array[Bool] {
+  let got : Array[Array[Bool]] = []
+  (host.secrets_status)(account, ws, plugin, keys, fn(r) {
+    match r {
+      Ok(v) => got.push(v)
+      Err(e) => panic(e)
+    }
+  })
+  got[0]
+}
+
+test "stt device: a session begun is a station's spelling of an id and its manifest's mode" {
+  let rt = effect::Runtime::new()
+  let (host, _) = sd_host(rt)
+  let said = SdSaid::{ heard: [], ended: [] }
+  let batch = sync::SttDeviceAsk::{ ..sd_ask(stt_batch_manifest, stt_batch_wasm_b64), encoding: "wav" }
+  match sd_open(host, batch, sd_told(said)) {
+    Ok((session, mode)) => {
+      sth_must(session.length() == 28 && session.starts_with("stt-"), "an id as a station spells one: " + session)
+      sth_must(mode == "batch", "its manifest's mode: " + mode)
+      sth_must((host.end)(session, "cancel", ""), "held")
+    }
+    Err((code, why)) => panic("begun: " + code + " " + why)
+  }
+}
+
+test "stt device: one failing as it begins (no key here, a format it does not take) is refused, holding nothing" {
+  let rt = effect::Runtime::new()
+  let (host, asked) = sd_host(rt)
+  let said = SdSaid::{ heard: [], ended: [] }
+  match sd_open(host, sd_ask(stt_stream_manifest, stt_stream_wasm_b64), sd_told(said)) {
+    // (its socket's key refused it as `secret_unset`; the example provider says it failed so)
+    Err((code, _)) => sth_must(code == "stt_unavailable", "no key on this device: " + code)
+    Ok((s, _)) => panic("begun without its key: " + s)
+  }
+  let fmt = sync::SttDeviceAsk::{ ..sd_ask(stt_batch_manifest, stt_batch_wasm_b64), encoding: "pcm_s16le" }
+  match sd_open(host, fmt, sd_told(said)) {
+    Err((code, _)) => sth_must(code == "unsupported_format", "a format it does not take: " + code)
+    Ok((s, _)) => panic("begun in another format: " + s)
+  }
+  let _ = rt.run_ready()
+  sth_must(said.ended.length() == 0 && said.heard.length() == 0, "nothing said of a session never begun: " + said.ended.join(","))
+  sth_must(!sd_ops(asked).contains("ws.open"), "no socket asked without its key")
+  // (no ghost held: both places free still)
+  let batch = sync::SttDeviceAsk::{ ..sd_ask(stt_batch_manifest, stt_batch_wasm_b64), encoding: "wav" }
+  sth_must(sd_open(host, batch, sd_told(said)) is Ok(_) && sd_open(host, batch, sd_told(said)) is Ok(_), "two may begin still")
+}
+
+test "stt device: another module, a provider not granted, or experiments off: none begun" {
+  let rt = effect::Runtime::new()
+  let (host, _) = sd_host(rt)
+  let said = SdSaid::{ heard: [], ended: [] }
+  let wrong = sync::SttDeviceAsk::{ ..sd_ask(stt_stream_manifest, stt_stream_wasm_b64), module: sth_wasm(stt_batch_wasm_b64) }
+  sth_must(sd_open(host, wrong, sd_told(said)) is Err(("plugin_refused", _)), "another module")
+  sth_must(sd_open(host, sd_ask(stt_stream_manifest, stt_stream_wasm_b64, granted="[]"), sd_told(said)) is Err(("plugin_refused", _)), "not granted")
+  sth_must(sd_open(host, sd_ask(stt_stream_manifest, stt_stream_wasm_b64, alpha=false), sd_told(said)) is Err(("plugin_refused", _)), "experiments off")
+  sth_must(said.ended.length() == 0, "nothing said of a session never begun")
+}
+
+test "stt device: a batch records until its end, two at once at most, and what no session holds is refused" {
+  let rt = effect::Runtime::new()
+  let (host, _) = sd_host(rt)
+  let said = SdSaid::{ heard: [], ended: [] }
+  let batch = sync::SttDeviceAsk::{ ..sd_ask(stt_batch_manifest, stt_batch_wasm_b64), encoding: "wav" }
+  let a = match sd_open(host, batch, sd_told(said)) {
+    Ok((s, mode)) => {
+      sth_must(mode == "batch", "a batch: " + mode)
+      s
+    }
+    Err((c, w)) => panic(c + " " + w)
+  }
+  let _ = match sd_open(host, batch, sd_told(said)) {
+    Ok((s, _)) => s
+    Err((c, w)) => panic(c + " " + w)
+  }
+  sth_must(sd_open(host, batch, sd_told(said)) is Err(("stt_busy", _)), "a third waits for one to end")
+  sth_must((host.audio)(a, Bytes::new(320), 10L), "fed")
+  sth_must(!(host.audio)("stt-000000000000000000000000", Bytes::new(4), 10L), "no such session")
+  sth_must((host.end)(a, "cancel", ""), "cancelled")
+  let _ = rt.run_ready()
+  sth_must(said.ended == ["cancel:"], "said once: " + said.ended.join(","))
+  sth_must(sd_open(host, batch, sd_told(said)) is Ok(_), "room again once one ended")
+}
+
+test "stt device: a provider's key kept, said kept, let go of; never read back, its name saying nothing of whose" {
+  let rt = effect::Runtime::new()
+  let s = sd_shell(rt)
+  let kept : Map[String, Bytes] = Map::new()
+  let host = stt_device_host_with(s.sh, sd_store(kept))
+  let p = "monoid.example.stt-stream"
+  sth_must(sd_secret_status(host, "u-alice", "ws-sd", p, ["api_key"]) == [false], "none kept at first")
+  let done : Array[Bool] = []
+  (host.secret_set)("u-alice", "ws-sd", p, "api_key", "sk-live-0123456789".to_bytes(), fn(r) { done.push(r is Ok(_)) })
+  sth_must(done == [true] && sd_secret_status(host, "u-alice", "ws-sd", p, ["api_key", "org"]) == [true, false], "kept, the other not")
+  for name in kept.keys() {
+    sth_must(name.starts_with("stt1.") && name.length() == 37, "a short hashed name (within Windows' MAX_PATH once hex again): " + name)
+    sth_must(!name.contains("alice") && !name.contains("ws-sd") && !name.contains("api_key"), "nothing of whose in it")
+  }
+  // (another account, workspace or plugin of the same key: none of theirs)
+  sth_must(sd_secret_status(host, "u-bob", "ws-sd", p, ["api_key"]) == [false], "another account's")
+  sth_must(sd_secret_status(host, "u-alice", "ws-other", p, ["api_key"]) == [false], "another workspace's")
+  sth_must(sd_secret_status(host, "u-alice", "ws-sd", "monoid.example.stt-batch", ["api_key"]) == [false], "another plugin's")
+  // (parts never run together: `a` + `bc` is not `ab` + `c`)
+  sth_must(stt_device_secret_name("a", "bc", p, "k") != stt_device_secret_name("ab", "c", p, "k"), "each part apart")
+  (host.secret_clear)("u-alice", "ws-sd", p, "api_key", fn(r) { done.push(r is Ok(_)) })
+  sth_must(done == [true, true] && sd_secret_status(host, "u-alice", "ws-sd", p, ["api_key"]) == [false], "let go of")
+  sth_must(kept.length() == 0, "nothing left in the store")
+}
+
+test "stt device: with its key kept, the stream example's socket opens to the host its manifest names, the key in its header" {
+  let rt = effect::Runtime::new()
+  let s = sd_shell(rt)
+  let kept : Map[String, Bytes] = Map::new()
+  let host = stt_device_host_with(s.sh, sd_store(kept))
+  let ask = sd_ask(stt_stream_manifest, stt_stream_wasm_b64)
+  let key = "sk-test-abcdefghijklmnop"
+  (host.secret_set)(ask.account, ask.ws, ask.plugin, "api_key", key.to_bytes(), fn(_) { () })
+  // (another account's key is not this one's: refused as before)
+  let said0 = SdSaid::{ heard: [], ended: [] }
+  sth_must(sd_open(host, sync::SttDeviceAsk::{ ..ask, account: "u-bob" }, sd_told(said0)) is Err(_), "another account's session has no key")
+  let said = SdSaid::{ heard: [], ended: [] }
+  let session = match sd_open(host, ask, sd_told(said)) {
+    Ok((sid, mode)) => {
+      sth_must(mode == "stream", "a stream")
+      sid
+    }
+    Err((c, w)) => panic("begun with its key: " + c + " " + w)
+  }
+  let _ = rt.run_ready()
+  let at = sd_ops(s).length() - 1
+  sth_must(at >= 0 && s.asked[at].0 == "dns.resolve", "its host's name asked: " + sd_ops(s).join(","))
+  sth_must(base_codec::json_stringify(s.asked[at].1).contains("stt.example.com"), "the host its manifest names")
+  s.sh.answer(s.ids[at], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  let _ = rt.run_ready()
+  let ws_at = sd_ops(s).length() - 1
+  sth_must(s.asked[ws_at].0 == "ws.open", "then its socket: " + sd_ops(s).join(","))
+  let args = base_codec::json_stringify(s.asked[ws_at].1)
+  sth_must(args.contains("wss://stt.example.com/") && args.contains("Authorization") && args.contains("Token " + key), "the key in the header the manifest says, over TLS")
+  sth_must(said.ended.length() == 0, "running: " + said.ended.join(","))
+  sth_must((host.end)(session, "cancel", ""), "ended")
+}

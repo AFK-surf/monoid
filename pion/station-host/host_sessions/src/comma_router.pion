@@ -546,7 +546,9 @@ fn comma_router_read_local_rows(
   reply_ch : Channel[Result[String, String]],
 ) -> Unit {
   let _th_row = match db.first(
-    "SELECT t.id FROM threads t JOIN sessions s ON s.key=t.home WHERE t.id=?1 AND COALESCE(s.ws,?2)=?3 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",
+    // (a chat of the workspace by the sessions in it, as the reader's `outflowMessages` sees one: readops_usage
+    // outflow.pion `sees_thread`; one no session is in, the home workspace's)
+    "SELECT t.id FROM threads t WHERE t.id=?1 AND COALESCE(t.hidden_by,'')!='manual' AND (EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND COALESCE(s.ws,?2)=?3) OR (NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread=t.id) AND ?2=?3)) LIMIT 1",
     [sql_db::int64_to_json(tid), base_codec::json_str(home_ws), base_codec::json_str(eff_ws)],
   ) {
     Ok(Some(r)) => r
@@ -605,6 +607,7 @@ fn comma_router_say_in_db(
   expected_card_seq : Option[Int64],
   requester_email : String,
   now : Int64,
+  on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
 ) -> Result[(Int64, Bool, Option[Int64]), String] {
   if !legacy_edits_handover_ready() {
     return Err("the previous station is still handing over; retry the write")
@@ -614,6 +617,7 @@ fn comma_router_say_in_db(
   let author = "slack:" + connect_id + ":" + requester
   let mut should_deliver = false
   let mut complete_once_id : Option[Int64] = None
+  let mut wrote = false
   let mut silent_closed = false
   let seq_res = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
     if scoped_key != "" {
@@ -638,10 +642,7 @@ fn comma_router_say_in_db(
               for tr in snap {
                 let sess = text_column(tr, "session")
                 if sess != "" && cur_targets.contains(sess) {
-                  let _ = t.run(
-                    "INSERT OR IGNORE INTO deliveries(thread, n, session, delivered_at) VALUES(?1, ?2, ?3, NULL)",
-                    [sql_db::int64_to_json(prev_tid), sql_db::int64_to_json(prev_n), base_codec::json_str(sess)],
-                  )?
+                  let _ = station_store::deliver_in_tx(t, prev_tid, prev_n, sess, now, retry_pending=true)?
                 }
               }
               should_deliver = true
@@ -668,9 +669,9 @@ fn comma_router_say_in_db(
               let at_j = sql_db::int64_to_json(now)
               let chosen_j = base_codec::json_str(chosen_label)
               let who_j = base_codec::json_str(author)
-              let _ = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j])?
+              let _ = t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j], tid)?
               let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?5,?6,?7)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), base_codec::json_str(pauthor), pts, who_j, chosen_j, at_j])?
-              let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)])?
+              let _ = t.run_outflow_session("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)], pauthor)?
               pn
             }
             None => return Err(reject("stale_card: choice does not match pending card"))
@@ -682,9 +683,9 @@ fn comma_router_say_in_db(
             let at_j = sql_db::int64_to_json(now)
             let chosen_j = base_codec::json_str(chosen_label)
             let who_j = base_codec::json_str(author)
-            let _ = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j])?
+            let _ = t.run_thread_entry("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), who_j, at_j], tid)?
             let _ = t.run("INSERT OR REPLACE INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?5,?6,?7)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(pn), base_codec::json_str(pauthor), pts, who_j, chosen_j, at_j])?
-            let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)])?
+            let _ = t.run_outflow_session("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')", [chosen_j, base_codec::json_str(pauthor), sql_db::int64_to_json(tid), sql_db::int64_to_json(pn)], pauthor)?
             pn
           }
           _ => 0L
@@ -714,15 +715,17 @@ fn comma_router_say_in_db(
       card: None, options: None, proposal: None, at: now,
     }
     let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=targets)?
-    let _ = t.run(
+    let _ = t.run_outflow_thread_json(
       "INSERT INTO comma_router_connects(thread, connect, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread, connect) DO UPDATE SET at=excluded.at",
       [sql_db::int64_to_json(tid), base_codec::json_str(scope_key), sql_db::int64_to_json(now)],
+      sql_db::int64_to_json(tid),
     )?
     match valid_email {
       Some(em) => {
-        let _ = t.run(
+        let _ = t.run_outflow_thread_json(
           "INSERT INTO comma_task_participants(thread, connect, email, at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(thread, connect, email) DO UPDATE SET at=excluded.at",
           [sql_db::int64_to_json(tid), base_codec::json_str(scope_key), base_codec::json_str(em), sql_db::int64_to_json(now)],
+          sql_db::int64_to_json(tid),
         )?
       }
       None => ()
@@ -762,11 +765,13 @@ fn comma_router_say_in_db(
         None => ()
       }
     }
+    wrote = true
     should_deliver = true
     Ok(n)
   })
   match seq_res {
     Ok(n) => {
+      if wrote || silent_closed { comma_inbound_rows(on_rows, tid, []) }
       if silent_closed && scoped_key != "" {
         comma_said_remember(data, eff_ws, home_ws, scoped_key, n, now)
       }
@@ -817,7 +822,7 @@ fn comma_router_say_exec(
   }
   let now = clock_now_ms(w)
   let (n, should_deliver, complete_once_id) = comma_router_say_in_db(
-    db, data, eff_ws, tid, connect_id, scope_key, text, scoped_key, requester, close_card, expected_card_seq, requester_email, now,
+    db, data, eff_ws, tid, connect_id, scope_key, text, scoped_key, requester, close_card, expected_card_seq, requester_email, now, on_rows=owner_rows_sink(owner),
   )?
   if should_deliver {
     match deliver_pending(w, s, engine, db, owner) {

@@ -8,7 +8,7 @@ import "wasm_vm"
 
 // A workspace plugin's view (`contributes.views[]`, `monoid-plugin-v1`'s UI ops) on `pion/wasm_vm`, beside the
 // mini-programs' host (viz_wasm_vm.pion): it decodes and runs nothing itself, and draws nothing of its own. What the
-// view shows is an `.mbui` widget's `root` (viz_mbui_node.pion's viz_render_node over a store of its own), which the
+// view shows is an `.mbui` widget's `root` (viz_widget_node.pion's viz_render_node over a store of its own), which the
 // plugin sets with `UiSetTree` and whose state it patches with `UiPatchState`; a press of a node with an `id` is the
 // plugin's `OP_UI_EVENT`, its `event` that node's (`id`, `type`, `label`) with the view's whole `state` as the app holds
 // it, so a plugin keeps nothing of its own between calls.
@@ -20,8 +20,9 @@ import "wasm_vm"
 // does not name or the workspace did not grant, an import it may not have, never begins. The `monoid` imports a view gets are `log`, `now_ms`, `crypto_sha256` and
 // `crypto_hmac_sha256` (each held to `import_allowed_in` its op class); `random_bytes` is refused (status 1: the app has
 // no secure source of its own to give), and so are `kv_*` (the app keeps no plugin store). Of the effects a step answers
-// only what `effect_allowed_in(Ui, …)` lets through is taken: `UiSetTree` and `UiPatchState`; `UiDraftFollowup` is
-// refused (kept in `refused`), and `UiStationRpc` answered `unsupported` (`OP_ASYNC_COMPLETE`, up to the manifest's
+// only what `effect_allowed_in(Ui, …)` lets through is taken: `UiSetTree`, `UiPatchState`, and (for `views.main_page`
+// with matching `capabilities.uiServices` / `capabilities.uiFiles` grants) `UiEmbed`; `UiDraftFollowup` is refused
+// (kept in `refused`), and `UiStationRpc` answered `unsupported` (`OP_ASYNC_COMPLETE`, up to the manifest's
 // `maxAsyncSteps`). Each call runs on the manifest's fuel and memory (at most viz_wasm_max_pages), all of one press (its
 // instance begun again, its continuations, what its host calls cost: pv_charge) on plugin_view_fuel_most together, as it
 // runs on the app's own thread. What a press sets is staged (PvStage) and shown only once all of it was taken: a trap,
@@ -35,7 +36,7 @@ import "wasm_vm"
 // `api_alpha_disabled`), no module compiled, no memory held. `OP_UI_INIT` tells it what it runs under: `hostApi` (the
 // version both speak) and `capabilities` (plugin_view_capabilities), each a field a view built before may ignore.
 //
-// Its linear memory is let go of as the mini-programs' is (viz_mbui_release_idle) and as no page shows it any longer
+// Its linear memory is let go of as the mini-programs' is (viz_widget_release_idle) and as no page shows it any longer
 // (plugin_view_left: nothing follows its plugin then), and its module begun again as it is
 // next pressed (`monoid_plugin_init`, never `OP_UI_INIT` again: the tree and state shown are the app's). A plugin that
 // no longer may run here (turned off, uninstalled, quarantined, needing approval again, another module named, the core
@@ -48,6 +49,10 @@ pub let plugin_view_fuel_most : Int64 = 10_000_000L
 ///|
 /// The most bytes a view's state is, as JSON.
 pub let plugin_view_state_most : Int = 65536
+
+///|
+/// The most keys a view's state has: none counted but its bytes (plugin_view_state_most).
+pub let plugin_view_keys_most : Int = 1_000_000
 
 ///|
 /// The most bytes one `crypto_*` call hashes (its key's and its data's together).
@@ -71,10 +76,21 @@ pub enum PluginViewState {
 }
 
 ///|
+/// Host-mediated embed requested by a `main_page` plugin view via `Effect::UiEmbed`.
+#derive(Eq)
+pub enum PluginViewEmbed {
+  None
+  Service(String, String)
+  File(String, String, String)
+}
+
+///|
 pub struct PluginView {
   pub key : String
   pub plugin : String
   pub view : String
+  /// The manifest slot this view runs under (`sidebar_applet` or `main_page`).
+  mut slot : String
   /// The module's SHA-256 the registry named as it was handed (none yet: "").
   mut sha : String
   /// The SHA-256 of the module asked of the core and not yet answered ("": none).
@@ -91,8 +107,10 @@ pub struct PluginView {
   /// The fuel left of what the press under way may burn (plugin_view_fuel_most).
   mut fuel_left : Int64
   /// What it draws: a widget's store of its own (no mini-program in it), its presses told to `plugin_view_event`.
-  store : VizMbuiStore
+  store : VizWidgetStore
   pub state : signals::Signal[PluginViewState]
+  /// The host-mediated embed requested by a `main_page` view (`None` for pure `.mbui` views or `sidebar_applet`).
+  pub embed : signals::Signal[PluginViewEmbed]
   /// The view's title as its manifest says it.
   pub title : signals::Signal[String]
   /// What it asked for that was refused (`ui_draft`, `kv_put`, …), the latest 16.
@@ -130,10 +148,22 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
       return v
     }
   }
-  let store = VizMbuiStore::{
+  let store = VizWidgetStore::{
     key: key,
     signals: collections::ordered_map_new(),
+    shown: collections::ordered_map_new(),
     synced_raw: codec::Json::Null,
+    pending_echoes: [],
+    edited_keys: collections::ordered_map_new(),
+    unsent: collections::ordered_map_new(),
+    // (a view's state as its API promises it: 64 KiB in all, its keys not counted)
+    state_most: plugin_view_state_most,
+    keys_most: plugin_view_keys_most,
+    held: false,
+    defaults: collections::ordered_map_new(),
+    dirty_persist: false,
+    flush_cancel: Option::None,
+    schedule_flush: Option::None,
     wasm: Option::None,
     wasm_bytes: Option::None,
     released: false,
@@ -151,6 +181,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     key,
     plugin,
     view,
+    slot: "sidebar_applet",
     sha: "",
     asked: "",
     api_refused: "",
@@ -162,6 +193,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     fuel_left: 0L,
     store,
     state: signals::signal(PluginViewState::Loading),
+    embed: signals::signal(PluginViewEmbed::None),
     title: signals::signal(""),
     refused: [],
     logs: [],
@@ -233,12 +265,13 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.sha = ""
   v.asked = ""
   v.api_refused = ""
+  v.embed.set(PluginViewEmbed::None)
   v.state.set(PluginViewState::Stopped(why))
 }
 
 ///|
 /// Lets go of the views' linear memory: of every one (`include_shown`), or of those no page shows; as the
-/// mini-programs' (viz_mbui_release_idle).
+/// mini-programs' (viz_widget_release_idle).
 pub fn plugin_views_release_idle(include_shown : Bool) -> Unit {
   for v in plugin_views {
     if v.mounts > 0 && !include_shown {
@@ -271,6 +304,7 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
 /// (the view stopped), or why it did not open.
 pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, granted : String, bytes : Bytes) -> Result[Unit, String] {
   plugin_view_drop(v)
+  v.embed.set(PluginViewEmbed::None)
   match pv_check(v, sha, manifest_text, granted, bytes) {
     // (one plugin_view_follow keeps, so the same entry is not asked for again while it is the one named)
     Err(PvRefused::Api(code)) => {
@@ -293,17 +327,19 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
 }
 
 ///|
-/// What a sidebar applet's view may run under here: `Ok` the API version both speak, else the refusal's code
-/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while 实验性功能's `plugins` is on.
-pub fn plugin_view_api(m : proto::Manifest) -> Result[String, String] {
-  plugin_view_api_with(m, proto::api_supports_of("views.sidebar_applet"), plugins_feature.untracked())
+/// What a view of `slot` (`sidebar_applet` or `main_page`) may run under here: `Ok` the API version both speak, else
+/// the refusal's code (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while
+/// 实验性功能's `plugins` is on.
+pub fn plugin_view_api_for(m : proto::Manifest, slot : String) -> Result[String, String] {
+  let point = "views." + slot
+  plugin_view_api_for_with(m, point, proto::api_supports_of(point), plugins_feature.untracked())
 }
 
 ///|
-/// plugin_view_api for an app speaking `supported`: `Ok` the newest version it speaks of the view's major (what the
-/// view is told it runs under, `hostApi`).
-pub fn plugin_view_api_with(m : proto::Manifest, supported : Array[proto::SurfaceApiSupport], allow_alpha : Bool) -> Result[String, String] {
-  match proto::check_surface_api(m, "views.sidebar_applet", supported, allow_alpha) {
+/// plugin_view_api_for for an app speaking `supported` at `point`: `Ok` the newest version it speaks of the view's
+/// major (what the view is told it runs under, `hostApi`).
+pub fn plugin_view_api_for_with(m : proto::Manifest, point : String, supported : Array[proto::SurfaceApiSupport], allow_alpha : Bool) -> Result[String, String] {
+  match proto::check_surface_api(m, point, supported, allow_alpha) {
     proto::ApiCompat::Compatible(v) =>
     match proto::api_host_version(supported, Some(v)) {
       Some(h) => Ok(proto::api_version_text(h))
@@ -314,13 +350,27 @@ pub fn plugin_view_api_with(m : proto::Manifest, supported : Array[proto::Surfac
 }
 
 ///|
+/// What a sidebar applet's view may run under here: `Ok` the API version both speak, else the refusal's code
+/// (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while 实验性功能's `plugins` is on.
+pub fn plugin_view_api(m : proto::Manifest) -> Result[String, String] {
+  plugin_view_api_for(m, "sidebar_applet")
+}
+
+///|
+/// plugin_view_api for an app speaking `supported`: `Ok` the newest version it speaks of the view's major (what the
+/// view is told it runs under, `hostApi`).
+pub fn plugin_view_api_with(m : proto::Manifest, supported : Array[proto::SurfaceApiSupport], allow_alpha : Bool) -> Result[String, String] {
+  plugin_view_api_for_with(m, "views.sidebar_applet", supported, allow_alpha)
+}
+
+///|
 /// What `OP_UI_INIT` hands the view: its state, the newest API of its major this app speaks and what this app's
 /// renderer does.
 fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
   let fields = [("state", pv_state_proto(v))]
   match v.manifest {
     Some(m) =>
-    match plugin_view_api(m) {
+    match plugin_view_api_for(m, v.slot) {
       Ok(api) => fields.push(("hostApi", proto::js(api)))
       Err(_) => ()
     }
@@ -329,6 +379,19 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
   let caps : Array[proto::Json] = []
   for c in plugin_view_capabilities() {
     caps.push(proto::js(c))
+  }
+  if v.slot == "main_page" {
+    match v.manifest {
+      Some(m) => {
+        if m.capabilities.ui_services.length() > 0 {
+          caps.push(proto::js("ui.service"))
+        }
+        if m.capabilities.ui_files.length() > 0 {
+          caps.push(proto::js("ui.file"))
+        }
+      }
+      Option::None => ()
+    }
   }
   fields.push(("capabilities", proto::Json::Arr(caps)))
   fields
@@ -344,8 +407,8 @@ pub fn plugin_view_retry(v : PluginView) -> Unit {
 
 ///|
 /// The manifest `text` cut to `granted`, which the module `bytes` runs under, where all are what the registry names: the
-/// bytes hash to `sha`, the manifest is valid and names that hash, this sidebar applet is in it and granted, and the
-/// module passes its audit.
+/// bytes hash to `sha`, the manifest is valid and names that hash, this view (`sidebar_applet` or `main_page`) is in it
+/// and granted, and the module passes its audit.
 fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes : Bytes) -> Result[proto::Manifest, PvRefused] {
   let actual = crypto::sha256_hex(bytes)
   if actual != sha {
@@ -358,9 +421,17 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   if asked.id != v.plugin {
     return Err(PvRefused::Checks("manifest is of " + asked.id))
   }
+  let mut slot = ""
+  for c in asked.contributes.views {
+    if (c.slot == "sidebar_applet" || c.slot == "main_page") && c.id == v.view {
+      slot = c.slot
+      break
+    }
+  }
+  let check_slot = if slot != "" { slot } else { "sidebar_applet" }
   // (its API before its module is audited or its title said: one built for a newer app may import what this one
   // does not serve)
-  match plugin_view_api(asked) {
+  match plugin_view_api_for(asked, check_slot) {
     Err(code) => return Err(PvRefused::Api(code))
     Ok(_) => ()
   }
@@ -368,15 +439,19 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
     Ok(m) => m
     Err(e) => return Err(PvRefused::Checks(e))
   }
-  let mut title = Option::None
+  let mut matched : Option[(String, String)] = Option::None
   for c in m.contributes.views {
-    if c.slot == "sidebar_applet" && c.id == v.view {
-      title = Some(c.title)
+    if (c.slot == "sidebar_applet" || c.slot == "main_page") && c.id == v.view {
+      matched = Some((c.slot, c.title))
+      break
     }
   }
-  match title {
-    Some(t) => v.title.set(if t.length() > 0 { t } else { m.name })
-    Option::None => return Err(PvRefused::Checks("no sidebar applet `" + v.view + "` granted"))
+  match matched {
+    Some((s, t)) => {
+      v.slot = s
+      v.title.set(if t.length() > 0 { t } else { m.name })
+    }
+    Option::None => return Err(PvRefused::Checks("no plugin view `" + v.view + "` granted"))
   }
   let report = proto::audit_wasm(m, bytes, actual)
   if !report.ok {
@@ -623,6 +698,7 @@ fn pv_state_proto(v : PluginView) -> proto::Json {
 /// What a press sets, held till all of it was taken (pv_shown).
 struct PvStage {
   mut root : Option[codec::Json]
+  mut embed : Option[PluginViewEmbed]
   patch : collections::OrderedMap[String, codec::Json]
 }
 
@@ -635,7 +711,7 @@ fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)]) -> Re
     _ => return Err("not loaded")
   }
   v.fuel_left = plugin_view_fuel_most
-  let stage = PvStage::{ root: Option::None, patch: collections::ordered_map_new() }
+  let stage = PvStage::{ root: Option::None, embed: Option::None, patch: collections::ordered_map_new() }
   fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
   match pv_steps(v, m, bytes, stage, op, proto::json_text(proto::obj(fields))) {
     Ok(_) => {
@@ -668,7 +744,7 @@ fn pv_steps(v : PluginView, m : proto::Manifest, bytes : Bytes, stage : PvStage,
         if state.length() > 0 && steps >= m.limits.max_async_steps {
           return Err("more than " + m.limits.max_async_steps.to_string() + " steps")
         }
-        let results = pv_take(v, stage, effects)?
+        let results = pv_take(v, m, stage, effects)?
         if state.length() == 0 {
           return Ok(())
         }
@@ -685,7 +761,7 @@ fn pv_steps(v : PluginView, m : proto::Manifest, bytes : Bytes, stage : PvStage,
 /// What a step's `effects` set, staged in `stage`, and the results its continuation is handed: a view's own effects
 /// alone (`effect_allowed_in(Ui, …)`), its station half answered `unsupported`, a follow-up draft refused. Err: one of
 /// them is none a view may have, or malformed, or the state would be over plugin_view_state_most (the stage is dropped).
-fn pv_take(v : PluginView, stage : PvStage, effects : Array[proto::Effect]) -> Result[Array[proto::AsyncResult], String] {
+fn pv_take(v : PluginView, m : proto::Manifest, stage : PvStage, effects : Array[proto::Effect]) -> Result[Array[proto::AsyncResult], String] {
   let results : Array[proto::AsyncResult] = []
   for e in effects {
     if !proto::effect_allowed_in(proto::OpClass::Ui, e) {
@@ -707,6 +783,24 @@ fn pv_take(v : PluginView, stage : PvStage, effects : Array[proto::Effect]) -> R
         results.push(proto::AsyncResult::Failed(id, "unsupported", "a view in the app asks its station nothing"))
       }
       proto::Effect::UiDraftFollowup(_) => pv_keep(v.refused, "ui_draft")
+      proto::Effect::UiEmbed(ek, station, target, root) =>
+      if v.slot != "main_page" {
+        pv_keep(v.refused, "ui_embed: main_page only")
+        return Err("ui_embed: main_page only")
+      } else {
+        match proto::check_effect(m, proto::OpClass::Ui, e) {
+          Ok(_) =>
+          if ek == "service" {
+            stage.embed = Some(PluginViewEmbed::Service(station, target))
+          } else if ek == "file" {
+            stage.embed = Some(PluginViewEmbed::File(station, root, target))
+          }
+          Err(pe) => {
+            pv_keep(v.refused, "ui_embed: " + pe.message)
+            return Err("ui_embed: " + pe.message)
+          }
+        }
+      }
       _ => ()
     }
   }
@@ -733,18 +827,25 @@ fn pv_put_all(into : collections::OrderedMap[String, codec::Json], from : collec
 ///|
 /// What a press staged, shown: its state, then its tree.
 fn pv_shown(v : PluginView, stage : PvStage) -> Unit {
-  { let it = collections::ordered_map_iter_lazy(stage.patch); while true { match (it.next)() { Some((k, x)) => {
-    let sig = viz_state_sig(v.store, k, x)
-    if sig.untracked() != x {
-      sig.set(x)
-    }
-  }, None => break } } }
+  // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
+  // key: a key let go of after one added would make the one between too large)
+  viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
   match stage.root {
     Some(root) if v.store.root_sig.untracked() != root => {
       v.store.root_sig.set(root)
       v.store.tree_ver.set(v.store.tree_ver.untracked() + 1)
     }
     _ => ()
+  }
+  match stage.embed {
+    Some(emb) =>
+    if v.embed.untracked() != emb {
+      v.embed.set(emb)
+    }
+    Option::None =>
+    if stage.root is Some(_) && !(v.embed.untracked() is PluginViewEmbed::None) {
+      v.embed.set(PluginViewEmbed::None)
+    }
   }
 }
 

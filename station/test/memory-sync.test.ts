@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Cloud } from "../src/cloud/state.ts";
 import { readerTelemetry } from "../src/read/reader-telemetry.ts";
+import { peerSyncUnavailable } from "../src/mesh/peer.ts";
 import { MemorySync, type Rec } from "../src/share/memory.ts";
 import { decideMb, fresh, mb } from "./memory-program.ts";
 
@@ -397,6 +398,30 @@ test("a station from before 0.1.9133, answering as it answers what it does not k
   } finally {
     await w.done();
   }
+});
+
+test("a station of another workspace refusing the memory is passed over", async () => {
+  const w = world([A, B]);
+  try {
+    w.at(B).sync.handle = async (_from: string, request: any) => {
+      throw new Error(`${request?.method ?? "memory.get"} is not open to other workspaces: only reading and writing in the chats shared with them`);
+    };
+    write(w.at(A), "MEMORY.md", "- one\n");
+    await w.level(A);
+    assert.equal(read(w.at(A), "MEMORY.md"), "- one\n");
+  } finally {
+    await w.done();
+  }
+});
+
+test("peerSyncUnavailable: a refusal for good, never a missing blob unless asked for a part from before", () => {
+  for (const why of ["unsupported peer method", "unsupported peer request", "unknown memory method", "unknown stationMarks method", "no such method", "session and task key are required (at most 256 / 128 bytes)", "session and task key is required", "memory.get is not open to other workspaces: only reading and writing in the chats shared with them"]) {
+    assert.equal(peerSyncUnavailable(new Error(why)), true, why);
+    assert.equal(peerSyncUnavailable(why), true, why);
+  }
+  assert.equal(peerSyncUnavailable(new Error("blob not found")), false);
+  assert.equal(peerSyncUnavailable(new Error("blob not found"), true), true);
+  for (const why of ["peer request timed out", "unreached", "cas_mismatch"]) assert.equal(peerSyncUnavailable(new Error(why), true), false, why);
 });
 
 test("decide: two versions of one history whose common version is not kept here keep every line of both", async () => {
