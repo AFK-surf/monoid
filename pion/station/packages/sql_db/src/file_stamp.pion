@@ -167,15 +167,15 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
   if !self.can_check_external_stamp() {
     return None
   }
+  // A rename can leave this handle reading the old file at a path that now names a different database.
+  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
+  let file_key = match self.opened_file_key {
+    Some(k) if file_stamp_key_for_path(self.path) == Some(k) => k
+    _ => return None
+  }
   if !self.raw.autocommit() && self.in_read_snapshot {
     return self.read_snap_ext_token
   }
-  let ver0 = FILE_STAMPS_COMMIT_SEQ.load()
-  let file_key = match file_stamp_key_for_path(self.path) {
-    Some(k) => k
-    None => return None
-  }
-  self.file_stamp_key = file_key
   let cur = match file_stamp_read(self.path) {
     Some(s) => s
     None => return None
@@ -275,7 +275,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
 /// `(expected_file_key, expected_ext_gen)` was captured. Re-checks `file_id` (defending
 /// against inode replacement) and compares the live `stq_file_stamp`.
 pub fn Db::external_unchanged(self : Db, expected_file_key : String, expected_ext_gen : Int) -> Bool {
-  if !self.can_check_external_stamp() {
+  if !self.can_check_external_stamp() || self.opened_file_key != Some(expected_file_key) {
     return false
   }
   for _ in 0..<2 {
@@ -371,16 +371,7 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
   if self.file_commit_active || FILE_STAMPS_ACTIVE.load() == 0 {
     return
   }
-  if self.file_stamp_key == "" {
-    if !file_stamp_eligible_path(self.path) {
-      return
-    }
-    match file_stamp_key_for_path(self.path) {
-      Some(k) => self.file_stamp_key = k
-      None => return
-    }
-  }
-  let key = self.file_stamp_key
+  let key = match self.opened_file_key { Some(k) => k; None => return }
   let mut hit = false
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     match m.get(key) {
