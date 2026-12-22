@@ -273,10 +273,61 @@ fn resolve_claude_resume_spec(
   }
 }
 
+let CLAUDE_COMPACT_NO_TRANSCRIPT_ERR : String = "no claude transcript to compact"
+
+fn claude_split_first_paragraph(text : String) -> (String, Option[String]) {
+  let sep = text.index_of("\n\n")
+  if sep < 0 {
+    (text, None)
+  } else {
+    (text.slice(0, sep), Some(text.slice(sep + 2, text.length())))
+  }
+}
+
+fn claude_is_resume_lost_note(para : String, expected_lost : String, key : String) -> Bool {
+  if key == "" || para.contains("\n") { return false }
+  if para == expected_lost { return true }
+  let head = "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: "
+  let term_prefix = "this session began in a terminal, and what was said there is in "
+  let term_mid = " (its runtime's own transcript: read it from its end); "
+  if !para.starts_with(head) || !expected_lost.starts_with(head) { return false }
+  let after_head = para.slice(head.length(), para.length())
+  if !after_head.starts_with(term_prefix) { return false }
+  let after_term_prefix = after_head.slice(term_prefix.length(), after_head.length())
+  let mid_idx = after_term_prefix.index_of(term_mid)
+  if mid_idx <= 0 { return false }
+  let rest = after_term_prefix.slice(mid_idx + term_mid.length(), after_term_prefix.length())
+  let expected_rest = expected_lost.slice(head.length(), expected_lost.length())
+  rest == expected_rest
+}
+
+fn claude_is_long_chat_note(para : String, expected_threads : String) -> Bool {
+  if para.contains("\n") { return false }
+  let prefix = "This chat is long ("
+  let mid_threads = if expected_threads == "" {
+    ""
+  } else {
+    " (chat_history for " + expected_threads + ", older pages with before)"
+  }
+  let mid = " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + mid_threads
+  let suffix = ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
+  if !para.starts_with(prefix) { return false }
+  let after_prefix = para.slice(prefix.length(), para.length())
+  let mid_idx = after_prefix.index_of(mid)
+  if mid_idx <= 0 { return false }
+  let count_bytes = after_prefix.slice(0, mid_idx).to_bytes()
+  for i in 0..<count_bytes.length() {
+    let b = count_bytes[i].to_int() & 255
+    if b < 48 || b > 57 { return false }
+  }
+  let tail = after_prefix.slice(mid_idx + mid.length(), after_prefix.length())
+  tail == suffix
+}
+
 // Prepends the off-actor `told_resume_lost` note to a Claude stream-json user prompt when `--resume` fell back to a
 // fresh `--session-id` because the prior transcript was missing. Preserves any leading `[Delivered at ... (UTC)]\n`
 // header on the first text block, preserves all non-text blocks (e.g. images) and extra JSON fields, skips `/compact`
-// and empty prompts, and stays idempotent if the note is already present.
+// and empty prompts, and deduplicates strictly against the first text block's leading note paragraph(s).
 fn claude_prompt_with_resume_lost(prompt : String, input : RunnerInput, resume_lost : Bool) -> String {
   if !resume_lost || prompt == "" || input.compact { return prompt }
   let root_fields : Array[(String, base_codec::Json)] = match base_codec::json_parse(prompt.trim()) {
@@ -303,22 +354,54 @@ fn claude_prompt_with_resume_lost(prompt : String, input : RunnerInput, resume_l
     }
     _ => return prompt
   }
-  let mut already_has_long = false
-  let mut first_text_idx = -1
-  for i in 0..<content.length() {
-    let item = content[i]
-    if field(item, "type") == "text" {
-      if first_text_idx < 0 { first_text_idx = i }
-      let txt = field(item, "text")
-      if txt.contains("Your earlier conversation could not be restored") {
-        return prompt
-      }
-      if txt.contains("This chat is long") {
-        already_has_long = true
+  let expected_full = acp_resume_lost_from_disk(input.data, input.key, already_has_long=false)
+  let expected_lost = match claude_split_first_paragraph(expected_full) {
+    (_, Some(exp_lost)) => exp_lost
+    (exp_lost, None) => exp_lost
+  }
+  let hist_anchor = "session_history with chat " + input.key + " (the latest entries first; older ones with before)"
+  let expected_threads = {
+    let anchor_idx = expected_lost.index_of(hist_anchor)
+    if anchor_idx < 0 || !expected_lost.ends_with(".") {
+      ""
+    } else {
+      let after_anchor = expected_lost.slice(anchor_idx + hist_anchor.length(), expected_lost.length() - 1)
+      let threads_prefix = ", and chat_history for "
+      if after_anchor.starts_with(threads_prefix) {
+        after_anchor.slice(threads_prefix.length(), after_anchor.length())
+      } else {
+        ""
       }
     }
   }
-  let note = acp_resume_lost_from_disk(input.data, input.key, already_has_long=already_has_long)
+  let mut first_text_idx = -1
+  for i in 0..<content.length() {
+    if field(content[i], "type") == "text" {
+      first_text_idx = i
+      break
+    }
+  }
+  let mut already_has_long = false
+  if first_text_idx >= 0 {
+    let untimed = inbound_untimed(field(content[first_text_idx], "text"))
+    let (p0, after0) = claude_split_first_paragraph(untimed)
+    if claude_is_resume_lost_note(p0, expected_lost, input.key) {
+      return prompt
+    }
+    if claude_is_long_chat_note(p0, expected_threads) {
+      already_has_long = true
+      match after0 {
+        Some(rest1) => {
+          let (p1, _) = claude_split_first_paragraph(rest1)
+          if claude_is_resume_lost_note(p1, expected_lost, input.key) {
+            return prompt
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  let note = if already_has_long { expected_lost } else { expected_full }
   let next_content : Array[base_codec::Json] = if first_text_idx >= 0 {
     let block_fields : Array[(String, base_codec::Json)] = match content[first_text_idx] {
       Obj(fs) => {

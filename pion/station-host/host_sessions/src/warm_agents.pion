@@ -181,6 +181,9 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
   WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, credential, io }),
     bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
+      if pending_resume_lost[0] && t.input.compact {
+        return Err(CLAUDE_COMPACT_NO_TRANSCRIPT_ERR)
+      }
       let prompt = if pending_resume_lost[0] && !t.input.compact && t.prompt != "" {
         pending_resume_lost[0] = false
         claude_prompt_with_resume_lost(t.prompt, t.input, true)
