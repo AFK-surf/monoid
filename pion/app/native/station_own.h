@@ -159,8 +159,9 @@ static inline long station_own_newest(const char *data) {
   return newest;
 }
 
-// The release to run (malloc'd): the one the app carries in `carried` (station.tar.* and station.build), unpacked, or the
-// installer's at <data>/app where that is as new or there is none carried. NULL where there is neither, `why` saying it.
+// The release to run (malloc'd): the one the app carries in `carried` (station.tar, station.tar.xz, or station.tar.gz,
+// plus station.build), unpacked, or the installer's at <data>/app where that is as new or there is none carried. NULL
+// where there is neither, `why` saying it.
 static inline char *station_own_release(const char *data, const char *carried, const char **why) {
   char *app = station_own_join(data, "app");
   long own = station_own_build(app, "BUILD"), has = carried ? station_own_build(carried, "station.build") : -1;
@@ -179,8 +180,8 @@ static inline char *station_own_release(const char *data, const char *carried, c
   }
   char build[32], *archive = NULL;
   snprintf(build, sizeof build, "%ld", has);
-  static const char *const names[] = {"station.tar.xz", "station.tar.gz"};
-  for (int i = 0; i < 2 && !archive; i++) {
+  static const char *const names[] = {"station.tar", "station.tar.xz", "station.tar.gz"};
+  for (size_t i = 0; i < sizeof names / sizeof names[0] && !archive; i++) {
     archive = station_own_join(carried, names[i]);
     if (archive && access(archive, R_OK) != 0) free(archive), archive = NULL;
   }
