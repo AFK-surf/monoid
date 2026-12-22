@@ -75,7 +75,11 @@ test "a compaction that fails keeps no turn and says why, never as a turn that f
   let key = "chat:c1"
   cnt_seed(db, key)
   owner.active.set(key, cnt_compacting("cmp-2"))
+  let told : Array[String] = []
+  owner.opener = Some(fn(run : String, child : String, state : String, words : String) -> Unit { told.push(run + " " + child + " " + state + " " + words) })
   let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "cmp-2", Some("Not enough messages to compact."), dir, 500L, 500L)
+  debug_assert(told == ["cmp-2 chat:c1 compact_failed Not enough messages to compact."], "its opener told why, once: " + told.join("|"))
+  debug_assert(standing_opener_state(db, key) == "all_done", "a station from before keeps the chat as its last turn left it")
   debug_assert(cnt_turns(db, key) == "t-prev/input/completed/all_done", "no turn kept: " + cnt_turns(db, key))
   debug_assert(cnt_session(db, key) == (0L, true), "idle, its context's mark let go")
   let said = cnt_notices(db)

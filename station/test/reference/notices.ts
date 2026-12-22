@@ -110,8 +110,7 @@ function askedOf(s: Store, thread: number, createdBy: string | null, n: number |
   return starterOf(createdBy);
 }
 
-/// Whether another chat's agent leads this one: what goes wrong in it is that agent's to hear, never pushed to a person
-/// (but a compaction, which a person started).
+/// Whether another chat's agent leads this one: what goes wrong in it is that agent's to hear, never pushed to a person.
 const isLed = (s: Store, key: string) =>
   store.one(s, "SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ? AND led = 1", key) !== undefined;
 
@@ -195,7 +194,7 @@ export function saidNotices(s: Store, id: number, entries: EntryRow[], since: nu
     if (n !== null) out.push(n);
   }
   const starter = starterOf(thread.createdBy);
-  if (wrong !== undefined && starter !== null && (wrong.code?.key === "station.notice.compactFailed" || !isLed(s, session))) {
+  if (wrong !== undefined && starter !== null && !isLed(s, session)) {
     const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter, [], false, wrong.code);
     if (n !== null) out.push(n);
   }

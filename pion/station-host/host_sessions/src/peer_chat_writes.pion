@@ -286,25 +286,30 @@ fn opened_link_of(cloud : base_codec::Json, ws : String, peer : String, child : 
 }
 
 fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  peer_notice_at(r.db,cloud,ws,peer,ask,fn(parent : String) -> Unit { r.events.changed([comma_session_row(parent)]) },fn(parent : String, text : String) -> Unit { r.notify(parent,text) })
+}
+
+fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, on_changed : (String) -> Unit, on_notify : (String, String) -> Unit) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"to")
   let child = field(ask,"session")
-  match local_opener_move(r.db,parent,field(cloud,"workspace"),ws)? {
+  match local_opener_move(db,parent,field(cloud,"workspace"),ws)? {
     Some(station) => return Ok(base_codec::json_obj([("told",base_codec::json_bool(false)),("movedTo",base_codec::json_str(station))]))
     None => ()
   }
   let state = field(ask,"state")
   if !["all_done","need_human","failed","stopped"].contains(state) { return Err(reject("state must be all_done, need_human, failed or stopped")) }
-  let record = match opened_notice_record(r.db,cloud,ws,peer,ask)? {
+  let record = match opened_notice_record(db,cloud,ws,peer,ask)? {
     Some(row) => row
     None => return Err(reject(parent+" opened no chat "+child+" on that station"))
   }
   let lead = sql_db::row_val(record,"led")
   if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let set = r.db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)],child,true)?
+  let compact = prop(ask,"compactFailed") is Bool(true)
+  let set = if compact { 0 } else { db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),base_codec::json_str(child)],child,true)? }
   // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
-  if set > 0 { r.events.changed([comma_session_row(parent)]) }
+  if set > 0 { on_changed(parent) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))
-  r.notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),lead is Num(n,_) && n == 1.0))
+  on_notify(parent,opener_notice_text(title,text_column(record,"link"),if compact { OPENER_COMPACT_FAILED } else { state },field(ask,"words"),lead is Num(n,_) && n == 1.0))
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))
 }
 

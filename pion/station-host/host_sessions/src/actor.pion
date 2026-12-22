@@ -2223,6 +2223,7 @@ fn actor_handle_ended_with(
       Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
       _ => ()
     }
+    match error { Some(e) => compact_failed_told(owner, key, turn, e); None => () }
     on_finished()
     return false
   }

@@ -44,6 +44,27 @@ fn stopped_opener_state(db : sql_db::Db, key : String, turn : String) -> (String
   }
 }
 
+// What the opener of a chat is told where its context could not be compacted (`compact_failed_told`): no end of a turn, so
+// its record of the chat keeps the state it had.
+let OPENER_COMPACT_FAILED : String = "compact_failed"
+
+// A compaction ends no turn, and what goes wrong in a chat an agent leads is pushed to no person (readops_chats
+// `said_notices`): one that failed is told its opener, who may have started it (chat_configure's `context`).
+fn compact_failed_told(owner : TurnOwner, key : String, run : String, error : String) -> Unit {
+  match owner.opener { Some(tell) => tell(run,key,OPENER_COMPACT_FAILED,error); None => () }
+}
+
+// The state a station from before is told such a chat in, which it keeps as the chat's: what its last turn ended in.
+fn standing_opener_state(db : sql_db::Db, key : String) -> String {
+  match db.first("SELECT declared,outcome FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => match opener_state(text_column(r,"declared"),None,"") {
+      Some((state,_)) if state != "failed" => state
+      _ => if text_column(r,"outcome") == "aborted" { "stopped" } else { "failed" }
+    }
+    _ => "failed"
+  }
+}
+
 fn session_archived(db : sql_db::Db, key : String) -> Bool {
   db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NOT NULL",[base_codec::json_str(key)]) is Ok(Some(_))
 }
@@ -77,6 +98,7 @@ fn opener_notice_text(title : String, link : String, state : String, words : Str
     "need_human" => if led { "asks you"+said+". It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked" } else { "needs a person"+said+". They are asked there; help if you can, or wait" }
     "failed" => "stopped with an error"+said
     "stopped" => "was stopped by a person"
+    "compact_failed" => "goes on as it was, but its context could not be compacted"+said
     _ => "ended its turn all_done"+said
   }
   let subject = if led { "The chat you lead, " } else { "The chat you opened, " }
@@ -139,9 +161,11 @@ fn deliver_local_opener(
     Err(e) => { on_not_told(e.message); return }
   }
   // (its opener's row says whether a chat it leads is still at work: store.ts `setOpenedState` tells the opener)
-  match db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)],note.child,true) {
-    Ok(n) if n > 0 => match on_rows { Some(tell) => tell([comma_session_row(note.parent)]); None => () }
-    _ => ()
+  if note.state != OPENER_COMPACT_FAILED {
+    match db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)],note.child,true) {
+      Ok(n) if n > 0 => match on_rows { Some(tell) => tell([comma_session_row(note.parent)]); None => () }
+      _ => ()
+    }
   }
   on_notify(note.parent,opener_notice_text(note.title,note.link,note.state,note.words,note.led))
 }
@@ -238,12 +262,16 @@ fn Remoting::tell_opener_on(self : Remoting, turn : String, note : OpenerNotice,
   let plane = match self.plane { Some(p) => p; None => { self.opener_not_told(turn,note.child,"this station is not on the mesh"); return } }
   let came_from : Array[base_codec::Json] = []
   for st in opener_came_from(self.db,self.data,note.own,note.child) { came_from.push(base_codec::json_str(st)) }
-  let request = base_codec::json_obj([
+  let compact = note.state == OPENER_COMPACT_FAILED
+  let fields = [
     ("method",base_codec::json_str("session.notice")),("session",base_codec::json_str(note.child)),("to",base_codec::json_str(note.parent)),
-    ("state",base_codec::json_str(note.state)),("words",nullable_text(note.words)),("title",base_codec::json_str(note.title)),
+    ("state",base_codec::json_str(if compact { standing_opener_state(self.db,note.child) } else { note.state })),
+    ("words",nullable_text(note.words)),("title",base_codec::json_str(note.title)),
     ("link",nullable_text(note.link)),
     ("cameFrom",base_codec::json_arr(came_from)),
-  ])
+  ]
+  if compact { fields.push(("compactFailed",base_codec::json_bool(true))) }
+  let request = base_codec::json_obj(fields)
   let reply = self.pending(fn(result : Result[host_mesh::PeerAnswer,String]) -> Unit {
     match result {
       Ok(answer) => {

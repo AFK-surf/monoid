@@ -138,6 +138,36 @@ fn cso_notice(child : String, parent : String, came_from : Array[String], link :
   ])
 }
 
+test "a led chat's compaction that failed on another station is told its leader, the chat's state here as it was" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("compact")
+  let parent = "chat:c-leader"
+  let key = "chat:c-led"
+  let _ = csh_chat_seed_native(db, dir, parent, "ws-1", 1)
+  cso_opened(db, "station-b", key, "", parent, cso_link("station-b", key), 1)
+  let told : Array[String] = []
+  let mut changed = 0
+  let tell = fn(more : Array[(String, base_codec::Json)]) -> Unit {
+    let fields = [
+      ("session", base_codec::json_str(key)), ("to", base_codec::json_str(parent)), ("state", base_codec::json_str("failed")),
+      ("words", base_codec::json_str("too short")),
+    ]
+    for f in more { fields.push(f) }
+    let said = peer_notice_at(db, cso_cloud("station-a"), "ws-1", "station-b", base_codec::json_obj(fields), fn(_ : String) -> Unit { changed += 1 }, fn(to : String, text : String) -> Unit { told.push(to + " " + text) })
+    debug_assert(said is Ok(_), "taken")
+  }
+  let state = fn() -> String {
+    match db.first("SELECT state FROM opened_chats WHERE child=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "state"); _ => panic("no row") }
+  }
+  debug_assert(db.run("UPDATE opened_chats SET state='all_done'", []).is_ok(), "done before")
+  tell([("compactFailed", base_codec::json_bool(true))])
+  debug_assert(told.length() == 1 && told[0].starts_with(parent + " ") && told[0].contains("its context could not be compacted: too short"), "told: " + told.join("|"))
+  debug_assert(state() == "all_done" && changed == 0, "its state as it was: " + state())
+  tell([])
+  debug_assert(told.length() == 2 && told[1].contains("stopped with an error: too short") && state() == "failed" && changed == 1, "a turn that failed is still kept as failed")
+  db.close()
+}
+
 test "handoff opened: L == A, a led chat keeps its opener on B and its opener takes B's notice and link" (w : World) {
   station_sys::set_world(w)
   let (dir_a, db_a) = cso_station("la-a")

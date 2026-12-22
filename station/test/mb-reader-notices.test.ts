@@ -115,8 +115,6 @@ test("the reader makes chats' notices as the worker does", { skip: readerSkip(bi
       }
       const entries = [entry(person, "message", "person", "r@x", "a word", 3000), entry(file, "message", "person", "s@x", "  ", 3001),
         entry(wrong, "message", "station", "station", "⚠️ The model failed  \n\nwhat it said", 3002), entry(plain, "message", "station", "station", "just a note", 3003)];
-      const short = entry(wrong, "message", "station", "station", "⚠️ Not compacted", 3002, { key: "station.notice.compactFailed" });
-      out.push(await read(r, "saidNotices", { thread: led, entries: [short], since: 0, lang }, lang));
       for (const noticeCode of codes) out.push(await read(r, "saidNotices", { thread: talk, entries: [...entries.slice(0, 2), entry(wrong, "message", "station", "station", wrongText, 3002, noticeCode)], since: 0, lang }, lang));
       for (const [thread, list, since] of [[talk, entries, 0], [talk, entries.slice(0, 1), 0], [talk, entries.slice(2), 0], [card, entries.slice(0, 1), 0], [led, entries, 0], [talk, entries, 5000], [hidden, entries, 0], [quiet, [], 0], [9999, entries, 0]] as const)
         out.push(await read(r, "saidNotices", { thread, entries: list, since, lang }, lang));
@@ -127,8 +125,8 @@ test("the reader makes chats' notices as the worker does", { skip: readerSkip(bi
     const first = await all(program);
     assert.deepEqual(first, await all(worker));
     const said = JSON.stringify(first);
-    const inLed = (first as { session?: string; kind?: string; text?: string }[][]).flat().filter((n) => n?.session === "led");
-    assert.deepEqual([...new Set(inLed.map((n) => (n.kind === "message" ? "message" : `${n.kind} ${n.text}`)))].sort(), ["failed Not compacted", "message"], "a led chat's failure is pushed to nobody, but a compaction's a person started");
+    const inLed = (first as { session?: string; kind?: string }[][]).flat().filter((n) => n?.session === "led");
+    assert.ok(inLed.length > 0 && inLed.every((n) => n.kind === "message"), "a led chat's failure is pushed to nobody");
     for (const sign of ["\"kind\":\"done\"", "\"kind\":\"block\"", "\"text\":\"a key\"", "\"kind\":\"message\"", "\"kind\":\"failed\"", "\"text\":\"The model failed\"", "\"title\":\"Done chat\"", "\"text\":\"The model failed\",\"noticeCode\":{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"" + "x".repeat(279) + "…\"}},\"at\"",
       "una@x", "\"to\":[\"m@x\"]", "\"to\":[\"q@x\"]", "x".repeat(400) + "\""])
       assert.ok(said.includes(sign), sign);

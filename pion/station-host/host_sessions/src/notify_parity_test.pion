@@ -7,7 +7,6 @@ import "builders_core"
 import "host_native"
 import "readops_chats"
 import "readops_core"
-import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "host_shim"
@@ -639,19 +638,13 @@ test "a led chat's ⚠️ is pushed to no person, a chat opened for a person sti
   let kept = station_store::EntryNotice::coded(station_ops::notice_code("station.notice.failed", failed=true))
   debug_assert(session_notice_at(db, "chat:c2", "⚠️ boom", t0 + 10L, kept, owner=Some(owner), data=dir).is_ok(), "led notice")
   debug_assert(owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 2000L).length() == 0, "a led chat's failure reaches no person's phone")
-  // (a compaction only a person starts, and its leader hears nothing of it: its failure is told the person)
-  let words = host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
-  let (too_short, compact) = compact_failed_notice_payload(words, "Not enough messages to compact.", TurnFailKind::Other)
-  debug_assert(session_notice_at(db, "chat:c2", too_short, t0 + 2001L, compact, owner=Some(owner), data=dir).is_ok(), "compact notice")
-  let short = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 4000L)
-  debug_assert(short.length() == 1 && field(short[0].1[0], "kind") == "failed", "a led chat's compaction that failed is told")
   // (what a person says in it is still told the others)
-  cloud_notify_said_entries(None, db, dir, owner, 2L, [cloud_notify_person_entry_json(9L, "bob@example.com", "hello", t0 + 4010L)], t0 + 4010L)
-  let said = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 6000L)
+  cloud_notify_said_entries(None, db, dir, owner, 2L, [cloud_notify_person_entry_json(9L, "bob@example.com", "hello", t0 + 2010L)], t0 + 2010L)
+  let said = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 4000L)
   debug_assert(said.length() == 1 && field(said[0].1[0], "kind") == "message", "a person's message in it is still pushed")
   debug_assert(db.run("UPDATE opened_chats SET led=0", []).is_ok(), "handed to its person")
-  debug_assert(session_notice_at(db, "chat:c2", "⚠️ boom", t0 + 6010L, kept, owner=Some(owner), data=dir).is_ok(), "own notice")
-  let own = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 8000L)
+  debug_assert(session_notice_at(db, "chat:c2", "⚠️ boom", t0 + 4010L, kept, owner=Some(owner), data=dir).is_ok(), "own notice")
+  let own = owner.failover.cloud_notifier.take_due_batches(db, cloud, t0 + 6000L)
   debug_assert(own.length() == 1 && field(own[0].1[0], "kind") == "failed", "a person's own chat still tells them")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
