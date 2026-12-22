@@ -15,15 +15,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     Ok(x) => x
     Err(e) => return Err(invalid_params(e))
   }
-  let agg = match o { present::ChooseOf::New => self.choose_auto_options(choose_scope_of(station), station); _ => None }
+  let agg = self.choose_auto_of(station, o)
   let now = match self.choose_now_of(station, o, auto_options=agg, auto_checked=true) {
     Ok(Some(n)) => n
     Ok(None) => return Ok(None)
     Err(e) => return Err(e)
   }
-  if o is present::ChooseOf::New {
-    if agg.is_some() { self.choose.auto_pick_stations.set(station, true) } else { self.choose.auto_pick_stations.remove(station) }
-  }
+  self.choose_note_auto_pick(station, o, agg.is_some())
   let own = now.options
   let value = now.value
   let current = now.current
@@ -42,7 +40,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let is_new = match o { present::ChooseOf::New => true; _ => false }
   let is_board = match o { present::ChooseOf::Board(_) => true; _ => false }
   let is_session = match o { present::ChooseOf::Session(_) => true; _ => false }
-  let is_preset = match o { present::ChooseOf::ConnectNew(f) => f == "preset"; _ => false }
+  let is_preset = choose_is_preset(o)
   let can_context = is_new || is_board || is_session || is_preset
   let key = choose_pick_key(station, of_name)
   // A later external change must compare against the station again once
@@ -64,7 +62,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   let draft_model_raw = picked_of("model")
   let preset_fallback_model : Option[String] = if draft_model_raw.is_none() && is_preset {
-    let (_, r0) = self.choose_on_station(station)
+    let r0 = match agg { Some(a) => a.resolve_choice(lang); None => self.choose_on_station(station).1 }
     match r0.entry {
       Some(e) => present::cj_text(e, "model")
       None => None

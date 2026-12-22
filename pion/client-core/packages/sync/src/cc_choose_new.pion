@@ -12,14 +12,7 @@ import "present"
 /// `#choice`: what station `id` of `scope` runs a new chat on, as kept (the preset picked's model where it names one),
 /// its mode the pending chat's or the device's default where the station runs Claude Code's terminal.
 fn ClientCore::choose_choice(self : ClientCore, scope_ws : String, id : String) -> base_codec::Json {
-  let kept = match self.choose_record("ws:" + scope_ws + ":station:" + id) {
-    Some(k) => k
-    None =>
-    match self.choose_record("station:" + id) {
-      Some(k) => k
-      None => base_codec::json_obj([])
-    }
-  }
+  let kept = self.choose_kept_choice(scope_ws, id)
   match self.choose_bound(scope_ws) {
     Some((_, Some(pm), _)) => return present::bound_choice(pm, kept)
     _ => ()
@@ -28,6 +21,18 @@ fn ClientCore::choose_choice(self : ClientCore, scope_ws : String, id : String) 
   // (Claude's terminal mode once its overview is read: every station talked to runs it)
   let supported = !present::cj_none(self.choose_model_overview_or_null(station))
   self.choose_with_tui(scope_ws, kept, supported)
+}
+
+/// What was last picked on station `id`, without what the new chat page adds to it.
+fn ClientCore::choose_kept_choice(self : ClientCore, scope_ws : String, id : String) -> base_codec::Json {
+  match self.choose_record("ws:" + scope_ws + ":station:" + id) {
+    Some(k) => k
+    None =>
+    match self.choose_record("station:" + id) {
+      Some(k) => k
+      None => base_codec::json_obj([])
+    }
+  }
 }
 
 fn ClientCore::choose_with_tui(self : ClientCore, scope_ws : String, kept : base_codec::Json, supported : Bool) -> base_codec::Json {
