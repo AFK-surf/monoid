@@ -349,12 +349,13 @@ let OWN_REFRESH_SLICE_US : Int64 = 16000L
 fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]], yield_first : Bool) -> Bool {
   let q = sess.refreshes
   let start = if q.own_from > q.head { q.own_from } else { q.head }
-  let taken_at = sess.telemetry.steps.taken_at
+  let steps = slot_dev(sess).telemetry.steps
+  let taken_at = steps.taken_at
   let slice_from = if taken_at > 0L { taken_at } else { pion_core_mono_us() }
   let mut at = start
   while at < q.waiting.length() {
     let rem = start - q.head + (q.waiting.length() - at)
-    if ((yield_first && app_waits()) || ((at > start || q.own_ran > 0) && (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US))) &&
+    if ((yield_first && app_waits()) || ((at > start || q.own_ran > 0 || steps.own_ran > 0) && (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US))) &&
     rem <= FRAME_REFRESHES_MOST {
       break
     }
@@ -366,6 +367,7 @@ fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]], yield
     }
     let rest = run_frame_refresh(sess, r, whole, may_yield=Some(may_yield))
     q.own_ran += 1
+    steps.own_ran += 1
     if q.epoch != sess.core.account_epoch || sess.stopped {
       q.let_go()
       return false
