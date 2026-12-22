@@ -304,7 +304,19 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host, seed: station-host-e2e-faults-0 }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -720,7 +732,18 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-sessions, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1199,7 +1222,19 @@ jobs:
         with:
           pnpm-save: 'false'
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1401,7 +1436,19 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-e2e-faults-0, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -1876,7 +1923,15 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-token }
       - name: Restore the client core's compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          # (this job builds no host, only pion/client-core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}
+      - name: Restore the client core's compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           # (this job builds no host, only pion/client-core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
@@ -2086,7 +2141,19 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-upkeep, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -2978,8 +3045,16 @@ jobs:
           exit 1
 
       - name: Cache pinned Pion toolchain
-        if: steps.plan.outputs.main_unit == 'true'
+        if: steps.plan.outputs.main_unit == 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
+          restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+      - name: Cache pinned Pion toolchain
+        if: steps.plan.outputs.main_unit == 'true' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
@@ -3342,7 +3417,16 @@ jobs:
         with: { pnpm-cache-scope: station, pnpm-save: 'false' }
 
       - name: Cache pinned Pion toolchain
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          # (pipeline.yml's natives-linux saves the same compiler under TOOLCHAIN + the host's pion.lock)
+          restore-keys: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+      - name: Cache pinned Pion toolchain
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}

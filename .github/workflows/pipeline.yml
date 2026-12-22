@@ -1012,7 +1012,7 @@ jobs:
         timeout-minutes: 1
         with: { mode: save, slot: "natives-${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
       - id: cargo-save-budget
-        if: always() && !cancelled() && github.event_name != 'merge_group' && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+        if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         run: |
           left=$((JOB_END - $(date +%s)))
           if [ "$left" -ge 35 ]; then
@@ -1030,7 +1030,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_shell*' -o -name 'stillfail_shell*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           done
-      - if: always() && !cancelled() && github.event_name != 'merge_group' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+      - if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         uses: actions/cache/save@v6
         with:
@@ -1047,7 +1047,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'libstillfail_mesh*' -o -name 'stillfail_mesh*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
-      - if: always() && !cancelled() && github.event_name != 'merge_group' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+      - if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         uses: actions/cache/save@v6
         with:
@@ -1062,7 +1062,7 @@ jobs:
             find "$d" -maxdepth 4 -type f \( -name 'stillfail-rescue*' -o -name '*.d' \) -delete 2>/dev/null || true
             find "$d" -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
-      - if: always() && !cancelled() && github.event_name != 'merge_group' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
+      - if: always() && !cancelled() && github.event_name != 'merge_group' && github.ref == 'refs/heads/main' && steps.cargo-save-budget.outputs.ok == 'true' && steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         continue-on-error: ${{ steps.build.outcome != 'success' }}
         uses: actions/cache/save@v6
         with:
@@ -1624,8 +1624,14 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - if: runner.environment != 'self-hosted'
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
+      - if: runner.environment != 'self-hosted' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
@@ -1870,8 +1876,14 @@ jobs:
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
-      - if: runner.environment != 'self-hosted'
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
+      - if: runner.environment != 'self-hosted' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
@@ -3593,7 +3605,18 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-sessions, seed: station-host }
       - name: Restore pinned host compiler
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -3853,8 +3876,15 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-macos, seed: pipeline-station-host-macos-build }
       - name: Restore pinned host compiler
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: runner.environment != 'self-hosted' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -3974,8 +4004,15 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-macos-sessions, seed: pipeline-station-host-macos }
       - name: Restore pinned host compiler
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: runner.environment != 'self-hosted' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -4107,8 +4144,15 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-macos-build, seed: pipeline-station-host-macos }
       - name: Restore pinned host compiler
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore pinned host compiler
+        if: runner.environment != 'self-hosted' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
@@ -5996,7 +6040,7 @@ jobs:
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh scripts/release.sh --beta desktop
       - uses: actions/cache/save@v6
-        if: github.event_name != 'merge_group' && steps.dmg-bg.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.dmg-bg.outputs.cache-hit != 'true'
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/dmg-bg-cache
