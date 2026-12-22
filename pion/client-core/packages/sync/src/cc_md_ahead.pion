@@ -327,6 +327,20 @@ fn MdAheadState::cancel_queue(
   (removed, kept)
 }
 
+fn compact_md_queue(items : Array[MdAheadItem], head : Int) -> Int {
+  if head >= 64 && head >= items.length() - head {
+    let rem = items.length() - head
+    for i in 0..<rem {
+      items[i] = items[head + i]
+    }
+    while items.length() > rem {
+      let _ = items.pop()
+    }
+    return 0
+  }
+  head
+}
+
 /// Remove queued `MdAhead` items for `(station, thread)` when `cache.clear` forgets that chat,
 /// so background pre-parsing never writes a forgotten chat's Markdown back into SQLite.
 fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread : Int) -> Unit {
@@ -334,10 +348,13 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
   self.md_ahead.pending_set.remove(md_pending_key(station, thread))
   if self.md_ahead.pending_set.length() == 0 { self.md_ahead.clear_pending() }
   let seen_ids : Map[String, Bool] = Map::new()
+  let was_in_u : Map[String, Bool] = Map::new()
   for i in self.md_ahead.urgent_head..<self.md_ahead.urgent.length() {
     let item = self.md_ahead.urgent[i]
     if item.station == station {
-      seen_ids.set(item.station + "\u{01}" + item.key, true)
+      let id = item.station + "\u{01}" + item.key
+      seen_ids.set(id, true)
+      was_in_u.set(id, true)
     }
   }
   for i in self.md_ahead.queue_head..<self.md_ahead.queue.length() {
@@ -370,7 +387,7 @@ fn ClientCore::md_ahead_cancel_chat(self : ClientCore, station : String, thread 
     let in_u = urgent_kept_ids.contains(id)
     let in_b = bg_kept_ids.contains(id)
     if !in_u { self.md_ahead.urgent_queued.remove(id) }
-    if !(in_u && in_b) { self.md_ahead.promoted.remove(id) }
+    if !in_b || (was_in_u.contains(id) && !in_u) { self.md_ahead.promoted.remove(id) }
     if !in_u && !in_b {
       self.md_ahead.queued.remove(id)
       self.md_ahead.replaced.remove(id)
@@ -704,6 +721,8 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
         self.md_ahead.queue_head = 0
         self.md_ahead.promoted.clear()
       }
+    } else {
+      self.md_ahead.urgent_head = compact_md_queue(self.md_ahead.urgent, self.md_ahead.urgent_head)
     }
   } else {
     self.md_ahead.queue_head = cursor
@@ -711,6 +730,8 @@ pub fn ClientCore::md_ahead_step(self : ClientCore, yield_now : () -> Bool = fn(
       self.md_ahead.queue.clear()
       self.md_ahead.queue_head = 0
       self.md_ahead.promoted.clear()
+    } else {
+      self.md_ahead.queue_head = compact_md_queue(self.md_ahead.queue, self.md_ahead.queue_head)
     }
   }
   let st_keys = touched_stations.keys()
