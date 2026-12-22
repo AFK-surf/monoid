@@ -5,12 +5,13 @@
 // station is one record (`managed_stations`: the workspace's station, its provider, the provider's id for it), which
 // creating, deleting and waking it all read: made before the provider is asked (its enrollment minted with it), the
 // provider's sandbox id noted once the provider answers, its station once the machine enrolls with that enrollment;
-// `failed` when a create went wrong after the provider was asked and what it may have made could not be deleted,
-// kept for its managers to delete again.
+// `failed` when a create went wrong after the provider was asked and what it may have made could not be deleted, or
+// when what it made ended before the machine enrolled (`starting`, `managedUnstarted`), kept for its managers to
+// delete again.
 import { digest, nowSeconds } from "../auth";
 import type { ManagedStationView, WorkspaceL4es } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { MANAGERS, fail, type Row } from "./types";
+import { ENROLLMENT_TTL_SEC, MANAGERS, fail, type Row } from "./types";
 
 /** What starts a sealed token as kept here (its version: a token written before sealing has none, `sealLegacy`). */
 export const SEALED = "sealed1:";
@@ -30,6 +31,9 @@ export type ManagedSystem = (typeof MANAGED_SYSTEMS)[number];
 
 /** What a caller of the provider needs of a binding: where it is, its workspace, the token. */
 export type L4esAccess = { url: string; org_id: number; token: string };
+
+/** A managed station still starting, as the worker settles it: its workspace's binding, null when that no longer unseals. */
+export type StartingStation = { workspace: string; managed: string; made: boolean; late: boolean; l4es: L4esAccess | null };
 
 /** Seals and unseals the binding's token (src/sealed.ts, under the Directory's env). */
 export type L4esSealer = { seal(token: string): Promise<string>; unseal(sealed: string): Promise<string | null> };
@@ -62,8 +66,8 @@ export function managedGuard(db: DirectoryDb, workspace: string, force: boolean)
 
 /** The workspace's managed stations, as every member's view lists them (the provider's ids and tokens never). */
 export function managedViews(db: DirectoryDb, workspace: string): ManagedStationView[] {
-  return db.rows("SELECT id, provider, name, size, system, station, failed, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
-    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.system === "macos" ? { system: "macos" as const } : {}), ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const } : {}), created_at: r.created_at as number }));
+  return db.rows("SELECT id, provider, name, size, system, station, failed, failed_why, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
+    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.system === "macos" ? { system: "macos" as const } : {}), ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const, ...(r.failed_why ? { failed_why: r.failed_why as string } : {}) } : {}), created_at: r.created_at as number }));
 }
 
 /** The provider and its stations, each change told to the workspace's members as a change of its view. */
@@ -190,6 +194,40 @@ export class DirectoryCompute {
     if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
     if (leftAtProvider) this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
     else this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    this.#host.changed(workspace, false, [], null, "none");
+  }
+
+  /**
+   * At most `limit` managed stations still starting (made at the provider, or begun so long ago that no answer is coming
+   * any more; not joined, not failed), the one read longest ago first, each noted as read now: what the worker asks the
+   * provider of each (l4es.ts `settleStarting`). `late`: its enrollment has run out, so it can never join.
+   */
+  async starting(limit: number): Promise<StartingStation[]> {
+    const now = nowSeconds();
+    const rows = this.#db.rows(`SELECT id, workspace, external_id, created_at FROM managed_stations
+      WHERE station IS NULL AND failed IS NULL AND provider = 'l4es' AND (external_id IS NOT NULL OR created_at <= ?)
+      ORDER BY read_at, created_at LIMIT ?`, now - ENROLLMENT_TTL_SEC, limit);
+    for (const r of rows) this.#db.run("UPDATE managed_stations SET read_at = ? WHERE id = ?", now, r.id);
+    const out: StartingStation[] = [];
+    for (const r of rows) {
+      const access = await this.#access(r.workspace as string);
+      out.push({
+        workspace: r.workspace as string,
+        managed: r.id as string,
+        made: r.external_id !== null,
+        late: (r.created_at as number) <= now - ENROLLMENT_TTL_SEC,
+        l4es: access?.token ? { ...access, token: access.token } : null,
+      });
+    }
+    return out;
+  }
+
+  /** Its sandbox ended, or its enrollment ran out, before it joined: `failed`, and `why`. Joined meanwhile, it is not. */
+  managedUnstarted(workspace: string, id: string, why: string): void {
+    const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
+    if (!row) return;
+    if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+    this.#db.run("UPDATE managed_stations SET failed = 1, failed_why = ?, enrollment = NULL WHERE workspace = ? AND id = ?", why, workspace, id);
     this.#host.changed(workspace, false, [], null, "none");
   }
 

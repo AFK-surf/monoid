@@ -15,6 +15,7 @@ import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
 import type { L4esAccess, ManagedSize, ManagedSystem } from "./directory/l4es";
 import { MANAGED_SIZES, MANAGED_SYSTEMS } from "./directory/l4es";
+import { ENROLLMENT_TTL_SEC } from "./directory/types";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
@@ -457,23 +458,25 @@ const SANDBOX_RESPONSE_BYTES = 256 * 1024;
 const SANDBOX_READ_MS = 3_000;
 const WHY_BYTES = 1024;
 
-/**
- * Hub's last wake attempt found the sandbox up or still starting at L4ES while its station never connected: why, from
- * the sandbox as L4ES keeps it (its state, failure and last stop's diagnostics), in one line of at most `WHY_BYTES`
- * holding neither the binding's token nor the wake's target (Hub `cloud_wake.safe_detail` keeps such a line
- * out of the workspace's records); null when L4ES does not say.
- */
-async function sandboxWhy(found: L4esAccess & { managed: string }, target: string): Promise<string | null> {
-  let data: Record<string, unknown>;
+/** A managed station's sandbox as L4ES keeps it: its answer's status and body, null when L4ES did not answer. */
+async function readSandbox(l4es: L4esAccess, managed: string): Promise<{ status: number; data: Record<string, unknown> } | null> {
   try {
-    const got = await l4esCall(found, "GET", `/api/workspaces/${found.org_id}/sandboxes/${encodeURIComponent(sandboxName(found.managed))}`, undefined, { maximum: SANDBOX_RESPONSE_BYTES, timeoutMs: SANDBOX_READ_MS });
-    if (got.status !== 200 || typeof got.data.state !== "string") return null;
-    data = got.data;
+    return await l4esCall(l4es, "GET", `/api/workspaces/${l4es.org_id}/sandboxes/${encodeURIComponent(sandboxName(managed))}`, undefined, { maximum: SANDBOX_RESPONSE_BYTES, timeoutMs: SANDBOX_READ_MS });
   } catch {
     return null;
   }
+}
+
+/**
+ * Why a sandbox brought no station up, from its read (its state, failure and last stop's diagnostics), in one line of
+ * at most `WHY_BYTES` holding neither the binding's `token` nor a wake's `target` (Hub `cloud_wake.safe_detail` keeps
+ * such a line out of the workspace's records); null when L4ES does not say.
+ */
+function sandboxWhy(got: Awaited<ReturnType<typeof readSandbox>>, token: string, target = ""): string | null {
+  if (got?.status !== 200 || typeof got.data.state !== "string") return null;
+  const { data } = got;
   // (a line naming the token or the target is left out, the rest kept)
-  const leaks = (value: string) => value.includes(found.token) || (target !== "" && value.includes(target));
+  const leaks = (value: string) => value.includes(token) || (target !== "" && value.includes(target));
   const flat = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
   // (its lifecycle revision and data status tell a sandbox stopping and starting again, its volume not mounting, from
   // one that runs a station that does not connect: its diagnostics are fixed labels, and none after a clean stop)
@@ -497,6 +500,33 @@ async function sandboxWhy(found: L4esAccess & { managed: string }, target: strin
   // (cut at `WHY_BYTES`, a character cut in two dropped)
   const why = new TextDecoder().decode(whole.subarray(0, WHY_BYTES)).replace(/\uFFFD$/, "");
   return leaks(why) ? null : why;
+}
+
+/** The stations still starting that one minute of the cron reads at L4ES. */
+const STARTING_READS = 16;
+/** The states of a sandbox L4ES starts again only as it is asked to: a station not joined by then never will. */
+const ENDED = new Set(["stopped", "failed", "lost", "deleted"]);
+
+/**
+ * The serverless stations still starting, each settled as `failed` with why once its sandbox ended at L4ES (no machine
+ * for it in time, a boot that failed) or is gone there, or once its enrollment ran out: L4ES tells nobody, and nothing
+ * else would ever end 启动中. Run by the cron's minute. Bound: at most `STARTING_READS` stations a minute, one read each
+ * (two for a sandbox not found), none once a station joined or failed, which its enrollment's hour makes certain.
+ */
+export async function settleStarting(env: Env): Promise<void> {
+  const dir = env.DIRECTORY.getByName("primary");
+  for (const { workspace, managed, made, late, l4es } of await dir.managedStarting(STARTING_READS)) {
+    const got = l4es && (await readSandbox(l4es, managed));
+    let why = l4es && sandboxWhy(got, l4es.token);
+    let ended = got?.status === 200 && ENDED.has(String(got.data.state));
+    // (a 404 is also what a workspace the token's member is no longer in answers: `removeAtL4es`)
+    if (l4es && made && got?.status === 404 && (await l4esCall(l4es, "GET", `/api/workspaces/${l4es.org_id}/volumes`).catch(() => null))?.status === 200) {
+      ended = true;
+      why = "L4ES no longer has its sandbox";
+    }
+    if (ended) await dir.managedUnstarted(workspace, managed, why ?? "L4ES ended its sandbox");
+    else if (late) await dir.managedUnstarted(workspace, managed, `The station did not join within ${ENROLLMENT_TTL_SEC / 60} minutes${why ? `; ${why}` : ""}`);
+  }
 }
 
 const refuse = (status: number, code: string, error: string) => reply({ status: "failed", code, error }, status);
@@ -551,7 +581,7 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
       typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
     if (last && (state === "running" || state === "waking" || state === "pending")) {
-      const why = await sandboxWhy(found, target);
+      const why = sandboxWhy(await readSandbox(found, found.managed), found.token, target);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }
     return reply({

@@ -975,6 +975,14 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.managedFailed(workspace, id, leftAtProvider);
   }
 
+  managedStarting(limit: number) {
+    return this.#compute.starting(limit);
+  }
+
+  managedUnstarted(workspace: string, id: string, why: string) {
+    return this.#compute.managedUnstarted(workspace, id, why);
+  }
+
   managedDeleting(sub: string, workspace: string, id: string) {
     return this.#compute.deleting(sub, workspace, id);
   }
