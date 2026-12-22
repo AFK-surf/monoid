@@ -363,6 +363,7 @@ exit "$NOTARY"`);
       now() { echo 0; }
       secs() { echo 0; }
       core_of_bundle() { :; }
+      skydive_entitlements() { :; }
       codesign() { echo Identifier=App; }
       spctl() { :; }
       python3() { [ "$1" = -c ] || return "$NOTARY"; }
