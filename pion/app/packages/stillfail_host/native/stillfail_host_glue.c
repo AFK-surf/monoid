@@ -419,6 +419,15 @@ static void *pion_sfnoel_recap_worker_trampoline(void *arg) {
 }
 #endif
 
+/* macOS's alone (stillfail_browser_mac.m): elsewhere no page is taken from the framework (src/person_browser.pion). */
+#if !defined(__APPLE__) || TARGET_OS_IPHONE
+int32_t pion_sf_open_past_hidden_browser(const char *url, int64_t n) {
+    (void)url;
+    (void)n;
+    return 0;
+}
+#endif
+
 /* Lazily spawns the dedicated background GPU worker thread for the Christmas recap scene.
  * Detached and lives until process exit (reused across recap sessions, sleeping on its channel
  * while idle) so the UI thread never blocks on teardown; 8 MiB stack avoids iOS/macOS 512 KiB

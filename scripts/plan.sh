@@ -226,7 +226,7 @@ decide() {
   # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
   # own files changed.
   check_mac=false
-  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh)|ios-bundle\.sh)$|pion/app/native/(apple_product|push_lang)\.h$|pion/app/ios/|client/i18n/(push-notice-vectors\.json|brand\.ts)$|web/src/push-notice\.ts$|shared/plain\.ts$|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac)(_test)?\.m$|pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
+  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-notify-(test\.m|corpus\.mjs|gate\.sh)|ios-bundle\.sh)$|pion/app/native/(apple_product|push_lang)\.h$|pion/app/ios/|client/i18n/(push-notice-vectors\.json|brand\.ts)$|web/src/push-notice\.ts$|shared/plain\.ts$|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac|browser_mac)(_test)?\.m$|pion/app/packages/stillfail_host/native/stillfail_host_pushed_apple(_test)?\.m$|pion/client-core/packages/core_abi/native/(core_pion|core_watch_test)\.c$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
   # (all 8 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false
