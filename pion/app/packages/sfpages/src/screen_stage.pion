@@ -647,7 +647,7 @@ fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
     (settings::field(access, "capture") == Some(codec::Json::False) || settings::field(access, "control") == Some(codec::Json::False))
     let linux_setup = os.starts_with("linux") && settings::text(access, "help") == "linux-desktop"
     let ks : Array[String] = []
-    if phase == "ended" || phase == "denied" || phase == "failed" {
+    if phase == "ended" || phase == "away" || phase == "denied" || phase == "failed" {
       if granting {
         ks.push("grants")
       }
@@ -676,6 +676,13 @@ fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
         box.box(fn(a) {
           sf::style_node(a, fn() { screen_over_keys() }, loc="src/sfpages/screen_stage.pion@stillfail")
           a.wraps(.Is(Some(ui::Space::S2.px())), reverse=true, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+          let reopen = fn() {
+            // (a view waiting for its device is still open: let go of, so the list is read again)
+            if s.phase_now() == "away" {
+              s.pause(s.src)
+            }
+            s.open(s.src)
+          }
           match picked {
             "grants,again" => {
               sf::button_node(a, fn() { sf::t("web-pages.screen.toGrants") }, fn() {
@@ -683,16 +690,16 @@ fn screen_over_node(o : view::View, pg : ScreenPage) -> Unit {
                 sfbase::open_page(.Setting(settings::Route::Station(s.station)))
               }, tone=.Ink, loc="src/sfpages/screen_stage.pion@stillfail")
               |> ignore
-              sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, fn() { s.open(s.src) }, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+              sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, reopen, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
             }
             "linux,again" => {
               sf::button_node(a, fn() { sf::t("web-pages.screen.linuxSetup") }, fn() {
                 ui::open_url("https://github.com/AFK-surf/monoid/blob/main/docs/linux-desktop-setup.md") |> ignore
               }, tone=.Ink, loc="src/sfpages/screen_stage.pion@stillfail")
               |> ignore
-              sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, fn() { s.open(s.src) }, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+              sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, reopen, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
             }
-            _ => sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, fn() { s.open(s.src) }, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
+            _ => sf::button_node(a, fn() { sf::t("web-pages.screen.again") }, reopen, tone=.Plain, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
           }
         }, loc="src/sfpages/screen_stage.pion@stillfail")
         |> ignore

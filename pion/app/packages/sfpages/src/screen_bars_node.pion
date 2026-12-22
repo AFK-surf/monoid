@@ -436,11 +436,11 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
   let u = pg.u
   let narrow = fn() { view_narrow(p, u) }
   p.reacts(narrow, fn(n) { u.narrow_bar = n })
-  // (a login screen opened until it is gone (`until_gone`) closes its side tab as soon as phase becomes "gone"; keep
+  // (a login screen opened until it is gone (`until_gone`) closes its side tab as soon as phase becomes "gone" or "away"; keep
   // its bar in place while the panel slides shut instead of yanking 48px out from over the stage mid-slide)
   let closing_gone = fn() {
     match u.at {
-      Some(at) => at.until_gone && s.phase_now() == "gone"
+      Some(at) => at.until_gone && (s.phase_now() == "gone" || s.phase_now() == "away")
       Option::None => false
     }
   }
