@@ -96,6 +96,7 @@ pub struct SaidWalk {
   groups_j : sql::SqlParam
   exclude : String
   exclude_led : Bool
+  mine_only : Bool
   post_filter : Option[(String) -> Bool]
   limit : Int
   part_sql : String
@@ -125,7 +126,7 @@ pub fn said_walk(
   post_filter : Option[(String) -> Bool] = None,
   char_groups : Array[Array[String]] = [],
   include_archived : Bool = false, after_ms : Option[Int64] = None, before_ms : Option[Int64] = None,
-  allow_empty_words : Bool = false, force_post : Bool = false,
+  allow_empty_words : Bool = false, force_post : Bool = false, mine_only~ : Bool = false,
 ) -> SaidWalk {
   let terms = said_terms(words, post_filter.is_some())
   let unique : Array[String] = []
@@ -139,7 +140,8 @@ pub fn said_walk(
     }
   }
   let has_groups = terms.needs_post && terms.unicode_cased && char_groups.length() > 0
-  let extra_where = if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }
+  let extra_where = (if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }) +
+  (if mine_only { " AND c.mine = 1" } else { "" })
   let scoped = if project.is_some() { extra_where + " AND coalesce(c.project, '') = ?11" } else { extra_where }
   let match_sql = said_match_sql(scoped, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups, include_archived, after_ms, before_ms)
   let run_post = post_filter.is_some() && (terms.needs_post || force_post)
@@ -148,7 +150,7 @@ pub fn said_walk(
     exact_j: search_words_json(terms.exact),
     ik_j: search_words_json(terms.ik),
     groups_j: if has_groups { search_char_groups_json(char_groups) } else { sql::SqlParam::Text("[]") },
-    exclude, exclude_led, project,
+    exclude, exclude_led, mine_only, project,
     post_filter: if run_post { post_filter } else { None },
     limit,
     part_sql: sql_said_part_with(match_sql, run_post, false),
@@ -166,7 +168,7 @@ pub fn SaidWalk::fresh(self : SaidWalk) -> SaidWalk {
   SaidWalk::{
     include_archived: self.include_archived, after_ms: self.after_ms, before_ms: self.before_ms,
     stations: self.stations, exact_j: self.exact_j, ik_j: self.ik_j, groups_j: self.groups_j,
-    project: self.project, exclude: self.exclude, exclude_led: self.exclude_led, post_filter: self.post_filter,
+    project: self.project, exclude: self.exclude, exclude_led: self.exclude_led, mine_only: self.mine_only, post_filter: self.post_filter,
     limit: self.limit, part_sql: self.part_sql, recent_sql: self.recent_sql, earlier_sql: self.earlier_sql, again_sql: self.again_sql,
     station_at: 0, before_thread: SAID_START, before_seq: 0,
     time_index: None, fallback: false, before_at: None, prefix: [],
