@@ -514,7 +514,7 @@ fn cap_decide(
   }
   if !pinned && !returning {
     let listed = parse_session_profiles(row)
-    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key)) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
       Ok(next_p) if next_p.id != prof_id => {
         match cap_account_state(w_opt, snap, owner, cfg, next_p.id, key) {
           Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {

@@ -426,7 +426,7 @@ fn handoff_is_locally_exhausted(
   if on_own && !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model, among~, snap~) {
     return false
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], tried, false, only_paid=only_paid, moving=true, snap~, speed=text_column(row, "speed")) {
     Ok(_) => false
     Err(_) => true
   }
@@ -445,6 +445,7 @@ fn handoff_admit_local(
   ws : String,
   // (asked `subscriptionOnly`: a station left with billed-per-use keys alone refuses, so its asker tries the next)
   subscription_only~ : Bool = false, exact~ : Bool = false,
+  speed~ : String = "",
 ) -> Result[(String, station_drivers::Profile), String] {
   // A model change waits in cap_queue on its next turn.
   if !exact {
@@ -456,12 +457,12 @@ fn handoff_admit_local(
   }
   let snap = Some(ProfileStatusSnapshot::load(db))
   if exact {
-    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~) {
+    match select_profile_with_config(w_opt,db,owner,cfg,home,now_ms,runtime,model,Some(ws),[],[],true,only_paid=subscription_only,uncapped=true,moving=false,snap~, speed~) {
       Ok(p) => return Ok((runtime,p))
       Err(_) => return Err("no usable account on target station")
     }
   }
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~) {
     Ok((rt, prof)) => Ok((rt, prof))
     Err(_) if subscription_only => Err("no usable subscription account on target station")
     Err(_) => Err("no usable account on target station")

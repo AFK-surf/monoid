@@ -387,7 +387,7 @@ fn execute_cross_station_handoff_with(
   let out_path = handoff_out_path(job.data, job.key)
   let mut last_err = "all candidate stations refused handoff"
   let (surface,channel,ts) = if job.threads.length() > 0 { (job.threads[0].surface, job.threads[0].channel, job.threads[0].thread_ts) } else { ("","","") }
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,job.connect,surface,channel,ts)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,job.connect,surface,channel,ts,speed=job.speed)
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed

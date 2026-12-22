@@ -91,11 +91,11 @@ fn ClientCore::choose_may_have_auto_pool(self : ClientCore, ws : String) -> Bool
   false
 }
 
-fn ClientCore::choose_auto_pool_active(self : ClientCore, ws : String, station : String, allow_any : Bool = false) -> Option[Array[base_codec::Json]] {
+fn ClientCore::choose_auto_pool_active(self : ClientCore, ws : String, station : String, allow_any : Bool = false, allow_bound : Bool = false) -> Option[Array[base_codec::Json]] {
   if choose_hub_workspace(station) != "" { return None }
   let kept = self.choose_kept(ws)
   let picked = self.choose_picked_one(ws)
-  if picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return None }
+  if !allow_bound && picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return None }
   if !choose_can_assign(kept, picked) { return None }
   if !self.choose_may_have_auto_pool(ws) { return None }
   guard self.choose_online(ws) is Ok((up, _)) else { return None }
@@ -252,11 +252,13 @@ fn ClientCore::choose_auto_pool_options(self : ClientCore, ws : String, pool : A
   AutoOptions::{ options, sources, pool, choice, by_key }
 }
 
-fn ClientCore::choose_auto_options(self : ClientCore, ws : String, station : String, allow_any : Bool = false) -> Option[AutoOptions] {
-  guard self.choose_auto_pool_active(ws, station, allow_any=allow_any) is Some(pool) else { return None }
+fn ClientCore::choose_auto_options(self : ClientCore, ws : String, station : String, allow_any : Bool = false, allow_bound : Bool = false) -> Option[AutoOptions] {
+  guard self.choose_auto_pool_active(ws, station, allow_any=allow_any, allow_bound=allow_bound) is Some(pool) else { return None }
   let raw = self.choose_auto_raw_choice(ws, pool)
   let a = self.choose_auto_pool_options(ws, pool, raw)
-  if self.choose_auto_matches(pool, raw).length() > 0 { return Some(a) }
+  let is_bound = allow_bound && (match self.choose_bound(ws) { Some((_, Some(_), _)) => true; _ => false })
+  if self.choose_auto_matches(pool, raw, exact_runtime=is_bound).length() > 0 { return Some(a) }
+  if is_bound { return None }
   let target = self.choose_auto_default_target(ws, pool, raw, [], built=Some(a.sources))
   match target {
     Some((_, r)) => Some(AutoOptions::{ ..a, choice: auto_clean_choice(present::picked_value(r)) })
@@ -357,10 +359,11 @@ fn auto_binding(choice : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([("model", present::cj_at(choice, "model")), ("runtime", present::cj_at(choice, "runtime"))])
 }
 
-fn ClientCore::choose_auto_matches(self : ClientCore, pool : Array[base_codec::Json], choice : base_codec::Json) -> Array[base_codec::Json] {
+fn ClientCore::choose_auto_matches(self : ClientCore, pool : Array[base_codec::Json], choice : base_codec::Json, exact_runtime : Bool = false) -> Array[base_codec::Json] {
   if present::cj_text(choice, "model").is_none() { return [] }
   let binding = auto_binding(choice)
-  for pm in [binding, present::cj_without(binding, "runtime")] {
+  let bindings = if exact_runtime { [binding] } else { [binding, present::cj_without(binding, "runtime")] }
+  for pm in bindings {
     let hits : Array[base_codec::Json] = []
     for row in pool {
       let st = row_text(row, "station")
