@@ -99,7 +99,7 @@ fn stop_waiting_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, key : Str
 }
 
 fn is_waiting_in_db(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT 1 FROM turns WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap'))", [base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM turns WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')))", [base_codec::json_str(key)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
@@ -244,7 +244,7 @@ fn stop_wait_in_tx(t : sql_db::Db, key : String, refill : Bool) -> Result[Bool, 
   let n = t.run_outflow_session(
     "UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' " +
     "WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) " +
-    "AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail='other: session_cap') OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))",
+    "AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')) OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))",
     [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })],
     key,
   )?

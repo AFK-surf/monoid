@@ -810,6 +810,7 @@ pub struct Resilience {
   circuit_open_after_failures : Double
   circuit_half_open_after_ms : Double
   circuit_close_after_successes : Double
+  max_calls_per_hour : Option[Int]
 }
 
 ///| `penalize` marks every candidate of an over-share requester with the same cost: it orders requests against each
@@ -956,6 +957,10 @@ pub fn policy_of(v : form::Json) -> Policy {
       circuit_open_after_failures: jnum(r, "circuitOpenAfterFailures", 3.0),
       circuit_half_open_after_ms: jnum(r, "circuitHalfOpenAfterMs", 60000.0),
       circuit_close_after_successes: jnum(r, "circuitCloseAfterSuccesses", 2.0),
+      max_calls_per_hour: match jget(r, "maxCallsPerHour") {
+        Some(form::Json::Num(n)) if is_finite(n) && n >= 1.0 && n <= 2147483647.0 && n.to_int().to_double() == n => Some(n.to_int())
+        _ => None
+      },
     },
     fair_share: FairShare::{
       max_share: jnum(f, "perRequesterMaxShare", 1.0),

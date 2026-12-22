@@ -278,7 +278,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if startup_stall > 0L { sleep_ms(w, startup_stall.to_int()) }
     // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
     link_transcripts(data,host_native::station_text(w, data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
-    let counter = UsageCounter::new(); let lengths = remoting.events.transcript_lengths(); let skills_sync = AgentSkillsSyncer::new()
+    let counter = UsageCounter::new(hourly=Some(owner.failover.hourly_calls)); let lengths = remoting.events.transcript_lengths(); let skills_sync = AgentSkillsSyncer::new()
     let traces_cfg = telemetry_traces_cfg(w, data)
     let traces_enabled = !(traces_cfg is Some(Bool(false)))
     let traces_tail = !(traces_cfg is Some(Bool(true)))
@@ -485,6 +485,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let _ = comma_bridge.index_kept.fetch_add(1)
       spawn(s,fn() -> Unit { run_comma_indexes(w,s,data,comma_bridge,plane) })
       spawn(s,fn() -> Unit { run_comma_relayed(w,s,comma_bridge,plane,stop) })
+      match sched_any_hourly_cap_configured(db) {
+        Ok(true) => owner.failover.hourly_calls.request_refresh(enable=true)
+        Ok(false) => ()
+        Err(e) => io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + e)
+      }
       counter.changed("")
       match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
       let cards_roster = watch_rosters_for_cards(s,plane,box)
@@ -632,7 +637,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           if switched { let _ = owner.switching.remove(key) }
           // (a person's afresh stopped it before it said a state: never said stopped, rotated, gone on with after)
           let afreshed = match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed,lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
+          let rate_stopped = match owner.failover.rate_cap_stops.get(key) {
+            Some((t, p, used, lim)) if t == turn => {
+              let _ = owner.failover.rate_cap_stops.remove(key)
+              Some((p, used, lim))
+            }
+            _ => None
+          }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
+          match rate_stopped {
+            Some((p, used, lim)) => rate_cap_pause_after_stop(w,db,owner,key,run.thread_id,p,used,lim,owner.wall_ms(w))
+            None => ()
+          }
           hub_actions_mark_dirty(owner.data, owner.wall_ms(w))
           // (gone on with only once its context was rotated: never in the old one)
           let rotated = clear_after_stopped(w,db,owner,key,turn)
@@ -641,7 +657,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events.end_live(key)
           let _ = lengths.request_refresh(key)
           // (an afresh whose context could not be rotated starts nothing in the old one: what waits stays waiting)
-          if !afreshed || rotated {
+          if rate_stopped.is_none() && (!afreshed || rotated) {
             let _ = try_compact_to_cap(w,s,engine,db,owner,key)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
@@ -696,6 +712,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if stall_on != "" && fs_exists(w, stall_on) { while true { sleep_ms(w, 60000) } }
         watch.at_sub(SUB_STORE_DRAIN)
         let counted = store_watch.drain(copies, counter, comma_bridge)
+        enforce_hourly_cap_running(w, db, owner, owner.wall_ms(w))
         sync_owner_read_procs(owner)
         engine.tr.drain()
         // (a local Claude login's read the wait pool, full, did not take: asked again, claude_handed.pion)
@@ -2211,6 +2228,10 @@ fn actor_handle_ended_with(
   // (and a change of its run, only for this turn ending stopped: session_actions.pion `switched_go_on`)
   match owner.switching.get(key) {
     Some(t) if t != turn || owner.stopping.get(key) != Some(turn) || owner.suspending.get(key) == Some(turn) => { let _ = owner.switching.remove(key) }
+    _ => ()
+  }
+  match owner.failover.rate_cap_stops.get(key) {
+    Some((t, _, _, _)) if t != turn || owner.stopping.get(key) != Some(turn) || owner.suspending.get(key) == Some(turn) => { let _ = owner.failover.rate_cap_stops.remove(key) }
     _ => ()
   }
   if owner.stopping.get(key) == Some(turn) {

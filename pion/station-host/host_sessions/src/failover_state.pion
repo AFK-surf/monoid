@@ -72,6 +72,11 @@ struct FailoverState {
   // Per-TurnOwner FIFO queue for sessions paused by per-account `maxConcurrentSessions` caps.
   in_flight_claims : Map[String, (String, Int64)]
   cap_queue : CapQueue
+  // Background trailing-60m booked call count per account (`accountResilience.maxCallsPerHour`).
+  hourly_calls : HourlyCalls
+  mut hourly_calls_seen_rev : Int64
+  // session_key -> (turn, profile, used, limit) for running turns stopped mid-turn by `RATE_CAP_REACHED`.
+  rate_cap_stops : Map[String, (String, String, Int, Int)]
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
   // Direct actor-thread ephemeral SSE sink (used by `cloud_notify_billed_fallback_for` so a full mailbox never drops it).
@@ -171,6 +176,9 @@ fn FailoverState::new() -> FailoverState {
     sched_signals: None,
     in_flight_claims: Map::new(),
     cap_queue: CapQueue::new(),
+    hourly_calls: HourlyCalls::new(),
+    hourly_calls_seen_rev: 0L,
+    rate_cap_stops: Map::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     tell_live: None,
     refill_failures: Map::new(),
