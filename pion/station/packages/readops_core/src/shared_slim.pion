@@ -48,7 +48,7 @@ fn shared_slim_row_with(row : base_codec::Json, fingerprint : (base_codec::Json)
   let mut edit = false
   for f in fields {
     match f.0 {
-      "opened" | "openedCounts" | "openedDigest" | "answered" | "card" | "decision" | "need" => { edit = true; break }
+      "opened" | "openedCounts" | "openedDigest" | "answered" | "answeredBy" | "card" | "decision" | "need" => { edit = true; break }
       _ => ()
     }
   }
@@ -56,7 +56,7 @@ fn shared_slim_row_with(row : base_codec::Json, fingerprint : (base_codec::Json)
   let kept : Array[(String, base_codec::Json)] = []
   for f in fields {
     match f.0 {
-      "opened" | "openedCounts" | "openedDigest" | "answered" => ()
+      "opened" | "openedCounts" | "openedDigest" | "answered" | "answeredBy" => ()
       "decision" if same_ask(row, f.1) => ()
       "card" | "decision" | "need" => kept.push((f.0, slim_ask(f.1)))
       _ => kept.push(f)

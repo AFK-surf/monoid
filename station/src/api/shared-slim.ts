@@ -11,10 +11,11 @@ const object = (v: unknown): v is Row => v !== null && typeof v === "object" && 
 const messageKeys = new Set(["text", "author", "authorName", "agentIdentity", "ts", "createdAt", "editedAt"]);
 
 export function sharedSlimRow(row: Row): Row {
-  if (!["opened", "openedCounts", "openedDigest", "answered", "card", "decision", "need"].some((key) => Object.hasOwn(row, key))) return row;
+  if (!["opened", "openedCounts", "openedDigest", "answered", "answeredBy", "card", "decision", "need"].some((key) => Object.hasOwn(row, key))) return row;
   const { opened, card, decision } = row;
   const out = { ...row };
   delete out.answered;
+  delete out.answeredBy;
   delete out.opened;
   delete out.openedCounts;
   delete out.openedDigest;

@@ -603,7 +603,7 @@ fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
   let mut need : Option[base_codec::Json] = None
   for field in fields {
     match field.0 {
-      "answered" => has_answered = true
+      "answered" | "answeredBy" => has_answered = true
       "card" => card = Some(field.1)
       "decision" => decision = Some(field.1)
       "need" => need = Some(field.1)
@@ -639,7 +639,7 @@ fn slim_chat_asks(row : base_codec::Json) -> base_codec::Json {
   let kept : Array[(String, base_codec::Json)] = []
   for field in fields {
     match field.0 {
-      "answered" => ()
+      "answered" | "answeredBy" => ()
       "decision" => if !drop_decision { kept.push(("decision", decision.unwrap_or(field.1))) }
       "card" => kept.push(("card", card.unwrap_or(field.1)))
       "need" => kept.push(("need", need.unwrap_or(field.1)))

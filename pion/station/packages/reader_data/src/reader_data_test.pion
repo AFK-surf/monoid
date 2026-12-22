@@ -157,3 +157,30 @@ test "data reads and checkpoints use only the connection still held for that ope
   assert(data_connection(classify_ask("{}"), reading, writer).is_none())
   assert(data_connection(classify_ask("{\"op\":\"meter\"}"), reading, writer).is_none())
 }
+
+test "reader_data: changed_inner_args forwards outer now when inner omits or nulls it" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      Ok(j) => j
+      Err(e) => panic("parse fixture: " + e)
+    }
+  }
+  let forwarded = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":1797200000000,\"args\":{\"viewer\":{\"email\":\"lin@example.com\"},\"slim\":true}}"))
+  assert(base_codec::json_stringify(forwarded) == "{\"viewer\":{\"email\":\"lin@example.com\"},\"slim\":true,\"now\":1797200000000}")
+  let replaced_null = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":42,\"args\":{\"slim\":true,\"now\":null}}"))
+  assert(base_codec::json_stringify(replaced_null) == "{\"slim\":true,\"now\":42}")
+  let kept_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":99,\"args\":{\"now\":12,\"slim\":true}}"))
+  assert(base_codec::json_stringify(kept_inner) == "{\"now\":12,\"slim\":true}")
+  let from_null = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":77,\"args\":null}"))
+  assert(base_codec::json_stringify(from_null) == "{\"now\":77}")
+  let omitted_outer = changed_inner_args(parse("{\"op\":\"sharedChats\",\"args\":{\"slim\":true}}"))
+  assert(base_codec::json_stringify(omitted_outer) == "{\"slim\":true}")
+  let null_outer_obj = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":null,\"args\":{\"slim\":true}}"))
+  assert(base_codec::json_stringify(null_outer_obj) == "{\"slim\":true}")
+  let null_outer_null_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":null,\"args\":null}"))
+  assert(base_codec::json_stringify(null_outer_null_inner) == "null")
+  let arr_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":55,\"args\":[1,2]}"))
+  assert(base_codec::json_stringify(arr_inner) == "[1,2]")
+  let scalar_inner = changed_inner_args(parse("{\"op\":\"sharedChats\",\"now\":55,\"args\":\"raw\"}"))
+  assert(base_codec::json_stringify(scalar_inner) == "\"raw\"")
+}
