@@ -58,11 +58,35 @@ fn resolve_handoff_connect_host(
   let (kid, korg) = connect_known_of(cid, here)
   let remote_opt = remote_connect_of(data, cid)
   let local_opt = local_connect_entry(data, cid)
+  // 1. Read `connects-directory.json` latest claim up front so directory-only connects keep routing metadata.
+  let dir_claim = host_upkeep::directory_claim_of(data, ws, kid, korg)
   let base_desc = match remote_opt {
     Some((_, d)) => d
     None => match local_opt {
       Some(e) => build_connect_described(e, ws, "", surface_team_of(fallback_surface))
-      None => base_codec::json_obj([("workspace", base_codec::json_str(ws))])
+      None => match dir_claim {
+        Some(c) if field(c, "kind") != "" => {
+          let fs : Array[(String, base_codec::Json)] = [
+            ("workspace", base_codec::json_str(ws)),
+            ("kind", base_codec::json_str(field(c, "kind"))),
+          ]
+          let mode = field(c, "mode")
+          if mode != "" { fs.push(("mode", base_codec::json_str(mode))) }
+          let name = field(c, "name")
+          if name != "" { fs.push(("name", base_codec::json_str(name))) }
+          let team = field(c, "team")
+          if team != "" { fs.push(("team", base_codec::json_str(team))) }
+          let bot_image = field(c, "botImage")
+          if bot_image != "" { fs.push(("botImage", base_codec::json_str(bot_image))) }
+          // `build_connect_described` and `stations_of_entry` carry the station allowlist under `stations`.
+          match base_codec::json_get(c, "allowlist") {
+            Some(Arr(xs)) if xs.length() > 0 => fs.push(("stations", base_codec::json_arr(xs)))
+            _ => ()
+          }
+          base_codec::json_obj(fs)
+        }
+        _ => base_codec::json_obj([("workspace", base_codec::json_str(ws))])
+      }
     }
   }
   let find_remote_hub_cid = fn() -> String {
@@ -91,8 +115,6 @@ fn resolve_handoff_connect_host(
     }
     ""
   }
-  // 1. Check `connects-directory.json` latest claim first.
-  let dir_claim = host_upkeep::directory_claim_of(data, ws, kid, korg)
   match dir_claim {
     Some(c) => {
       let holder = field(c, "holder")
@@ -887,6 +909,7 @@ fn handle_cross_station_handoff_done(
       complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,outcome.error,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
     }
     None => {
+      log_handoff_refusal(Some(w), outcome.key, outcome.reason + "_failed", handoff_outcome_log_err(outcome.error))
       if (outcome.reason == "rate_limit" || outcome.reason == "auth") && outcome.turn != "" {
         // (no station had a subscription free: the turn goes on here on a billed-per-use key, if one is left)
         let settled = if outcome.reason == "auth" {
