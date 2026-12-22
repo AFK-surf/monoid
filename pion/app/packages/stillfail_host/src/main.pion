@@ -3,7 +3,8 @@
 // Startup sequence:
 //   0. Pre-`main` constructor `stillfail_host_pre_init` enters Pion MT mode before any
 //      package's `init_consts()` runs so core globals are immortalized.
-//   1. `host::install()` installs `invar/packages/host` (Metal / GTK4 / D3D11 / Android).
+//   1. `host::install()` installs `invar/packages/host` (Metal / GTK4 / D3D11 / Android); on macOS the pages it opens
+//      go past a browser with no window (`person_browser.pion`).
 //   2. `sf_assets_native` + `sfapp_assets_native` register embedded icons & fonts.
 //   3. `sql_native::install()` answers the core's SQLite in the process (`pion/client-core/packages/sql_native`).
 //   4. `pion_stillfail_host_attach()` ensures Pion MT mode (idempotent / fallback on MSVC),
@@ -34,6 +35,7 @@ fn main() -> Unit {
   // (and `sfnoel_threep`'s background GPU worker entry, invoked by `pion_sfnoel_spawn_recap_worker`)
   let _ = sfnoel_threep::pion_sfnoel_recap_worker_entry
   host::install()
+  pages_past_hidden_browser()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
   // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any; where the host
