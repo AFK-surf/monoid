@@ -596,11 +596,11 @@ fn append_ui_and_net_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "screen",
-      "The screens of this station a person can see and drive from their still.fail app (this machine's display; tabs of the station's browser; the iOS Simulators booted on this Mac), each with who is viewing or controlling it now and the link that opens it there. When a person has to act on one (log in, solve a captcha, approve a prompt), post its link on its own line with chat_post kind=need_human and end your turn; call this again to see whether someone is on it. To operate one yourself, use the computer tool with its id.",
+      "The screens of this station a person can see and drive from their still.fail app (this machine's display; tabs of the station's browser; the iOS Simulators booted on this Mac), each with who is viewing or controlling it now and the link that opens it there. When a person needs to act on one (log in, approve a prompt, captcha), post its link on its own line with chat_post kind=need_human; call this again to check who is on it. To operate one yourself, use computer with its id.",
       s_obj(
         [
           ("id", s_str("One screen's id (desktop, browser:<targetId>, simulator:<udid>); default: all of them")),
-          ("action", s_str_enum(["list", "take_control", "disconnect", "watch_only", "disconnect_all"], "list (default). The others act on people's views of the screen `id`, and only when a person asked for it in this chat (\"you take control\"): never by your own choice to get past being refused input. take_control makes every person's view watch only (its picture goes on), so your input by coordinates goes through; they take it back with one tap. disconnect and watch_only act on one `view`; disconnect_all ends every person's view.")),
+          ("action", s_str_enum(["list", "take_control", "disconnect", "watch_only", "disconnect_all"], "list (default). The others act on people's views of `id`; ask the controlling person for approval in this chat before using them. take_control makes views watch-only (they can take control back with one tap); disconnect and watch_only act on one `view`; disconnect_all ends all views.")),
           ("view", s_str("A view's id, from `on` in the list.")),
         ],
         [],
@@ -730,7 +730,7 @@ fn append_ui_and_net_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "browser",
-      "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; a captcha or consent: give a person the tab with `screen`.",
+      "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; to let a person act on a tab directly, share it with `screen`.",
       s_obj(
         [
           ("action", s_str_enum(["endpoint", "tabs", "status", "stop", "open", "close"], "Default endpoint. open, close: Farview's.")),
@@ -842,7 +842,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "login",
-      "Log this station in to a command-line tool, when a command fails for want of a login (401, an expired token) or a person asks. command: the tool's own login command, with its browser or device-code option where it has one (skill stillfail-login says which, and what to avoid). You drive the command: each answer shows its screen and what to do next. Never type a password or token (a prompt asking for one is refused), and take the answers that leave the OS keychain alone: nobody here can answer its dialog. The login is machine-wide: every chat's agent on this station uses it.",
+      "Log this station in to a command-line tool, when a command fails for want of a login (401, an expired token) or a person asks. command: the tool's own login command, with its browser or device-code option where it has one (skill stillfail-login says which, and what to avoid). You drive the command: each answer shows its screen and what to do next. Non-echo password/token prompts are rejected by `login` (use browser/device-code login or ask the user how to authenticate), and skip OS keychain prompts since no desktop dialog can answer them here. The login is machine-wide: every chat's agent on this station uses it.",
       s_obj(
         [
           ("command", str_or_arr("Start: the tool's own login command, as a line (gh auth login) or words.")),
@@ -851,7 +851,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("input", s_str("With id: text typed at its prompt (a key, e.g. enter, follows only if given).")),
           ("key", s_str_enum(["enter", "up", "down", "left", "right", "tab", "backspace", "ctrl-c"], "With id: a key pressed (after input, if both).")),
           ("cancel", s_bool("With id: end that login.")),
-          ("paste", s_bool("With id: true when its page hands out a code to paste back here (\"enter the verification code\"): the card gets a field for the person; you never type it. false removes it. Only after a page to open; never for a password or token.")),
+          ("paste", s_bool("With id: true when its page hands out a code to paste back here (\"enter the verification code\"): the card adds a code field for the person. false removes it. Use only after a page to open (not for passwords or tokens).")),
           ("station", s_str("Another station of the workspace (name or id) the command runs on; give it with id too. Left out: this station.")),
         ],
         [],
@@ -1068,7 +1068,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "sign_in",
-      "Get this chat's browser signed in to a website: the one way to ask for it. A sign-in your person keeps in their vault for the site is asked for on a card; with none kept, first open the site's sign-in page in this chat's browser (the `browser` tool), then call this: a card has them sign in, and you never see what they typed. It does not wait: you are told here when the page has left its sign-in, and what to do then (done, stuck, or cancel when no longer needed). Never ask for a password or code in the chat, nor post the tab's screen for a sign-in yourself. Skill stillfail-browser (Sign-ins) says the rest: passkeys, a sign-in that ran out.",
+      "Get this chat's browser signed in to a website: the one way to ask for it. A sign-in your person keeps in their vault for the site is asked for on a card; with none kept, first open the site's sign-in page in this chat's browser (the `browser` tool), then call this: a card has them sign in, and you never see what they typed. It does not wait: you are told here when the page has left its sign-in, and what to do then (done, stuck, or cancel when no longer needed). Prefer this card flow over asking for credentials in chat or posting the tab's screen. Skill stillfail-browser (Sign-ins) covers passkeys and expired sign-ins.",
       s_obj(
         [
           ("site", s_str("The site's host (github.com).")),
@@ -1089,11 +1089,11 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "secret_list",
-      "List vault secrets you may ask to use (name, about, delivery modes, hosts), your active grants, and vault status. Never returns values. Pass other_workspaces: true (with reason) ONLY when the user explicitly asks for a personal secret from another workspace. Missing credential: use secret_save (never ask in chat); wrong or obsolete: secret_delete. Skill stillfail-vault.",
+      "List vault secrets you may ask to use (name, about, delivery modes, hosts), your active grants, and vault status. Never returns values. Ask the secret owner for approval before passing other_workspaces: true (with reason). Prefer secret_save for missing credentials; secret_delete removes obsolete ones. Skill stillfail-vault.",
       s_obj(
         [
           ("person", person_prop()),
-          ("other_workspaces", s_bool("Ask the person to list their personal secrets from other workspaces for this chat. ONLY true when the user explicitly asks for a personal secret from another workspace.")),
+          ("other_workspaces", s_bool("Ask the person to list their personal secrets from other workspaces for this chat. Get the secret owner's approval first.")),
           ("reason", s_str("Required when other_workspaces is true: why you need to browse their personal secrets in other workspaces, in their language.")),
           ("workspace", s_str("Optional with other_workspaces: hint of which workspace name or id to look in.")),
         ],

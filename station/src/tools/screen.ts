@@ -10,12 +10,12 @@ import type { Tool } from "./mcp.ts";
 export const SCREEN = {
   name: "screen",
   description:
-    "The screens of this station a person can see and drive from their still.fail app (this machine's display; tabs of the station's browser; the iOS Simulators booted on this Mac), each with who is viewing or controlling it now and the link that opens it there. When a person has to act on one (log in, solve a captcha, approve a prompt), post its link on a line of its own with chat_post kind=need_human and end your turn; call this again to see whether someone is on it. To see and operate one yourself, use the computer tool with its id.",
+    "The screens of this station a person can see and drive from their still.fail app (this machine's display; tabs of the station's browser; the iOS Simulators booted on this Mac), each with who is viewing or controlling it now and the link that opens it there. When a person needs to act on one (log in, approve a prompt, captcha), post its link on a line of its own with chat_post kind=need_human; call this again to check who is on it. To see and operate one yourself, use computer with its id.",
   inputSchema: {
     "type": "object",
     "properties": {
       "id": { "type": "string", "description": "One screen's id (desktop, browser:<targetId>, simulator:<udid>); default: all of them" },
-      "action": { "type": "string", "enum": ["list", "take_control", "disconnect", "watch_only", "disconnect_all"], "description": "list (default). The others act on people's views of the screen `id`, and only when a person asked for it in this chat (\"you take control\"): never by your own choice to get past being refused input. take_control makes every person's view only look, its picture going on, so your input by coordinates goes through; they take it back with one tap. disconnect and watch_only act on one `view`; disconnect_all ends every person's view." },
+      "action": { "type": "string", "enum": ["list", "take_control", "disconnect", "watch_only", "disconnect_all"], "description": "list (default). The others act on people's views of `id`; ask the controlling person for approval in this chat before using them. take_control makes views watch-only (they can take control back with one tap); disconnect and watch_only act on one `view`; disconnect_all ends all views." },
       "view": { "type": "string", "description": "A view's id, from `on` in the list." }
     },
     "additionalProperties": false

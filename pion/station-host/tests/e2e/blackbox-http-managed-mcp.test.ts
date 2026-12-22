@@ -762,4 +762,4 @@ test("blackbox HTTP: a station in no workspace refuses its chats' calls of outsi
 
 /// What a refused outward call says (station/src/tools/mcp.ts `UNBOUND_REFUSAL`).
 const UNBOUND_REFUSAL =
-  "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it does not post to chats or Slack, call Slack, or start jobs. Nothing was sent. Stop here and do not retry: when the station is back in its workspace, the interrupted work resumes and you can post then.";
+  "Refused: this station is not in a still.fail workspace right now (it was removed from it, or has not joined one), so it cannot post to chats or Slack, call Slack, or start jobs. Nothing was sent. Ask a workspace owner or admin to re-add this station; once it rejoins, interrupted work resumes and you can post then.";
