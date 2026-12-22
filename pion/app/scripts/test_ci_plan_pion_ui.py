@@ -674,6 +674,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/mac-sign-station-tar.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/web-app.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/beta.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/window-globals-baseline.json", {"ui_check"}, {"ui_check"}),

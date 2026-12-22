@@ -29,6 +29,10 @@ planTest("the station and its Mac bundle follow the updater's release inputs", (
   }
 });
 
+planTest("what signs the station's Mac programs publishes the station again", (checkPlan) => {
+  checkPlan(".github/sign-station.sh", {}, (flags) => assert.equal(flags.station, "true"));
+});
+
 planTest("a station host source change runs both the queue host and the Windows station checks", (checkPlan) => {
   const file = "pion/station-host/host_main/src/actors.pion";
   checkPlan(file, { GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: "refs/heads/gh-readonly-queue/main/pr-1" }, (queue) => {
