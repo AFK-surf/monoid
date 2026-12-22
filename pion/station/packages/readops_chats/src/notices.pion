@@ -1208,6 +1208,18 @@ fn is_led(db : sql_db::Db, key : base_codec::Json) -> Result[Bool, readops_core:
   }
 }
 
+/// Whether what went wrong is a compaction: one only a person starts (theirs in the chat, or a lower cap in settings), no
+/// turn of the chat's work, so of a led chat too it is told the person, its leader hearing nothing of it.
+fn is_compact_failed(code : Option[base_codec::Json]) -> Bool {
+  match code {
+    Some(c) => match readops_core::json_val(c, "key") {
+      Some(base_codec::Json::Str(k)) => k == "station.notice.compactFailed"
+      _ => false
+    }
+    None => false
+  }
+}
+
 /// `notices.ts` `saidNotices`.
 /// Workspace membership filtering of `to` (including member-mention emails) happens in cloud's `pushTargets`
 /// (`cloud/src/directory/stations.ts`), since stations do not hold the full workspace member email roster.
@@ -1359,7 +1371,10 @@ pub fn said_notices(
     None
   } else {
     match is_led(db, session) {
-      Ok(led) => if led { None } else { wrong }
+      Ok(led) => match wrong {
+        Some((_, _, code)) if led && !is_compact_failed(code) => None
+        _ => wrong
+      }
       Err(e) => return Err(e)
     }
   }

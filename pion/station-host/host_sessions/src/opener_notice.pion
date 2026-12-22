@@ -49,17 +49,18 @@ fn session_archived(db : sql_db::Db, key : String) -> Bool {
 }
 
 // The turn under way in session `key`, archived just now, ends as stopped, never as failed (`actor_handle_ended_with`).
-// Its opener is told here, where who archived it is known: one an agent archived was stopped by no person, unless a
-// person had stopped it already. One that had said it was done is told as it ends (`archived_after_done`).
+// Its opener is told here, where who archived it is known: what the turn had asked for, else that it was stopped, but
+// not of one an agent archived, stopped by no person, unless a person had stopped it already. One that had said it was
+// done is told as it ends (`archived_after_done`).
 fn stop_turn_as_archived(db : sql_db::Db, owner : TurnOwner, key : String, by_person~ : Bool) -> Unit {
   let run = match owner.active.get(key) { Some(r) => r; None => return }
   if run.turn == "" { return }
   let stopped = owner.stopping.get(key) == Some(run.turn) && !owner.switching.contains(key) && !owner.clearing.contains(key)
   let _ = owner.switching.remove(key)
   owner.stopping.set(key,run.turn)
-  if run.compact || (!by_person && !stopped) { return }
+  if run.compact { return }
   match (owner.opener,stopped_opener_state(db,key,run.turn)) {
-    (Some(tell),(state,words)) if state != "all_done" => tell(run.turn,key,state,words)
+    (Some(tell),(state,words)) if state != "all_done" && (state != "stopped" || by_person || stopped) => tell(run.turn,key,state,words)
     _ => ()
   }
 }

@@ -29,8 +29,10 @@ test "a turn its chat's archive stops is no failure, and its opener hears who st
     ("a1", "", "agent", "aborted", []),
     ("a2", "all_done", "agent", "completed", ["a2 all_done why"]),
     ("a3", "waiting", "agent", "aborted", []),
+    ("a4", "need_help", "agent", "aborted", ["a4 need_human why"]),
     ("p1", "", "person", "aborted", ["p1 stopped "]),
     ("p2", "all_done", "person", "completed", ["p2 all_done why"]),
+    ("p3", "need_help", "person", "aborted", ["p3 need_human why"]),
     ("s1", "", "stop", "aborted", ["s1 stopped "]),
     ("s2", "", "stop+agent", "aborted", ["s2 stopped "]),
   ]
