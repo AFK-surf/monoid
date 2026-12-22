@@ -787,5 +787,5 @@ pub fn run_local_search_with(
 }
 
 fn local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {
-  run_local_search(w, db, data, stop, viewer, raw)
+  run_local_search(w, db, data, stop, viewer, raw, source="tool")
 }
