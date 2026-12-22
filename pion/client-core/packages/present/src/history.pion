@@ -96,7 +96,11 @@ fn agents_of_entry(
     if !is_agent_tool(tool_name(raw_tool)) && !raw_tool.starts_with("MCP Tool ") {
       return next_label
     }
-    let (name, parsed) = call_args(raw_tool, hw_s(e, "text"))
+    let raw_text = hw_s(e, "text")
+    if raw_tool.starts_with("MCP Tool ") && !is_agent_tool(tool_name(raw_tool.slice(9, raw_tool.length()))) && !hf_may_contain_agent_tool(raw_text) {
+      return next_label
+    }
+    let (name, parsed) = call_args(raw_tool, raw_text)
     if !is_agent_tool(name) {
       return next_label
     }
@@ -269,9 +273,15 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
   project_history(held, from, cx, memo, None, None)
 }
 
-fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None) -> HistoryPage {
+fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> HistoryPage {
   let lang = cx.lang
-  match memo { Some(m) => match m.take_page(held, from, cx, log) { Some(page) => return page; None => () }; None => () }
+  match memo {
+    Some(m) => {
+      hf_prefetch_memo_deps(m, cx, md_preload, prefetch_chat_titles)
+      match m.take_page(held, from, cx, log) { Some(page) => return page; None => () }
+    }
+    None => ()
+  }
   let (carried, timeline, known) = history_projection(held, from, cx, memo, log)
   let base = from + carried
   let items : Array[ItemAt] = []
@@ -532,8 +542,9 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
   }
   for p in cx.slack_names { named.push(p) }
   let mentions_of = fn(text : String) -> String { mentions(text, named, cx.members) }
+  let prep = hf_prepare_render(items, base, read, steps, unsent_of, cx, known, memo, station_name, mentions_of, md_preload, prefetch_chat_titles)
   let place = history_places(cx, workspaces, items.length() + (match prefix { Some(p) => p.keys.length(); None => 0 }))
-  let render = fn(it : ItemAt, inputs : HistoryInputs, after : Option[String]) -> base_codec::Json {
+  let render = fn(it : ItemAt, idx : Int, inputs : HistoryInputs, after : Option[String]) -> base_codec::Json {
     let md_of = fn(text : String) -> (base_codec::Json, String) {
       let value = (cx.md_of)(text)
       match memo { Some(m) if !m.fixed_markdown => inputs.markdown.push((text, value.0, value.1)); _ => () }
@@ -552,11 +563,16 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     match it.item {
       HistItem::Received(ri) => {
         kind = "received"
-        let (messages, said0) = parse_prompt(hw_s(timeline[ri], "text"))
-        let (tasks, note) = parse_tasks(said0)
-        let notices : Array[Option[HistNotice]] = []
-        for m in messages {
-          notices.push(if m.station { hw_notice(m.text, station_name, lang) } else { None })
+        let pre = prep.received.get(idx)
+        let (messages, tasks, note, notices) = match pre {
+          Some(p) => (p.messages, p.tasks, p.note, p.notices)
+          None => {
+            let (ms, s0) = parse_prompt(hw_s(timeline[ri], "text"))
+            let (ts, nt) = parse_tasks(s0)
+            let ns : Array[Option[HistNotice]] = []
+            for m in ms { ns.push(if m.station { hw_notice(m.text, station_name, lang) } else { None }) }
+            (ms, ts, nt, ns)
+          }
         }
         let task_rows : Array[base_codec::Json] = []
         for task in tasks {
@@ -624,6 +640,16 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
           let m = messages[k]
           let from_of = fn(name : String, slack_user : Option[String], bound : Bool) -> base_codec::Json {
             base_codec::json_obj([("name", base_codec::json_str(name)), ("slackUser", hi_opt(slack_user)), ("bound", base_codec::json_bool(bound))])
+          }
+          match pre {
+            Some(p) => {
+              match hf_render_prepped_msg(p.prepped[k], m, k, messages.length(), cx, inputs, from_of, place, md_only_of) {
+                Some(row) => shown_messages.push(row)
+                None => ()
+              }
+              continue
+            }
+            None => ()
           }
           match notices[k] {
             Some(HistNotice::Event(_, _, _, _, _, _)) => continue
@@ -732,7 +758,10 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
         kind = "post"
         let a = read.call(steps[s].call).pair.1
         let pk = hs_arg_str(a, "kind")
-        let said = mentions_of(hs_arg_str(a, "text").unwrap_or(""))
+        let said = match prep.post_texts.get(idx) {
+          Some(s) => s
+          None => mentions_of(hs_arg_str(a, "text").unwrap_or(""))
+        }
         let is_failed = failed_of(steps[s])
         let unsent = unsent_of(steps[s])
         let md = md_only_of(said)
@@ -875,20 +904,29 @@ fn project_history(held : Array[base_codec::Json], from : Int, cx : HistoryConte
     let inputs = HistoryInputs::{ markdown: [], names: [], local_names: [] }
     let after = if i > 0 { hi_task_started(items[i - 1], steps, read) } else { None }
     let out = match memo {
-      None => render(it, inputs, after)
+      None => render(it, i, inputs, after)
       Some(m) => {
         let key = base + it.first
-        let deps = history_deps(it, base, read, steps, unsent_of)
-        match after {
-          Some(k) => deps.push(base_codec::json_str("after\n" + k))
-          None => ()
+        let deps = if prep.active { prep.deps_cache[i] } else {
+          let d = history_deps(it, base, read, steps, unsent_of)
+          match after {
+            Some(k) => d.push(base_codec::json_str("after\n" + k))
+            None => ()
+          }
+          d
         }
-        let item = match m.items.get(key) {
-          Some(old) if hi_inputs_equal(deps, old.deps) && old.inputs.current(cx, Some(known)) => old
-          _ => {
-            m.made += 1
-            let out = render(it, inputs, after)
-            HistoryShown::{ deps, inputs, out, final: out, turn: None }
+        let item = if prep.active {
+          match prep.reused[i] {
+            Some(old) => old
+            None => match m.items.get(key) {
+              Some(old) if !prep.miss_checked[i] && hi_inputs_equal(deps, old.deps) && hf_inputs_rest_current(old.inputs, cx) => old
+              _ => { m.made += 1; let o = render(it, i, inputs, after); HistoryShown::{ deps, inputs, out: o, final: o, turn: None } }
+            }
+          }
+        } else {
+          match m.items.get(key) {
+            Some(old) if hi_inputs_equal(deps, old.deps) && old.inputs.current(cx, Some(known)) => old
+            _ => { m.made += 1; let o = render(it, i, inputs, after); HistoryShown::{ deps, inputs, out: o, final: o, turn: None } }
           }
         }
         next.set(key, item)
@@ -1085,14 +1123,14 @@ pub fn present_history(live : base_codec::Json, cx : HistoryContext, memo : Opti
   hi_present(live, cx, memo, log, None)
 }
 
-fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None) -> base_codec::Json {
+fn hi_present(live : base_codec::Json, cx : HistoryContext, memo : Option[HistoryMemo], log : Option[TimelineLog], workspaces : Option[PlaceWorkspaces], md_only : Option[(String) -> base_codec::Json] = None, md_preload : Option[(Array[String]) -> Unit] = None, prefetch_chat_titles : Option[(Array[String]) -> Unit] = None) -> base_codec::Json {
   let lang = cx.lang
   let held = match log { Some(source) => source.entries; None => hw_arr(live, "timeline") }
   let from = match log {
     Some(source) => source.segment.from
     None => match hw_num(live, "first") { Some(f) => f.to_int(); None => 0 }
   }
-  let page = project_history(held, from, cx, memo, log, workspaces, md_only=md_only)
+  let page = project_history(held, from, cx, memo, log, workspaces, md_only=md_only, md_preload=md_preload, prefetch_chat_titles=prefetch_chat_titles)
   let base = page.base
   let mut shown = page.shown
   if cx.turn_open && shown.length() > 0 && hi_is_open_wait(shown[shown.length() - 1]) {
@@ -1382,6 +1420,8 @@ pub fn history_topic_value(
   slack_names : Array[(String, String)] = [],
   memo : Option[HistoryMemo] = None,
   log : Option[TimelineLog] = None,
+  md_preload : Option[(Array[String]) -> Unit] = None,
+  prefetch_chat_titles : Option[(Array[String]) -> Unit] = None,
 ) -> base_codec::Json {
   let session = hw_at(detail, "session")
   let threads = hw_arr(detail, "threads")
@@ -1425,5 +1465,5 @@ pub fn history_topic_value(
     lang,
     brand,
   }
-  hi_present(cj_with(live, "usage", usage_now(session_state::raw_session(session), live)), cx, memo, log, Some(workspaces), md_only=md_only)
+  hi_present(cj_with(live, "usage", usage_now(session_state::raw_session(session), live)), cx, memo, log, Some(workspaces), md_only=md_only, md_preload=md_preload, prefetch_chat_titles=prefetch_chat_titles)
 }
