@@ -741,7 +741,7 @@ test("a chat the policy places on its connect's own station, which then has no a
     const bound = chat.mention();
     await given("begun on the standby", () => running(w.b.data) === 1, () => `${JSON.stringify(chat.said(bound))}\n${state()}`);
     assert.deepEqual([made(w.a.data), made(w.b.data)], [[], ["acct-bound"]], "placed again: on the standby's account of that name");
-    assert.match(ra.up.err(), /has no account for it; asking the policy again/, "the main station said it asked the policy again");
+    await given("the main station said it asked the policy again", () => /has no account for it; asking the policy again/.test(ra.up.said()), state);
     assert.deepEqual(chat.said(bound).filter((t) => /can't be reached/.test(t)), [], "its thread is not told a station is away");
     // Two messages at once that name their model (so they keep to no account the connect binds): the main station
     // has an account for them with 8 sessions free, and a cap of 1 session of its own. Each is placed while the
