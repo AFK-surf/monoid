@@ -452,7 +452,7 @@ test "the shortcut tray grows cleanly at 1.6x and 2.0x text scales and reports i
       r.t.set_font_scale(scale)
       desktop_live(r)
       tray_button(r)
-      let expected_over = tray_rect(r).3 + ui::Space::S1.px()
+      let expected_over = tray_rect(r).3 + (if w <= h { ui::Space::S1.px() } else { ui::Space::S2.px() })
       if !(tray_rect(r).3 > keys_tray_h) { panic("tray should grow taller at large text scale") }
       if !((r.ui().tray_over() - expected_over).abs() < 0.01) {
         panic("tray_over mismatch: got=\{r.ui().tray_over()} expected=\{expected_over}")
