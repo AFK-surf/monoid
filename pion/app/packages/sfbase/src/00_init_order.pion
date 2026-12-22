@@ -2518,6 +2518,11 @@ pub let chats_typed_lookup : signals::Ref[(codec::Json) -> Option[core_bus::Type
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let chat_typed_decode : signals::Ref[(core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_) { codec::Json::Null })
 
+/// Incremental variant of `chat_typed_decode` that reuses unchanged nodes from `(prev_raw, prev_codec)` when decoding
+/// `next_raw` (the app's host: `core::bus_json_to_codec_prev`); defaults to `chat_typed_decode`.
+// monoid-process-global: installed once by the app host, for the one core every window reads
+pub let chat_typed_decode_prev : signals::Ref[(core_bus::BusJson, codec::Json, core_bus::BusJson) -> codec::Json] = signals::ref_new(fn(_, _, next) { (chat_typed_decode.v)(next) })
+
 /// The messages of a chat handed typed beside a subscription's keyed list of its `messages` (the app's host:
 /// `core::typed_messages_beside`); none where no host hands any.
 // monoid-process-global: installed once by the app host, for the one core every window reads

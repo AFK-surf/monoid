@@ -350,3 +350,49 @@ test "what a running chat's tick, its card and its last read of messages handed 
   ct_must(chat_typed_decoded.v - d0 == 1, "the card alone read: " + (chat_typed_decoded.v - d0).to_string())
   local_sending.remove(r.station + "\u{1}" + r.session)
 }
+
+///|
+test "ChatMessages::typed_json uses chat_typed_decode_prev on streaming updates and keeps fallback compatibility" {
+  let old_dec = chat_typed_decode.v
+  let old_prev = chat_typed_decode_prev.v
+  chat_typed_decode.v = ctw_codec
+  let prev_calls = signals::ref_new(0)
+  chat_typed_decode_prev.v = fn(prev_raw, prev_j, next_raw) {
+    prev_calls.v += 1
+    let next_j = ctw_codec(next_raw)
+    if prev_j is codec::Json::Object(pm) && next_j is codec::Json::Object(nm) &&
+    collections::ordered_map_get_mapkey(pm, "md") is Some(codec::Json::Array(p_md)) &&
+    collections::ordered_map_get_mapkey(nm, "md") is Some(codec::Json::Array(n_md)) {
+      let _ = prev_raw
+      if p_md.length() > 0 && n_md.length() > 0 && p_md[0].stringify() == n_md[0].stringify() {
+        n_md[0] = p_md[0]
+      }
+    }
+    next_j
+  }
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  let ms = chat_messages_typed_of(signals::keyed_list(), typed_list)
+  let m0 = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"a\",\"md\":[[\"p\",[\"prefix\"]],[\"p\",[\"tail0\"]]]}"))
+  let m1 = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"ab\",\"md\":[[\"p\",[\"prefix\"]],[\"p\",[\"tail1\"]]]}"))
+  typed_list.put("[1,null]", m0)
+  let d0 = chat_typed_decoded.v
+  guard ms.raw("[1,null]") is Some(codec::Json::Object(j0)) else { panic("j0") }
+  guard collections::ordered_map_get_mapkey(j0, "md") is Some(codec::Json::Array(md0)) else { panic("md0") }
+  ct_must(chat_typed_decoded.v - d0 == 1 && prev_calls.v == 0, "initial decode uses chat_typed_decode")
+  typed_list.put("[1,null]", m1)
+  guard ms.raw("[1,null]") is Some(codec::Json::Object(j1)) else { panic("j1") }
+  guard collections::ordered_map_get_mapkey(j1, "md") is Some(codec::Json::Array(md1)) else { panic("md1") }
+  ct_must(chat_typed_decoded.v - d0 == 2 && prev_calls.v == 1, "streaming update calls chat_typed_decode_prev once")
+  ct_must(physical_equal(md1[0], md0[0]), "unchanged md node pointer preserved")
+
+  // Default fallback compatibility when chat_typed_decode_prev is reset to delegate to chat_typed_decode
+  chat_typed_decode_prev.v = fn(_, _, next) { (chat_typed_decode.v)(next) }
+  let m2 = core_bus::typed_chat_msg(ctw_base("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"abc\",\"md\":[[\"p\",[\"prefix\"]],[\"p\",[\"tail2\"]]]}"))
+  typed_list.put("[1,null]", m2)
+  guard ms.raw("[1,null]") is Some(codec::Json::Object(j2)) else { panic("j2") }
+  ct_must(chat_typed_decoded.v - d0 == 3, "fallback decode still counted")
+  ct_must(collections::ordered_map_get_mapkey(j2, "text") == Some(codec::Json::String("abc")), "fallback decoded new text")
+
+  chat_typed_decode.v = old_dec
+  chat_typed_decode_prev.v = old_prev
+}

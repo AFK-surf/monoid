@@ -37,6 +37,7 @@ fn keyed_of(chat : codec::Json) -> signals::KeyedList[String, codec::Json] {
 /// (@core.Sub::typed_messages): each read on the core's thread (core_bus::typed_chat_msg), read into JSON as it is read.
 fn typed_messages_of(chat : codec::Json) -> sfbase::ChatMessages {
   sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
   let list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
   let keys : Array[String] = []
   let vals : collections::OrderedMap[String, core_bus::TypedChatMsg] = collections::ordered_map_new()

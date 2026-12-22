@@ -43,6 +43,14 @@ pub fn chat_typed_json(m : core_bus::TypedChatMsg) -> codec::Json {
 }
 
 ///|
+/// Message `m` that came typed read into the app's JSON from its previous reading `(prev_m, prev_j)` (the host's
+/// `chat_typed_decode_prev`), counted (chat_typed_decoded).
+pub fn chat_typed_json_prev(prev_m : core_bus::TypedChatMsg, prev_j : codec::Json, m : core_bus::TypedChatMsg) -> codec::Json {
+  chat_typed_decoded.v += 1
+  (chat_typed_decode_prev.v)(prev_m.raw, prev_j, m.raw)
+}
+
+///|
 /// The messages of chat value `v` as JSON: its `messages` where it came as JSON; where it came typed, each of its
 /// messages read into JSON (chat_typed_json) where it was not read before (chat_typed_jsons_last: the same message the
 /// same JSON), the same array for the same view.
