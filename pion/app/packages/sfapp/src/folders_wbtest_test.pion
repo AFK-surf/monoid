@@ -499,6 +499,41 @@ test "folders: a tidy-up whose new folders no station made moves nothing into th
 }
 
 ///|
+test "folders: opening a folder new chat on a phone resets stale fresh state" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let created = signals::ref_new(false)
+  let take_stations : Array[String] = []
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, cb) {
+      if name == "composer.take" {
+        take_stations.push(settings::text(Some(params), "station"))
+      }
+      if name == "newChat.create" {
+        created.v = true
+      }
+      (base.call)(name, params, cb)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::fresh.made.set("s-stale-other-ws")
+  sfpages::folder_new_chat("ws1", "board")
+  t.run_for(ui::move_most_ms)
+  if sfbase::fresh.made.untracked() != "" { panic("folder_new_chat must reset fresh.made") }
+  if !(sfbase::app.nav.top() is .NewChat) { panic("expected NewChat") }
+  t.type_text("hello folder")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !created.v { panic("expected newChat.create after folder_new_chat") }
+  if take_stations.is_empty() || !take_stations[0].starts_with("ws1/") {
+    panic("expected composer.take for ws1, got: \{take_stations.join(",")}")
+  }
+}
+
+///|
 test "folders: a press and a short sideways move on a mouse's row open it, never drag it" {
   let (t, src) = folder_desk("projects-arc")
   let title = "首页的列表改成按天分组"

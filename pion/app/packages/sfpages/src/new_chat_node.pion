@@ -1466,11 +1466,19 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     return
   }
   let v = signals::untracked(on.view)
-  // (its chat made already, its words not gone: they go again to the station it was made on, whichever the page shows)
-  let made = signals::untracked(fn() { fresh.made.get() })
+  // (its chat made already, its words not gone: they go again to the station it was made on, whichever the page shows;
+  // never reuse a chat made in another workspace, whose station mismatches this draft's workspace and fails auth_stale)
+  let mut made = signals::untracked(fn() { fresh.made.get() })
   if made != "" && sends.made_key == made && sends.made_at != "" {
-    new_send_at(on, sends.made_at, if sends.made_name == "" { name } else { sends.made_name }, d)
-    return
+    if settings::workspace_of(sends.made_at) == on.w.id {
+      new_send_at(on, sends.made_at, if sends.made_name == "" { name } else { sends.made_name }, d)
+      return
+    }
+    fresh.made.set("")
+    sends.made_key = ""
+    sends.made_at = ""
+    sends.made_name = ""
+    made = ""
   }
   // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
   // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
