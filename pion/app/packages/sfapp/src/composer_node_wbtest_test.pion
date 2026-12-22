@@ -700,6 +700,7 @@ fn cn_box_tall(t : ui::Tester) -> Double {
 test "made as nodes: opened and let go whole though their first frame comes late, or reaches the screen late" {
   let t = fake_core([], platform=0)
   t.set_window_hz(0, 60.0)
+  t.set_frame_period(1000.0 / 60.0)
   t.run_for(ui::move_most_ms)
   let near = fn(what : String, tall : Double, want : Double) {
     if (tall - want).abs() > 1.0 {
@@ -722,14 +723,17 @@ test "made as nodes: opened and let go whole though their first frame comes late
     t.frame_late(80.0)
     t.frame_at(t.time() + stall)
     near("opened, its first frame \{stall.to_string()} ms on", cn_box_tall(t), shut)
+    // (the next as late as said: a frame on from it, 80 ms after its time)
     let at = t.time()
-    t.frame_at(at + 80.0)
-    near("opened, its first frame late to the screen", cn_box_tall(t), shut)
+    t.frame_at(at + 80.0 + 1000.0 / 60.0)
+    let first = cn_box_tall(t)
+    if !(first >= shut && first < shut + (open - shut) * 0.2) { panic("opened, its first frame late to the screen: \{dmath::format_double_shortest(first)} tall") }
     t.frame_late(0.0)
     t.frame_at(at + 80.0 + sfpages::composer_shape_ms / 4.0)
     let quarter = cn_box_tall(t)
     if !(quarter > shut + 10.0 && quarter < open - 2.0) { panic("a quarter on: \{dmath::format_double_shortest(quarter)} tall") }
-    t.frame_at(at + 80.0 + sfpages::composer_shape_ms)
+    // (the rest of its way, a frame at a time)
+    t.run_for(sfpages::composer_shape_ms)
     near("opened", cn_box_tall(t), open)
     t.run_for(ui::move_most_ms)
     // (let go: its moment come due in a frame `stall` late)
@@ -739,7 +743,7 @@ test "made as nodes: opened and let go whole though their first frame comes late
     t.run_for(sfpages::composer_shape_ms * 2.0)
     near("let go", cn_box_tall(t), shut)
   }
-  // (its second frame so late that its first start would have it over: moved on by as much as one frame may be)
+  // (its second frame so late that its first start would have it over: moved on by as late as it was)
   press()
   t.frame_late(150.0)
   t.frame_at(t.time() + 50.0)
@@ -760,6 +764,77 @@ test "made as nodes: opened and let go whole though their first frame comes late
   while t.time() < seen + sfpages::composer_shape_ms * 2.0 {
     near("opened and let go unseen", cn_box_tall(t), shut)
     t.frame()
+  }
+}
+
+///|
+test "made as nodes: opened, let go and turned back whole though any frame of it comes late" {
+  let t = fake_core([], platform=0)
+  for hz in [60.0, 120.0] {
+    let period = 1000.0 / hz
+    t.set_window_hz(0, hz)
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1")).field
+    let press = fn() { collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { field.focus() }) }
+    let open = cn_box_tall(t)
+    t.ctx().blur()
+    t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+    let shut = cn_box_tall(t)
+    if !(open - shut > 30.0) { panic("opened \{dmath::format_double_shortest(open)}, let go \{dmath::format_double_shortest(shut)}") }
+    // (a frame `gap` after the one before; how far the box went in it)
+    let step = fn(gap : Double) {
+      let was = cn_box_tall(t)
+      t.frame_at(t.time() + gap)
+      (cn_box_tall(t) - was).abs()
+    }
+    // (a frame goes no further than one on time does where its host says it is late, nor than 40 ms where it says
+    // nothing, whatever came before it)
+    let told = fn(what : String, went : Double, most : Double) {
+      if went > (open - shut) * most { panic("\{what} at \{hz.to_string()} Hz: went \{dmath::format_double_shortest(went)} in a frame") }
+    }
+    for stall in [50.0, 100.0, 200.0, 700.0] {
+      for k in [1, 2, 4] {
+        for said in [false, true] {
+          // (its first frame, then the `k`th after it `stall` late, said so before the one it follows, as what hears it
+          // runs ahead of the frame's own clock)
+          let play = fn(what : String, to : Double) {
+            for i in 0..40 {
+              if said && i == k - 1 { t.frame_late(stall - period) }
+              let late = i == k
+              told("\{what}, frame \{(i + 1).to_string()}, \{stall.to_string()} ms at \{k.to_string()}, said \{said.to_string()}", step(if late { stall } else { period }), if late && !said { 0.4 } else { 0.2 })
+            }
+            if (cn_box_tall(t) - to).abs() > 1.0 { panic("\{what} at \{hz.to_string()} Hz: at rest \{dmath::format_double_shortest(cn_box_tall(t))} tall, not \{dmath::format_double_shortest(to)}") }
+          }
+          press()
+          play("opened", open)
+          t.ctx().blur()
+          t.frame_at(t.time() + sfpages::let_go_ms - period)
+          play("let go", shut)
+        }
+      }
+      // (let go, and pressed again a stall after a frame of its way: back from what was seen of it)
+      press()
+      for _ in 0..40 {
+        step(period) |> ignore
+      }
+      t.ctx().blur()
+      t.frame_at(t.time() + sfpages::let_go_ms - period)
+      for _ in 0..4 {
+        step(period) |> ignore
+      }
+      let was = cn_box_tall(t)
+      if !(was > shut + 5.0 && was < open - 2.0) { panic("on its way: \{dmath::format_double_shortest(was)} tall") }
+      collections::opt_unwrap(ui::view_tree()).event(t.time() + stall, fn() { field.focus() })
+      told("turned back \{stall.to_string()} ms on", step(stall), 0.4)
+      for _ in 0..40 {
+        told("turned back", step(period), 0.2)
+      }
+      t.ctx().blur()
+      t.run_for(sfpages::let_go_ms + sfpages::composer_shape_ms * 2.0)
+    }
+    press()
+    t.run_for(ui::move_most_ms)
   }
 }
 
