@@ -149,6 +149,12 @@ sign() {
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/stillfail-updater"
+  # (what the notary opens of its Resources: the station's own programs)
+  case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
+    [ ! -f "$APPDIR/Contents/Resources/station/station.tar" ] ||
+      bash "$D/mac-sign-station-tar.sh" "$APPDIR/Contents/Resources/station/station.tar"
+    ;;
+  esac
   # (the hardened runtime keeps the microphone from the app unless it says it takes it: a screen's 麦克风)
   local app=("${how[@]}")
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)

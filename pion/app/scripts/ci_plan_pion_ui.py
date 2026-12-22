@@ -479,6 +479,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/mac-dmg-test.sh": ("ui_check",),
     "pion/app/scripts/mac-dmg.sh": ("ui_check",),
     "pion/app/scripts/mac-icon.swift": ("ui_check",),
+    "pion/app/scripts/mac-sign-station-tar.sh": ("ui_check",),
     "pion/app/scripts/pages-motion-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
