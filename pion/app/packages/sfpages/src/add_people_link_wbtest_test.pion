@@ -326,11 +326,14 @@ test "several stations the app carries: which go said one by one, all at first, 
     }, two=true)
     add_people_carried_link(t, w)
     if !(t.find("要先移除哪些电脑？") is Some(_)) || !(t.find("移除 2 台并复制链接") is Some(_)) { panic("not asked of both: " + at) }
-    t.tap_text("Oak")
-    t.run_for(ui::move_most_ms)
+    // (each its own switch, the second Oak's)
+    let set = fn(k : String) {
+      t.click(.Radio, label=k, within=t.get(.RadioGroup, label="Oak"))
+      t.run_for(ui::move_most_ms)
+    }
+    set("保留")
     if !(t.find("移除 1 台并复制链接") is Some(_)) { panic("Oak not kept: " + at) }
-    t.tap_text("Oak")
-    t.run_for(ui::move_most_ms)
+    set("移除")
     t.click(.Button, label="移除 2 台并复制链接")
     t.run_for(ui::move_most_ms)
     // the first out, the second not: nobody let in, the second alone left to say

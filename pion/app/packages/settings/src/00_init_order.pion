@@ -1713,12 +1713,14 @@ let words_keys : String =
 "android-misc.versions.update\u{1e}" +
 "android-settings.add.added\u{1e}" +
 "android-settings.add.already\u{1e}" +
+"android-settings.add.carried.keep\u{1e}" +
 "android-settings.add.carried.keepAdd\u{1e}" +
 "android-settings.add.carried.keepAllAdd\u{1e}" +
 "android-settings.add.carried.keepAllLink\u{1e}" +
 "android-settings.add.carried.keepLink\u{1e}" +
 "android-settings.add.carried.keptSaid\u{1e}" +
 "android-settings.add.carried.keptSaidMany\u{1e}" +
+"android-settings.add.carried.remove\u{1e}" +
 "android-settings.add.carried.removeAdd\u{1e}" +
 "android-settings.add.carried.removeLink\u{1e}" +
 "android-settings.add.carried.removeManyAdd\u{1e}" +
@@ -3816,12 +3818,14 @@ let en_packed : String =
 "Update\u{1e}" +
 "{n} people join on first sign-in to {app}.\u{1f}1 person joins on first sign-in to {app}.\u{1e}" +
 "{n} are already members.\u{1f}1 is already a member.\u{1e}" +
+"Keep\u{1e}" +
 "Keep and add\u{1e}" +
 "Keep all and add\u{1e}" +
 "Keep all and copy link\u{1e}" +
 "Keep and copy link\u{1e}" +
 "If you keep it, new members can read the chats on this computer and have agents work on it.\u{1e}" +
-"Computers you leave unchecked are kept: new members can read the chats on them and have agents work on them.\u{1e}" +
+"On computers you keep, new members can read the chats and have agents work.\u{1e}" +
+"Remove\u{1e}" +
 "Remove and add\u{1e}" +
 "Remove and copy link\u{1e}" +
 "Remove {n} and add\u{1e}" +
@@ -5907,12 +5911,14 @@ let ja_packed : String =
 "更新\u{1e}" +
 "{n} 人は {app} への初回サインイン時に自動参加します\u{1e}" +
 "{n} 人はすでにメンバーです\u{1e}" +
+"残す\u{1e}" +
 "残して追加\u{1e}" +
 "すべて残して追加\u{1e}" +
 "すべて残してリンクをコピー\u{1e}" +
 "残してリンクをコピー\u{1e}" +
 "残すと、新しいメンバーはこのコンピューターのチャットを読み、agent を動かせます。\u{1e}" +
-"チェックしないコンピューターは残ります。新しいメンバーはそのチャットを読み、agent を動かせます。\u{1e}" +
+"残したコンピューターでは、新しいメンバーがチャットを読み、agent を動かせます。\u{1e}" +
+"外す\u{1e}" +
 "外して追加\u{1e}" +
 "外してリンクをコピー\u{1e}" +
 "{n} 台を外して追加\u{1e}" +
@@ -7998,12 +8004,14 @@ let ko_packed : String =
 "업데이트\u{1e}" +
 "{n}명은 {app} 첫 로그인 시 자동으로 참여합니다\u{1e}" +
 "{n}명은 이미 멤버입니다\u{1e}" +
+"유지\u{1e}" +
 "유지하고 추가\u{1e}" +
 "모두 유지하고 추가\u{1e}" +
 "모두 유지하고 링크 복사\u{1e}" +
 "유지하고 링크 복사\u{1e}" +
 "유지하면 새 멤버가 이 컴퓨터의 채팅을 읽고 agent를 실행할 수 있습니다.\u{1e}" +
-"선택하지 않은 컴퓨터는 유지됩니다. 새 멤버가 채팅을 읽고 agent를 실행할 수 있습니다.\u{1e}" +
+"유지한 컴퓨터에서는 새 멤버가 채팅을 읽고 agent를 실행할 수 있습니다.\u{1e}" +
+"제거\u{1e}" +
 "제거하고 추가\u{1e}" +
 "제거하고 링크 복사\u{1e}" +
 "{n}대 제거하고 추가\u{1e}" +
@@ -10089,12 +10097,14 @@ let zh_packed : String =
 "更新\u{1e}" +
 "{n} 人首次登录 {app} 时自动加入\u{1e}" +
 "{n} 人已是成员\u{1e}" +
+"保留\u{1e}" +
 "保留并添加\u{1e}" +
 "全部保留并添加\u{1e}" +
 "全部保留并复制链接\u{1e}" +
 "保留并复制链接\u{1e}" +
 "保留的话，新成员能看到这台电脑上的对话，也能让 agent 在上面运行。\u{1e}" +
-"没勾选的电脑会保留：新成员能看到上面的对话，也能让 agent 在上面运行。\u{1e}" +
+"保留的电脑，新成员能看到上面的对话，也能让 agent 在上面运行。\u{1e}" +
+"移除\u{1e}" +
 "移除并添加\u{1e}" +
 "移除并复制链接\u{1e}" +
 "移除 {n} 台并添加\u{1e}" +
@@ -12180,12 +12190,14 @@ let zh_tw_packed : String =
 "更新\u{1e}" +
 "{n} 人首次登入 {app} 時自動加入\u{1e}" +
 "{n} 人已是成員\u{1e}" +
+"保留\u{1e}" +
 "保留並新增\u{1e}" +
 "全部保留並新增\u{1e}" +
 "全部保留並複製連結\u{1e}" +
 "保留並複製連結\u{1e}" +
 "保留的話，新成員能看到這台電腦上的對話，也能讓 agent 在上面執行。\u{1e}" +
-"沒勾選的電腦會保留：新成員能看到上面的對話，也能讓 agent 在上面執行。\u{1e}" +
+"保留的電腦，新成員能看到上面的對話，也能讓 agent 在上面執行。\u{1e}" +
+"移除\u{1e}" +
 "移除並新增\u{1e}" +
 "移除並複製連結\u{1e}" +
 "移除 {n} 台並新增\u{1e}" +

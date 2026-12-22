@@ -768,7 +768,7 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
   }
   if there.length() == 1 {
     sf::panel_go_nodes(tr("android-settings.add.carried.title"), fn(v, _) { add_people_carried_body(v, st, there) }, foot=fn(v, _) {
-      sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.keepLink" } else { "android-settings.add.carried.keepAdd" }) }, on, disabled=fn() { st.removing.get() }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.keepLink" } else { "android-settings.add.carried.keepAdd" }) }, fn() { if !st.removing.untracked() { on() } }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       sf::button_node(v, fn() { tr(if link { "android-settings.add.carried.removeLink" } else { "android-settings.add.carried.removeAdd" }) }, fn() { take(signals::untracked(left)) }, tone=.Primary, busy=fn() { st.removing.get() }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     })
@@ -791,21 +791,32 @@ fn add_people_after_carried(core : Core, here : Here, st : AddPeople, link : Boo
 }
 
 ///|
-/// The step's body where there are several: each a row, checked while it is to be taken out.
+/// The step's body where there are several: each with a switch whose two ends are said in words (remove, keep),
+/// so that it reads as something to set and never as a list of names; on the panel's own ground, where the switch's
+/// track shows (a quiet card's is as grey as it).
 fn add_people_carried_many(v : view::View, st : AddPeople, left : () -> Array[codec::Json]) -> Unit {
-  sf::sheet_column_node(v, fn(col) {
-    col.each(at_once=true, left, fn(x) { text(Some(x), "id") }, fn(slot, xv) {
+  v.box(fn(list) {
+    sf::style_node(list, fn() { sf::panel_words_in_node(list).then(add_people_carried_rows()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    list.each(at_once=true, left, fn(x) { text(Some(x), "id") }, fn(row, xv) {
       let s = Some(xv.untracked())
       let id = text(s, "id")
-      sf::choice_row_node(slot, fn() { text(s, "name") }, fn() { st.going.get().contains(id) }, press=fn() {
+      sf::style_node(row, fn() { add_people_carried_row() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+      station_mark_node_of(row, fn() { s }, 20.0)
+      row.box(fn(w) {
+        sf::style_node(w, fn() { add_people_grow() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::words_node(w, fn() { text(s, "name") }, fn() { add_people_carried_name }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
+      sf::seg_node(row, fn() { [tr("android-settings.add.carried.remove"), tr("android-settings.add.carried.keep")] }, fn() { if st.going.get().contains(id) { 0 } else { 1 } }, fn(k) {
         if st.removing.untracked() { return }
-        let now = st.going.untracked()
-        let next = collections::arr_filter(now, fn(y) { y != id })
-        if !now.contains(id) { next.push(id) }
+        let next = collections::arr_filter(st.going.untracked(), fn(y) { y != id })
+        if k == 0 { next.push(id) }
         st.going.set(next)
-      }, lead=fn(l) { station_mark_node_of(l, fn() { s }, 20.0) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      }, said=text(s, "name"), item_w=60.0, loc="src/sfapp/settings/run_more.pion@stillfail")
+      |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
+  |> ignore
   add_people_carried_said(v, st, "android-settings.add.carried.keptSaidMany", "android-settings.add.carried.removedSaidMany")
 }
 
@@ -854,6 +865,10 @@ fn add_people_carried_card() -> ui::Style {
 
 fn add_people_carried_row() -> ui::Style {
   css_kept("row w=Full gap=S3 align=ACenter")
+}
+
+fn add_people_carried_rows() -> ui::Style {
+  css_kept("w=Full pt=S1 gap=S3")
 }
 
 fn add_people_carried_words() -> ui::Style {
