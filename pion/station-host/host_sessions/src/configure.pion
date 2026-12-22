@@ -17,19 +17,25 @@ struct Picker {
   check_runtime_models : (String,Option[String]) -> Result[Unit,sql_db::SqlError]
 }
 
+fn validate_pinned_profile_speed(db : sql_db::Db, runtime : String, prof : station_drivers::Profile, model : Option[String], speed : String) -> Result[Unit,sql_db::SqlError] {
+  if speed.trim() == "ultrafast" && (runtime != "codex" || !supports_reported_ultrafast(ProfileStatusSnapshot::load(db).status(prof.id).ultrafast,prof,model)) {
+    return Err(reject("selected account does not support Ultrafast for this model"))
+  }
+  Ok(())
+}
+
 // Health- and quota-aware picker for configure / repick: explicit `named` pins validate via `peer_profile_at`,
 // while unpinned picks / repicks consult `select_profile_at` so spent/unreachable/quota-unavailable accounts
 // follow `station/src/sessions/accounts.ts` (`pick` / `repick`).
 fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, home : String, now_ms : Int64) -> (String) -> Picker {
   let data = owner.data
+  let console_only = Some(effective_console_only(owner.borrow.share, data))
   fn(ws : String) -> Picker {
     Picker::{
       run:fn(runtime : String, model : Option[String], named : String, speed : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
         if named != "" || runtime == "acp" {
-          let p = peer_profile_at(w_opt,db,data,ws,home,runtime,model,named)?
-          if speed == "ultrafast" && (runtime != "codex" || !supports_reported_ultrafast(ProfileStatusSnapshot::load(db).status(p.id).ultrafast,p,model)) {
-            return Err(reject("selected account does not support Ultrafast for this model"))
-          }
+          let p = peer_profile_at(w_opt,db,data,ws,home,runtime,model,named,console_only=console_only)?
+          validate_pinned_profile_speed(db,runtime,p,model,speed)?
           return Ok(p)
         }
         match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true,speed~) {

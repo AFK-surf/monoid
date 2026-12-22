@@ -8,7 +8,7 @@ import "station_sys"
 
 // A login of workspace `ws` (the one `named`, if any) that runs `model` on `runtime`, judged as the pool reads it
 // (chat-configure.ts' `hub.profilesIn`: `live_catalog`, its last check's models).
-fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
+fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String, console_only~ : Option[Bool] = None) -> Result[station_drivers::Profile,sql_db::SqlError] {
   let cfg = match failover_disk_json(w_opt,data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
   let kind = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k; None => return Err(reject("unknown runtime "+runtime)) }
   if station_drivers::is_runtime_disabled(kind,string_items(prop(cfg,"disabledRuntimes"))) { return Err(reject("runtime is disabled: "+runtime)) }
@@ -17,11 +17,12 @@ fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : S
     let id = acp_profile_named(acp,named)?
     return live_profile_for_acp(db,cfg,data,id)
   }
+  let eff_console_only = match console_only { Some(v) => v; None => workspace_pool_console_only(data) }
   let named = if named == "" { "" } else { config_profile_named(cfg,named)? }
   let snap = ProfileStatusSnapshot::load(db)
   for raw in values(prop(cfg,"profiles")) {
     let id = field(raw,"id")
-    if id == "" || (named != "" && id != named) || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
+    if id == "" || (named != "" && id != named) || !profile_serves_ws(raw,Some(ws),optional(home)) || !copy_serves(raw,Some(ws),optional(home)) || (eff_console_only && !is_pool_borrowed_profile(raw)) { continue }
     match parse_profile_config(cfg,data,id,runtime) {
       Ok(p) => {
         let live = snap.live_catalog(p)
@@ -33,29 +34,8 @@ fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : S
   Err(reject("no "+runtime+" profile available in this workspace"))
 }
 
-fn peer_profile(w : World, db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
-  peer_profile_at(Some(w),db,data,ws,home,runtime,model,named)
-}
-
-fn peer_create_profile(w : World, db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String, choose : Bool) -> Result[(String,station_drivers::Profile),sql_db::SqlError] {
-  match peer_profile(w,db,data,ws,home,runtime,model,named) {
-    Ok(p) => return Ok((runtime,p))
-    Err(e) if !choose => return Err(e)
-    _ => ()
-  }
-  let cfg = match disk_json(w,data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
-  let tried : Array[String] = [runtime]
-  for raw in values(prop(cfg,"profiles")) {
-    let candidates = string_items(prop(raw,"runtimes"))
-    let rt = field(raw,"runtime")
-    if rt!="" { candidates.push(rt) }
-    for next in candidates {
-      if next == "acp" || tried.contains(next) { continue }
-      tried.push(next)
-      match peer_profile(w,db,data,ws,home,next,None,"") { Ok(p) => return Ok((next,p)); _ => () }
-    }
-  }
-  Err(reject("no runtime or profile is available in this workspace"))
+fn peer_profile(w : World, db : sql_db::Db, data : String, ws : String, home : String, runtime : String, model : Option[String], named : String, console_only~ : Option[Bool] = None) -> Result[station_drivers::Profile,sql_db::SqlError] {
+  peer_profile_at(Some(w),db,data,ws,home,runtime,model,named,console_only=console_only)
 }
 
 // A missing runtime on the sending station defers the runtime check to the station choosing it.
@@ -138,13 +118,14 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     if !choose && requested != "" && !base_codec::string_in(CONTEXT_RUNTIMES,requested) {
       let _ = created_context(ask,model_copy,Some(requested),data=r.data)?
     }
+    let eff_console_only = match owner { Some(o) => Some(effective_console_only(o.borrow.share, r.data)); None => None }
     let (runtime, profile, model, effort) = if choose {
       let cfg = match cfg_res { Ok(c) => c; Err(e) => return Err(reject(e)) }
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
       let chosen = chosen_here(db,cfg,statuses_kept(db),creator,Some(ws),optional(home),rt_filter,now)?
       let prof = match (owner, chosen.runtime != "acp") {
         (Some(o), true) => pick_new_chat_profile(w,db,o,cfg,ws,home,chosen.runtime,chosen.model,speed,now)?
-        _ => peer_profile(w,db,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
+        _ => peer_profile(w,db,r.data,ws,home,chosen.runtime,chosen.model,named_profile,console_only=eff_console_only)?
       }
       let eff = if effort != "" { effort } else {
         match usual_effort(db,creator,chosen.runtime,chosen.model,now)? {
@@ -163,10 +144,17 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
           }
           Err(e) => Err(reject(e))
         }
-        _ => peer_create_profile(w,db,r.data,ws,home,requested,model,named_profile,false)
+        _ => match peer_profile(w,db,r.data,ws,home,requested,model,named_profile,console_only=eff_console_only) {
+          Ok(p) => Ok((requested,p))
+          Err(e) => Err(e)
+        }
       }
       match first_pick {
         Ok((rt,p)) => {
+          // Leave non-Codex ultrafast to `set_created_chat_options` so it keeps the runtime-specific refusal text.
+          if named_profile != "" && rt == "codex" && speed.trim() == "ultrafast" {
+            validate_pinned_profile_speed(db,rt,p,model,speed)?
+          }
           let eff = if effort != "" || !(model_copy is Null) { effort } else {
             match usual_effort(db,creator,rt,model,now)? {
               Some(e) => cmft_allowed_effort(db,rt,model,e,p.id).unwrap_or("")
@@ -181,7 +169,10 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
               Ok(c) => pick_new_chat_profile(w,db,o,c,ws,home,requested,None,speed,now)?
               Err(e) => return Err(reject(e))
             }
-            _ => peer_profile(w,db,r.data,ws,home,requested,None,named_profile)?
+            _ => peer_profile(w,db,r.data,ws,home,requested,None,named_profile,console_only=eff_console_only)?
+          }
+          if named_profile != "" && requested == "codex" && speed.trim() == "ultrafast" {
+            validate_pinned_profile_speed(db,requested,prof,None,speed)?
           }
           (requested,prof,None,"")
         }

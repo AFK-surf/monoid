@@ -474,10 +474,11 @@ fn handle_comma_put(
           None => return Err(reject("The bound ACP profile is not available"))
         }
       } else { None }
+      let console_only = effective_console_only(owner.borrow.share, data)
       let (rt, prof, prof_model) = if req_rt != "" {
-        resolve_connect_profile(data, req_rt, "")
+        resolve_connect_profile(data, req_rt, "", ws=target_ws, home=optional(home_ws), console_only=console_only)
       } else {
-        resolve_connect_profile(data, bind_runtime, bind_profile)
+        resolve_connect_profile(data, bind_runtime, bind_profile, ws=target_ws, home=optional(home_ws), console_only=console_only)
       }
       // Match surface.ts:882-887: when `start.runtime` is omitted, use connect bind as-is (do not override bind model).
       let chosen_model : Option[String] = if req_rt == "" {

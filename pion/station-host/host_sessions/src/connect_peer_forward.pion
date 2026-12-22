@@ -864,7 +864,7 @@ fn settle_connect_route_in_actor(
         }
         PendingInboundItem::Group(gl) => {
           let made : Array[String] = []
-          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events)) {
+          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~, on_rows=events_rows_sink(remoting.events), console_only=Some(effective_console_only(owner.borrow.share, data))) {
             Ok(true) => {
               for k in made { chat_made(owner, k, clock_now_ms(w)) }
               notify_delivered()
