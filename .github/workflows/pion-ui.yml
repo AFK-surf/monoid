@@ -1961,7 +1961,11 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          min_left=15
+          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
+          min_left=45
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_left=25
+          fi
           if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
@@ -1985,6 +1989,15 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Run sfreplay_flows suite (4/4)
+        if: github.event_name != 'schedule'
+        run: |
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard "4/4" \
+            --weights-file pion/app/scripts/replay-flows-weights.json \
+            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3020,11 +3033,7 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          # Allow 32 s for the 4/4 replay shard and 13 s for the save and cleanup.
-          min_left=45
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
-            min_left=25
-          fi
+          min_left=15
           if [ "$left" -ge "$min_left" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
@@ -3049,15 +3058,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      - name: Run sfreplay_flows suite (4/4)
-        if: github.event_name != 'schedule'
-        run: |
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "4/4" \
-            --weights-file pion/app/scripts/replay-flows-weights.json \
-            --chunk-size 2 --jobs 4
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -4264,8 +4264,12 @@ jobs:
         id: invar
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/win-invar
-          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+          path: ~/.cache/pion/win-invar.tar
+          key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
+
+      - name: Unpack Invar while the remaining caches restore
+        if: steps.invar.outputs.cache-hit == 'true'
+        run: python pion/app/scripts/win_git_cache.py unpack-start invar
 
       - name: Prepare Invar while the remaining caches restore
         if: steps.invar.outputs.cache-hit != 'true'
@@ -4291,10 +4295,14 @@ jobs:
         id: git-cache
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+          path: ~/.cache/pion/win-deps.tar
+          key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
           restore-keys: |
-            pion-ui-git-win-deps-v1-
+            pion-ui-git-win-deps-v2-
+
+      - name: Unpack Pion git checkouts while CAS restores
+        if: steps.git-cache.outputs.cache-matched-key != ''
+        run: python pion/app/scripts/win_git_cache.py unpack-start deps
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -4356,6 +4364,12 @@ jobs:
           fi
           T_G0="$(date +%s)"
           if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join invar
+          fi
+          if [ -n "${{ steps.git-cache.outputs.cache-matched-key }}" ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join deps
+          fi
+          if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
             python pion/app/scripts/win_git_cache.py publish
           else
             python pion/app/scripts/win_git_cache.py join
@@ -4392,7 +4406,15 @@ jobs:
           if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock &&
             "$PIONC" fetch --locked --offline pion/app > /dev/null && "$PIONC" fetch --locked --offline pion/ui > /dev/null; then
             python pion/app/scripts/win_git_cache.py split
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+            pack_targets=()
+            [ "${{ steps.invar.outputs.cache-hit }}" = true ] || pack_targets+=(invar)
+            [ "${{ steps.git-cache.outputs.cache-hit }}" = true ] || pack_targets+=(deps)
+            if python pion/app/scripts/win_git_cache.py pack "${pack_targets[@]}"; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"
+            else
+              python pion/app/scripts/win_git_cache.py publish
+              echo "::warning title=pion-ui-git-win archive pack failed::skipping their cache save"
+            fi
           else
             echo "::warning title=pion-ui-git-win checkouts unverified::skipping their cache save"
           fi
@@ -4403,8 +4425,8 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          path: ~/.cache/pion/win-invar
-          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+          path: ~/.cache/pion/win-invar.tar
+          key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-verify.outputs.ok == 'true'
@@ -4412,8 +4434,8 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+          path: ~/.cache/pion/win-deps.tar
+          key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
 
       - name: Return the verified Invar trees to pionc
         if: steps.git-verify.outputs.ok == 'true'
@@ -4699,8 +4721,12 @@ jobs:
         id: invar
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/win-invar
-          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+          path: ~/.cache/pion/win-invar.tar
+          key: pion-ui-git-win-invar-v2-${{ steps.pin.outputs.invar }}
+
+      - name: Unpack Invar while the remaining caches restore
+        if: steps.invar.outputs.cache-hit == 'true'
+        run: python pion/app/scripts/win_git_cache.py unpack-start invar
 
       - name: Prepare Invar while the remaining caches restore
         if: steps.invar.outputs.cache-hit != 'true'
@@ -4726,10 +4752,14 @@ jobs:
         id: git-cache
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+          path: ~/.cache/pion/win-deps.tar
+          key: pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}
           restore-keys: |
-            pion-ui-git-win-deps-v1-
+            pion-ui-git-win-deps-v2-
+
+      - name: Unpack Pion git checkouts while CAS restores
+        if: steps.git-cache.outputs.cache-matched-key != ''
+        run: python pion/app/scripts/win_git_cache.py unpack-start deps
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -4788,6 +4818,12 @@ jobs:
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           T_G0="$(date +%s)"
+          if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join invar
+          fi
+          if [ -n "${{ steps.git-cache.outputs.cache-matched-key }}" ]; then
+            python pion/app/scripts/win_git_cache.py unpack-join deps
+          fi
           if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
             python pion/app/scripts/win_git_cache.py publish
           else

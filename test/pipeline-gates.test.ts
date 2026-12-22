@@ -2943,11 +2943,11 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
   assert.match(gate, /"pion-ui-cold-cas:\$RES_COLD_CAS"/);
 
-  // sfreplay_flows full coverage: 1,2,3/4 + 1/2 on replay-flows, 4/4 on pages-motion, 2/2 on realsize, none on pages-test.
+  // sfreplay_flows full coverage: 1,2,3/4 + 1/2 on replay-flows, 4/4 on pages-test, 2/2 on realsize, none on pages-motion.
   assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3\/4 1\/2/);
-  assert.match(jobBlock(pionUi, "pion-app-pages-motion"), /pion\/app\/packages\/sfreplay_flows[\s\S]*--shard "4\/4"/);
+  assert.match(jobBlock(pionUi, "pion-app-pages-test"), /pion\/app\/packages\/sfreplay_flows[\s\S]*--shard "4\/4"/);
   assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
+  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
 });
 
 test("hardened checkout steps bound promisor hangs with 1m timeout, .git cleanup, and retry", () => {
