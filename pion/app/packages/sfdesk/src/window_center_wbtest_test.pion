@@ -148,4 +148,21 @@ test "notification center: an answer given on its last page is said of that card
   if said(first) != "yes" { panic("said as " + said(first)) }
   let next = wc_row("a", "wait", 2.0)
   if said(next) != sf::t("web-main.attention.center.handled") { panic("the next card said as " + said(next)) }
+  // (the next answered there too: both in the round's list, each with its own)
+  let done = fn() { signals::untracked(fn() { collections::arr_map(center_done_rows(round), fn(r) { center_outcome(round, r) }) }) }
+  round.rows.set([next])
+  if done() != ["yes"] { panic("while the next waits: " + done().join(" ")) }
+  center_note(round, next, Some("no"))
+  round.rows.set([CenterRow::{ ..next, state: .Gone }])
+  if done() != ["yes", "no"] { panic("both answered: " + done().join(" ")) }
+}
+
+///|
+test "notification center: one put off, gone to from the end all the same, is gone on from at its place" {
+  let live = [wc_row("a", "wait", 2.0), wc_row("b", "wait", 1.0)]
+  let rows = wc_put(center_merge(center_merge([], live, wc_key("a")), live, wc_key("b")), "b", .Later)
+  let walk = center_walk(rows, 1, shown=wc_key("b"))
+  let at = center_index(walk, wc_key("b"))
+  if at != 1 || center_to(walk, at, 1, left=true) is Some(_) { panic("on to one gone through") }
+  if !(center_to(walk, at, -1) is Some(r) && r.key == wc_key("a")) { panic("no way back") }
 }

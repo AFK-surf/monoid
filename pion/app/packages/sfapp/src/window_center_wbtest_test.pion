@@ -99,6 +99,24 @@ test "notification center: its last chat put off, back from the end is the one b
 }
 
 ///|
+test "notification center: one put off opened from the last page: back to the one before it, on to the last page again" {
+  let (t, _, wid) = wn_open()
+  for _ in 0..<3 { wn_press(t, wid, wn_next()) }
+  wn_press(t, wid, wn_prev())
+  wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h"))
+  wn_press(t, wid, wn_next())
+  wn_press(t, wid, "PR #12088 审核")
+  if wn_ended(t, wid) || wn_chat(wid) != "s-w1" { panic("opened " + wn_chat(wid)) }
+  wn_press(t, wid, wn_prev())
+  if wn_chat(wid) != "s-c5" { panic("back to " + wn_chat(wid)) }
+  let (t, _, wid) = wn_open()
+  for _ in 0..<4 { wn_press(t, wid, sf::t("web-main.attention.snoozeNow.1h")) }
+  wn_press(t, wid, "PR #12088 审核")
+  wn_press(t, wid, wn_next())
+  if !wn_ended(t, wid) { panic("on to " + wn_chat(wid)) }
+}
+
+///|
 test "notification center: gone through once from the top, never round, its last page the end; back from there; never closed by it" {
   let (t, _, wid) = wn_open()
   let went = [wn_chat(wid)]

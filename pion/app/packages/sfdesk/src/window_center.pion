@@ -41,14 +41,15 @@ struct CenterRow {
 /// A window's round: its rows in the order gone through; whether its end is covered with (sfbase's ChatCenter); `led`,
 /// the row last opened, which the end's way to what is left goes on from; `left`: led back from the end, only what is
 /// left gone through; `until`: when each row put off here is back; `said`: by the card or the system's row itself
-/// (attention_key: a chat's next card has none of it), the answer given on its end, "" where its sheet was opened there.
+/// (attention_key: a chat's next card has none of it), the row as it was and the answer given it on the round's end, ""
+/// where its sheet was opened there.
 struct CenterRound {
   rows : signals::Signal[Array[CenterRow]]
   at : sfbase::ChatCenter
   led : signals::Ref[String]
   left : signals::Ref[Bool]
   until : signals::Signal[collections::OrderedMap[String, Double]]
-  said : signals::Signal[collections::OrderedMap[String, String]]
+  said : signals::Signal[collections::OrderedMap[String, (CenterRow, String)]]
 }
 
 // monoid-process-global: Keyed by the window's own id, let go of with the window's tree (window_center_frame).
@@ -185,10 +186,11 @@ fn center_merge(was : Array[CenterRow], live : Array[CenterRow], now : String) -
 
 ///|
 /// The rows 上一条 and 下一条 go through: the round's chats, but one another window shows (it would come forward there
-/// and this one stay as it is). A row of the system's is answered in its sheet, from the round's end.
-fn center_walk(rows : Array[CenterRow], wid : Int) -> Array[CenterRow] {
+/// and this one stay as it is). A row of the system's is answered in its sheet, from the round's end. One put off is none
+/// of them, but where it is the chat `shown` (gone to from the end all the same): gone on from at its place.
+fn center_walk(rows : Array[CenterRow], wid : Int, shown? : String) -> Array[CenterRow] {
   collections::arr_filter(rows, fn(r) {
-    !(r.state is .Later) && !attention_is_system(r.item) && {
+    (!(r.state is .Later) || Some(r.key) == shown) && !attention_is_system(r.item) && {
       let c = attention_chat(r.item)
       match sfbase::chat_window_of(c.station, c.session) { Some(other) => other == wid, None => true }
     }
@@ -300,8 +302,9 @@ pub fn window_center_step(src : sfbase::Source, wid : Int, way : Int) -> Bool {
     return true
   }
   let (walk, at) = signals::untracked(fn() {
-    let walk = center_walk(round.rows.get(), wid)
-    (walk, center_index(walk, center_now(wid)))
+    let now = center_now(wid)
+    let walk = center_walk(round.rows.get(), wid, shown=now)
+    (walk, center_index(walk, now))
   })
   let to = center_to(walk, at, way, left=round.left.v)
   // (left behind as read: one that only told something waits for nothing more)
@@ -336,7 +339,7 @@ fn center_stays_off(round : CenterRound, key : String) -> Unit {
 /// What came of row `r` noted (CenterRound's `said`), or let go of (None: it could not be done).
 fn center_note(round : CenterRound, r : CenterRow, said : Option[String]) -> Unit {
   let all = round.said.untracked().copy()
-  match said { Some(s) => all.set(attention_key(r.item), s), None => all.remove(attention_key(r.item)) }
+  match said { Some(s) => all.set(attention_key(r.item), (r, s)), None => all.remove(attention_key(r.item)) }
   round.said.set(all)
 }
 
@@ -455,12 +458,13 @@ fn window_center_steps(slot : view::View, src : sfbase::Source, wid : Int, tips 
     on.shrink(.Is(0.0)) |> ignore
     sf::bar_pill_group_node(on, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
       sf::icon_button_node(p, "chevron-left", fn() { sf::t("web-main.attention.prev") }, fn() { window_center_step(src, wid, -1) |> ignore }, tips=tips, shortcut="chat.prev", disabled=fn() {
-        let walk = center_walk(round.rows.get(), wid)
         let now = center_now(wid)
-        (if round.at.ended.get() { center_back(walk, now) } else { center_to(walk, center_index(walk, now), -1) }) is None
+        if round.at.ended.get() { return center_back(center_walk(round.rows.get(), wid), now) is None }
+        let walk = center_walk(round.rows.get(), wid, shown=now)
+        center_to(walk, center_index(walk, now), -1) is None
       }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
       sf::icon_button_node(p, "chevron-right", fn() { sf::t("web-main.attention.next") }, fn() { window_center_step(src, wid, 1) |> ignore }, tips=tips, shortcut="chat.next", disabled=fn() { round.at.ended.get() }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
-      let place = signals::computed(fn(_) { if round.at.ended.get() || p.window_w() < 460.0 { "" } else { center_place(center_walk(round.rows.get(), wid), center_now(wid)) } }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_center.pion@stillfail")
+      let place = signals::computed(fn(_) { if round.at.ended.get() || p.window_w() < 460.0 { "" } else { center_place(center_walk(round.rows.get(), wid, shown=center_now(wid)), center_now(wid)) } }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_center.pion@stillfail")
       p.show(at_once=true, fn() { place.get() != "" }, fn(n) {
         n.padding(.Is((4.0, 0.0, 8.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore
         sf::words_node(n, fn() { place.get() }, fn() { att_time_words }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
@@ -517,11 +521,27 @@ fn center_left_rows(src : sfbase::Source, round : CenterRound) -> Array[CenterRo
 }
 
 ///|
+/// The rows the round's end lists as dealt with: each card answered there whose chat asked something else after, then the
+/// round's own that are.
+fn center_done_rows(round : CenterRound) -> Array[CenterRow] {
+  let rows = round.rows.get()
+  let said = round.said.get()
+  let now : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for r in rows { now.set(attention_key(r.item), true) }
+  let out : Array[CenterRow] = []
+  for k in said.keys() {
+    if !now.contains(k) && said.get(k) is Some((r, label)) && label != "" { out.push(CenterRow::{ ..r, state: .Gone }) }
+  }
+  for r in rows { if center_settled(r) && (r.passed || said.contains(attention_key(r.item))) { out.push(r) } }
+  out
+}
+
+///|
 /// What came of a row dealt with in this round: the answer given on its end, else that it was dealt with; a chat that
 /// only told something, nothing more.
 fn center_outcome(round : CenterRound, r : CenterRow) -> String {
   match round.said.get().get(attention_key(r.item)) {
-    Some(label) if label != "" => label
+    Some((_, label)) if label != "" => label
     _ => if settings::text(Some(r.item), "kind") == "done" { "" } else { sf::t("web-main.attention.center.handled") }
   }
 }
@@ -554,7 +574,7 @@ fn center_end_node(e : view::View, src : sfbase::Source, wid : Int, round : Cent
   let left = signals::computed(fn(_) { center_left_rows(src, round) }, loc="src/sfdesk/window_center.pion@stillfail")
   let later = signals::computed(fn(_) { collections::arr_filter(round.rows.get(), fn(r) { r.state is .Later }) }, loc="src/sfdesk/window_center.pion@stillfail")
   let done = signals::computed(fn(_) {
-    if left.get().is_empty() { collections::arr_filter(round.rows.get(), fn(r) { center_settled(r) && (r.passed || round.said.get().contains(attention_key(r.item))) }) } else { [] }
+    if left.get().is_empty() { center_done_rows(round) } else { [] }
   }, loc="src/sfdesk/window_center.pion@stillfail")
   let open = fn(r : CenterRow) {
     if !attention_is_system(r.item) { round.left.v = true }
@@ -677,7 +697,8 @@ fn center_list_node(col : view::View, src : sfbase::Source, head : () -> String,
     sec.box(fn(list) {
       sf::raised_card_decorate(list, radius=center_card_corner) |> ignore
       list.width_share(.Is(1.0)).padding(.Is((center_list_in, center_list_in, center_list_in, center_list_in))).gap(.Is(2.0)) |> ignore
-      list.each(rows, fn(r) { r.key }, fn(b, item) {
+      // (two cards of a chat, both dealt with: two rows)
+      list.each(rows, fn(r) { if r.state is .Gone { attention_key(r.item) } else { r.key } }, fn(b, item) {
         let row = fn() { item.get() }
         let title = fn() { settings::text(Some(row().item), "title") }
         let line = fn() { attention_line(Some(row().item), (src.now)()) }
