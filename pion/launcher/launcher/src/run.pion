@@ -72,6 +72,46 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   delay_restart(s, t, !a.taken)
 }
 
+fn check_heartbeat_timeout(
+  w : World,
+  s : State,
+  a : Child,
+  buf : Ptr,
+  drain_fn : (World, State, Child, Ptr) -> Unit,
+  diagnose_fn : (World, Int) -> String,
+  reap_fn : (Int) -> Int,
+  now_mono : () -> Int64,
+  now_wall : (World) -> Int64,
+  on_exit : (World, State, Child, Int64, Int) -> Unit,
+  on_hung : (World, State, Child, Int64, String) -> Unit
+) -> Bool {
+  drain_fn(w, s, a, buf)
+  let diag_start = now_mono()
+  if !heartbeat_active(s, a) || a.heartbeat > diag_start { return false }
+  let diag_wall = now_wall(w)
+  let diag = diagnose_fn(w, a.id)
+  let status_after = reap_fn(a.id)
+  if status_after >= 0 {
+    drain_fn(w, s, a, buf)
+    let t_exit = now_mono()
+    if win && status_after == 512 { stop(s, t_exit, 0) }
+    on_exit(w, s, a, t_exit, status_after)
+    return true
+  }
+  drain_fn(w, s, a, buf)
+  let t_after = now_mono()
+  if sleep_wake(now_wall(w) - diag_wall, t_after - diag_start) {
+    extend_sleep(a, t_after, s.times.heartbeat)
+    return false
+  }
+  if !heartbeat_active(s, a) || a.heartbeat > t_after {
+    info(engine_label(a.engine.kind) + " " + a.id.to_string() + " recovered during hang check")
+    return false
+  }
+  on_hung(w, s, a, t_after, diag)
+  false
+}
+
 fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
   if a.id <= 1 { return }
   let status = reap(a.id)
@@ -82,9 +122,23 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
     return
   }
   if heartbeat_active(s, a) && a.heartbeat <= t {
-    info(engine_label(a.engine.kind) + " " + a.id.to_string() + " said nothing for " + (s.times.heartbeat.to_double() / 1000.0).to_string() + " s")
-    event(w, s, "node_hung_killed", diagnosis(w, a.id) + engine_field(a))
-    abandon(w, s, a, t, "")
+    if check_heartbeat_timeout(
+      w,
+      s,
+      a,
+      buf,
+      receive,
+      diagnosis,
+      reap,
+      now,
+      fn(w2 : World) -> Int64 { clock_now_ms(w2) },
+      ended,
+      fn(w2 : World, s2 : State, a2 : Child, t2 : Int64, diag : String) -> Unit {
+        info(engine_label(a2.engine.kind) + " " + a2.id.to_string() + " said nothing for " + (s2.times.heartbeat.to_double() / 1000.0).to_string() + " s")
+        event(w2, s2, "node_hung_killed", diag + engine_field(a2))
+        abandon(w2, s2, a2, t2, "")
+      }
+    ) { return }
   } else if t >= a.by {
     if a.killed {
       s.abandoned.push(Abandoned::{
@@ -152,7 +206,12 @@ fn poll_until(w : World, s : State) -> Unit {
   let ms = if by <= start { 0L } else { earlier(by - start, 2147483647L) }
   if wait_io(ms.to_int()) < 0 { stop(s, now(), 1) }
   let t = now()
-  if wake(clock_now_ms(w) - wall, t - start, ms) {
+  let wall_delta = clock_now_ms(w) - wall
+  let mono_delta = t - start
+  if sleep_wake(wall_delta, mono_delta) {
+    s.mesh_since = never
+    extend_sleep(s.current, t, s.times.heartbeat)
+  } else if wake(wall_delta, mono_delta, ms) {
     s.mesh_since = never
     extend(s.current, t, s.times.heartbeat)
   }
