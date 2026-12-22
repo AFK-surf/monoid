@@ -132,6 +132,11 @@ test "notification center: its last page counts what waits and what was not look
   if left(round) != "c d" { panic("d said more at the end: " + left(round)) }
 }
 
+/// The round as the inbox lists `live` and has `off` put off; `hidden`: listed by the core still, an act of it on its way.
+fn wc_take(round : CenterRound, live : Array[CenterRow], now : String, off? : Array[CenterRow], hidden? : Array[CenterRow]) -> Unit {
+  center_take(round, CenterInbox::{ listed: live, kept: collections::arr_concat(live, hidden.unwrap_or([])), off: off.unwrap_or([]) }, now)
+}
+
 /// What the round's end lists as dealt with, each session with what came of it.
 fn wc_done(round : CenterRound) -> String {
   signals::untracked(fn() {
@@ -146,39 +151,64 @@ test "notification center: each question of a chat is in the round's list with i
   let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
   let handled = sf::t("web-main.attention.center.handled")
   // (the first answered in the chat, which asks a second at once)
-  center_take(round, [wc_row("a", "wait", 1.0)], wc_key("a"))
+  wc_take(round, [wc_row("a", "wait", 1.0)], wc_key("a"))
   let second = wc_row("a", "wait", 2.0)
-  center_take(round, [second], wc_key("a"))
+  wc_take(round, [second], wc_key("a"))
   if wc_done(round) != "1 " + handled { panic("answered in its chat: " + wc_done(round)) }
   // (the second answered on the last page, a third come, answered there too)
   center_note(round, second, Some("yes"))
-  center_take(round, [], "")
+  wc_take(round, [], "")
   let third = wc_row("a", "wait", 3.0)
-  center_take(round, [third], "")
+  wc_take(round, [third], "")
   if wc_done(round) != "1 " + handled + ", 2 yes" { panic("while the third waits: " + wc_done(round)) }
   center_note(round, third, Some("no"))
-  center_take(round, [], "")
+  wc_take(round, [], "")
   if wc_done(round) != "1 " + handled + ", 2 yes, 3 no" { panic("all answered: " + wc_done(round)) }
   center_reset(round)
-  center_take(round, [wc_row("a", "wait", 4.0)], wc_key("a"))
-  center_take(round, [], "")
+  wc_take(round, [wc_row("a", "wait", 4.0)], wc_key("a"))
+  wc_take(round, [], "")
   if wc_done(round) != "4 " + handled { panic("another round: " + wc_done(round)) }
 }
 
 ///|
-test "notification center: a question that still waits behind its chat's newer one, or put off with its chat, is not in the round's list" {
+test "notification center: a question that still waits behind its chat's newer one, or put off with its chat, is not in the round's list; one answered before is" {
   let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
+  let handled = sf::t("web-main.attention.center.handled")
+  let a = wc_key("a")
   let first = wc_row("a", "wait", 1.0)
   let second = wc_row("a", "wait", 2.0)
-  center_take(round, [first], wc_key("a"))
-  center_take(round, [first, second], wc_key("a"))
+  wc_take(round, [first], a)
+  wc_take(round, [first, second], a)
   if wc_done(round) != "" { panic("still waiting: " + wc_done(round)) }
-  center_mark(round, wc_key("a"), .Later)
-  center_take(round, [], "")
-  if wc_done(round) != "" { panic("put off: " + wc_done(round)) }
+  // (put off here: hidden at once, then as the inbox has it)
+  center_mark(round, a, .Later)
+  wc_take(round, [], "", hidden=[first, second])
+  if wc_done(round) != "" || wc_said(round.rows.untracked()) != "a~" { panic("being put off: " + wc_done(round)) }
+  wc_take(round, [], "", off=[first, second])
+  if wc_done(round) != "" || wc_said(round.rows.untracked()) != "a~" { panic("put off: " + wc_done(round)) }
+  // (the first answered elsewhere, the second still put off; then that one too)
+  wc_take(round, [], "", off=[second])
+  if wc_done(round) != "1 " + handled || wc_said(round.rows.untracked()) != "a~" { panic("the first answered: " + wc_done(round)) }
+  wc_take(round, [], "")
+  if wc_done(round) != "1 " + handled + ", 2 " + handled { panic("both answered: " + wc_done(round)) }
+}
+
+///|
+test "notification center: one put off in another window is put off in the round, never dealt with; its 撤销 holds till the inbox lists it" {
+  let round = center_round_new(sfbase::ChatCenter::{ ended: signals::signal(false) })
+  let a = wc_row("a", "wait", 2.0)
+  let b = wc_row("b", "wait", 1.0)
+  let said = fn() { wc_said(round.rows.untracked()) }
+  wc_take(round, [a, b], wc_key("a"))
+  wc_take(round, [a, b], wc_key("b"))
+  wc_take(round, [b], wc_key("b"), hidden=[a])
+  wc_take(round, [b], wc_key("b"), off=[a])
+  if said() != "a~ b" || wc_done(round) != "" { panic("put off elsewhere: " + said() + ": " + wc_done(round)) }
   center_mark(round, wc_key("a"), .Back)
-  center_take(round, [second], wc_key("a"))
-  if wc_done(round) != "1 " + sf::t("web-main.attention.center.handled") { panic("the first answered: " + wc_done(round)) }
+  wc_take(round, [b], wc_key("b"), off=[a])
+  if said() != "a< b" { panic("put off again under its undo: " + said()) }
+  wc_take(round, [a, b], wc_key("b"))
+  if said() != "a b" { panic("undone: " + said()) }
 }
 
 ///|

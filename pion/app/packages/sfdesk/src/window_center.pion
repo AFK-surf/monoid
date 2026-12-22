@@ -43,7 +43,7 @@ struct CenterRow {
 /// left gone through; `until`: when each row put off here is back. By the card or the system's row itself
 /// (attention_key: a chat's next card has none of it): `said`, the answer given it on the round's end, "" where its sheet
 /// was opened there; `past`, what was seen here till its chat's row went on to something else, as it was; `waits`, all
-/// the inbox lists now, a chat's every card.
+/// that still waits as the core has it, put off or not, a chat's every card.
 struct CenterRound {
   rows : signals::Signal[Array[CenterRow]]
   at : sfbase::ChatCenter
@@ -129,15 +129,32 @@ fn center_key(i : codec::Json) -> String {
 }
 
 ///|
-/// The inbox's rows now, whatever the first window's filter shows of them, a chat's every card.
-fn center_all(src : sfbase::Source, w : sfbase::Workspace) -> Array[CenterRow] {
-  let all : Array[CenterRow] = []
-  for g in attention_groups(src, w, true) {
-    for i in g.2 {
-      all.push(CenterRow::{ key: center_key(i), ws: g.0, item: i, state: .Live, passed: false })
+/// The inbox as one reading of it has it, whatever the first window's filter shows of it, a chat's every card: `listed`,
+/// what it shows; `kept`, what the core still has listed, with what an act on its way hides; `off`, what is put off,
+/// from whatever window or device.
+#derive(Eq)
+struct CenterInbox {
+  listed : Array[CenterRow]
+  kept : Array[CenterRow]
+  off : Array[CenterRow]
+}
+
+fn center_inbox(src : sfbase::Source, w : sfbase::Workspace) -> CenterInbox {
+  let row = fn(ws : String, i : codec::Json, state : CenterState) { CenterRow::{ key: center_key(i), ws, item: i, state, passed: false } }
+  let rows = fn(shown : Bool) {
+    let out : Array[CenterRow] = []
+    for g in attention_groups(src, w, shown) { for i in g.2 { out.push(row(g.0, i, .Live)) } }
+    out
+  }
+  let off : Array[CenterRow] = []
+  if settings::field(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value, "workspaces") is Some(codec::Json::Object(by)) {
+    for ws in collections::ordered_map_keys_iter(by).to_array() {
+      let mark = collections::ordered_map_get_mapkey(by, ws)
+      if !attention_heard(mark) { continue }
+      for i in settings::items(mark, "snoozedItems") { off.push(row(ws, i, .Later)) }
     }
   }
-  all
+  CenterInbox::{ listed: rows(true), kept: rows(false), off }
 }
 
 ///|
@@ -220,25 +237,41 @@ fn center_merge(was : Array[CenterRow], live : Array[CenterRow], now : String) -
 }
 
 ///|
-/// The round as the inbox lists `all` now (center_merge). A question seen here whose chat's row goes on to something else
-/// is kept as it was, for the round's end (center_done_rows).
-fn center_take(round : CenterRound, all : Array[CenterRow], now : String) -> Unit {
-  let live = center_live(all)
-  let was = round.rows.untracked()
-  let by : collections::OrderedMap[String, String] = collections::ordered_map_new()
-  for r in live { by.set(r.key, attention_key(r.item)) }
+/// The round as the inbox has it now (center_merge). What is put off, here or elsewhere, is so in the round, and what was
+/// and waits no more is dealt with: the inbox says which, never that it is not listed. A question seen here whose chat's
+/// row goes on to something else is kept as it was, for the round's end (center_done_rows).
+fn center_take(round : CenterRound, inbox : CenterInbox, now : String) -> Unit {
+  let live = center_live(inbox.listed)
+  let listed : collections::OrderedMap[String, CenterRow] = collections::ordered_map_new()
+  for r in live { listed.set(r.key, r) }
+  let off : collections::OrderedMap[String, CenterRow] = collections::ordered_map_new()
+  for r in center_live(inbox.off) { off.set(r.key, r) }
+  let waits : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for r in inbox.kept { waits.set(attention_key(r.item), true) }
+  for r in inbox.off { waits.set(attention_key(r.item), true) }
   let said = round.said.untracked()
   let past = round.past.untracked().copy()
-  for r in was {
+  let until = round.until.untracked().copy()
+  let was = collections::arr_map(round.rows.untracked(), fn(r) {
     let k = attention_key(r.item)
     let kind = settings::text(Some(r.item), "kind")
+    let next = match listed.get(r.key) { Some(l) => Some(l), None => off.get(r.key) }
     // (one that only told something asked nothing; a wait with no message of its own is the chat's, not a question)
     let asked = kind != "done" && !(kind == "wait" && settings::field(Some(r.item), "seq") is None)
-    if asked && (r.passed || said.contains(k)) && by.get(r.key) is Some(next) && next != k { past.set(k, r) }
-  }
-  let waits : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for r in all { waits.set(attention_key(r.item), true) }
+    if asked && (r.passed || said.contains(k)) && next is Some(n) && attention_key(n.item) != k { past.set(k, r) }
+    if listed.contains(r.key) { return r }
+    match off.get(r.key) {
+      Some(o) => {
+        let at = settings::number(Some(o.item), "snoozedUntil")
+        if at > 0.0 { until.set(r.key, at) }
+        // (its 撤销 on its way: not put off again by what the inbox said before it)
+        if r.state is .Back { r } else { CenterRow::{ ..o, state: .Later, passed: r.passed } }
+      }
+      None => if (r.state is .Later || r.state is .Back) && !waits.contains(k) { CenterRow::{ ..r, state: .Gone } } else { r }
+    }
+  })
   round.past.set(past)
+  round.until.set(until)
   round.waits.set(waits)
   round.rows.set(center_merge(was, live, now))
 }
@@ -480,19 +513,19 @@ pub fn window_center_frame(v : view::View, src : sfbase::Source, wid : Int, page
   // (the chat under the round's end is not seen: what is said in it meanwhile is not looked at)
   v.reacts(fn() {
     let on = center_on(src)
-    let all = match sfbase::workspace_in_view(src).0 {
-      Some(w) if on && src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value is Some(_) => Some(center_all(src, w))
+    let inbox = match sfbase::workspace_in_view(src).0 {
+      Some(w) if on && src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value is Some(_) => Some(center_inbox(src, w))
       _ => None
     }
-    (on, all, if at.ended.get() { "" } else { center_now(wid) })
+    (on, inbox, if at.ended.get() { "" } else { center_now(wid) })
   }, fn(x) {
     if !x.0 {
       // (turned off with the window open: a chat's window as any other from here)
       center_reset(round)
       return
     }
-    guard x.1 is Some(all) else { return }
-    center_take(round, all, x.2)
+    guard x.1 is Some(inbox) else { return }
+    center_take(round, inbox, x.2)
   })
   for way in [-1, 1] {
     v.on_action(if way < 0 { "chat.prev" } else { "chat.next" }, fn(_) { window_center_step(src, wid, way) }) |> ignore
@@ -580,21 +613,17 @@ fn center_left_rows(src : sfbase::Source, round : CenterRound) -> Array[CenterRo
 
 ///|
 /// The rows the round's end lists as dealt with: each question seen here that waits no more, its chat's row gone on to
-/// something else (none of a chat put off: its questions still wait), then the round's own that are.
+/// something else, then the round's own that are.
 fn center_done_rows(round : CenterRound) -> Array[CenterRow] {
   let rows = round.rows.get()
   let said = round.said.get()
   let waits = round.waits.get()
   let now : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let off : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for r in rows {
-    now.set(attention_key(r.item), true)
-    if r.state is .Later || r.state is .Back { off.set(r.key, true) }
-  }
+  for r in rows { now.set(attention_key(r.item), true) }
   let out : Array[CenterRow] = []
   let past = round.past.get()
   for k in past.keys() {
-    if !now.contains(k) && !waits.contains(k) && past.get(k) is Some(r) && !off.contains(r.key) { out.push(CenterRow::{ ..r, state: .Gone }) }
+    if !now.contains(k) && !waits.contains(k) && past.get(k) is Some(r) { out.push(CenterRow::{ ..r, state: .Gone }) }
   }
   for r in rows { if center_settled(r) && (r.passed || said.contains(attention_key(r.item))) { out.push(r) } }
   out
