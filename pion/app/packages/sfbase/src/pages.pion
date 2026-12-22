@@ -1780,6 +1780,7 @@ pub struct DriveAt {
 /// As at the start: Home alone on the stack, nothing chosen here yet, nothing said, no page left (the app's reset; a
 /// toast's count goes on, as before it was here).
 pub fn reset() -> Unit {
+  local_space_reset()
   surfaces.clear()
   core_stalled.set(false)
   // (the first window's shell in place, no other's: window_shell.pion)

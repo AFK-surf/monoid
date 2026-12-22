@@ -520,7 +520,9 @@ test "Station's list: this machine's station first, tagged 本机 after its name
   let calls : Array[Made] = []
   // (the list's ws1 has st1 then st2; this machine st2, its home ws9: the same station id is this machine's in each)
   let t = wide_tester(calls)
-  t.set_app_said("local_station", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st2")), ("removed", codec::Json::False)])), runner="service"))
+  let here = local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st2")), ("removed", codec::Json::False)])), runner="service")
+  t.set_app_said("local_station", here)
+  settings::local_station_heard(here)
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   let tags = collections::arr_filter(t.words(), fn(w) { w.0 == "本机" })
@@ -530,13 +532,16 @@ test "Station's list: this machine's station first, tagged 本机 after its name
   if !(y_of("Maple") >= 0.0 && y_of("Maple") < y_of("Willow")) { panic("assertion failed at local_station_wbtest.mbt:578: expected true") }
   if !((tags[0].2 - y_of("Maple")).abs() < 6.0) { panic("assertion failed at local_station_wbtest.mbt:579: expected true") }
   let t = wide_tester(calls)
-  t.set_app_said("local_station", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)])), runner="service"))
+  let here = local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)])), runner="service")
+  t.set_app_said("local_station", here)
+  settings::local_station_heard(here)
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:584") }
   // the host says it only once the list shows (a station 添加这台 Mac just added): its card is tagged, put first
   let t = wide_tester(calls)
   t.set_app_said("local_station", "")
+  settings::local_station_heard("")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:590") }

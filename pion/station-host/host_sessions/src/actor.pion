@@ -302,6 +302,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine_read = host_mesh::RosterLatch::new()
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
+    // (whether the app here asked anything with no account: from then on this machine's logins are its, local_logins.pion)
+    let local_here : Array[Bool] = [false]
+    // (the workspace this machine's own chats are given to, till its first ask: local_given.pion)
+    let local_to : Array[Option[LocalTo]] = [local_to_kept(w, data)]
+    let take_logins = fn() -> Unit {
+      let ml = match machine_logins { Some(ml) if local_here[0] => ml; _ => return }
+      let made = take_local_logins(w, data, ml.overview_json(w))
+      for id in made { profiles.after_machine_made(w, id) }
+      if made.length() > 0 { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation) }
+    }
     // (what the starts read of a local Claude login let go of as its logical generation moves: claude_handed.pion)
     owner.borrow.login_gens = profiles.tokens.login_gens
     wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
@@ -1015,6 +1025,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 _ => { members_drained = true; break }
               }
+              if !local_here[0] && ask.viewer.workspace == host_mesh::LOCAL_WORKSPACE {
+                local_here[0] = true
+                take_logins()
+              }
+              match local_to[0] {
+                Some(to) if ask.viewer.workspace == to.workspace && station_common::ascii_lower(ask.viewer.email.trim()) == station_common::ascii_lower(to.email.trim()) => if local_given_done(w, db, data, to) {
+                  local_to[0] = None
+                  publish()
+                }
+                _ => ()
+              }
               if ask.viewer.workspace != "" && ask.viewer.email != "" {
                 let vk = ask.viewer.workspace + "\u{0}" + station_common::ascii_lower(ask.viewer.email.trim())
                 if !identity_checked_viewers.contains(vk) {
@@ -1047,6 +1068,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               let _ = profiles.flush_status_writes(db, owner.mono_ms())
               run_member_fg_guarded(data + "/stillfail.db", ask.method, fn() -> Unit {
+                match local_given_route(w, data, ask) {
+                  Some((r, to)) => { if to.is_some() { local_to[0] = to }; ask.answer(r.status, "application/json", r.body); return }
+                  None => ()
+                }
                 if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
                 if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews,share=profiles.share)) { return }
                 if answered_now(ask,connects_door.route(w,s,engine,db,owner,ask,profiles.pending_overviews)) { return }
@@ -1651,7 +1676,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Ok(None) => ()
                 }
               }
-              Some(MachineLoginsRead) => match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+              Some(MachineLoginsRead) => {
+                match machine_logins { Some(ml) => if profiles.machine_logins_read(w,db,ml,machine_said) { remoting.events.overviews.accounts_changed(events_now()) }; None => () }
+                take_logins()
+              }
               Some(Profiled(done)) => {
                 let (accepted,changed) = profiles.done_result(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }, machine_logins=machine_logins)
                 match done {

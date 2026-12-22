@@ -114,7 +114,11 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
     match a {
       "update" => (core.local_install)(false)
       "start" => local_start(core, now)
-      _ => hostapi::app_tell("local_station_act", a)
+      _ => {
+        // (stopped or taken away here: this device's own space does not start it again by itself)
+        sfbase::local_space_hold(a == "stop" || a == "uninstall")
+        hostapi::app_tell("local_station_act", a)
+      }
     }
     asked()
   }

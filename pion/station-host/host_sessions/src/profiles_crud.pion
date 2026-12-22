@@ -667,7 +667,7 @@ fn ProfileDoor::crud_route(
       }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let reserved = if session_counts_meta_status(db) is NotReady { self.pending_overviews.reserve_token(ask.token()); true } else { false }
-      let job = ProfileCreateJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, kind: kind, label: label, body_raw: ask.body, ask: ask, reserved: reserved }
+      let job = ProfileCreateJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, kind: kind, label: label, body_raw: asked_profile_body(ask.body, ask.viewer.workspace), ask: ask, reserved: reserved }
       if self.pool.submit(Job::ProfileCreate(job)) { return Some(None) }
       if reserved { let _ = self.pending_overviews.finish_reserved(ask.token()) }
       return Some(Some(said_json(503, "the station is busy; try again shortly")))
@@ -719,13 +719,18 @@ fn ProfileDoor::crud_route(
         }
         _ => ()
       }
+      // (one the machine's own chats alone run on: given to this workspace too, never a second on the same login)
+      if give_local_login(w, self.data, field(ask.json(), "runtime"), ask.viewer.workspace) is Some(id) {
+        if owner.box.send(Request::ProfileCreated(id, ask, false, "")) { wake(); return Some(None) }
+        return Some(Some(said_json(503, "station is stopping")))
+      }
       let (rt, m) = match admin_post_machine_profile_validate(w, self.data, ask.body, machine_logins) {
         Ok(x) => x
         Err(r) => return Some(Some(r))
       }
       match self.pending_overviews.admit_write(db, true) { Some(r) => return Some(Some(r)); None => () }
       let reserved = if session_counts_meta_status(db) is NotReady { self.pending_overviews.reserve_token(ask.token()); true } else { false }
-      let job = MemberMachineProfileJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, body_raw: ask.body, machine: m, ask: ask, reserved: reserved }
+      let job = MemberMachineProfileJob::{ stop: self.stop, box: owner.box, data: self.data, runtime: rt, body_raw: asked_profile_body(ask.body, ask.viewer.workspace), machine: m, ask: ask, reserved: reserved }
       if self.pool.submit(Job::MemberMachineProfile(job)) { return Some(None) }
       if reserved { let _ = self.pending_overviews.finish_reserved(ask.token()) }
       return Some(Some(said_json(503, "the station is busy; try again shortly")))

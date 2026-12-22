@@ -469,6 +469,13 @@ RC
     fi
   fi
   cp "$updater_bin" "$out/files/stillfail-updater.exe"
+  # The station it carries (stillfail_station_win.c own_open), its channel's published release. STILLFAIL_NO_STATION=1:
+  # none.
+  if [ "${STILLFAIL_NO_STATION:-}" != 1 ]; then
+    local channel=beta
+    case ${STILLFAIL_VARIANT:-preview} in stable | monoid) channel=stable ;; esac
+    (cd "$SF_SRC" && node scripts/app-station.ts "$(cygpath -w "$out/files" 2>/dev/null || echo "$out/files")" "win32-$ARCH" "$channel") || return 1
+  fi
   local dlls=() d
   for d in $(app_dlls); do dlls+=("$built/$d"); done
   local checks=("$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}")

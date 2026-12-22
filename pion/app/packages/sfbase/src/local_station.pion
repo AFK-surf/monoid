@@ -6,8 +6,8 @@ import "ui"
 import "utf16"
 
 // This machine's station on the Mac, on Windows and on Linux, as the app looks after it (the user, 2026-10-24: the app
-// manages the station here, the one there is; one is downloaded only as the person asks for it, 添加这台 Mac, never as
-// the app opens; on which systems: settings' local_station_managed). Still.fail's desktop app ran one it carried
+// manages the station here, the one there is; one is downloaded only as the person asks for it, 添加这台 Mac: what the app
+// runs by itself as it opens is a station here already or the one it carries, local_space.pion; on which systems: settings' local_station_managed). Still.fail's desktop app ran one it carried
 // (apps/desktop/src/station.ts); this app runs the station's own installer (mac_app.m, win_station.h, linux_station.h
 // local_station_act), which makes it a service (launchd's, a scheduled task, a systemd user service):
 // - 添加这台 Mac, none here or one not in this workspace: a one-time token for the workspace (`workspace.enroll`, which
@@ -97,6 +97,12 @@ pub fn local_machine_name() -> String {
 }
 
 ///|
+/// 打开日志: the station's log in the system's own reader.
+pub fn local_station_log() -> Unit {
+  hostapi::app_tell("local_station_act", "log")
+}
+
+///|
 /// 更新到最新版: the station here brought up to the latest release and run as a service, as it is.
 fn local_station_update() -> Unit {
   hostapi::app_tell("local_station_act", "update " + local_install_ask(""))
@@ -125,6 +131,8 @@ pub fn local_station_carry_on() -> Unit {
   settings::text(s, "runner") == "none" &&
   settings::field(s, "service") is Option::None &&
   !settings::flag(s, "installed") &&
+  // (nor one this app runs itself: local_space.pion)
+  !settings::flag(s, "bundled") &&
   // (taken away here, 卸载本机 Station or stillfail uninstall: left so, never installed again unasked)
   !settings::flag(s, "uninstalled") &&
   settings::text(s, "doing") == ""

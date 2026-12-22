@@ -591,6 +591,8 @@ fn organize_group_node(g : view::View, t : () -> (String, Bool), src : sfbase::S
 /// A list's quiet bar of what folders offer (`fbar`): + 项目 and 一键整理, in line `line` of workspace `ws`'s list
 /// standing `at`; from `from` the editor's anchor.
 pub fn folders_bar_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt) -> Unit {
+  // (none in this device's own space: its chats work in folders of the machine, picked as each is begun)
+  if sfbase::local_space_is(ws) { return }
   line.box(fn(bar) {
     sf::style_node(bar, fn() { sf::list_row_in(at).then(ui::css("row w=Full gap=S2 pt=S1 pb=S2 align=ACenter")) }, loc="src/sfpages/folder_organize_node.pion@stillfail")
     bar.wraps(.Is(Some(6.0)), loc="src/sfpages/folder_organize_node.pion@stillfail") |> ignore

@@ -93,6 +93,8 @@ export type Profile = RuntimeProfile & {
   enabled?: boolean;
   /// The workspaces kept from it (home or joined): every workspace the station is in runs on it but these.
   withheld?: string[];
+  /** This machine's own chats' alone (the Pion station's `local_logins.pion`): this station has none, so it serves nobody. */
+  localOnly?: boolean;
   /// Optional active-session concurrency cap for this profile (positive integer; absent/0: unlimited).
   maxConcurrentSessions?: number;
   /// Whether this profile is currently in new-account protection (auto-set on new subscription sign-in).
@@ -499,6 +501,7 @@ export function hubConfig(
       backgroundOnMessage,
       claudeArtifacts: !(isPoolBorrowed && allRuntimes.includes("claude")) && p.claudeArtifacts !== false,
       enabled: p.enabled !== false,
+      ...(p.localOnly === true ? { localOnly: true } : {}),
       ...(Array.isArray(p.withheld) ? { withheld: p.withheld.filter((w: unknown): w is string => typeof w === "string" && w !== "") } : {}),
       ...(maxConcurrentSessions !== undefined ? { maxConcurrentSessions } : {}),
       ...(p.newAccountProtection === true && maxConcurrentSessions !== undefined ? { newAccountProtection: true } : {}),
@@ -652,6 +655,7 @@ export const sameModel = (a: string, b: string): boolean => a === b || modelKey(
 /// including home (a null workspace denotes home).
 export const allowedIn = (profile: Profile, ws: string | null, home: string | null): boolean => {
   const at = ws ?? home;
+  if (profile.localOnly === true) return false;
   if (customAcp(profile) && at !== null && (home === null || at !== home)) return false;
   const share = profile.share as { borrowed?: unknown; workspaces?: unknown } | undefined;
   if (share?.borrowed === true) return at === null || !Array.isArray(share.workspaces) || share.workspaces.includes(at);

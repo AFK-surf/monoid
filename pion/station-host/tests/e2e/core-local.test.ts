@@ -1,0 +1,127 @@
+// The app with no account beside a station in no workspace: the real core (core-station-harness.ts `buildCore`) opens
+// this device's own space over the station's local door, and a chat written there is answered by the agent on this
+// machine. No cloud, no relay and no mesh: the core's origin answers nothing.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { before, test } from "node:test";
+import { ask, buildCore, coreAndStation, coreAt, coreSkip } from "./core-station-harness.ts";
+import { binary, binOf, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
+
+const LOCAL = "00000000000000000000000000";
+const skip = binary === null ? "no station host built (STILLFAIL_MB_STATION_BIN)" : process.platform === "win32" ? "the core's stdio driver is POSIX's" : false;
+
+setupRetireHarness();
+let bin = "";
+before(() => { if (!skip) bin = buildCore(); });
+
+/// A machine signed in to Codex in its terminal alone (`auth.json`, and a program saying so), on no profile of the station's.
+function signedInHome(): { home: string; bin: string } {
+  const home = fresh("home");
+  const bin = fresh("codex");
+  const part = (v: object) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const id = `${part({ alg: "none" })}.${part({ email: "lin@example.com", "https://api.openai.com/auth": { chatgpt_plan_type: "plus", chatgpt_account_id: "acct" } })}.x`;
+  fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { id_token: id, access_token: id, refresh_token: "r", account_id: "acct" }, last_refresh: new Date().toISOString() }), { mode: 0o600 });
+  fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\ncase \"$*\" in \"login status\") echo 'Logged in using ChatGPT' ;; *--version*) echo 'codex-cli 0.150.0' ;; *) exit 1 ;; esac\n", { mode: 0o755 });
+  return { home, bin };
+}
+
+async function station(real = process.env.LOCAL_REAL_CLAUDE ?? ""): Promise<{ s: ReturnType<typeof stationDir>; up: Launched; door: () => any }> {
+  const profile = real
+    ? { id: "machine-claude", name: "Claude Code", runtime: "claude", home: "homes/machine-claude", access: { kind: "subscription" }, env: {}, machine: true, workspaces: [LOCAL] }
+    : { id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, env: {}, workspaces: [LOCAL] };
+  const s = stationDir({ language: "en", profiles: [{ ...profile, models: ["claude-opus-5-5"], model: "claude-opus-5-5" }] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const env: Record<string, string> = real
+    ? { PATH: process.env.PATH!, HOME: process.env.HOME!, STILLFAIL_ANTHROPIC_API: "https://api.anthropic.com" }
+    : { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a" };
+  const up = await launch(s.data, s.app, { ...env, STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  return { s, up, door };
+}
+
+const localCore = (dir: string) => coreAt(bin, dir, "https://cloud.invalid");
+
+test("a chat written with no account is answered by this machine's agent", { skip, timeout: 120_000 }, async () => {
+  const { s, up, door } = await station();
+  const dir = fresh("core-data");
+  const core = await localCore(dir);
+  core.send({ id: 10, subscribe: { topic: "accounts" } });
+  await core.shown(10, (v) => Array.isArray(v) && v.length === 0); // nobody signed in
+  const opened = await core.call(1, "local.open", { door: door() });
+  assert.deepEqual(opened.ok, { open: true }, JSON.stringify(opened));
+  await core.shown(10, (v) => v?.length === 1 && v[0].sub === "local"); // this device's own space
+  core.send({ id: 11, subscribe: { topic: "workspaces" } });
+  await core.shown(11, (v) => v?.[0]?.workspaces?.[0]?.id === LOCAL && v[0].loaded === true); // its one workspace
+  const st = `${LOCAL}/${s.id}`;
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "claude"); // a chat can start on this machine
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  const text = process.env.LOCAL_REAL_CLAUDE ? "Reply with exactly the word: pong" : "the first words";
+  const sent = await core.call(21, "chat.send", { station: st, session: picked.ok.key, text });
+  assert.ok(!sent.error, JSON.stringify(sent));
+  core.send({ id: 13, subscribe: { topic: "chats", scope: LOCAL } });
+  const said = () => rows<{ author_kind: string; text: string }>(s.data, "SELECT author_kind, text FROM entries ORDER BY n");
+  await given("the agent's answer", () => said().some((e) => e.author_kind === "agent" && (process.env.LOCAL_REAL_CLAUDE ? /pong/i : /r-reply/).test(e.text)), () => `${JSON.stringify(said())}\n${up.err()}`, 90_000);
+  await core.shown(13, (v) => /pong|r-reply/i.test(JSON.stringify(v ?? null))); // the answer in the chats' list
+  console.log("said", JSON.stringify(said()));
+  // Its chats are this device's own, whatever workspace the station joins: never a row with no workspace.
+  assert.deepEqual(rows<{ ws: string }>(s.data, "SELECT DISTINCT ws FROM sessions").map((r) => r.ws), [LOCAL]);
+  assert.equal(fs.existsSync(path.join(dir, "accounts")), false, "no account is written down for it");
+  await up.stop();
+  assert.equal(fs.existsSync(path.join(s.data, "run", "app.json")), false, "the door gone with its station");
+});
+
+test("the machine's own login is taken up for the app with no account, and its chats go to the workspace they are given to", { skip, timeout: 60_000 }, async () => {
+  const { home, bin: codex } = signedInHome();
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${codex}:/usr/bin:/bin`, HOME: home, STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  assert.deepEqual(config().profiles, [], "nothing taken up before the app here asks");
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the login taken up", () => config()?.profiles?.length === 1, () => `${JSON.stringify(config())}\n${up.err()}`, 30_000);
+  const [p] = config().profiles;
+  assert.deepEqual([p.id, p.machine, p.localOnly, config().localLogins], ["machine-codex", true, true, ["codex"]]);
+  const kept = await core.call(2, "local.give", { station: `${LOCAL}/${s.id}`, workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "lin@example.com", sub: "u1" });
+  assert.ok(!kept.error, JSON.stringify(kept));
+  assert.deepEqual(config().localTo, { workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV", email: "lin@example.com", sub: "u1" }, "kept till that workspace asks");
+  await up.stop();
+});
+
+test("what is said at this machine is no member's of the workspace its station is in, by list or by name", { skip: skip || coreSkip, timeout: 120_000 }, async () => {
+  const w = await coreAndStation(bin);
+  const door = () => readJson(path.join(w.data, "run", "app.json"));
+  await given("the local door told", () => door()?.token, w.station.err);
+  const own = await localCore(fresh("own-data"));
+  assert.deepEqual((await own.call(1, "local.open", { door: door() })).ok, { open: true });
+  const st = `${LOCAL}/${w.id}`;
+  own.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await own.shown(12, (v) => v?.station?.station === st && v.runtime === "claude"); // a chat can start on this machine
+  const picked = await own.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  assert.ok(!(await own.call(21, "chat.send", { station: st, session: picked.ok.key, text: "mine alone" })).error);
+  own.send({ id: 13, subscribe: { topic: "chats", scope: LOCAL } });
+  await own.shown(13, (v) => /r-reply/i.test(JSON.stringify(v ?? null))); // its own person reads it
+  const [chat] = rows<{ thread: number; session: string }>(w.data, "SELECT ts.thread AS thread, s.key AS session FROM sessions s JOIN thread_sessions ts ON ts.session = s.key");
+  // (an owner of the workspace, over the mesh as any device of a member's comes)
+  for (const at of ["/threads", "/chats", "/sessions", "/overview"]) {
+    const list = await ask(w.door, "GET", at);
+    assert.equal(list.status, 200, `${at}: ${list.text.slice(0, 200)}`);
+    assert.ok(!list.text.includes("mine alone") && !list.text.includes(chat.session), `${at} tells it`);
+  }
+  for (const at of [`/threads/${chat.thread}`, `/threads/${chat.thread}/entries`, `/sessions/${encodeURIComponent(chat.session)}`]) {
+    const one = await ask(w.door, "GET", at);
+    assert.equal(one.status, 404, `${at}: ${one.status} ${one.text.slice(0, 200)}`);
+    assert.ok(!one.text.includes("mine alone"));
+  }
+  assert.ok((await ask(w.door, "POST", `/threads/${chat.thread}/messages`, { text: "hello" })).status >= 400, "written into");
+  assert.equal(rows<{ n: number }>(w.data, `SELECT count(*) AS n FROM entries WHERE text = 'hello'`)[0].n, 0);
+  assert.equal(rows<{ ws: string }>(w.data, "SELECT ws FROM sessions")[0].ws, LOCAL);
+});

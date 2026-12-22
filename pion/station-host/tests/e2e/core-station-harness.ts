@@ -176,11 +176,17 @@ export class Core {
     }
     return v;
   }
+  /// The topic's value as soon as it says what `pred` takes: woken by the core's messages alone, the test's own limit the
+  /// one there is.
+  async shown(id: number, pred: (v: any) => boolean): Promise<any> {
+    await this.waitFor((m) => m.id === id && pred(this.view(id)));
+    return this.view(id);
+  }
   /// Until the topic's value says what `pred` takes, or `ms` passed: then it fails saying what the value is.
   async until(id: number, pred: (v: any) => boolean, what: string, ms = 30_000) {
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
-      this.waitFor((m) => m.id === id && pred(this.view(id))),
+      this.shown(id, pred),
       new Promise((resolve) => (timer = setTimeout(resolve, ms))),
     ]).finally(() => clearTimeout(timer));
     assert.ok(pred(this.view(id)), `${what}: ${JSON.stringify(this.view(id))?.slice(0, 1500)}`);
@@ -438,11 +444,17 @@ export async function coreAndStation(coreBin: string, claude?: string, options?:
   closers.push(() => { void cloud.close(); void ep.close(); });
   const dataDir = fresh("core-data");
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "user-lin", email: "lin@example.com", name: "Lin", picture: "", access: cloud.access, refresh: cloud.refresh, access_expires: 1900000000, session: WS }]));
-  const core = new Core(coreBin, dataDir, cloud.origin, options?.env ?? {});
+  const core = await coreAt(coreBin, dataDir, cloud.origin, options?.env ?? {});
+  return { station, data: s.data, id: s.id, door, core, cloud, st: `${WS}/${s.id}` };
+}
+
+/// A core begun over `dir`, told what app and build it is of.
+export async function coreAt(bin: string, dir: string, origin: string, env: Record<string, string> = {}): Promise<Core> {
+  const core = new Core(bin, dir, origin, env);
   await core.waitFor((m) => m.id === 0 && m.auth);
   const device = await core.call(9001, "client.device", { app: "desktop", build: BUILD });
   assert.ok(!device.error, JSON.stringify(device));
-  return { station, data: s.data, id: s.id, door, core, cloud, st: `${WS}/${s.id}` };
+  return core;
 }
 
 /// A request of the test's own on the member door (to set the station up or read what it says, never in the core's place).

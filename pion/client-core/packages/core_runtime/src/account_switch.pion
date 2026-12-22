@@ -127,13 +127,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
       return
     }
-    let host = runtime_make_refresh_host(sess, target.sub, sess.session_gen, false, sess.origin)
-    sess.refresh_coord.promote_account_cas_k(
-      host.read_accounts_k,
-      host.write_accounts_k,
-      stored_of(target),
-      target.session,
-      fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
+    let mount = fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
         if expired() {
           pool_unstage(sess, staged.sub, staged.gen)
           done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
@@ -182,7 +176,19 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
         sess.core.personal_read_soon(None)
         let _ = sess.core.auth.bump_all()
         done(Ok(()))
-      },
+      }
+    // (this device's own space is none of `<dir>/accounts`: nothing to put first there)
+    if target.sub == LOCAL_SUB {
+      mount(Ok(([], Map::new(), stored_of(target), target.session)))
+      return
+    }
+    let host = runtime_make_refresh_host(sess, target.sub, sess.session_gen, false, sess.origin)
+    sess.refresh_coord.promote_account_cas_k(
+      host.read_accounts_k,
+      host.write_accounts_k,
+      stored_of(target),
+      target.session,
+      mount,
     )
   })
 }

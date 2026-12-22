@@ -173,6 +173,8 @@ pub fn workspace_feature_allowed(ws : String, key : String) -> Bool {
 /// Whether place `place` (a rail's or a bottom bar's: `files`, `usage`, `board`…) shows in workspace `ws`: one that is
 /// a feature its org hid from the person does not (a plugin's applet is of `plugins`); the chats' lists always do.
 pub fn workspace_place_allowed(ws : String, place : String) -> Bool {
+  // (this device's own space: one person's agents on one machine, kept in the settings; no place of its own)
+  if local_space_is(ws) && (place == "profiles" || place == "usage") { return false }
   if place.starts_with("plugin:") {
     workspace_feature_allowed(ws, "plugins")
   } else if client_feature_keys.contains(place) {

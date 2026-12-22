@@ -165,7 +165,7 @@ local $SIG{ALRM} = sub { exit 0 }; alarm 3; my $b; sysread($s, $b, 1);' "$sock" 
     if [ -L "$data" ]; then there=$(readlink "$data"); case "$there" in /?*) rm -rf "$there" ;; esac; fi
     rm -rf "$data"
   else
-    rm -rf "$data/app" "$data/app.old" "$data/app.new" "$data/app.failed" "$data/app.before-replace" "$data/node" "$data/helper" "$data/run" "$data/stillfail.pid"
+    rm -rf "$data/app" "$data/app.old" "$data/app.new" "$data/app.failed" "$data/app.before-replace" "$data/bundled" "$data/node" "$data/helper" "$data/run" "$data/stillfail.pid"
     [ ! -d "$data" ] || : > "$data/uninstalled"
   fi
   if [ -n "$purge" ]; then echo "stillfail: uninstalled, $data removed"; else echo "stillfail: uninstalled; chats, memory and secrets kept in $data"; fi

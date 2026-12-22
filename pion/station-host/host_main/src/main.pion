@@ -544,6 +544,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let parts = env_get(w,"STILLFAIL_PARTS_DOOR") == Some("1")
   let exporter = ExporterHandle::new(true)
   let admin_events = boxes[1]
+  let local_token = host_upkeep::random_hex(32)
+  let own_id = key.id
   let session_events = boxes[0]
   let status_events = boxes[2]
   let upkeep = actors.upkeep
@@ -910,6 +912,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             } else if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))
             }
+            if i == 1 { register_local_door(routes,plane,local_token) }
             let door_tok = if i == 0 { agents_token } else { token }
             let drain_dl = if i == 0 { Some(agents_drain_deadlines) } else { None }
             let result = host_http::serve_routes(w,carry,door_tok,fd,door,box,report,ready,routes,shown=shown,drain_deadlines=drain_dl,write_carry=write_volatile_run_file)
@@ -949,6 +952,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           control.starting(w, "doors")
           host_upkeep::station_log_info(w, "station", "station up", [("pid", base_codec::json_int(getpid()))])
           serving.store(1)
+          if local_token != "" {
+            if let Err(e) = write_local_door(dir, shown_port(tcp_local_port(w, api), control.shown_admin), local_token, own_id) { host_upkeep::station_log_warn(w, "station", "the app's local door is not told", [("error", base_codec::json_str(e))]) }
+          }
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
           match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started),plane=Some(plane),power=power,stop_began=stop_at,monitor=Some(health_monitor),shutdown_began_us=Some(shutdown_began_us)) {
             Err(e) => { host_upkeep::station_log_error(w, "station", "service loop failed", [("error", base_codec::json_str(e))]); failed.store(1) }
@@ -957,6 +963,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           // Start the watchdog's total shutdown budget BEFORE draining AgentsDoor and stopping plane/sessions.
           if control.handover.load() != 0 { sql_db::set_no_ckpt_on_close_all(true) }
           host_runtime::cancel(shutdown_started)
+          leave_local_door(dir, local_token)
           host_runtime::cancel(wal_ckpt_stop)
           wal_ckpt_start.close()
           // Drain AgentsDoor within shared absolute monotonic deadlines anchored at `stop_at[0]` so total shutdown

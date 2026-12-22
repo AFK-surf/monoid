@@ -630,7 +630,12 @@ pub fn model_triple_node(parent : view::View, src : sfbase::Source, station : St
   }
   let value = fn() { settings::field(v(), "value") }
   let vo = fn() { settings::field(v(), "valueOption") }
-  let account = fn() { settings::field(v(), "account") }
+  // (in this device's own space the machine's one login: said only once something is wrong with it)
+  let own = sfbase::local_space_is(settings::workspace_of(station))
+  let account = fn() {
+    let a = settings::field(v(), "account")
+    if own && settings::text(a, "level") == "ok" { Option::None } else { a }
+  }
   let runtime = fn() { settings::text(value(), "runtime") }
   let opened = signals::signal(false, same=fn(a, b) { a == b })
   // borrowing a model of another station's, asked first (borrow_dialog's, put up by the presenters)

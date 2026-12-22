@@ -181,7 +181,7 @@ fn serve(w : World, s : State, buf : Ptr) -> Int {
     let t = now()
     if t >= s.parent_at {
       s.parent_at = t + s.times.parent
-      if ppid() != s.ports.parent { stop(s, t, 0) }
+      if ppid() != s.ports.parent { parent_ended(s, t) }
     }
     if t >= s.drained {
       forget(s.c.run + "drained")

@@ -2982,7 +2982,7 @@ export class Hub {
     this.profileScopes = this.copyProfileScopes(after);
     if (before === null) return;
     const share = (p: Profile) => p.share as { borrowed?: unknown; workspaces?: unknown; paused?: unknown } | undefined;
-    const scope = (p: Profile) => JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share(p)?.borrowed, share(p)?.workspaces]);
+    const scope = (p: Profile) => JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], p.localOnly === true, share(p)?.borrowed, share(p)?.workspaces]);
     const previous = new Map(before.map((p) => [p.id, p]));
     const current = new Map(after.map((p) => [p.id, p]));
     const changed: Profile[] = [];

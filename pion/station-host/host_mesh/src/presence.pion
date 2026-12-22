@@ -99,6 +99,8 @@ pub enum PlaneMessage {
   ToolProcessStarted(String,Int64,Int64,String)
   OrgRpcResult(String,Int64,Int,String)
   ToolMemberAsk(Viewer,String,String,String,Channel[(Int,String)])
+  // The app here (local_member.pion): method, path, headers JSON, body, where the answer goes.
+  LocalAsk(String,String,String,String,LocalReply)
   ProbeWake
 }
 
@@ -1011,6 +1013,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   p.members.tool_asks.clear()
+  p.local_stop()
   p.net.bus.fail_all_pending("station mesh stopped"); p.pool_close_all("station stopping"); for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
