@@ -1139,6 +1139,7 @@ fn StationEvents::put_summary_in_burst(
   let old_listed = match existing { Some(r) => r.listed; None => 0 }
   let listed = if shown && list_known { 1 } else if existing.is_some() && !shown { 0 } else { old_listed }
   let mut ord = match existing { Some(r) => r.ord; None => 0.0 }
+  let mut prepend_strict = false
   if listed == 1 && (existing.is_none() || old_listed != 1) {
     let held_least = match known { Some(k) => k.least; None => self.hot_session_least(b.db, hot) }
     let least = match held_least {
@@ -1152,6 +1153,7 @@ fn StationEvents::put_summary_in_burst(
       }
     }
     ord = least - 1.0
+    prepend_strict = ord < least
   }
   let raw_json = base_codec::json_stringify(summary)
   let unchanged = existing is Some(r) && r.summary == raw_json && old_listed == listed
@@ -1203,8 +1205,8 @@ fn StationEvents::put_summary_in_burst(
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
-        let owners_unchanged = summary_owners_unchanged(existing, listed, ord, summary)
-        store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, owners_unchanged)
+        let delta = summary_owner_delta(existing, listed, ord, prepend_strict, summary)
+        store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, delta is store::ListedOwnerDelta::Unchanged, owner_delta=Some(delta))
       }
     }
     match known {
