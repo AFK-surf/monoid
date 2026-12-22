@@ -339,6 +339,9 @@ fn HubClientPool::rotate_link(
           self.refused_urls.remove(url)
           old_link.superseded = true
           old_link.cancel_token_refresh()
+          if !next_link.connectors {
+            for ws in next_link.workspaces { next_link.connector_changed(ws, false) }
+          }
           // P2-2: keep old_link open in `draining` if it has any active streams, queued writes/OPENs, wakes, or connector calls.
           if old_link.has_inflight_work() {
             self.draining.push(old_link)
