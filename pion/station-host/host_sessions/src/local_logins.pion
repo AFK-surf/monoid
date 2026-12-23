@@ -136,9 +136,9 @@ fn take_local_logins(w : World, data : String, logins : Array[base_codec::Json])
 
 /// What a person's ask in workspace `ws` makes a profile of (使用此账号, an API key; `body`, as they said it): `localOnly`
 /// this station's to say alone, true where it is asked in this machine's own space.
-fn asked_profile_body(body : String, ws : String) -> String {
+fn asked_profile_body(body : base_codec::Json, ws : String) -> String {
   let fields : Array[(String, base_codec::Json)] = []
-  match base_codec::json_parse(body) { Ok(Obj(fs)) => { for f in fs { if f.0 != "localOnly" { fields.push(f) } } }; _ => () }
+  match body { Obj(fs) => { for f in fs { if f.0 != "localOnly" { fields.push(f) } } }; _ => () }
   if ws == host_mesh::LOCAL_WORKSPACE { fields.push(("localOnly", base_codec::json_bool(true))) }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
@@ -146,7 +146,7 @@ fn asked_profile_body(body : String, ws : String) -> String {
 /// A login asked for in workspace `ws` that a `localOnly` profile is on: that one given to the station's workspaces as
 /// any other profile is (`runtime` "": every `localOnly` one, as its chats go there). Its id (the last's), none where
 /// there is no such profile, or why it is not kept.
-fn give_local_login(w : World, data : String, runtime : String, ws : String) -> Result[Option[String], String] {
+fn give_local_login(w : World, data : String, runtime : String, ws : String, labels~ : Option[base_codec::Json] = None) -> Result[Option[String], String] {
   if ws == "" || ws == host_mesh::LOCAL_WORKSPACE { return Ok(None) }
   let mut given : Option[String] = None
   let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
@@ -157,6 +157,11 @@ fn give_local_login(w : World, data : String, runtime : String, ws : String) -> 
           given = Some(field(p, "id"))
           let left : Array[(String, base_codec::Json)] = []
           for kv in kvs { if kv.0 != "localOnly" { left.push(kv) } }
+          match labels {
+            Some(Null) => fields_drop(left, "labels")
+            Some(v) => base_codec::json_obj_set(left, "labels", v)
+            None => ()
+          }
           next.push(base_codec::json_obj(left))
         }
         _ => next.push(p)

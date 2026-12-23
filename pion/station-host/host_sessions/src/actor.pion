@@ -1813,6 +1813,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ProfileCreated(id,ask,reserved,initial_check)) => {
                 let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }
                 if id != "" {
+                  profiles.profile_scheduling_changed()
                   match base_codec::json_parse(initial_check) { Ok(check) => { let _ = keep_profile_check_at(db,id,check,clock_now_ms(w)) }; Err(_) => () }
                   profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live)
                   if initial_check == "" { profiles.after_machine_made(w,id,db=Some(db),owner=Some(owner)) }

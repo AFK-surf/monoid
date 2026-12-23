@@ -33,7 +33,8 @@ test "a login taken up for this machine's own chats serves no workspace joined l
   if profile_allowed_in_workspace(p, home, home) { panic("told to the home workspace") }
   if profile_allowed_in_pace(p, ll_viewer(home, true), home) { panic("its pace shown in the home workspace") }
   if give_local_login(w, dir, "claude", host_mesh::LOCAL_WORKSPACE) != Ok(None) { panic("given by its own space") }
-  if give_local_login(w, dir, "claude", home) != Ok(Some("machine-claude")) { panic("not given") }
+  if give_local_login(w, dir, "claude", home, labels=Some(ll_json("{\"vip\":\"true\"}"))) != Ok(Some("machine-claude")) { panic("not given") }
+  if field(prop(one(), "labels"), "vip") != "true" { panic("missing labels on the existing login") }
   if !profile_serves_ws(one(), Some(home), Some(home)) { panic("still kept from it") }
   if take_back_logins(w, dir) != Ok(()) { panic("not taken back") }
   if profile_serves_ws(one(), Some(home), Some(home)) || !profile_serves_ws(one(), Some(host_mesh::LOCAL_WORKSPACE), None) { panic("not its own chats' alone again") }
@@ -47,7 +48,7 @@ test "one taken off and used again here is this machine's own chats' alone, as b
   for ws in [host_mesh::LOCAL_WORKSPACE, home] {
     let dir = station_sys::tmpdir() + "/sf-local-again-" + clock_monotonic_us().to_string()
     let _ = station_sys::mkdir_p(dir)
-    let body = asked_profile_body("{\"runtime\":\"claude\",\"localOnly\":" + (if ws == home { "true" } else { "false" }) + "}", ws)
+    let body = asked_profile_body(ll_json("{\"runtime\":\"claude\",\"localOnly\":" + (if ws == home { "true" } else { "false" }) + "}"), ws)
     if finish_adopt_machine_profile_id(w, dir, "claude", list, body_raw=body) != Ok("machine-claude") { panic("not used again") }
     let p = values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0]
     if profile_serves_ws(p, Some(home), Some(home)) != (ws == home) { panic("whose it is, asked in " + ws) }
@@ -91,7 +92,7 @@ test "adopt_machine_profile_config records localLogins atomically and only on su
       "machine-claude",
       "claude",
       "Claude Code",
-      ll_json("{\"localOnly\":true}"),
+      ll_json("{\"localOnly\":true,\"labels\":{\"vip\":\"true\"}}"),
       "",
       "already",
       fn(change : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
@@ -115,6 +116,7 @@ test "adopt_machine_profile_config records localLogins atomically and only on su
   // record_local_login=true writes profiles and localLogins in a single callback.
   let (r1, c1, w1, s1) = run("{}", true, true)
   debug_assert(r1 == Ok("machine-claude") && c1 == 1 && w1 == 1, "expected 1 call and 1 write")
+  if field(prop(values(prop(s1, "profiles"))[0], "labels"), "vip") != "true" { panic("machine labels missing") }
   debug_assert(values(prop(s1, "profiles")).length() == 1, "expected 1 profile")
   debug_assert(string_items(prop(s1, "localLogins")) == ["claude"], "expected [claude]")
   // Existing runtime in localLogins is not duplicated.

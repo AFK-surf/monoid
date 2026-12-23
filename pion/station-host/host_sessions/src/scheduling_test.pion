@@ -321,7 +321,23 @@ test "PUT /scheduling/station: config.json's scheduling written through the one 
   let cfg = base_codec::json_obj(read_config_fields_local(dir))
   sched_must(prop(cfg, "acceptAutoChats") is Bool(true) && base_codec::json_stringify(prop(cfg, "scheduling")) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "kept beside the rest: " + base_codec::json_stringify(cfg))
   sched_must(base_codec::json_stringify(host_upkeep::station_scheduling_of(cfg)) == "{\"labels\":{\"pool\":\"edge\"},\"taskCpuSlots\":8}", "read back as the host description says it")
+  let joined = sched_of(sched_station_get(dir, viewer_of("w2", false, "admin")))
+  sched_must(prop(joined, "ok") is Bool(true) && prop(joined, "canEdit") is Bool(false), "joined managers can read")
+  sched_must(prop(sched_of(sched_station_get(dir, admin)), "canEdit") is Bool(true), "home admin can edit")
+  sched_must(sched_station_get(dir, viewer_of("", false, "member")).status == 403, "workspace required")
+  let read = prop(joined, "scheduling")
+  sched_must(base_codec::json_stringify(read) == base_codec::json_stringify(prop(cfg, "scheduling")), "read the whole scheduling object")
+  let row = base_codec::json_obj([("id", base_codec::json_str("node-a")), ("here", base_codec::json_bool(true)), ("scheduling", read)])
+  let world = sched_world_of([row], cfg, "node-a", "w1", Some("w1"))
+  sched_must(field(prop(values(prop(world, "targets"))[0], "labels"), "pool") == "edge", "station labels projected")
+  let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"pool-a\",\"labels\":{\"pool\":\"edge\"}}],\"rules\":[{\"id\":\"tasks\",\"match\":{\"kind\":\"compute_task\"},\"tiers\":[{\"name\":\"first\",\"pool\":\"pool-a\"}]}]}")
+  for pool in ["edge", "other"] {
+    let request = sched_j("{\"request\":{\"kind\":\"compute_task\",\"require\":{\"labels\":{\"pool\":\"" + pool + "\"}}}}")
+    let answer = sched_of(sched_answer(false, policy, world, request, base_codec::json_int64(1796600000000L)))
+    sched_must((field(prop(prop(answer, "decision"), "selected"), "targetId") == "node-a") == (pool == "edge"), base_codec::json_stringify(answer))
+  }
   let cleared = sched_station_put(update, Some(plane), sched_ask(admin, "PUT", "{\"scheduling\":null}"), changed)
+  sched_must(base_codec::json_get(sched_of(sched_station_get(dir, admin)), "scheduling") is Some(Null), "cleared scheduling")
   sched_must(cleared.status == 200 && told.length() == 2 && prop(base_codec::json_obj(read_config_fields_local(dir)), "scheduling") is Null, "null clears it")
 }
 
@@ -616,4 +632,73 @@ test "the default's stations: one saying it runs no sessions and this station by
   let alone = sched_default_policy_of([here], cfg, [])
   sched_must(base_codec::json_stringify(prop(values(prop(alone, "pools"))[0], "members")) == "[]", "a station running tasks alone is in no chat's pool: " + base_codec::json_stringify(prop(alone, "pools")))
   sched_must(field(sched_here_row("node-a", sched_j("{}")), "mode") == "", "none said: none")
+}
+
+test "profile labels reach the overview, account summary and scheduler" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("profile-labels")
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let door = nac_door(dir)
+  let admin = viewer_of("w1", true, "admin")
+  let overview = fn() -> OverviewBuild { OverviewBuild::NotReady }
+  let ask = fn(method : String, path : String, body : String) -> host_mesh::MemberAsk {
+    host_mesh::MemberAsk::new(admin, method, path, "{}", body, 1L, host_mesh::PlaneInbox::new())
+  }
+  for path in ["/profiles", "/profiles/machine"] {
+    let post = ask("POST", path, "{\"runtime\":\"claude\",\"labels\":{\"vip\":true}}")
+    match door.crud_route(w, db, owner, post, path, "", overview, fn() -> Unit { () }, None, None) {
+      Some(Some(r)) => sched_must(r.status == 400 && r.body.contains("labels.vip"), r.body)
+      _ => panic("invalid labels reached a worker")
+    }
+    sched_must(station_sys::lstat_raw_err(dir + "/homes").is_err(), "no trial home")
+  }
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_mode(dir + "/mesh/cloud.json", "{\"station\":\"node-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "workspace")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"copy\",\"share\":{\"borrowed\":true}}]}".to_bytes()), "profiles")
+  let edit = fn(id : String, labels : String) -> Int {
+    let put = ask("PUT", "/profiles/" + id, "{\"labels\":" + labels + "}")
+    match door.edit_profile_with(Some(ac_find_profile(dir, id)), fn(f) { ac_update_config_file(dir, f) }, id, put, overview) {
+      Some(r) => r.status
+      None => 200
+    }
+  }
+  let view = fn(p : base_codec::Json) -> base_codec::Json {
+    let n = base_codec::json_null()
+    profile_view(w, dir, p, n, n, n, [], None, None)
+  }
+  for empty in ["{}", "{\"labels\":{}}"] { sched_must(base_codec::json_get(view(sched_j(empty)), "labels").is_none(), "omit empty labels") }
+  let vip = "{\"vip\":\"true\"}"
+  sched_must(edit("copy", vip) == 409, "borrowed copy")
+  sched_must(edit("machine-claude", vip) == 200 && field(prop(ac_find_profile(dir, "machine-claude"), "labels"), "vip") == "true", "machine login")
+  sched_must(edit("machine-claude", "null") == 200, "clear machine labels")
+  sched_must(edit("acct-a", "{\"old\":\"one\"}") == 200, "set labels")
+  ACCOUNT_SUMMARY_DUE.store(0)
+  sched_must(edit("acct-a", vip) == 200 && ACCOUNT_SUMMARY_DUE.load() == 1, "replace labels and refresh")
+  for bad in ["[]", "{\"vip\":false}"] { sched_must(edit("acct-a", bad) == 400, "invalid labels") }
+  let p = ac_find_profile(dir, "acct-a")
+  sched_must(!put_profile_should_recheck(["labels"], dir, p, None), "no login probe")
+  sched_must(base_codec::json_stringify(prop(view(p), "labels")) == vip, "overview shows only the replacement")
+  let summary = match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => sched_j(t); None => panic("account summary") }
+  let buckets = prop(prop(summary, "summaries"), "w1")
+  sched_must(base_codec::json_stringify(buckets).contains(vip), base_codec::json_stringify(summary))
+  let world = sched_world_of([sched_j("{\"id\":\"node-a\",\"here\":true}")], base_codec::json_obj(read_config_fields_local(dir)), "node-a", "w1", Some("w1"))
+  let policy = sched_j("{\"version\":1,\"mode\":\"enforce\",\"rules\":[{\"id\":\"chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"first\",\"constraints\":[\"account.labels[\\\"vip\\\"] == \\\"true\\\"\"]}]}]}")
+  let answer = sched_of(sched_answer(false, policy, world, sched_j("{\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}}"), base_codec::json_int64(1796600000000L)))
+  sched_must(field(prop(prop(answer, "decision"), "selected"), "accountId") == "acct-a", base_codec::json_stringify(answer))
+  for clear in ["null", "{}"] {
+    sched_must(edit("acct-a", vip) == 200 && edit("acct-a", clear) == 200, "clear labels")
+    sched_must(base_codec::json_get(ac_find_profile(dir, "acct-a"), "labels").is_none(), "no empty key")
+  }
+  let create = ask("POST", "/profiles", "{\"runtime\":\"claude\",\"name\":\"pool-a\",\"access\":{\"kind\":\"env\"},\"labels\":" + vip + "}")
+  match door.crud_route(w, db, owner, create, "/profiles", "", overview, fn() -> Unit { () }, None, None) {
+    Some(None) => ()
+    Some(Some(r)) => panic(r.body)
+    _ => panic("create route not found")
+  }
+  match door.pool.queue.try_recv() {
+    Ok(Some(Job::ProfileCreate(job))) => job.run(w)
+    _ => panic("create job missing")
+  }
+  sched_must(field(prop(ac_find_profile(dir, "pool-a"), "labels"), "vip") == "true", "new account labels")
+  db.close()
 }

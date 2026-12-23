@@ -1004,9 +1004,10 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     }
     apply_served_create_fields(fields, served_models)
     if self.runtime != "" { fields.push(("runtime", base_codec::json_str(self.runtime))) }
-    for k in ["models", "enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions", "localOnly"] {
+    for k in ["models", "enabled"] {
       match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }
     }
+    append_profile_manager_fields(fields, body)
     list.push(base_codec::json_obj(fields))
     base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(list))
     assigned_id = id
@@ -1167,9 +1168,9 @@ fn adopt_machine_profile_config(
   }
 }
 
-// P1-4 & P2 R5: Persist validated manager fields on machine profile (excluding `enabled`, matching PUT machine rule).
+// Fields common to keyed accounts and machine logins.
 fn append_profile_manager_fields(fields : Array[(String, base_codec::Json)], body : base_codec::Json) -> Unit {
-  for k in ["priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions", "localOnly"] {
+  for k in ["priority", "workspaces", "withheld", "labels", "disabledModels", "maxConcurrentSessions", "localOnly"] {
     match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }
   }
 }

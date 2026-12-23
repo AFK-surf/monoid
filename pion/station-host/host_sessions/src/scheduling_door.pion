@@ -44,6 +44,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
       }
       SettingsAnswered(r)
     }
+    ("GET","/scheduling/station") => SettingsAnswered(sched_station_get(owner.data,a.viewer))
     ("PUT","/scheduling/station") => {
       let update = fn(f : (Array[(String,base_codec::Json)]) -> Result[Bool,String]) -> Result[Unit,String] { host_upkeep::update_config(w,owner.data,f) }
       SettingsAnswered(sched_station_put(update,self.plane,a,fn() -> Unit { sched_station_changed(owner) }))
@@ -149,6 +150,12 @@ fn sched_station_changed(owner : TurnOwner) -> Unit {
 
 // Who may change config.json's `scheduling` (member_copies.pion `manages_backup`): the home workspace's managers.
 fn sched_station_editor(v : host_mesh::Viewer) -> Bool { sched_member(v) && v.home && v.manages() }
+
+fn sched_station_get(data : String, viewer : host_mesh::Viewer) -> host_http::Reply {
+  if !sched_member(viewer) { return said(403,"the scheduler belongs to a workspace") }
+  let cfg = match config_strict(data) { Some(c) => c; None => return said(500,"cannot read the station configuration") }
+  sched_reply(200,[("ok",base_codec::json_bool(true)),("scheduling",host_upkeep::station_scheduling_of(cfg)),("canEdit",base_codec::json_bool(sched_station_editor(viewer)))])
+}
 
 // `{scheduling}` from an owner or admin of the home workspace: config.json's `scheduling` (null: none) changed by `update` (host_upkeep's
 // `update_config`), said at once to the workspace's stations and the hub through the host description, `changed` told.
