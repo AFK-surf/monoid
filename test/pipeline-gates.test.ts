@@ -1564,7 +1564,7 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
   const guardAt = upkeep.search(upkeepGuard);
   assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
-  for (const flag of ["--core-part-a", "--core-part-b", "--linux-desktop-media", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-only"]) {
+  for (const flag of ["--core-part-a", "--core-part-b --without-feishu-r2-profile", "--feishu-wsr", "--r2-parity", "--account-profile", "--linux-desktop-media-portal", "--linux-desktop-media-rest", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-skills", "--wave7b"]) {
     assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
   }
   // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the

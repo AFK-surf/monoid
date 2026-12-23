@@ -2424,10 +2424,20 @@ jobs:
               # (none of these need Xvfb/xdotool/ffmpeg), splitting the 35-40s serial chains into balanced ~18-20s
               # lanes so 4 vCPUs do not sit idle behind a single sleeping process.
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-a 2>&1 | sed -u 's/^/[connects-core-a] /' ) & p_hc1a=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-b 2>&1 | sed -u 's/^/[connects-core-b] /' ) & p_hc1b=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-part-b --without-feishu-r2-profile 2>&1 | sed -u 's/^/[connects-core-b] /' ) & p_hc1b=$!
+              (
+                set -eo pipefail
+                {
+                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --feishu-wsr
+                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --r2-parity
+                  bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --account-profile
+                } 2>&1 | sed -u 's/^/[connects-core-b2] /'
+              ) & p_hc1c=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media-portal 2>&1 | sed -u 's/^/[connects-ldm-portal] /' ) & p_hc2a1=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /' ) & p_hc2b=$!
               ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only --without-x11 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3a=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-skills 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --wave7b 2>&1 | sed -u 's/^/[connects-wave7b] /' ) & p_hc4b=$!
               (
                 set -o pipefail
                 rc_u2=0
@@ -2464,21 +2474,24 @@ jobs:
               while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
               apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
               echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
-              p_hc2a="" p_hc3b=""
+              p_hc2a2="" p_hc3b=""
               if [ "$apt_rc" -ne 0 ]; then
                 cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
                 rc_hc="$apt_rc"
               else
-                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2a=$!
+                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media-rest 2>&1 | sed -u 's/^/[connects-ldm-rest] /' ) & p_hc2a2=$!
                 ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --x11-desktop-e2e 2>&1 | sed -u 's/^/[connects-x11] /' ) & p_hc3b=$!
               fi
               wait "$p_hc1a" || rc_hc=1
               wait "$p_hc1b" || rc_hc=1
-              if [ -n "$p_hc2a" ]; then wait "$p_hc2a" || rc_hc=1; fi
+              wait "$p_hc1c" || rc_hc=1
+              wait "$p_hc2a1" || rc_hc=1
+              if [ -n "$p_hc2a2" ]; then wait "$p_hc2a2" || rc_hc=1; fi
               wait "$p_hc2b" || rc_hc=1
               wait "$p_hc3a" || rc_hc=1
               if [ -n "$p_hc3b" ]; then wait "$p_hc3b" || rc_hc=1; fi
               wait "$p_hc4" || rc_hc=1
+              wait "$p_hc4b" || rc_hc=1
               wait "$p_u2" || rc_hc=1
               rm -f "$hc_bin"
               exit "$rc_hc"
