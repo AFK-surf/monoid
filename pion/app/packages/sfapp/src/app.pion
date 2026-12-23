@@ -1091,11 +1091,11 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
         ("forceRefresh", if force_refresh { codec::Json::True } else { codec::Json::False }),
       ]))
       (src.call)("profile.codexToken", params, fn(res) {
-        settings::skydive_lease_clear_in_flight()
         let cur = settings::skydive_state_untracked()
         if cur.auth_source != "profile" || cur.auth_profile_station != station || cur.auth_profile_id != id {
           return
         }
+        settings::skydive_lease_clear_in_flight()
         match res {
           Ok(j) => {
             let access_token = settings::text(Some(j), "access_token")

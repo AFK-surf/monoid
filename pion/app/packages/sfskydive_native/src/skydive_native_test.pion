@@ -127,3 +127,65 @@ test "skydive secret guard standalone reset clears pending ignored deletes" {
     panic("explicit standalone mode must reset pending ignore count and allow delete")
   }
 }
+
+test "skydive secret guard consumes ignore_deletes during profile mode without leaking" {
+  let state = Mutex::new(SecretTestBox::{
+    stored: Some("standalone-v3"),
+    ops: [],
+  })
+  let inner = skydive_client::SkydiveSecretPort::{
+    get: fn(_) { state.with_lock(fn(b) { Ok(b.stored) }) },
+    set: fn(_, v) { state.with_lock(fn(b) { b.stored = Some(v); Ok(()) }) },
+    delete: fn(_) { state.with_lock(fn(b) { b.stored = None; Ok(()) }) },
+  }
+  let sg = SkydiveSecretGuard::new()
+  let wrapped = sg.wrap(inner)
+  let skey = skydive_client::SKYDIVE_SECRET_KEY
+
+  // Profile switch logout handled while still in profile_mode consumes its paired ignore count.
+  sg.enter_profile_mode()
+  sg.begin_profile_logout()
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) != Some("standalone-v3") {
+    panic("profile-mode switch logout must skip Keychain delete")
+  }
+  sg.leave_profile_mode()
+  // Subsequent standalone delete must not be swallowed by a leaked ignore_deletes count.
+  let _ = (wrapped.delete)(skey)
+  if state.with_lock(fn(b) { b.stored }) is Some(_) {
+    panic("consumed ignore_deletes leaked into subsequent standalone delete")
+  }
+}
+
+test "profile_lease_matches and profile_session_can_start enforce exact binding" {
+  if !profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-a") {
+    panic("matching station/profile/token must match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-b", "cx-a") {
+    panic("different station must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "tok-a", "ws1/st-a", "cx-b") {
+    panic("different profile_id must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "cx-a", "", "ws1/st-a", "cx-a") {
+    panic("empty token must not match")
+  }
+  if profile_lease_matches("", "cx-a", "tok-a", "", "cx-a") {
+    panic("empty station must not match")
+  }
+  if profile_lease_matches("ws1/st-a", "", "tok-a", "ws1/st-a", "") {
+    panic("empty profile_id must not match")
+  }
+  if profile_session_can_start("profile", false) {
+    panic("profile mode without matching lease must not start session")
+  }
+  if !profile_session_can_start("profile", true) {
+    panic("profile mode with matching lease must allow starting session")
+  }
+  if !profile_session_can_start("standalone", false) {
+    panic("standalone mode must allow starting session without profile lease")
+  }
+  if !profile_session_can_start("", false) {
+    panic("empty auth_source must allow starting session without profile lease")
+  }
+}

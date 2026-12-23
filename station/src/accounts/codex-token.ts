@@ -203,9 +203,18 @@ export async function mintCodexToken(
   }
 
   // Single-writer discipline: if a Codex app-server is running on this profile, ask it to renew instead of racing.
-  if (deps.codexRenewRunning && (await deps.codexRenewRunning(profile.id).catch(() => false))) {
-    const after = await readAuthJson(authFile);
-    return answerOrAuthError(after ? codexTokenFromAuth(after) : null, deps.now());
+  if (deps.codexRenewRunning) {
+    let renewed = false;
+    try {
+      renewed = await deps.codexRenewRunning(profile.id);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return { ok: false, status: isAuthOverError(msg) ? 401 : 503, message: msg || "running Codex app-server failed to renew token" };
+    }
+    if (renewed) {
+      const after = await readAuthJson(authFile);
+      return answerOrAuthError(after ? codexTokenFromAuth(after) : null, deps.now());
+    }
   }
 
   const refresh = initial?.tokens?.refresh_token;
