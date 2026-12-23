@@ -89,6 +89,42 @@ test "parity(state-question-reader): missing entries_cards or entries_options tr
   }
 }
 
+test "parity(card-posts-builder): scan_limit validates bounds and batches unindexed fallback" {
+  let db = sq_open_mem()
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=-1).is_err(), "negative scan_limit rejected")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=64).is_err(), "scan_limit below limit rejected")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2049).is_err(), "scan_limit above 2048 rejected")
+  debug_assert(
+    db.exec(
+      "BEGIN IMMEDIATE;" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','scan',1);" +
+      "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 2500) " +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,options,at) " +
+      "SELECT 1, x, 'message', '1.'||x, 'agent', 'w', 'm', " +
+      "CASE WHEN x IN (1, 129, 2048, 2500) THEN '{\"type\":\"options\",\"options\":[{\"label\":\"y\"}]}' ELSE NULL END, " +
+      "CASE WHEN x = 2049 THEN '[{\"label\":\"y\"}]' ELSE NULL END, x FROM seq;" +
+      "DELETE FROM card_post_scopes WHERE thread=1;" +
+      "DROP INDEX IF EXISTS entries_options; DROP INDEX IF EXISTS entries_cards;" +
+      "COMMIT;",
+    ).is_ok(),
+    "seed 2500-row unindexed thread",
+  )
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2048) is Ok(false), "step 1 switches to phase 3")
+  let p1 = match db.first("SELECT phase, last_n FROM card_post_scopes WHERE thread=1", []) { Ok(Some(r)) => r; _ => panic("scope 1") }
+  debug_assert(base_codec::json_eq(sql_db::row_val(p1, "phase"), base_codec::json_num(3.0)), "phase 3")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2048) is Ok(false), "step 2 scans 1..=2048")
+  let p2 = match db.first("SELECT phase, last_n FROM card_post_scopes WHERE thread=1", []) { Ok(Some(r)) => r; _ => panic("scope 2") }
+  debug_assert(base_codec::json_eq(sql_db::row_val(p2, "last_n"), base_codec::json_num(2048.0)), "last_n 2048")
+  debug_assert(builders_core::card_posts_step(db, 1L, limit=128, scan_limit=2048) is Ok(true), "step 3 finishes 2049..=2500")
+  let got = match db.all("SELECT n FROM card_posts WHERE thread=1 ORDER BY n", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let want = [1.0, 129.0, 2048.0, 2049.0, 2500.0]
+  debug_assert(got.length() == want.length(), "card_posts count: " + got.length().to_string())
+  for i in 0..<want.length() {
+    debug_assert(base_codec::json_eq(sql_db::row_val(got[i], "n"), base_codec::json_num(want[i])), "card_post[" + i.to_string() + "]")
+  }
+  db.close()
+}
+
 test "parity(state-question-reader): visibility, blank-edit, person-reply, superseded/withdrawn card, and proposal rules" {
   let db = sq_open_mem()
   debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1)").is_ok(), "thread")

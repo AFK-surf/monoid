@@ -759,7 +759,7 @@ fn ReadIndexBuilder::run_work_with(
     }
     ArchiveLast(tid) => builders_stateful::Archive::new(db).step(tid, limit=64)
     Said(tid) => self.step_said(db, tid, said_scans)
-    CardPosts(tid) => builders_core::card_posts_step(db, tid, limit=128)
+    CardPosts(tid) => builders_core::card_posts_step(db, tid, limit=128, scan_limit=2048)
     SessionChat(s) => cc.names_step(db, s, existing=true, limit=64)
     LatestThread(s) => step_latest_thread(db, s)
     SessionDir => match builders_legacy::directory_install(db) {

@@ -708,7 +708,7 @@ fn post_state_core(
               let tid = match x { Num(d, _) => d.to_int64(); _ => 0L }
               if tid > 0L {
                 while true {
-                  match builders_core::card_posts_step(db, tid, limit=128) {
+                  match builders_core::card_posts_step(db, tid, limit=128, scan_limit=2048) {
                     Ok(true) => break
                     Ok(false) => ()
                     Err(_) => break

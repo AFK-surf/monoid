@@ -57,7 +57,7 @@ pub enum RecordCardError {
 
 fn prepare_card_posts_for_thread(db : sql_db::Db, thread : Int64) -> Result[Unit, String] {
   for _ in 0..<4096 {
-    match builders_core::card_posts_step(db, thread, limit=128) {
+    match builders_core::card_posts_step(db, thread, limit=128, scan_limit=2048) {
       Ok(true) => return Ok(())
       Ok(false) => ()
       Err(e) => return Err(step_err(e))
