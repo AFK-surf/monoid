@@ -231,7 +231,7 @@ exec "$REAL_NODE" "$@"
   assert.ok(body.includes('monitor=(python3 "$progress.py" "$((JOB_END - 10))")'));
   assert.match(body, /bash scripts\/with-timeout\.sh "@\$\(\(JOB_END - 10\)\)"/);
   assert.match(body, /--test-reporter=tap --test-concurrency="\$conc"/);
-  assert.match(body, /run_e2e_batch "\$unit_tmp\/\$i" 4 "\$tap"/);
+  assert.match(body, /run_e2e_batch "\$unit_tmp\/\$i" 6 "\$tap"/);
   assert.match(body, /run_e2e_batch "\$unit_tmp\/\$i-s" 1 "\$serial_tap"/);
   const result = runShell(dir, dir, `
     unset NODE_TEST_CONTEXT
@@ -376,7 +376,7 @@ exec "$REAL_NODE" "$@"
   assert.equal(ok.status, 0, ok.stderr + ok.stdout);
   const calls = readFileSync(join(dir, "invocations"), "utf8").trim().split("\n");
   assert.equal(calls.length, 2, calls.join("\n"));
-  assert.match(calls[0]!, /--test-concurrency=4 --test-skip-pattern=Comma\.s socket refused \S*regular\.test\.mjs$/);
+  assert.match(calls[0]!, /--test-concurrency=6 --test-skip-pattern=Comma\.s socket refused \S*regular\.test\.mjs$/);
   assert.match(calls[1]!, /--test-concurrency=1 --test-skip-pattern=Comma\.s socket refused \S*steady-mesh-budget\.test\.ts \S*extreme-env-budget\.test\.ts$/);
   assert.match(readFileSync(join(dir, "mixed.tap"), "utf8"), /# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n$/);
   writeManifest(4);
