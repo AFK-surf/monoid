@@ -32,8 +32,8 @@ test "inbox exact bytes include all escapes, signed extremes, optional fields an
       s.kept_ctx.set(key, n)
       s.kept_ctx.set("b", 0L)
       s.kept.set("k", InboxKept::{ at: n, seq: q, dots: [
-        KeptDot::{ actor: key, counter: n, at: n, seq: q },
-        KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: None },
+        KeptDot::{ actor: key, counter: n, at: n, seq: q, assigned: q.is_some() },
+        KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: None, assigned: n >= 0L },
       ] })
       let _ = fast_bytes(s)
       s.kept.clear()
@@ -76,7 +76,7 @@ test "inbox byte trim after count, expiry and actor bounds agrees with serializi
   for i in 0..<65 {
     let actor = "device" + i.to_string()
     full.kept_ctx.set(actor, 1L)
-    full.kept.set(actor, inbox_kept_of_dots([KeptDot::{ actor, at: (i + 2).to_int64(), seq: None, counter: 1L }]))
+    full.kept.set(actor, inbox_kept_of_dots([KeptDot::{ actor, at: (i + 2).to_int64(), seq: None, counter: 1L, assigned: false }]))
   }
   let bounded = inbox_trim_to(full, 1L, 256)
   bp_must(bounded.kept_ctx.length() == 64 && !bounded.kept.contains("device0") && fast_bytes(bounded) > 60000, "bound before byte trim")
@@ -106,8 +106,8 @@ test "inbox tied records keep canonical ordering, non-normal dots are rebuilt an
     let canon = fn(e : InboxKept) -> String { views::preset_records_canonical(inbox_kept_json(e)) }
     bp_must(canon(inbox_newer_kept(other, k)) == (if canon(k) > canon(other) { canon(k) } else { canon(other) }), "legacy tie")
   }
-  let x = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L) }
-  let y = KeptDot::{ actor: "b", counter: 2L, at: 4L, seq: None }
+  let x = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L), assigned: false }
+  let y = KeptDot::{ actor: "b", counter: 2L, at: 4L, seq: None, assigned: false }
   let a = inbox_empty()
   let b = inbox_empty()
   for e in [

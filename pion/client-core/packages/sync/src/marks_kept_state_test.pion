@@ -367,10 +367,10 @@ test "chat_row.state: one that does not hold is read again of its record, never 
   let st1 = base_codec::json_str(pcs_address(1))
   let spoilt : Array[(String, String)] = [
     ("c1", "{bad"),
-    ("x2", "{\"v\":2,\"l\":\"" + lang + "\",\"x\":1}"),
-    ("th-a", "{\"v\":1,\"l\":\"xx\",\"x\":1}"),
-    ("a-dup", "{\"v\":1,\"l\":\"" + lang + "\",\"s\":\"a-dup\",\"th\":\"14\",\"ct\":null,\"t\":\"\",\"w\":\"\",\"q\":null,\"a\":null}"),
-    ("muted", "{\"v\":1,\"l\":\"" + lang + "\",\"x\":2}"),
+    ("x2", "{\"v\":1,\"l\":\"" + lang + "\",\"x\":1}"),
+    ("th-a", "{\"v\":2,\"l\":\"xx\",\"x\":1}"),
+    ("a-dup", "{\"v\":2,\"l\":\"" + lang + "\",\"s\":\"a-dup\",\"th\":\"14\",\"ct\":null,\"t\":\"\",\"w\":\"\",\"q\":null,\"a\":null}"),
+    ("muted", "{\"v\":2,\"l\":\"" + lang + "\",\"x\":2}"),
     ("going", "[]"),
   ]
   for sp in spoilt {

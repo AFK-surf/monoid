@@ -61,6 +61,7 @@ struct InboxMarkHeld {
 struct InboxKeptOne {
   at : Int64
   seq : Option[Int64]
+  assigned : Bool
   item : Option[base_codec::Json]
   archive_dep : Option[(String, String, String, Option[Int])]
   moved_dep : Option[(String, String, Option[Int])]
@@ -77,6 +78,8 @@ struct InboxKeptHeld {
   db_id : Int
   state : InboxState
   lang : String
+  viewer_sub : String
+  viewer_email : String
   mut chat_gen : Int64
   dirty_keys : Map[String, Bool]
   mut deps : Option[InboxKeptDeps]
@@ -120,6 +123,8 @@ struct InboxMemo {
   sys_settling : Map[String, (String, base_codec::Json)]
   /// The account's handle what is handled, taken out, seen and answering here is of (`inbox_handled_bind`).
   mut handled_db : Int
+  /// Assigned `!mine` kept keys removed locally, remembered in memory for undo (`inbox.keep { remove: false, undo: true }`).
+  removed_assigned : Map[String, Bool]
   /// No item: shared, never written.
   no_ats : Array[Int64]
   no_items : Array[base_codec::Json]
@@ -131,6 +136,7 @@ fn InboxMemo::new() -> InboxMemo {
     records: store::DbKeyedCache::new(["workspace_pref"], max_entries=128, require_trusted=false), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
     handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
     sys_settling: Map::new(), handled_db: -1,
+    removed_assigned: Map::new(),
     no_ats: [],
     no_items: [],
   }

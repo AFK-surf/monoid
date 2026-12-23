@@ -27,7 +27,7 @@ fn ikb_run(core : ClientCore, stmt : String, params : Array[base_codec::Json]) -
 /// A chat row on station `st` of `OPS_WS` (`id`, `session`, `thread`, `ord`, `archived`) whose record says `extra` too.
 fn ikb_chat(core : ClientCore, st : Int, id : String, session : String, thread : Int, ord : Double, archived : Int = 0, extra : String = "") -> Unit {
   let json = "{\"id\":\"" + id + "\",\"session\":\"" + session + "\",\"thread\":" + thread.to_string() + ",\"title\":\"T " + id +
-  "\",\"lastActiveAt\":" + (5000 + thread).to_string() + ",\"last\":{\"seq\":" + thread.to_string() + "}" + extra + "}"
+  "\",\"mine\":true,\"lastActiveAt\":" + (5000 + thread).to_string() + ",\"last\":{\"seq\":" + thread.to_string() + "}" + extra + "}"
   ikb_run(core, "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, json) VALUES (?, ?, ?, ?, ?, 5000, ?, ?)", [
     base_codec::json_str(pcs_address(st)), base_codec::json_str(id), base_codec::json_str(session), base_codec::json_int(archived),
     base_codec::json_num(ord), base_codec::json_int(thread), base_codec::json_str(json),

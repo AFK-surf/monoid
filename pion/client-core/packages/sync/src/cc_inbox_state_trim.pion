@@ -48,9 +48,17 @@ fn inbox_canonical_byte_len(s : InboxState) -> Int64 {
     match e.seq { Some(q) => n += 7L + inbox_int64_bytes(q); None => () }
     if e.dots.length() > 0 {
       n += 10L + inbox_commas(e.dots.length()) // ,"dots":[]
+      let mut asgn_n = 0
       for d in e.dots {
         n += 4L + inbox_json_str_bytes(d.actor) + inbox_int64_bytes(d.counter) + inbox_int64_bytes(d.at)
         match d.seq { Some(q) => n += 1L + inbox_int64_bytes(q); None => () }
+        if d.assigned {
+          asgn_n += 1
+          n += 3L + inbox_json_str_bytes(d.actor) + inbox_int64_bytes(d.counter)
+        }
+      }
+      if asgn_n > 0 {
+        n += 18L + inbox_commas(asgn_n) // ,"assignedDots":[]
       }
     }
   }

@@ -89,6 +89,7 @@ test "r2: reconciled pending reply does not resurrect SQLite ghost row" {
     making: true,
     unsent: false,
     queue: [],
+    inbox_done: false,
   }
   // Simulate `/chats` having already reconciled and removed `op` from `queued_pending` + SQLite
   // before `POST /sessions` returns `{key: "s1", thread: {id: 7}}`.

@@ -188,7 +188,7 @@ fn w174_seed() -> String {
   for i in 0..<92 {
     let key = "chat:" + pcs_address(1) + "/seed" + i.to_string()
     if i < 45 {
-      state.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor: "a", counter: i.to_int64() + 1L, at: 900000L, seq: Some(4L) }]))
+      state.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor: "a", counter: i.to_int64() + 1L, at: 900000L, seq: Some(4L), assigned: false }]))
     } else {
       state.dismissed.set(key, InboxDismissed::{ at: 900000L, deleted: false })
     }

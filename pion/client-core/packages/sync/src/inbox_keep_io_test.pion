@@ -317,7 +317,7 @@ test "inbox timestamps prefer a listed session even without a number, then id, a
 
 test "inbox structural equality and trim agree with canonical bytes through escaped key limits" {
   let a = inbox_empty()
-  let d = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L) }
+  let d = KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: Some(3L), assigned: false }
   let e = KeptDot::{ ..d, actor: "b" }
   a.kept.set("k", InboxKept::{ at: 2L, seq: Some(3L), dots: [d, e] })
   a.kept_ctx.set("a", 1L)

@@ -508,13 +508,58 @@ fn ClientCore::apply_inbox_phase2_marks(
   } else {
     self.inbox_sys_forget()
   }
+  // Pre-bucket unlisted local pending chats by workspace once per pass (O(P) instead of O(W*P)).
+  let pending_by_ws : Option[Map[String, Array[PendingChatOp]]] = if !summary && inbox_on && self.local_outbox.pending_chat_count() > 0 {
+    let buckets : Map[String, Array[PendingChatOp]] = Map::new()
+    for op in self.local_outbox.pending_chats_all() {
+      if op.listed { continue }
+      if op.ask.is_some() && op.made.is_none() && op.queue.length() == 0 { continue }
+      let eff_st = {
+        let c = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+        if c.length() > 0 { c } else { op.station }
+      }
+      let op_ws = {
+        let from_addr = choose_scope_of(eff_st)
+        if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(eff_st, fallback_ws=self.workspace) }
+      }
+      if op_ws.length() == 0 { continue }
+      match buckets.get(op_ws) {
+        Some(xs) => xs.push(op)
+        None => buckets.set(op_ws, [op])
+      }
+    }
+    if buckets.length() > 0 { Some(buckets) } else { None }
+  } else {
+    None
+  }
   for i, kv in ws_obj {
     let (ws, mark) = kv
     let state = self.inbox_state_shown(ws)
     let has_state = inbox_state_nonempty(state)
     let sys_items = if inbox_on { sys_lists[i].1 } else { [] }
-    // (the chats kept read, listed in full with the inbox on alone: never read for a summary)
-    let kept_items = if !summary && inbox_on { self.inbox_kept_items(ws, state) } else { INBOX_NO_ITEMS }
+    // (the chats kept read + local pending created chats, listed in full with the inbox on alone: never read for a summary)
+    let kept_items = if !summary && inbox_on {
+      let kept_base = self.inbox_kept_items(ws, state)
+      let pending_items = match pending_by_ws {
+        Some(buckets) => match buckets.get(ws) {
+          Some(ws_pends) => self.inbox_pending_created_items(ws, state, kept_base, ws_pends)
+          None => INBOX_NO_ITEMS
+        }
+        None => INBOX_NO_ITEMS
+      }
+      if pending_items.length() == 0 {
+        kept_base
+      } else if kept_base.length() == 0 {
+        pending_items
+      } else {
+        let combined : Array[base_codec::Json] = []
+        for it in kept_base { combined.push(it) }
+        for it in pending_items { combined.push(it) }
+        combined
+      }
+    } else {
+      INBOX_NO_ITEMS
+    }
     // (the system items handled, listed read as those chats are)
     let handled = if !summary && inbox_on { self.inbox_handled_items(ws, sys_items, state) } else { INBOX_NO_ITEMS }
     // (a summary's items, made only for this overlay to take from: `summary_need_items`)
@@ -886,6 +931,111 @@ fn ClientCore::inbox_overlay_mark(
   ((base_codec::json_obj(fields), next_until), badge)
 }
 
+/// Optimistically project local pending newly created chats into the inbox (`experimental.inbox` on) so they appear
+/// immediately without waiting for `POST /sessions` or SSE (Phase A: `made is None`; Phase B: `made is Some` before
+/// SSE lists the chat). Reads only in-memory `local_outbox` (zero SQLite queries / zero `table_generation("pending")`).
+fn ClientCore::inbox_pending_created_items(
+  self : ClientCore,
+  ws : String,
+  state : InboxState,
+  kept_items : Array[base_codec::Json],
+  pends : Array[PendingChatOp],
+) -> Array[base_codec::Json] {
+  if pends.length() == 0 || !self.inbox_keeps_in(ws) {
+    return INBOX_NO_ITEMS
+  }
+  // Build O(1) dedup set only when this workspace actually has a Phase B (`made is Some`) op and non-empty `kept_items`.
+  let mut has_phase_b = false
+  if kept_items.length() > 0 {
+    for op in pends {
+      if op.made.is_some() {
+        has_phase_b = true
+        break
+      }
+    }
+  }
+  let kept_set : Option[Map[String, Bool]] = if has_phase_b {
+    let m : Map[String, Bool] = Map::new()
+    for it in kept_items {
+      m.set(im_str(it, "station") + "\u{1}" + im_str(it, "session"), true)
+    }
+    Some(m)
+  } else {
+    None
+  }
+  let out : Array[base_codec::Json] = []
+  let now = self.choose_now()
+  for op in pends {
+    if op.listed {
+      continue
+    }
+    // Same visibility rule as `views/src/chats_pending.pion:pending_unshown`: skip pure empty `newChat.create` drafts.
+    if op.ask.is_some() && op.made.is_none() && op.queue.length() == 0 {
+      continue
+    }
+    let eff_st = {
+      let c = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+      if c.length() > 0 { c } else { op.station }
+    }
+    let station_name = match self.workspace_marks.kept_station_name(ws, eff_st) {
+      Some(n) => n
+      None => continue
+    }
+    let (session, thread, key) = match op.made {
+      None => {
+        let k = "chat:" + eff_st + "/" + op.client_key
+        if op.inbox_done || inbox_is_dismissed(state, k, "") {
+          continue
+        }
+        (op.client_key, None, k)
+      }
+      Some((ms, mth)) => {
+        let k = "chat:" + eff_st + "/" + ms
+        if op.inbox_done {
+          if !state.kept.contains(k) {
+            continue
+          }
+        } else if inbox_is_dismissed(state, k, "") || inbox_is_dismissed(state, "chat:" + eff_st + "/" + op.client_key, "") {
+          continue
+        }
+        match kept_set {
+          Some(m) if m.contains(eff_st + "\u{1}" + ms) => continue
+          _ => ()
+        }
+        (ms, Some(mth), k)
+      }
+    }
+    let named = {
+      let t = op.title.trim()
+      if t.length() > 0 { Some(t) } else { None }
+    }
+    let title = views::chat_title_or_new(named, self.lang)
+    let what = match op.failed {
+      Some(w) if w.length() > 0 => w
+      _ => ""
+    }
+    let at = if op.created_at > 0L { op.created_at } else { now }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("kind", base_codec::json_str("done")),
+      ("workspace", base_codec::json_str(ws)),
+      ("station", base_codec::json_str(eff_st)),
+      ("stationName", base_codec::json_str(station_name)),
+      ("session", base_codec::json_str(session)),
+    ]
+    match thread {
+      Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
+      _ => ()
+    }
+    fields.push(("title", base_codec::json_str(title)))
+    fields.push(("what", base_codec::json_str(what)))
+    fields.push(("dismissKey", base_codec::json_str(key)))
+    fields.push(("at", base_codec::json_int64(at)))
+    fields.push(("read", base_codec::json_bool(true)))
+    out.push(base_codec::json_obj(fields))
+  }
+  if out.length() == 0 { INBOX_NO_ITEMS } else { out }
+}
+
 /// The chats kept read in `ws`'s inbox, each once by the chat it is now, the latest entry naming it ruling whatever key
 /// it is under (`inbox-marks.ts` `keptItems`, `inbox_newer_kept`); each as 待处理 lists it (`marks.ts` `keptReadItem`,
 /// `views::marks_kept_read_items`), read together by their keys and held while nothing they are read of moved
@@ -905,7 +1055,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   // (held of the same reads: the items of keys whose entry is as it was are taken again, only the rest read)
   let base : Option[InboxKeptHeld] = if keep {
     match self.inbox_memo.kept.get(ws) {
-      Some(h) if h.db_id == db.id && h.lang == self.lang && h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
+      Some(h) if h.db_id == db.id && h.lang == self.lang && h.viewer_sub == self.viewer_sub && h.viewer_email == self.viewer_marks.me &&
+      h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
       inbox_opt_map_same(h.station_names, st_names) => {
         if h.changing_gen == changing_gen {
           Some(h)
@@ -932,22 +1083,37 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let keys = state.kept.keys()
   keys.sort()
   let entries : Array[(String, Int64, Option[Int64])] = []
+  let mut assigned_map : Option[Map[String, Bool]] = None
   for key in keys {
     match state.kept.get(key) {
       Some(e) => {
         let had = match base {
           Some(h) => match h.per_key.get(key) {
-            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq
+            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq && one.assigned == inbox_kept_is_assigned(e)
             None => false
           }
           None => false
         }
-        if !had { entries.push((key, e.at, e.seq)) }
+        if !had {
+          entries.push((key, e.at, e.seq))
+          if inbox_kept_is_assigned(e) {
+            let m = match assigned_map {
+              Some(existing) => existing
+              None => {
+                let fresh : Map[String, Bool] = Map::new()
+                assigned_map = Some(fresh)
+                fresh
+              }
+            }
+            m.set(key, true)
+          }
+        }
       }
       None => ()
     }
   }
-  let resolved = match views::marks_kept_read_items_with_meta(db, self.workspace_marks, ws, entries, self.lang) {
+  let me = self.viewer_me_json()
+  let resolved = match views::marks_kept_read_items_with_meta(db, self.workspace_marks, ws, entries, self.lang, me=me, assigned_keys=assigned_map) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => {
       // (a read failed: each chat read alone as ever, one that fails left out, and nothing held)
@@ -958,7 +1124,10 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let read : Map[String, base_codec::Json] = Map::new()
   for r in resolved.items { read.set(r.0, r.1) }
   let per_key : Map[String, InboxKeptOne] = Map::new()
-  for e in entries { per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
+  for e in entries {
+    let asgn = match assigned_map { Some(m) => m.get(e.0).unwrap_or(false); None => false }
+    per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, assigned: asgn, item: read.get(e.0) })
+  }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
@@ -968,8 +1137,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
           None => {
             // (as it was read before: `entries` left it out only where it is held)
             let o = match base {
-              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None })
-              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None }
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: inbox_kept_is_assigned(e), item: None })
+              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: inbox_kept_is_assigned(e), item: None }
             }
             per_key.set(key, o)
             o
@@ -992,7 +1161,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
         sql::SqlResult::Ok(targets) => targets
       }
     }
-    let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+    let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, viewer_sub: self.viewer_sub, viewer_email: self.viewer_marks.me,
+      chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
       dirty_keys: Map::new(), deps: None }
     if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) {
       self.inbox_memo.kept.set(ws, h)
@@ -1008,9 +1178,10 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
 /// `inbox_kept_items` read a chat at a time (`marks_kept_read_item`), where reading them together failed.
 fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : InboxState, keys : Array[String]) -> Array[base_codec::Json] {
   let found : Array[(String, InboxKept, base_codec::Json)] = []
+  let me = self.viewer_me_json()
   for key in keys {
     match state.kept.get(key) {
-      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang) {
+      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang, me=me, assigned=inbox_kept_is_assigned(e)) {
         sql::SqlResult::Ok(Some(item)) => found.push((key, e, item))
         _ => ()
       }

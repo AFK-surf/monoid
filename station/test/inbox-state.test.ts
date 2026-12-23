@@ -229,3 +229,73 @@ test("inbox-state route: three devices' 256 long keys kept merge under the body 
     done();
   }
 });
+
+test("inbox-state ORSWOT: kept.assignedDots round-trips, is associative across 3-way merges, survives old-station echo, and omits when empty", () => {
+  const plain = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, dots: [["d1", 1, 10]] } } });
+  assert.equal(plain.kept?.["A"]?.assignedDots, undefined);
+  assert.ok(!canonicalInboxState(plain).includes("assignedDots"), "omitted when empty");
+
+  const asgn = inboxStateOf({
+    v: 1,
+    dismissed: {},
+    snoozed: {},
+    kept: { A: { at: 10, dots: [["d1", 1, 10]], assignedDots: [["d1", 1]] } },
+  });
+  assert.deepEqual(asgn.kept?.["A"]?.assignedDots, [["d1", 1]]);
+  assert.ok(canonicalInboxState(asgn).includes('"assignedDots":[["d1",1]]'));
+
+  assert.throws(
+    () => inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, dots: [["d1", 1, 10]], assignedDots: [["d1", 0]] } } }),
+    /kept\.assignedDots must be \[actor, counter\]/,
+  );
+  assert.throws(
+    () => inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, dots: [["d1", 1, 10]], assignedDots: "yes" } } }),
+    /kept\.assignedDots must be \[actor, counter\]/,
+  );
+
+  // Old-station echo: same dot (d1, 1) stripped of assignedDots merges with OR -> preserves assignedDots
+  const mEcho = mergeInboxState(asgn, plain, 0);
+  assert.deepEqual(mEcho.kept?.["A"]?.assignedDots, [["d1", 1]]);
+  const mEchoRev = mergeInboxState(plain, asgn, 0);
+  assert.equal(canonicalInboxState(mEcho), canonicalInboxState(mEchoRev));
+
+  // 3-way associativity: A has a1(assigned), B has b1(plain), C observed & removed a1 -> (A+B)+C === A+(B+C)
+  const stateA = inboxStateOf({
+    v: 1,
+    dismissed: {},
+    snoozed: {},
+    kept: { A: { at: 10, dots: [["a", 1, 10]], assignedDots: [["a", 1]] } },
+    keptCtx: { a: 1 },
+  });
+  const stateB = inboxStateOf({
+    v: 1,
+    dismissed: {},
+    snoozed: {},
+    kept: { A: { at: 20, dots: [["b", 1, 20]] } },
+    keptCtx: { b: 1 },
+  });
+  const stateC = inboxStateOf({
+    v: 1,
+    dismissed: {},
+    snoozed: {},
+    kept: {},
+    keptCtx: { a: 1 },
+  });
+  const left = mergeInboxState(mergeInboxState(stateA, stateB, 0), stateC, 0);
+  const right = mergeInboxState(stateA, mergeInboxState(stateB, stateC, 0), 0);
+  assert.equal(canonicalInboxState(left), canonicalInboxState(right));
+  assert.equal(left.kept?.["A"]?.assignedDots, undefined, "removed assigned dot must not leak onto surviving plain dot");
+  assert.deepEqual(left.kept?.["A"]?.dots, [["b", 1, 20]]);
+
+  // Re-assign with a new dot (d2, 1) after (d1, 1) removed
+  const reassigned = inboxStateOf({
+    v: 1,
+    dismissed: {},
+    snoozed: {},
+    kept: { A: { at: 30, dots: [["d2", 1, 30]], assignedDots: [["d2", 1]] } },
+    keptCtx: { a: 1, d2: 1 },
+  });
+  const mRe = mergeInboxState(stateA, reassigned, 0);
+  assert.deepEqual(mRe.kept?.["A"]?.assignedDots, [["d2", 1]]);
+  assert.equal(mRe.kept?.["A"]?.at, 30);
+});

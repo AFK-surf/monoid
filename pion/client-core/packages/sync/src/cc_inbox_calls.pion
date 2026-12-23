@@ -1,0 +1,597 @@
+// Inbox RPC call handlers and pending-key resolution (`inbox.dismiss`, `inbox.snooze`, `inbox.keep`, `inbox.clearRead`).
+
+let INBOX_REMOVED_ASSIGNED_MOST : Int = 512
+
+enum InboxKeepDecision {
+  KeepPlain
+  KeepAssigned
+  RestoreAssigned
+  SkipNonMine
+}
+
+/// Whether `key` (`chat:<ws>/<st>/...` or `fail:<ws>/<st>/...@<at>`) belongs to a different workspace than `ws`
+/// (either a temporary `new:` key or a station in another workspace owned by this account).
+fn ClientCore::inbox_key_wrong_workspace(self : ClientCore, ws : String, key : String) -> Bool {
+  let chat_key = inbox_woken_chat_key(key)
+  if chat_key.length() == 0 {
+    return false
+  }
+  let (st, named) = match inbox_parse_chat_key(chat_key) {
+    Some((s, n, _)) => (s, n)
+    None => return false
+  }
+  let eff_st = {
+    let c = self.membership.canonicalize(st, fallback_ws=self.workspace)
+    if c.length() > 0 { c } else { st }
+  }
+  let st_ws = {
+    let from_addr = choose_scope_of(eff_st)
+    if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(eff_st, fallback_ws=self.workspace) }
+  }
+  st_ws.length() > 0 && st_ws != ws && (named.starts_with(PENDING_PREFIX) || self.progress_workspaces().contains(st_ws))
+}
+
+/// Collect canonical keys from `keys` that are currently marked `assigned` in `cur.kept` (including same-chat aliases),
+/// in O(N + M) with at most one `inbox_chat_of` lookup per requested key and per assigned kept entry.
+fn ClientCore::inbox_assigned_removed_keys(self : ClientCore, cur : InboxState, keys : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let out_seen : Map[String, Bool] = Map::new()
+  let exact : Map[String, Bool] = Map::new()
+  let by_chat : Map[String, Array[String]] = Map::new()
+  for req in keys {
+    exact.set(req, true)
+    let chat = self.inbox_chat_of(req)
+    match by_chat.get(chat) {
+      Some(xs) => xs.push(req)
+      None => by_chat.set(chat, [req])
+    }
+  }
+  for k in cur.kept.keys() {
+    match cur.kept.get(k) {
+      Some(e) if inbox_kept_is_assigned(e) => {
+        let hit_exact = exact.contains(k)
+        let chat_k = self.inbox_chat_of(k)
+        let chat_reqs = by_chat.get(chat_k)
+        if hit_exact || chat_reqs is Some(_) {
+          if !out_seen.contains(k) {
+            out_seen.set(k, true)
+            out.push(k)
+          }
+          match chat_reqs {
+            Some(reqs) => {
+              for req in reqs {
+                if !out_seen.contains(req) {
+                  out_seen.set(req, true)
+                  out.push(req)
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::inbox_remember_removed_assigned(self : ClientCore, ws : String, keys : Array[String]) -> Unit {
+  if keys.length() == 0 { return }
+  self.inbox_handled_bind()
+  let m = self.inbox_memo.removed_assigned
+  if m.length() + keys.length() > INBOX_REMOVED_ASSIGNED_MOST {
+    m.clear()
+  }
+  for k in keys {
+    m.set(ws + "\u{1}" + k, true)
+  }
+}
+
+fn ClientCore::call_inbox_dismiss(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("workspace", ParamKind::Str, ParamMode::Req), param("key", ParamKind::Str, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let ws = param_str(p, "workspace")
+  let key = param_str(p, "key").trim()
+  if key.length() == 0 || key.length() > INBOX_KEY_MOST {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", "invalid key")]) }))
+  }
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
+  }
+  if self.inbox_key_wrong_workspace(ws, key) {
+    return self.inbox_bad_param(id, "wrong workspace")
+  }
+  let undo = match base_codec::json_get(params, "undo") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let (eff_key, opt_op) = if key.starts_with("chat:") {
+    self.inbox_resolve_pending_key(ws, key)
+  } else {
+    (key, None)
+  }
+  // Pure Phase A pending chat: never write a temporary `new:` key into synced `inboxState.dismissed`.
+  match opt_op {
+    Some(op) if op.made is None => {
+      match self.local_outbox.set_pending_inbox_done(op, !undo) {
+        sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        sql::SqlResult::Ok(changed) => if changed {
+          self.device_touch("workspaceMarks")
+          if !self.inbox_memo.defer_marks_push {
+            self.push_topic_changes("workspaceMarks")
+          }
+        }
+      }
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+    }
+    _ => ()
+  }
+  let now_at = self.choose_now()
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  let cur = inbox_state_copy(prev.state)
+  let at = match cur.dismissed.get(eff_key) {
+    Some(prev) if prev.at >= now_at => prev.at + 1L
+    _ => now_at
+  }
+  cur.dismissed.set(eff_key, InboxDismissed::{ at, deleted: undo })
+  // (a chat let go of is not kept read either: what came in kept is gone with it)
+  let removed_asgn : Array[String] = if !undo && eff_key.starts_with("chat:") {
+    let asgn = self.inbox_assigned_removed_keys(cur, [eff_key])
+    self.inbox_take_out(cur, [eff_key])
+    asgn
+  } else {
+    []
+  }
+  if !undo && inbox_handled_key(eff_key) {
+    match self.inbox_handled_remove(ws, [eff_key], defer_marks_push=self.inbox_memo.defer_marks_push) {
+      Ok(_) => ()
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
+  }
+  let pending_ops : Option[(Array[PendingChatOp], Bool)] = if !undo {
+    match opt_op {
+      Some(op) => Some(([op], true))
+      None => None
+    }
+  } else {
+    None
+  }
+  match self.inbox_take(ws, sub, cur, None, held=prev, pending_ops~) {
+    Ok(_) => self.inbox_remember_removed_assigned(ws, removed_asgn)
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  // Mirror failure dismissal into legacy `prefs.failsGone[ws]` for 7-day compatibility.
+  if !undo && (key.starts_with("fail:") || (!key.contains(":") && key.contains("/") && key.contains("@"))) {
+    let legacy = if key.starts_with("fail:") { key.slice(5, key.length()) } else { key }
+    match self.current_prefs_doc() {
+      sql::SqlResult::Ok(cur_p) => {
+        let fg_patch = base_codec::json_obj([("failsGone", base_codec::json_obj([(ws, base_codec::json_arr([base_codec::json_str(legacy)]))]))])
+        match store::apply_prefs_patch(cur_p, fg_patch, false, self.rt.now()) {
+          Ok(next_p) => { let _ = self.commit_prefs_doc(next_p) }
+          Err(_) => ()
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+}
+
+fn ClientCore::call_inbox_snooze(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("workspace", ParamKind::Str, ParamMode::Req), param("key", ParamKind::Str, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let ws = param_str(p, "workspace")
+  let key = param_str(p, "key").trim()
+  if key.length() == 0 || key.length() > INBOX_KEY_MOST {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", "invalid key")]) }))
+  }
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
+  }
+  if self.inbox_key_wrong_workspace(ws, key) {
+    return self.inbox_bad_param(id, "wrong workspace")
+  }
+  let until : Int64 = match base_codec::json_get(params, "until") {
+    None | Some(base_codec::Json::Null) => 0L
+    Some(_) => match inbox_count(base_codec::json_get(params, "until"), 0L) {
+      Some(n) => n
+      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", "invalid until")]) }))
+    }
+  }
+  let wake_seq : Option[Int64] = match base_codec::json_get(params, "wakeSeq") {
+    None | Some(base_codec::Json::Null) => None
+    Some(_) => match inbox_count(base_codec::json_get(params, "wakeSeq"), 0L) {
+      Some(n) => Some(n)
+      None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", "invalid wakeSeq")]) }))
+    }
+  }
+  let (eff_key, _) = if key.starts_with("chat:") {
+    self.inbox_resolve_pending_key(ws, key)
+  } else {
+    (key, None)
+  }
+  let now_at = self.choose_now()
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  let cur = inbox_state_copy(prev.state)
+  let at = match cur.snoozed.get(eff_key) {
+    Some(prev) if prev.at >= now_at => prev.at + 1L
+    _ => now_at
+  }
+  let entry = if until > 0L { InboxSnoozed::{ until, at, wake_seq } } else { InboxSnoozed::{ until: 0L, at, wake_seq: None } }
+  cur.snoozed.set(eff_key, entry)
+  match self.inbox_take(ws, sub, cur, None, held=prev) {
+    Ok(_) => ()
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+}
+
+/// This device as an actor of the chats kept (`inbox-state.ts` `#actor`): its id's first 16, or where it has none, the
+/// one `prev` (its record of the workspace) keeps, or one made at random, kept with the record as it is written next:
+/// the actor and `prev` with it.
+fn ClientCore::inbox_actor(self : ClientCore, prev : InboxHeld) -> (String, InboxHeld) {
+  let id = self.device_id
+  if id.length() > 0 {
+    return (if id.length() > 16 { id.slice(0, 16) } else { id }, prev)
+  }
+  match prev.actor {
+    Some(a) => return (a, prev)
+    None => ()
+  }
+  let actor = base_codec::hex_encode(self.db.shell.random(8))
+  (actor, InboxHeld::{ state: prev.state, owed: prev.owed, met: prev.met, actor: Some(actor) })
+}
+
+/// The chat `key` names as 待处理 lists it (`inbox-state.ts` `#chatOf`, `views::marks_kept_chat_of`).
+fn ClientCore::inbox_chat_of(self : ClientCore, key : String) -> String {
+  views::marks_kept_chat_of(self.db, key)
+}
+
+/// The chats of `keys` taken out of `cur`, under every key that names the same chat (`inbox-state.ts` `#takeOut`).
+fn ClientCore::inbox_take_out(self : ClientCore, cur : InboxState, keys : Array[String]) -> Unit {
+  let chats : Map[String, Bool] = Map::new()
+  for key in keys {
+    chats.set(key, true)
+    chats.set(self.inbox_chat_of(key), true)
+  }
+  let gone : Array[String] = []
+  for k in cur.kept.keys() {
+    if chats.contains(k) || chats.contains(self.inbox_chat_of(k)) { gone.push(k) }
+  }
+  for k in gone { cur.kept.remove(k) }
+}
+
+fn ClientCore::inbox_bad_param(self : ClientCore, id : Int64, what : String) -> Option[protocol::CoreEvent] {
+  Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.invalid", args=[("error", what)]) }))
+}
+
+/// Shared single-read/single-write mutation for `inboxState.kept` (used by `inbox.keep` RPC and Core auto-keep).
+fn ClientCore::inbox_keep_entry(
+  self : ClientCore,
+  ws : String,
+  sub : String,
+  key : String,
+  seq : Option[Int64],
+  remove : Bool,
+  at~ : Option[Int64] = None,
+  assigned~ : Bool = false,
+  defer_marks_push : Bool = false,
+  staged : Bool = false,
+  pending_ops~ : Option[(Array[PendingChatOp], Bool)] = None,
+) -> Result[Unit, String] {
+  let prev = self.inbox_record(ws, sub)?
+  let cur = inbox_state_copy(prev.state)
+  let mut held = prev
+  let removed_asgn : Array[String] = if remove {
+    let asgn = self.inbox_assigned_removed_keys(cur, [key])
+    self.inbox_take_out(cur, [key])
+    asgn
+  } else {
+    // (a dot of this device's next: what it keeps, under what it has seen; any dot it held before is in the context)
+    let (actor, with_actor) = self.inbox_actor(prev)
+    held = with_actor
+    let counter = cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
+    cur.kept_ctx.set(actor, counter)
+    // (when it is listed at: the time given (its chat's last activity, a notice's), never before what was kept)
+    let given = at.unwrap_or(self.choose_now())
+    let (at, eff_assigned) = match cur.kept.get(key) {
+      Some(e) => (if e.at > given { e.at } else { given }, assigned || inbox_kept_is_assigned(e))
+      None => (given, assigned)
+    }
+    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq, assigned: eff_assigned }]))
+    []
+  }
+  self.inbox_take(ws, sub, cur, None, held=held, defer_marks_push=defer_marks_push, staged=staged, pending_ops~)?
+  if remove {
+    self.inbox_remember_removed_assigned(ws, removed_asgn)
+  }
+  Ok(())
+}
+
+/// Evidence-based decision for `inbox.keep { remove: false }`:
+/// - `RestoreAssigned`: recently removed assigned `!mine` entry being explicitly undone (`undo: true`) on this device.
+/// - `KeepPlain`: row not yet in SQLite (e.g. synthetic/unlisted) or `mine == true`.
+/// - `KeepAssigned`: `!mine` row that currently has a viewer-assigned decision or viewer-relevant failure.
+/// - `SkipNonMine`: `!mine` row with no viewer-assigned decision/failure (e.g. clicking a mention-only notification).
+fn ClientCore::inbox_key_keep_decision(self : ClientCore, ws : String, key : String, undo~ : Bool = false) -> InboxKeepDecision {
+  if undo && self.inbox_memo.removed_assigned.contains(ws + "\u{1}" + key) {
+    return InboxKeepDecision::RestoreAssigned
+  }
+  if self.db.is_closed() {
+    return InboxKeepDecision::KeepPlain
+  }
+  let (st, named, thread) = match inbox_parse_chat_key(key) {
+    Some(parts) => parts
+    None => return InboxKeepDecision::KeepPlain
+  }
+  let rec = match thread {
+    Some(th) => match store::get_chat_by_thread(self.db, st, th) { sql::SqlResult::Ok(r) => r; _ => None }
+    None => match store::get_chat_by_key(self.db, st, 0, named) {
+      sql::SqlResult::Ok(Some(r)) => Some(r)
+      sql::SqlResult::Ok(None) => match store::get_chat_by_session(self.db, st, named) { sql::SqlResult::Ok(r) => r; _ => None }
+      _ => None
+    }
+  }
+  match rec {
+    None => InboxKeepDecision::KeepPlain
+    Some(r) => match base_codec::json_parse(r.json) {
+      base_codec::JsonParseResult::Err(_) => InboxKeepDecision::KeepPlain
+      base_codec::JsonParseResult::Ok(raw) => {
+        if j_bool(raw, "mine") {
+          return InboxKeepDecision::KeepPlain
+        }
+        let me = self.viewer_me_json()
+        if views::decision_for_viewer(raw, me).is_some() || views::failed_for_viewer(raw, me) {
+          InboxKeepDecision::KeepAssigned
+        } else {
+          InboxKeepDecision::SkipNonMine
+        }
+      }
+    }
+  }
+}
+
+/// Unified O(1) resolution of a `chat:<st>/<id>` key against `ws`'s pending outbox (with strict cross-workspace
+/// isolation). Maps temporary `new:` keys to their resolved real session key once `made` or reconciled in SQLite.
+fn ClientCore::inbox_resolve_pending_key(self : ClientCore, ws : String, key : String) -> (String, Option[PendingChatOp]) {
+  let (st, named) = match inbox_parse_chat_key(key) {
+    Some((s, n, None)) => (s, n)
+    _ => return (key, None)
+  }
+  let eff_st = {
+    let c = self.membership.canonicalize(st, fallback_ws=self.workspace)
+    if c.length() > 0 { c } else { st }
+  }
+  let st_ws = {
+    let from_addr = choose_scope_of(eff_st)
+    if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(eff_st, fallback_ws=self.workspace) }
+  }
+  if st_ws != ws {
+    return (key, None)
+  }
+  if named.starts_with(PENDING_PREFIX) {
+    match self.local_outbox.pending_of(named) {
+      Some(op) => {
+        let op_eff_st = {
+          let c = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+          if c.length() > 0 { c } else { op.station }
+        }
+        if op_eff_st == eff_st || op.station == st {
+          return match op.made {
+            Some((ms, _)) if ms.length() > 0 => ("chat:" + eff_st + "/" + ms, Some(op))
+            _ => (key, Some(op))
+          }
+        }
+      }
+      None => ()
+    }
+    // Already reconciled and removed from memory: check DB mappings O(1).
+    let from_db = match self.local_outbox.pending_made_from_db(eff_st, named) {
+      Some(m) => Some(m)
+      None => if st != eff_st { self.local_outbox.pending_made_from_db(st, named) } else { None }
+    }
+    let resolved = match from_db {
+      Some(m) => Some(m)
+      None => match self.local_outbox.chat_of_client_key(eff_st, named, active_only=false) {
+        Some(m) => Some(m)
+        None => if st != eff_st { self.local_outbox.chat_of_client_key(st, named, active_only=false) } else { None }
+      }
+    }
+    return match resolved {
+      Some((ms, _)) if ms.length() > 0 => ("chat:" + eff_st + "/" + ms, None)
+      _ => (key, None)
+    }
+  }
+  let opt_op = match self.local_outbox.pending_of_made_session(eff_st, named) {
+    Some(op) => Some(op)
+    None => if st != eff_st { self.local_outbox.pending_of_made_session(st, named) } else { None }
+  }
+  (key, opt_op)
+}
+
+/// `inbox.keep { workspace, key, seq?, remove? }` (`inbox-state.ts` `keep`): a chat read in the inbox kept there read, or
+/// (`remove: true`) taken out of it.
+fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_codec::Json, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("workspace", ParamKind::Str, ParamMode::Req), param("key", ParamKind::Str, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let ws = param_str(p, "workspace")
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
+  }
+  let key = param_str(p, "key").trim()
+  if key.length() == 0 || key.length() > INBOX_KEY_MOST {
+    return self.inbox_bad_param(id, "invalid key")
+  }
+  let seq : Option[Int64] = match base_codec::json_get(params, "seq") {
+    None | Some(base_codec::Json::Null) => None
+    Some(_) => match inbox_count(base_codec::json_get(params, "seq"), 0L) {
+      Some(n) => Some(n)
+      None => return self.inbox_bad_param(id, "invalid seq")
+    }
+  }
+  let remove = match base_codec::json_get(params, "remove") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let undo = match base_codec::json_get(params, "undo") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  // (a system item handled is kept on this device alone: `cc_inbox_handled.pion`)
+  if inbox_handled_key(key) {
+    let done = if remove { self.inbox_handled_remove(ws, [key], defer_marks_push=defer_marks_push) } else { self.inbox_handled_restore(ws, key, defer_marks_push=defer_marks_push) }
+    match done {
+      Ok(_) => ()
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+  }
+  if self.inbox_key_wrong_workspace(ws, key) {
+    return self.inbox_bad_param(id, "wrong workspace")
+  }
+  let (eff_key, opt_op) = self.inbox_resolve_pending_key(ws, key)
+  // Pure Phase A pending chat: toggle local `inbox_done` only; never write a temporary `new:` key to synced `kept`.
+  match opt_op {
+    Some(op) if op.made is None => {
+      match self.local_outbox.set_pending_inbox_done(op, remove) {
+        sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        sql::SqlResult::Ok(changed) => if changed {
+          self.device_touch("workspaceMarks")
+          if !(defer_marks_push || self.inbox_memo.defer_marks_push) {
+            self.push_topic_changes("workspaceMarks")
+          }
+        }
+      }
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+    }
+    _ => ()
+  }
+  let (assigned, restored_asgn) = if remove {
+    (false, false)
+  } else {
+    match self.inbox_key_keep_decision(ws, eff_key, undo~) {
+      InboxKeepDecision::SkipNonMine => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+      InboxKeepDecision::RestoreAssigned => (true, true)
+      InboxKeepDecision::KeepAssigned => (true, false)
+      InboxKeepDecision::KeepPlain => (false, false)
+    }
+  }
+  let pending_ops : Option[(Array[PendingChatOp], Bool)] = match opt_op {
+    Some(op) => Some(([op], true))
+    None => None
+  }
+  match self.inbox_keep_entry(ws, sub, eff_key, seq, remove, at=if remove { None } else { self.inbox_key_active_at(eff_key) }, assigned=assigned, defer_marks_push=defer_marks_push, pending_ops~) {
+    Ok(_) => if restored_asgn {
+      self.inbox_memo.removed_assigned.remove(ws + "\u{1}" + eff_key)
+    }
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+}
+
+/// `inbox.clearRead { workspace, keys }` (`inbox-state.ts` `clearRead`): the chats kept read taken out of the inbox at
+/// once, in one write.
+fn ClientCore::call_inbox_clear_read(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("workspace", ParamKind::Str, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let ws = param_str(p, "workspace")
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.presets.signedOut") }))
+  }
+  let raw = match base_codec::json_get(params, "keys") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => xs
+    _ => return self.inbox_bad_param(id, "invalid keys")
+  }
+  let keys : Array[String] = []
+  for k in raw {
+    let key = match k {
+      base_codec::Json::Str(s) => s.trim()
+      _ => ""
+    }
+    if key.length() == 0 || key.length() > INBOX_KEY_MOST {
+      return self.inbox_bad_param(id, "invalid keys")
+    }
+    if !keys.contains(key) {
+      keys.push(key)
+    }
+  }
+  for k in keys {
+    if self.inbox_key_wrong_workspace(ws, k) {
+      return self.inbox_bad_param(id, "wrong workspace")
+    }
+  }
+  // (the chats kept and the system items handled each held to their own most: neither takes the other's room)
+  let chat_keys : Array[String] = []
+  let sys_keys : Array[String] = []
+  for k in keys {
+    if inbox_handled_key(k) { sys_keys.push(k) } else { chat_keys.push(k) }
+  }
+  if chat_keys.length() > INBOX_ENTRIES_MOST || sys_keys.length() > INBOX_HANDLED_MOST {
+    return self.inbox_bad_param(id, "invalid keys")
+  }
+  // (the chats first: what this device alone keeps goes only once they are written, so nothing is half done)
+  if chat_keys.length() > 0 {
+    let sync_chat_keys : Array[String] = []
+    let all_ops : Array[PendingChatOp] = []
+    for k in chat_keys {
+      let (eff_key, opt_op) = self.inbox_resolve_pending_key(ws, k)
+      match opt_op {
+        Some(op) => {
+          all_ops.push(op)
+          if op.made is Some(_) {
+            sync_chat_keys.push(eff_key)
+          }
+        }
+        None => sync_chat_keys.push(eff_key)
+      }
+    }
+    let pending_ops : Option[(Array[PendingChatOp], Bool)] = if all_ops.length() > 0 { Some((all_ops, true)) } else { None }
+    if sync_chat_keys.length() > 0 {
+      let prev = match self.inbox_record(ws, sub) {
+        Ok(h) => h
+        Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+      }
+      let cur = inbox_state_copy(prev.state)
+      let removed_asgn = self.inbox_assigned_removed_keys(cur, sync_chat_keys)
+      self.inbox_take_out(cur, sync_chat_keys)
+      match self.inbox_take(ws, sub, cur, None, held=prev, pending_ops~) {
+        Ok(_) => self.inbox_remember_removed_assigned(ws, removed_asgn)
+        Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+      }
+    } else if all_ops.length() > 0 {
+      match self.local_outbox.set_pending_inbox_done_batch(all_ops, true) {
+        sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        sql::SqlResult::Ok(changed) => if changed {
+          self.device_touch("workspaceMarks")
+          if !self.inbox_memo.defer_marks_push {
+            self.push_topic_changes("workspaceMarks")
+          }
+        }
+      }
+    }
+  }
+  match self.inbox_handled_remove(ws, sys_keys, defer_marks_push=self.inbox_memo.defer_marks_push) {
+    Ok(_) => ()
+    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+}

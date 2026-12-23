@@ -73,7 +73,7 @@ test "read refresh: repeated reads preserve replies, kept chats and rows after r
     let events = match core.station_events(st) { Some(e) => e; None => panic("station") }
     rlh_must(events.station == st, "attached station owns the rows")
     let unread = if mode == "zero" { "false" } else { "true" }
-    let row = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"Chat 42\",\"unread\":" + unread + ",\"lastActiveAt\":1791000000000,\"agents\":[{\"key\":\"chat:c-42\",\"runtime\":\"claude\",\"process\":\"cold\"}]}")
+    let row = rh_json("{\"id\":\"c-42\",\"session\":\"chat:c-42\",\"thread\":42,\"title\":\"Chat 42\",\"mine\":true,\"unread\":" + unread + ",\"lastActiveAt\":1791000000000,\"agents\":[{\"key\":\"chat:c-42\",\"runtime\":\"claude\",\"process\":\"cold\"}]}")
     rlh_must(events.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
     rlh_must(events.put_thread_one(rh_json("{\"id\":42,\"surface\":\"ember\",\"home\":\"chat:c-42\",\"last\":1,\"read\":0,\"sessions\":[{\"session\":\"chat:c-42\"}]}")), "thread")
     if mode == "move" {

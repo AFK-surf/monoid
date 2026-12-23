@@ -18,6 +18,8 @@ struct StagedPendingReconcile {
   thread : Int
   client_key : String
   mark_listed : Bool
+  was_inbox_done : Bool
+  created_at : Int64
   transferred : Array[OutboxMessage]
 }
 
@@ -298,6 +300,7 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
       making: false,
       unsent: false,
       queue: [],
+      inbox_done: op.inbox_done,
     }
     match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st), sql::SqlParam::Text(pending_row_json(listed_op))]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -316,6 +319,8 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
     thread: th,
     client_key: eff_client_key,
     mark_listed: mark_listed,
+    was_inbox_done: op.inbox_done,
+    created_at: op.created_at,
     transferred: transferred,
   })
   sql::SqlResult::Ok(())
@@ -388,6 +393,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
   for i in 0..<batch.length() {
     let item = batch[i]
     if item.thread > 0 { self.pending_trace_target(item.station, item.client_key, Some((item.session, item.thread))) }
+    let mut removed_op : Option[PendingChatOp] = None
     if item.mark_listed {
       match self.pending_of(item.client_key) {
         Some(op) if op.station == item.station => {
@@ -415,6 +421,7 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
             op.made = Some((item.session, item.thread))
           }
           op.queue = []
+          removed_op = Some(op)
         }
         None => ()
       }
@@ -430,7 +437,10 @@ pub fn LocalOutbox::commit_staged_pending(self : LocalOutbox, rt : Option[effect
       }
     }
     self.outbox.tell(CoreEvent::OverlayApplied(item.station, item.chat_id, "pending_resolved"))
+    let was_done = match removed_op { Some(o) => o.inbox_done; None => item.was_inbox_done }
+    self.reconciling_pending_inbox = Some((item.station, item.client_key, was_done, item.created_at, removed_op))
     (self.on_pending_made)(item.station, item.client_key)
+    self.reconciling_pending_inbox = None
     if added_any {
       push_pump(item.station, item.thread)
     }
@@ -508,18 +518,24 @@ fn pending_op_of_row(station : String, key : String, pj : base_codec::Json) -> P
     }
     _ => []
   }
-  PendingChatOp::{ station, client_key: key, title: j_str(pj, "title"), created_at: at, ask, made, failed, failed_code, listed, making, unsent, queue }
+  let inbox_done = j_bool(pj, "inboxDone")
+  PendingChatOp::{ station, client_key: key, title: j_str(pj, "title"), created_at: at, ask, made, failed, failed_code, listed, making, unsent, queue, inbox_done }
 }
 
 /// What a pending chat is kept as (`pending` table `json`).
 fn pending_row_json(op : PendingChatOp) -> String {
   match op.ask {
-    None =>
-    base_codec::json_stringify(base_codec::json_obj([
-      ("clientKey", base_codec::json_str(op.client_key)),
-      ("title", base_codec::json_str(op.title)),
-      ("at", base_codec::json_int64(op.created_at)),
-    ]))
+    None => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("clientKey", base_codec::json_str(op.client_key)),
+        ("title", base_codec::json_str(op.title)),
+        ("at", base_codec::json_int64(op.created_at)),
+      ]
+      if op.inbox_done {
+        fields.push(("inboxDone", base_codec::json_bool(true)))
+      }
+      base_codec::json_stringify(base_codec::json_obj(fields))
+    }
     Some(ask) => {
       let made = match op.made {
         Some((s, t)) => base_codec::json_arr([base_codec::json_str(s), base_codec::json_int(t)])
@@ -547,9 +563,16 @@ fn pending_row_json(op : PendingChatOp) -> String {
       if op.unsent {
         fields.push(("unsent", base_codec::json_bool(true)))
       }
+      if op.inbox_done {
+        fields.push(("inboxDone", base_codec::json_bool(true)))
+      }
       base_codec::json_stringify(base_codec::json_obj(fields))
     }
   }
+}
+
+pub fn LocalOutbox::pending_chats_all(self : LocalOutbox) -> Array[PendingChatOp] {
+  self.queued_pending.values()
 }
 
 fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
@@ -576,7 +599,7 @@ pub fn LocalOutbox::create_pending_chat(
   station : Option[String] = None,
 ) -> sql::SqlResult[Unit] {
   let st = resolve_station(self.station, station)
-  let op = PendingChatOp::{ station: st, client_key, title, created_at: now, ask: None, made: None, failed: None, failed_code: None, listed: false, making: true, unsent: false, queue: [] }
+  let op = PendingChatOp::{ station: st, client_key, title, created_at: now, ask: None, made: None, failed: None, failed_code: None, listed: false, making: true, unsent: false, queue: [], inbox_done: false }
   self.add_pending(rt, op)
 }
 
@@ -594,7 +617,7 @@ pub fn LocalOutbox::ask_new_chat(
   if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() || self.chat_of_client_key(station, key).is_some() || self.pending_row_from_db(station, key).is_some() {
     return Err("newChat.create: a key already used")
   }
-  let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, failed_code: None, listed: false, making: true, unsent: false, queue: [] }
+  let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, failed_code: None, listed: false, making: true, unsent: false, queue: [], inbox_done: false }
   match self.add_pending(rt, op) {
     sql::SqlResult::Ok(_) => Ok(())
     sql::SqlResult::Err(e) => Err(e.to_string())
@@ -933,7 +956,9 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
         }
       }
       self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_made"))
+      self.reconciling_pending_inbox = Some((op.station, op.client_key, op.inbox_done, op.created_at, Some(op)))
       (self.on_pending_made)(op.station, op.client_key)
+      self.reconciling_pending_inbox = None
     }
     _ => self.pending_failed(op, "no_new_session", false)
   }
@@ -1301,82 +1326,6 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
 /// The start of a refusal of `retry_message` / `discard_message` where what it changes could not be kept (a read-only
 /// database or a failed write); the rest is its words.
 pub let OUTBOX_STORAGE : String = "storage: "
-
-/// Operations that must execute directly over mounted station transport and never enter SQLite `changing`
-/// (`views/local.ts:3`: `changing` only holds chat optimistic mutations).
-pub fn is_credential_changing_op(op_kind : String) -> Bool {
-  op_kind.starts_with("login.") ||
-  (op_kind.starts_with("profile.") && op_kind != "profile.fusion") ||
-  op_kind == "signin.fill" ||
-  op_kind == "slack.installed" ||
-  op_kind == "slack.addConfigToken" ||
-  op_kind == "slack.configToken" ||
-  op_kind == "slack.verify" ||
-  op_kind == "feishu.putSecret" ||
-  op_kind == "feishu.setSecret" ||
-  op_kind == "feishu.verify" ||
-  op_kind == "feishu.createConnect" ||
-  op_kind == "comma.createConnect" ||
-  op_kind == "group.createConnect" ||
-  op_kind == "copies.setSettings" ||
-  op_kind == "copies.testS3"
-}
-
-pub fn is_credential_changing_path(path : String) -> Bool {
-  path == "/logins" ||
-  path.starts_with("/logins/") ||
-  path == "/profiles" ||
-  path.starts_with("/profiles/") ||
-  path == "/signin/fill" ||
-  (path.starts_with("/signin/") && path.ends_with("/fill")) ||
-  (path.starts_with("/browser/sign-ins/") && (path.ends_with("/fill") || path.ends_with("/fill-for"))) ||
-  path == "/slack/installs" ||
-  path == "/slack/config-tokens" ||
-  path == "/slack/verify" ||
-  path == "/feishu/verify" ||
-  path == "/feishu/connects" ||
-  (path.starts_with("/feishu/connects/") && path.ends_with("/secret")) ||
-  path == "/comma/connects" ||
-  path == "/group/connects" ||
-  path == "/copies/settings" ||
-  path == "/copies/s3/test"
-}
-
-pub fn is_credential_changing_body(body : Option[base_codec::Json]) -> Bool {
-  match body {
-    Some(base_codec::Json::Obj(fs)) => {
-      for i in 0..<fs.length() {
-        let (k, v) = fs[i]
-        if k == "token" || k == "refreshToken" || k == "appToken" || k == "botToken" || k == "code" || k == "password" || k == "apiKey" || k == "secret" || k == "appSecret" || k == "accessKeyId" || k == "secretAccessKey" || k == "encryptionKey" {
-          return true
-        }
-        if (k == "access" || k == "login") && (v is base_codec::Json::Obj(_)) {
-          return true
-        }
-      }
-      false
-    }
-    _ => false
-  }
-}
-
-/// Cold-load old rows. A copies settings patch may have contained only ordinary settings.
-fn is_legacy_credential_change(kind : String, path : String, body : Option[base_codec::Json]) -> Bool {
-  if is_credential_changing_body(body) {
-    return true
-  }
-  if kind == "copies.setSettings" || path == "/copies/settings" {
-    if body is Some(raw) && base_codec::json_get(raw, "s3") is Some(base_codec::Json::Arr(targets)) {
-      for target in targets {
-        if is_credential_changing_body(Some(target)) {
-          return true
-        }
-      }
-    }
-    return false
-  }
-  is_credential_changing_op(kind) || is_credential_changing_path(path)
-}
 
 /// A new chat's station can list it first and delete its pending row. Keep a bounded
 /// history of threads made here so the board's subsequent send still counts as its first.
