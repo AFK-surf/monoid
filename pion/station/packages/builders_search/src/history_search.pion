@@ -997,6 +997,8 @@ pub struct ActiveQuery {
   now_ms : () -> Int64
   reading : ReadingStepper
   mut reading_yielded : Bool
+  mut history_us : Int64
+  mut history_deadline_truncated : Bool
   mut stage : QueryStage
 }
 
@@ -1074,6 +1076,8 @@ pub fn ActiveQuery::new(
     now_ms: now_ms,
     reading: ReadingStepper::new(data, sep, kinds, asker, archived, words, limit, offset, until_ms=reading_until, now_ms~, sidecar_db~, expected_main_file_id~),
     reading_yielded: false,
+    history_us: 0L,
+    history_deadline_truncated: false,
     stage: QueryStage::Reading,
   }
 }
@@ -1084,6 +1088,24 @@ pub fn ActiveQuery::truncated_threads(self : ActiveQuery) -> Bool {
 
 pub fn ActiveQuery::truncated_jobs(self : ActiveQuery) -> Bool {
   self.reading.truncated_jobs
+}
+
+pub fn ActiveQuery::deadline_truncated(self : ActiveQuery) -> Bool {
+  self.reading.truncated_threads || self.reading.truncated_jobs || self.reading.truncated_memory || self.history_deadline_truncated
+}
+
+pub fn ActiveQuery::more_hits(self : ActiveQuery) -> Bool {
+  self.reading.pages.has_more_hits()
+}
+
+pub fn ActiveQuery::kind_ms(self : ActiveQuery) -> (Int64, Int64, Int64, Int64, Int64) {
+  (
+    self.reading.msg_us / 1000L,
+    self.reading.chat_us / 1000L,
+    self.history_us / 1000L,
+    self.reading.job_us / 1000L,
+    self.reading.other_us / 1000L,
+  )
 }
 
 pub fn ActiveQuery::sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Int, Bool, Bool) {
@@ -1131,7 +1153,10 @@ pub fn ActiveQuery::step(
             return QueryStepResult::Done(stringify_raw_array(groups))
           }
           match self.until_ms {
-            Some(at) if (self.now_ms)() >= at => return QueryStepResult::Done(stringify_raw_array(groups))
+            Some(at) if (self.now_ms)() >= at => {
+              self.history_deadline_truncated = true
+              return QueryStepResult::Done(stringify_raw_array(groups))
+            }
             _ => ()
           }
           let hist = HistoriesStepper::new(
@@ -1146,13 +1171,18 @@ pub fn ActiveQuery::step(
           )
           self.stage = QueryStage::History(groups, hist)
           // Immediately take first history step (matches MoonBit continuing without extra pause into Histories::hits)
-          match hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms)) {
+          let ht0 = clock_monotonic_us()
+          let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms))
+          let hdt = clock_monotonic_us() - ht0
+          if hdt > 0L { self.history_us = self.history_us + hdt }
+          match hres {
             HistStepResult::Yielded => QueryStepResult::Yielded
             HistStepResult::Failed(e) => {
               hist_close_text_handle(hist, client)
               QueryStepResult::Failed(e)
             }
             HistStepResult::Finished(grp_opt) => {
+              if hist.expired { self.history_deadline_truncated = true }
               hist_close_text_handle(hist, client)
               match grp_opt {
                 Some(g) => groups.push(g)
@@ -1165,13 +1195,18 @@ pub fn ActiveQuery::step(
       }
     }
     QueryStage::History(groups, hist) => {
-      match hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms)) {
+      let ht0 = clock_monotonic_us()
+      let hres = hist_step_prod(hist, db, client, finder, is_cancelled, now_override=Some(self.now_ms))
+      let hdt = clock_monotonic_us() - ht0
+      if hdt > 0L { self.history_us = self.history_us + hdt }
+      match hres {
         HistStepResult::Yielded => QueryStepResult::Yielded
         HistStepResult::Failed(e) => {
           hist_close_text_handle(hist, client)
           QueryStepResult::Failed(e)
         }
         HistStepResult::Finished(grp_opt) => {
+          if hist.expired { self.history_deadline_truncated = true }
           hist_close_text_handle(hist, client)
           match grp_opt {
             Some(g) => groups.push(g)

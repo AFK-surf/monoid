@@ -255,6 +255,7 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
     HistStepResult::Finished(Some(grp)) => {
       expect_bs(grp.contains("\"more\":true"), "expected more:true on empty-path deadline crossing: " + grp)
       expect_bs(grp.contains("\"left\":1"), "expected left:1 on empty-path deadline crossing: " + grp)
+      expect_bs(stepper.expired, "expected stepper.expired=true after yielded history crosses deadline")
     }
     other => panic("expected Finished(Some(partial)) on empty-path deadline crossing")
   }

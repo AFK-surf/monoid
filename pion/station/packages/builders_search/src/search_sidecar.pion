@@ -93,6 +93,12 @@ pub let SIDECAR_QUERY_INTERSECT_LIMIT : Int = 8
 
 pub let SIDECAR_DEFAULT_BATCH_ROWS : Int = 256
 
+pub let SIDECAR_STAGE_MAX_ROWS : Int = 16384
+
+pub let SIDECAR_STAGE_MAX_POSTINGS : Int = 1500000
+
+pub let SIDECAR_STAGE_MAX_BYTES : Int = 12 * 1024 * 1024
+
 pub let SIDECAR_BUSY_WAIT_MS : Int = 250
 
 pub let SIDECAR_WRITER_CACHE_KIB : Int = 8192
@@ -128,12 +134,150 @@ pub enum SidecarStepResult {
   Error(String)
 }
 
+struct SidecarStage {
+  conn_token : Int
+  base_meta : SidecarMeta
+  mut has_last_rowid : Bool
+  mut first_rowid : Int64
+  mut last_rowid : Int64
+  mut last_rowid_thread : String
+  mut last_rowid_n : String
+  mut last_rowid_at : String
+  mut last_att_rev : Int64
+  entries : Array[ScannedEntry]
+  att_batch : Array[AttDeltaRow]
+  att_entries : Array[ScannedEntry]
+  mut posting_est : Int
+  mut staged_bytes : Int
+}
+
+fn SidecarStage::new(conn_token : Int, base_meta : SidecarMeta) -> SidecarStage {
+  SidecarStage::{
+    conn_token,
+    base_meta,
+    has_last_rowid: base_meta.has_last_rowid,
+    first_rowid: base_meta.first_rowid,
+    last_rowid: base_meta.last_rowid,
+    last_rowid_thread: base_meta.last_rowid_thread,
+    last_rowid_n: base_meta.last_rowid_n,
+    last_rowid_at: base_meta.last_rowid_at,
+    last_att_rev: base_meta.last_att_rev,
+    entries: [],
+    att_batch: [],
+    att_entries: [],
+    posting_est: 0,
+    staged_bytes: 0,
+  }
+}
+
+fn SidecarStage::anchor_meta(self : SidecarStage) -> SidecarMeta {
+  SidecarMeta::{
+    format_version: self.base_meta.format_version,
+    main_file_id: self.base_meta.main_file_id,
+    main_schema_version: self.base_meta.main_schema_version,
+    non_append_epoch: self.base_meta.non_append_epoch,
+    has_last_rowid: self.has_last_rowid,
+    first_rowid: self.first_rowid,
+    last_rowid: self.last_rowid,
+    last_rowid_thread: self.last_rowid_thread,
+    last_rowid_n: self.last_rowid_n,
+    last_rowid_at: self.last_rowid_at,
+    last_att_rev: self.last_att_rev,
+    ready: self.base_meta.ready,
+    next_bid: self.base_meta.next_bid,
+    has_non_int_thread: self.base_meta.has_non_int_thread,
+    blocks_count: self.base_meta.blocks_count,
+    blocks_xor: self.base_meta.blocks_xor,
+    unidx_threads_count: self.base_meta.unidx_threads_count,
+    unidx_threads_xor: self.base_meta.unidx_threads_xor,
+    postings_count: self.base_meta.postings_count,
+    postings_xor: self.base_meta.postings_xor,
+  }
+}
+
+fn SidecarStage::row_count(self : SidecarStage) -> Int {
+  self.entries.length() + self.att_entries.length()
+}
+
+fn estimate_entry_postings(row : ScannedEntry) -> Int {
+  let mut est = match row.text_opt {
+    Some(t) => if t.length() > 2 { t.length() - 2 } else { 0 }
+    None => 0
+  }
+  match row.att_opt {
+    Some(a) if a.length() > 4 => est = est + (a.length() - 2)
+    _ => ()
+  }
+  if est > SIDECAR_MAX_GRAMS_PER_BLOCK { SIDECAR_MAX_GRAMS_PER_BLOCK } else { est }
+}
+
+fn estimate_entry_bytes(row : ScannedEntry) -> Int {
+  let mut b = match row.text_opt {
+    Some(t) => t.to_bytes().length()
+    None => 0
+  }
+  match row.att_opt {
+    Some(a) => b = b + a.to_bytes().length()
+    None => ()
+  }
+  b
+}
+
 pub struct SidecarIndexBuilder {
   mut verified_conn_token : Option[Int]
+  mut stage : Option[SidecarStage]
+  pub mut verify_count : Int
+  pub mut flush_count : Int
+  pub mut stage_peak_rows : Int
+  pub mut stage_peak_postings : Int
+  pub mut stage_peak_bytes : Int
+  pub mut total_rows_flushed : Int
+  pub mut postings_select_count : Int
+  pub mut postings_insert_count : Int
+  pub mut postings_update_count : Int
+  pub mut commit_count : Int
+  pub mut sync_off_active : Bool
 }
 
 pub fn SidecarIndexBuilder::new() -> SidecarIndexBuilder {
-  SidecarIndexBuilder::{ verified_conn_token: None }
+  SidecarIndexBuilder::{
+    verified_conn_token: None,
+    stage: None,
+    verify_count: 0,
+    flush_count: 0,
+    stage_peak_rows: 0,
+    stage_peak_postings: 0,
+    stage_peak_bytes: 0,
+    total_rows_flushed: 0,
+    postings_select_count: 0,
+    postings_insert_count: 0,
+    postings_update_count: 0,
+    commit_count: 0,
+    sync_off_active: false,
+  }
+}
+
+pub fn SidecarIndexBuilder::has_staged(self : SidecarIndexBuilder) -> Bool {
+  match self.stage {
+    Some(s) => s.entries.length() > 0 || s.att_batch.length() > 0 || s.att_entries.length() > 0
+    None => false
+  }
+}
+
+pub fn SidecarIndexBuilder::discard_stage(self : SidecarIndexBuilder) -> Unit {
+  self.stage = None
+}
+
+pub fn SidecarIndexBuilder::reset_metrics(self : SidecarIndexBuilder) -> Unit {
+  self.verify_count = 0
+  self.flush_count = 0
+  self.stage_peak_rows = 0
+  self.stage_peak_postings = 0
+  self.total_rows_flushed = 0
+  self.postings_select_count = 0
+  self.postings_insert_count = 0
+  self.postings_update_count = 0
+  self.commit_count = 0
 }
 
 // ── File identity, URI, cursor, and same-DB hard guards ──
@@ -252,6 +396,21 @@ pub fn open_sidecar_writer(
   }
   if main_db_path != "" && main_db_path != ":memory:" && (path == main_db_path || file_id_eq_real(path, main_db_path)) {
     return Err("sidecar_same_as_main")
+  }
+  // Before deleting the clean-shutdown seal, verify it into `VERIFIED_SIDECARS` so a
+  // background builder waking ahead of the first reader after a clean restart still skips
+  // full `PRAGMA quick_check`. The seal is then unconditionally unlinked before opening
+  // the writer so any crash during writing leaves no valid seal.
+  if is_real_file_path(path) {
+    match sql_db::file_id_of(path) {
+      Some(fid) if fid != "" && !is_sidecar_verified(path, fid) && !is_sidecar_suspect(path, fid) => {
+        let _ = try_verify_sidecar_seal(path, fid)
+      }
+      _ => ()
+    }
+    if !sql_db::unlink_file(sidecar_seal_path_for_db(path)) {
+      return Err("seal_unlink_failed")
+    }
   }
   let db = match sql_db::Db::create_isolated(path, wait_ms) {
     Ok(d) => d
@@ -1941,17 +2100,184 @@ fn SidecarIndexBuilder::ensure_initialized(
     return Err(SidecarStepResult::NeedsRebuild("file_id_changed"))
   }
   let conn_token = sidecar_db.conn_token()
-  if self.verified_conn_token != Some(conn_token) {
-    match verify_sidecar_integrity(sidecar_db) {
-      Ok(true) => self.verified_conn_token = Some(conn_token)
-      Ok(false) => {
-        self.verified_conn_token = None
-        return Err(SidecarStepResult::NeedsRebuild("corrupt_sidecar"))
+  let sc_fid = sidecar_db.opened_file_id().unwrap_or("")
+  let suspect = is_sidecar_suspect(sidecar_db.path(), sc_fid)
+  if suspect || self.verified_conn_token != Some(conn_token) {
+    if suspect || !self.try_reuse_verified(sidecar_db, conn_token) {
+      self.verify_count = self.verify_count + 1
+      match verify_sidecar_integrity(sidecar_db) {
+        Ok(true) => {
+          clear_sidecar_suspect(sidecar_db.path())
+          self.verified_conn_token = Some(conn_token)
+        }
+        Ok(false) => {
+          self.verified_conn_token = None
+          return Err(SidecarStepResult::NeedsRebuild("corrupt_sidecar"))
+        }
+        Err(e) => return Err(SidecarStepResult::Error(e))
       }
-      Err(e) => return Err(SidecarStepResult::Error(e))
     }
   }
   Ok(meta)
+}
+
+// ── Clean-shutdown seal (`v1-<gen>.seal`) ──
+
+fn parse_seal_u64_line(v : String) -> Option[Int64] {
+  if v.length() == 0 || v.length() > 20 { return None }
+  let neg = v.code_unit_at(0) == 45
+  let start = if neg { 1 } else { 0 }
+  if start >= v.length() { return None }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in start..<v.length() {
+    let cu = v.code_unit_at(i)
+    if cu < 48 || cu > 57 { return None }
+    let d = (cu - 48).to_int64()
+    if acc > (max_i64 - d) / 10L { return None }
+    acc = acc * 10L + d
+  }
+  Some(if neg { 0L - acc } else { acc })
+}
+
+fn wal_absent_or_empty(db_path : String) -> Bool {
+  match sql_db::file_stat_of(db_path + "-wal") {
+    None => true
+    Some((_, sz, _)) => sz == 0L
+  }
+}
+
+/// Reads the current committed `meta_crc` string from `sidecar_db`.
+pub fn read_sidecar_meta_crc(sidecar_db : sql_db::Db) -> Result[String, String] {
+  let raw_meta = meta_get_all(sidecar_db)?
+  let meta = parse_sidecar_meta(raw_meta)?
+  Ok(compute_meta_crc(meta).to_string())
+}
+
+/// Writes `v1-<gen>.seal` atomically AFTER `wal_checkpoint_truncate()` and closing the writer.
+/// Refuses to seal if `-wal` exists and is non-empty, or if live `file_id` does not match `fid`.
+pub fn write_sidecar_seal(db_path : String, fid : String, meta_crc : String) -> Result[Unit, String] {
+  if !is_real_file_path(db_path) || fid == "" || meta_crc == "" {
+    return Err("invalid_seal_args")
+  }
+  if !wal_absent_or_empty(db_path) {
+    return Err("seal_wal_not_empty")
+  }
+  let (live_fid, size, mtime_ns) = match sql_db::file_stat_of(db_path) {
+    Some(s) => s
+    None => return Err("seal_stat_failed")
+  }
+  if live_fid != fid {
+    return Err("seal_file_id_mismatch")
+  }
+  let content = "v=1\nfile_id=" + live_fid +
+  "\nfile_size=" + size.to_string() +
+  "\nmtime_ns=" + mtime_ns.to_string() +
+  "\nmeta_crc=" + meta_crc + "\n"
+  let seal_path = sidecar_seal_path_for_db(db_path)
+  if sql_db::write_file_atomic(seal_path, content) {
+    Ok(())
+  } else {
+    Err("seal_write_failed")
+  }
+}
+
+/// Attempts fast clean-restart verification via `v1-<gen>.seal`.
+/// Succeeds ONLY when:
+/// 1. seal exists and parses strictly as `v=1`,
+/// 2. `-wal` is absent or 0 bytes,
+/// 3. live `(file_id, file_size, mtime_ns)` matches seal exactly,
+/// 4. read-only open parses `meta` cleanly with `ready == true` and `meta_crc == seal.meta_crc`.
+/// On success marks `(db_path, cur_fid)` verified in-process; on any mismatch returns `false`
+/// so callers fall back to full `verify_sidecar_integrity`.
+pub fn try_verify_sidecar_seal(db_path : String, cur_fid : String) -> Bool {
+  if !is_real_file_path(db_path) || cur_fid == "" { return false }
+  if is_sidecar_suspect(db_path, cur_fid) { return false }
+  if !wal_absent_or_empty(db_path) { return false }
+  let seal_path = sidecar_seal_path_for_db(db_path)
+  let raw = match sql_db::read_small_file(seal_path, 512) {
+    Some(s) => s
+    None => return false
+  }
+  let mut ver = ""
+  let mut s_fid = ""
+  let mut s_size : Option[Int64] = None
+  let mut s_mtime : Option[Int64] = None
+  let mut s_crc = ""
+  for line in raw.split("\n") {
+    let t = line.trim()
+    if t == "" { continue }
+    if t.starts_with("v=") {
+      ver = t.slice(2, t.length())
+    } else if t.starts_with("file_id=") {
+      s_fid = t.slice(8, t.length())
+    } else if t.starts_with("file_size=") {
+      s_size = parse_seal_u64_line(t.slice(10, t.length()))
+    } else if t.starts_with("mtime_ns=") {
+      s_mtime = parse_seal_u64_line(t.slice(9, t.length()))
+    } else if t.starts_with("meta_crc=") {
+      s_crc = t.slice(9, t.length())
+    } else {
+      return false
+    }
+  }
+  if ver != "1" || s_fid == "" || s_fid != cur_fid || s_crc == "" { return false }
+  let (expected_sz, expected_mt) = match (s_size, s_mtime) {
+    (Some(sz), Some(mt)) if sz >= 0L => (sz, mt)
+    _ => return false
+  }
+  let (live_fid, live_sz, live_mt) = match sql_db::file_stat_of(db_path) {
+    Some(s) => s
+    None => return false
+  }
+  if live_fid != cur_fid || live_sz != expected_sz || live_mt != expected_mt {
+    return false
+  }
+  let r = match open_sidecar_reader(db_path, verify=false) {
+    Ok(d) => d
+    Err(_) => return false
+  }
+  let ok = if r.opened_file_id() != Some(cur_fid) {
+    false
+  } else {
+    match meta_get_all(r) {
+      Ok(raw_meta) => match parse_sidecar_meta(raw_meta) {
+        Ok(meta) => meta.ready && compute_meta_crc(meta).to_string() == s_crc
+        Err(_) => false
+      }
+      Err(_) => false
+    }
+  }
+  r.close()
+  if !ok || !wal_absent_or_empty(db_path) { return false }
+  match sql_db::file_stat_of(db_path) {
+    Some((post_fid, post_sz, post_mt)) if post_fid == cur_fid && post_sz == expected_sz && post_mt == expected_mt => {
+      mark_sidecar_verified(db_path, cur_fid)
+      true
+    }
+    _ => false
+  }
+}
+
+/// Checks whether a `(sidecar_db)` connection already holds a verified identity or passes seal fast-verify.
+fn SidecarIndexBuilder::try_reuse_verified(self : SidecarIndexBuilder, sidecar_db : sql_db::Db, conn_token : Int) -> Bool {
+  match sidecar_db.opened_file_id() {
+    Some(fid) if fid != "" => {
+      if is_sidecar_suspect(sidecar_db.path(), fid) {
+        return false
+      }
+      if is_sidecar_verified(sidecar_db.path(), fid) {
+        self.verified_conn_token = Some(conn_token)
+        return true
+      }
+      if try_verify_sidecar_seal(sidecar_db.path(), fid) {
+        self.verified_conn_token = Some(conn_token)
+        return true
+      }
+      false
+    }
+    _ => false
+  }
 }
 
 pub fn SidecarIndexBuilder::step(
@@ -1986,6 +2312,22 @@ pub fn SidecarIndexBuilder::step(
 
   // Read one consistent snapshot batch from `main_db`, validating legacy, schema_version, snapshot-local
   // `read_epoch`, file identity, `first_rowid` lower bound, and `last_rowid` anchor BEFORE scanning `entries`.
+  let mut active_stage : Option[SidecarStage] = match self.stage {
+    Some(st) => {
+      if !pre_meta.ready && st.conn_token == sidecar_db.conn_token() && meta_cas_equal(st.base_meta, pre_meta) {
+        Some(st)
+      } else {
+        self.stage = None
+        None
+      }
+    }
+    None => None
+  }
+  let anchor_meta = match active_stage {
+    Some(st) => st.anchor_meta()
+    None => pre_meta
+  }
+
   let entries_batch : Array[ScannedEntry] = []
   let att_batch : Array[AttDeltaRow] = []
   let att_entries : Array[ScannedEntry] = []
@@ -2024,7 +2366,7 @@ pub fn SidecarIndexBuilder::step(
         snap_outcome = Some(SidecarStepResult::NeedsRebuild("epoch_changed"))
         return Ok(())
       }
-      match check_main_anchor(main_db, pre_meta)? {
+      match check_main_anchor(main_db, anchor_meta)? {
         Some(r) => {
           snap_outcome = Some(SidecarStepResult::NeedsRebuild(r))
           return Ok(())
@@ -2035,10 +2377,10 @@ pub fn SidecarIndexBuilder::step(
         Ok(v) => v
         Err(e) => return Err(e.message)
       }
-      if pre_meta.has_last_rowid {
+      if anchor_meta.has_last_rowid {
         match main_db.each_row_args(
           "SELECT rowid, thread, n, kind, target, text, attachments, at FROM entries WHERE rowid > ?1 ORDER BY rowid ASC LIMIT ?2",
-          [sql_db::SqlArg::I64(pre_meta.last_rowid), sql_db::SqlArg::I64(max_rows.to_int64())],
+          [sql_db::SqlArg::I64(anchor_meta.last_rowid), sql_db::SqlArg::I64(max_rows.to_int64())],
           fn(cur : sql_db::RowCursor) -> Unit {
             entries_batch.push(scan_entry_cursor(cur))
           },
@@ -2061,7 +2403,7 @@ pub fn SidecarIndexBuilder::step(
       if has_att_table {
         match main_db.each_row_args(
           "SELECT rev, thread, n FROM attachment_changes WHERE letter = 0 AND rev > ?1 ORDER BY rev ASC LIMIT ?2",
-          [sql_db::SqlArg::I64(pre_meta.last_att_rev), sql_db::SqlArg::I64(max_rows.to_int64())],
+          [sql_db::SqlArg::I64(anchor_meta.last_att_rev), sql_db::SqlArg::I64(max_rows.to_int64())],
           fn(cur : sql_db::RowCursor) -> Unit {
             att_batch.push(AttDeltaRow::{
               rev: cur.raw_i64(0),
@@ -2100,73 +2442,179 @@ pub fn SidecarIndexBuilder::step(
     },
   ) {
     Ok(_) => ()
-    Err(e) => return SidecarStepResult::Error(e)
+    Err(e) => {
+      self.stage = None
+      return SidecarStepResult::Error(e)
+    }
   }
   match snap_outcome {
-    Some(r) => return r
+    Some(r) => {
+      self.stage = None
+      return r
+    }
     None => ()
   }
 
   for i in 0..<entries_batch.length() {
     if entries_batch[i].rowid == SIDECAR_INT64_MAX {
+      self.stage = None
       return SidecarStepResult::NeedsRebuild("rowid_at_int64_max")
     }
   }
 
   let reached_end = entries_batch.length() < max_rows && att_batch.length() < max_rows
-  if entries_batch.length() == 0 && att_batch.length() == 0 {
-    if !pre_meta.ready {
-      match sidecar_db.tx_err(
-        fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
-          match verify_db_file_id(tx, None, "sidecar_file_drifted") {
-            Ok(_) => ()
-            Err(r) => return Err(TxAbort::Err(r))
-          }
-          let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
-          let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
-          if !meta_cas_equal(pre_meta, cur_meta) {
-            return Err(TxAbort::Conflict("meta_cas_mismatch"))
-          }
-          let ready_meta = SidecarMeta::{
-            format_version: cur_meta.format_version,
-            main_file_id: cur_meta.main_file_id,
-            main_schema_version: cur_meta.main_schema_version,
-            non_append_epoch: cur_meta.non_append_epoch,
-            has_last_rowid: cur_meta.has_last_rowid,
-            first_rowid: cur_meta.first_rowid,
-            last_rowid: cur_meta.last_rowid,
-            last_rowid_thread: cur_meta.last_rowid_thread,
-            last_rowid_n: cur_meta.last_rowid_n,
-            last_rowid_at: cur_meta.last_rowid_at,
-            last_att_rev: cur_meta.last_att_rev,
-            ready: true,
-            next_bid: cur_meta.next_bid,
-            has_non_int_thread: cur_meta.has_non_int_thread,
-            blocks_count: cur_meta.blocks_count,
-            blocks_xor: cur_meta.blocks_xor,
-            unidx_threads_count: cur_meta.unidx_threads_count,
-            unidx_threads_xor: cur_meta.unidx_threads_xor,
-            postings_count: cur_meta.postings_count,
-            postings_xor: cur_meta.postings_xor,
-          }
-          let ready_crc = compute_meta_crc(ready_meta).to_string()
-          match meta_put(tx, "ready", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-          match meta_put(tx, "meta_crc", ready_crc) { Ok(_) => Ok(()); Err(e) => Err(TxAbort::Err(e)) }
-        },
-        tx_abort_sql,
-      ) {
-        Ok(_) => ()
-        Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
-        Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
-        Err(TxAbort::Err(e)) => return SidecarStepResult::Error(e)
+  let batch_entries_n = entries_batch.length()
+  let batch_att_n = att_batch.length()
+
+  // For unpublished builds (`ready == 0`), aggregate across multiple 256-row `main_db` snapshots
+  // in bounded memory so postings are sorted and flushed in a minimal number of write transactions.
+  if !pre_meta.ready {
+    let st = match active_stage {
+      Some(s) => s
+      None => {
+        let s = SidecarStage::new(sidecar_db.conn_token(), pre_meta)
+        self.stage = Some(s)
+        s
       }
     }
+    for i in 0..<entries_batch.length() {
+      let row = entries_batch[i]
+      if !st.has_last_rowid {
+        st.has_last_rowid = true
+        st.first_rowid = row.rowid
+      }
+      st.last_rowid = row.rowid
+      st.last_rowid_thread = row.thread_repr
+      st.last_rowid_n = row.n_repr
+      st.last_rowid_at = row.at_repr
+      st.posting_est = st.posting_est + estimate_entry_postings(row)
+      st.staged_bytes = st.staged_bytes + estimate_entry_bytes(row)
+      st.entries.push(row)
+    }
+    for i in 0..<att_batch.length() {
+      st.last_att_rev = att_batch[i].rev
+      st.att_batch.push(att_batch[i])
+    }
+    for i in 0..<att_entries.length() {
+      st.posting_est = st.posting_est + estimate_entry_postings(att_entries[i])
+      st.staged_bytes = st.staged_bytes + estimate_entry_bytes(att_entries[i])
+      st.att_entries.push(att_entries[i])
+    }
+    let staged_rows = st.row_count()
+    if staged_rows > self.stage_peak_rows { self.stage_peak_rows = staged_rows }
+    if st.posting_est > self.stage_peak_postings { self.stage_peak_postings = st.posting_est }
+    if st.staged_bytes > self.stage_peak_bytes { self.stage_peak_bytes = st.staged_bytes }
+    let should_flush = reached_end || staged_rows >= SIDECAR_STAGE_MAX_ROWS || st.posting_est >= SIDECAR_STAGE_MAX_POSTINGS || st.staged_bytes >= SIDECAR_STAGE_MAX_BYTES
+    if !should_flush {
+      return SidecarStepResult::Progress(batch_entries_n, batch_att_n)
+    }
+    self.stage = None
+    if st.entries.length() == 0 && st.att_batch.length() == 0 {
+      return self.mark_ready_empty(sidecar_db, pre_meta)
+    }
+    return self.flush_batch_tx(sidecar_db, pre_meta, st.entries, st.att_batch, st.att_entries, reached_end)
+  }
+
+  if entries_batch.length() == 0 && att_batch.length() == 0 {
     return SidecarStepResult::Done(0, 0)
   }
 
+  self.flush_batch_tx(sidecar_db, pre_meta, entries_batch, att_batch, att_entries, reached_end)
+}
+
+/// Explicitly flushes any staged unpublished rows to `sidecar_db` without marking `ready = 1`.
+pub fn SidecarIndexBuilder::flush_staged(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+) -> SidecarStepResult {
+  let st = match self.stage {
+    Some(s) => {
+      self.stage = None
+      s
+    }
+    None => return SidecarStepResult::Progress(0, 0)
+  }
+  if st.entries.length() == 0 && st.att_batch.length() == 0 {
+    return SidecarStepResult::Progress(0, 0)
+  }
+  if st.conn_token != sidecar_db.conn_token() {
+    return SidecarStepResult::NeedsRebuild("sidecar_conn_changed")
+  }
+  self.flush_batch_tx(sidecar_db, st.base_meta, st.entries, st.att_batch, st.att_entries, false)
+}
+
+fn SidecarIndexBuilder::mark_ready_empty(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  pre_meta : SidecarMeta,
+) -> SidecarStepResult {
+  match sidecar_db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(TxAbort::Err(r))
+      }
+      let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+      let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
+      if !meta_cas_equal(pre_meta, cur_meta) {
+        return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+      let ready_meta = SidecarMeta::{
+        format_version: cur_meta.format_version,
+        main_file_id: cur_meta.main_file_id,
+        main_schema_version: cur_meta.main_schema_version,
+        non_append_epoch: cur_meta.non_append_epoch,
+        has_last_rowid: cur_meta.has_last_rowid,
+        first_rowid: cur_meta.first_rowid,
+        last_rowid: cur_meta.last_rowid,
+        last_rowid_thread: cur_meta.last_rowid_thread,
+        last_rowid_n: cur_meta.last_rowid_n,
+        last_rowid_at: cur_meta.last_rowid_at,
+        last_att_rev: cur_meta.last_att_rev,
+        ready: true,
+        next_bid: cur_meta.next_bid,
+        has_non_int_thread: cur_meta.has_non_int_thread,
+        blocks_count: cur_meta.blocks_count,
+        blocks_xor: cur_meta.blocks_xor,
+        unidx_threads_count: cur_meta.unidx_threads_count,
+        unidx_threads_xor: cur_meta.unidx_threads_xor,
+        postings_count: cur_meta.postings_count,
+        postings_xor: cur_meta.postings_xor,
+      }
+      let ready_crc = compute_meta_crc(ready_meta).to_string()
+      match meta_put(tx, "ready", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+      match meta_put(tx, "meta_crc", ready_crc) { Ok(_) => Ok(()); Err(e) => Err(TxAbort::Err(e)) }
+    },
+    tx_abort_sql,
+  ) {
+    Ok(_) => {
+      self.commit_count = self.commit_count + 1
+      SidecarStepResult::Done(0, 0)
+    }
+    Err(TxAbort::Conflict(r)) => SidecarStepResult::Conflict(r)
+    Err(TxAbort::Rebuild(r)) => SidecarStepResult::NeedsRebuild(r)
+    Err(TxAbort::Err(e)) => SidecarStepResult::Error(e)
+  }
+}
+
+fn SidecarIndexBuilder::flush_batch_tx(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  pre_meta : SidecarMeta,
+  entries_batch : Array[ScannedEntry],
+  att_batch : Array[AttDeltaRow],
+  att_entries : Array[ScannedEntry],
+  reached_end : Bool,
+) -> SidecarStepResult {
   // Persist atomically in one `BEGIN IMMEDIATE` transaction with full optimistic `meta` CAS.
+  let mut tx_selects = 0
+  let mut tx_inserts = 0
+  let mut tx_updates = 0
   let tx_res = sidecar_db.tx_err(
     fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      tx_selects = 0
+      tx_inserts = 0
+      tx_updates = 0
       match verify_db_file_id(tx, None, "sidecar_file_drifted") {
         Ok(_) => ()
         Err(r) => return Err(TxAbort::Err(r))
@@ -2289,8 +2737,19 @@ pub fn SidecarIndexBuilder::step(
         }
       }
 
-      // 3. Merge postings per `(gram, chunk)` key, enforcing `SIDECAR_MAX_GRAMS_PER_BLOCK` BEFORE
-      //    persisting new `(gram, bid)` rows so a block never writes past 16,384 posting entries.
+      // 3. Sort posting keys in ascending `(gram, chunk)` order matching `PRIMARY KEY (gram, chunk)`
+      //    for sequential B-tree writes (avoid signed-bit ordering surprises on packed Int64).
+      //    Skip `SELECT` entirely when `postings` is empty at flush start.
+      sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
+        let ga = unpack_gram(a)
+        let gb = unpack_gram(b)
+        if ga < gb { -1 } else if ga > gb { 1 } else {
+          let ca = unpack_chunk(a)
+          let cb = unpack_chunk(b)
+          if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
+        }
+      })
+      let empty_postings = cur_meta.postings_count == 0L
       for i in 0..<posting_keys.length() {
         let pk = posting_keys[i]
         let gram = unpack_gram(pk)
@@ -2302,15 +2761,18 @@ pub fn SidecarIndexBuilder::step(
         sort_ints(locals_raw)
         let locals = dedupe_sorted_ints(locals_raw)
         let mut existing : Option[Bytes] = None
-        match tx.each_row_args(
-          "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
-          [sql_db::SqlArg::I64(gram.to_int64()), sql_db::SqlArg::I64(chunk)],
-          fn(cur : sql_db::RowCursor) -> Unit {
-            existing = Some(cur.blob(0))
-          },
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(TxAbort::Err(e.message))
+        if !empty_postings {
+          tx_selects = tx_selects + 1
+          match tx.each_row_args(
+            "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
+            [sql_db::SqlArg::I64(gram.to_int64()), sql_db::SqlArg::I64(chunk)],
+            fn(cur : sql_db::RowCursor) -> Unit {
+              existing = Some(cur.blob(0))
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
         }
         let base_bid = chunk << SIDECAR_CHUNK_SHIFT
         match existing {
@@ -2346,6 +2808,7 @@ pub fn SidecarIndexBuilder::step(
               Ok(_) => ()
               Err(e) => return Err(TxAbort::Err(e.message))
             }
+            tx_inserts = tx_inserts + 1
             postings_count = postings_count + 1L
             postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, crc)
           }
@@ -2394,6 +2857,7 @@ pub fn SidecarIndexBuilder::step(
                   Ok(_) => ()
                   Err(e) => return Err(TxAbort::Err(e.message))
                 }
+                tx_updates = tx_updates + 1
                 postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
               }
             }
@@ -2493,6 +2957,12 @@ pub fn SidecarIndexBuilder::step(
   )
   match tx_res {
     Ok(_) => {
+      self.postings_select_count = self.postings_select_count + tx_selects
+      self.postings_insert_count = self.postings_insert_count + tx_inserts
+      self.postings_update_count = self.postings_update_count + tx_updates
+      self.flush_count = self.flush_count + 1
+      self.commit_count = self.commit_count + 1
+      self.total_rows_flushed = self.total_rows_flushed + entries_batch.length() + att_entries.length()
       if reached_end {
         SidecarStepResult::Done(entries_batch.length(), att_batch.length())
       } else {

@@ -525,6 +525,7 @@ fn ReadIndexBuilder::step_worker_session(
     turn_scans=Some(turn_scans),
     on_err=Some(log_err),
     sidecar_state=sidecar_state,
+    w_opt=w_opt,
   )
   if temporary { db.close(); slot[0] = None }
   match result {
@@ -566,7 +567,7 @@ fn ReadIndexBuilder::run_worker_loop(
         continue
       }
       WorkerStepOutcome::RecoverableDrop => {
-        sidecar_state.close_db()
+        sidecar_state.flush_and_close_db()
         trimmed_idle = false
         host_runtime::trim_thread_if_due()
         match on_busy_retry {
@@ -581,7 +582,11 @@ fn ReadIndexBuilder::run_worker_loop(
         continue
       }
       WorkerStepOutcome::FatalAttach(_) => break
-      WorkerStepOutcome::Idle => sidecar_state.close_db()
+      WorkerStepOutcome::Idle => {
+        if !self.sidecar_keep_open_on_idle() {
+          sidecar_state.flush_and_close_db()
+        }
+      }
     }
     if should_retry_workspace_activity_ready(self.db_path) {
       match w_opt {
@@ -608,7 +613,7 @@ fn ReadIndexBuilder::run_worker_loop(
       None => break
     }
   }
-  sidecar_state.close_db()
+  sidecar_state.close_db_discard()
   match db_opt[0] {
     Some(d) => { d.close(); db_opt[0] = None }
     None => ()

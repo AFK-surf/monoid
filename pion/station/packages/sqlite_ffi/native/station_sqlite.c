@@ -79,6 +79,232 @@ int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino) {
     return 1;
 }
 
+int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns) {
+    if (!path || !path[0] || !out_dev || !out_ino || !out_size || !out_mtime_ns) return 0;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return 0;
+    uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    uint64_t ft = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
+    /* Windows FILETIME is 100ns ticks since 1601-01-01; convert to Unix ns. */
+    const uint64_t k_epoch_diff = 116444736000000000ULL;
+    int64_t mtime_ns = (ft >= k_epoch_diff) ? (int64_t)((ft - k_epoch_diff) * 100ULL) : 0;
+    *out_dev = (int64_t)info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+    *out_size = (int64_t)sz;
+    *out_mtime_ns = mtime_ns;
+#else
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode) || !st.st_ino) return 0;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+    *out_size = (int64_t)st.st_size;
+#if defined(__APPLE__)
+    *out_mtime_ns = (int64_t)st.st_mtimespec.tv_sec * 1000000000LL + (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    *out_mtime_ns = (int64_t)st.st_mtim.tv_sec * 1000000000LL + (int64_t)st.st_mtim.tv_nsec;
+#endif
+#endif
+    return 1;
+}
+
+int32_t stq_unlink_file(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    BOOL ok = DeleteFileW(wide);
+    DWORD err = ok ? 0 : GetLastError();
+    free(wide);
+    return (ok || err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 1 : 0;
+#else
+    if (unlink(path) == 0 || errno == ENOENT) return 1;
+    return 0;
+#endif
+}
+
+int32_t stq_fsync_file(const char *path) {
+    if (!path || !path[0]) return 0;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = (WCHAR *)malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BOOL ok = FlushFileBuffers(h);
+    CloseHandle(h);
+    return ok ? 1 : 0;
+#else
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int ok = (fsync(fd) == 0) ? 1 : 0;
+    if (close(fd) != 0) ok = 0;
+    return ok;
+#endif
+}
+
+int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap) {
+    if (!path || !path[0] || !buf || cap <= 0) return -1;
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return -1;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return -1;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return -1;
+    }
+    HANDLE h = CreateFileW(wide, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    int32_t total = 0;
+    for (;;) {
+        DWORD want = (DWORD)(cap - total);
+        if (want == 0) {
+            uint8_t extra = 0;
+            DWORD got = 0;
+            BOOL ok = ReadFile(h, &extra, 1, &got, NULL);
+            CloseHandle(h);
+            return (ok && got == 0) ? total : -1;
+        }
+        DWORD got = 0;
+        if (!ReadFile(h, buf + total, want, &got, NULL)) {
+            CloseHandle(h);
+            return -1;
+        }
+        if (got == 0) {
+            CloseHandle(h);
+            return total;
+        }
+        total += (int32_t)got;
+    }
+#else
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)cap) {
+        close(fd);
+        return -1;
+    }
+    int32_t total = 0;
+    while (total < cap) {
+        ssize_t r = read(fd, buf + total, (size_t)(cap - total));
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) {
+            close(fd);
+            return total;
+        }
+        total += (int32_t)r;
+    }
+    uint8_t extra = 0;
+    ssize_t r = read(fd, &extra, 1);
+    close(fd);
+    return (r == 0) ? total : -1;
+#endif
+}
+
+int32_t stq_write_file_atomic(const char *path, const uint8_t *buf, int32_t len) {
+    if (!path || !path[0] || (!buf && len > 0) || len < 0) return 0;
+    static uint64_t s_seq = 0;
+    uint64_t seq = 0;
+    static stq_lock_t s_lock = STQ_LOCK_INIT;
+    stq_lock(&s_lock);
+    seq = ++s_seq;
+    stq_unlock(&s_lock);
+    size_t plen = strlen(path);
+    size_t tcap = plen + 64;
+    char *tmp = (char *)malloc(tcap);
+    if (!tmp) return 0;
+#ifdef _WIN32
+    snprintf(tmp, tcap, "%s.tmp.%lu.%llu", path, (unsigned long)GetCurrentProcessId(), (unsigned long long)seq);
+    int nw = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, tmp, -1, NULL, 0);
+    int np = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!nw || !np) { free(tmp); return 0; }
+    WCHAR *wtmp = (WCHAR *)malloc((size_t)nw * sizeof(*wtmp));
+    WCHAR *wpath = (WCHAR *)malloc((size_t)np * sizeof(*wpath));
+    if (!wtmp || !wpath) { free(wtmp); free(wpath); free(tmp); return 0; }
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, tmp, -1, wtmp, nw);
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, np);
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { free(wtmp); free(wpath); free(tmp); return 0; }
+    int32_t written = 0;
+    int ok = 1;
+    while (written < len) {
+        DWORD put = 0;
+        if (!WriteFile(h, buf + written, (DWORD)(len - written), &put, NULL) || put == 0) {
+            ok = 0;
+            break;
+        }
+        written += (int32_t)put;
+    }
+    if (ok && !FlushFileBuffers(h)) ok = 0;
+    CloseHandle(h);
+    if (ok) ok = MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 1 : 0;
+    if (!ok) DeleteFileW(wtmp);
+    free(wtmp); free(wpath); free(tmp);
+    return ok;
+#else
+    snprintf(tmp, tcap, "%s.tmp.%ld.%llu", path, (long)getpid(), (unsigned long long)seq);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) { free(tmp); return 0; }
+    int32_t written = 0;
+    int ok = 1;
+    while (written < len) {
+        ssize_t w = write(fd, buf + written, (size_t)(len - written));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = 0;
+            break;
+        }
+        written += (int32_t)w;
+    }
+    if (ok && fsync(fd) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    if (ok && rename(tmp, path) != 0) ok = 0;
+    if (!ok) unlink(tmp);
+    free(tmp);
+    return ok;
+#endif
+}
+
 static int stq_read_head_exact(const char *path, uint8_t *buf, size_t len) {
 #ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);

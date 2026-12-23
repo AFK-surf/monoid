@@ -131,6 +131,12 @@ void *stq_column_blob(int64_t stmt, int32_t index, int64_t *out_len);
 const void *stq_column_text_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
 const void *stq_column_blob_borrowed(int64_t stmt, int32_t index, int64_t *out_len);
 
+int32_t stq_file_stat(const char *path, int64_t *out_dev, int64_t *out_ino, int64_t *out_size, int64_t *out_mtime_ns);
+int32_t stq_unlink_file(const char *path);
+int32_t stq_fsync_file(const char *path);
+int32_t stq_read_small_file(const char *path, uint8_t *buf, int32_t cap);
+int32_t stq_write_file_atomic(const char *path, const uint8_t *buf, int32_t len);
+
 void *stq_format_js_double(double value, int64_t *out_len);
 void stq_free(void *ptr);
 

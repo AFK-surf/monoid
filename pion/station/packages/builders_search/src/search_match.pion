@@ -893,6 +893,18 @@ pub fn Pages::result_raw(self : Pages) -> Array[String] {
   self.result_raw_truncated(fn(_k : String) -> Bool { false })
 }
 
+/// Returns `true` when any non-empty kind matched more hits than the requested `offset + limit`.
+pub fn Pages::has_more_hits(self : Pages) -> Bool {
+  for i in 0..<self.kind_names.length() {
+    let name = self.kind_names[i]
+    match self.kinds.get(name) {
+      Some(k) if k.count > self.want && k.heap.length() > self.offset => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 /// As `result_raw`, each group of a kind `cut` says was left unread at a deadline with `more: true`.
 pub fn Pages::result_raw_truncated(self : Pages, cut : (String) -> Bool) -> Array[String] {
   let names : Array[String] = []

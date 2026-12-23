@@ -2,6 +2,11 @@
 // through generation-checked C handle tables (`packages/sqlite_ffi/native/station_sqlite.c`).
 
 extern "C" fn stq_file_id(path : Ptr, dev : Ptr, ino : Ptr) -> Int
+extern "C" fn stq_file_stat(path : Ptr, dev : Ptr, ino : Ptr, size : Ptr, mtime_ns : Ptr) -> Int
+extern "C" fn stq_unlink_file(path : Ptr) -> Int
+extern "C" fn stq_fsync_file(path : Ptr) -> Int
+extern "C" fn stq_read_small_file(path : Ptr, buf : Ptr, cap : Int) -> Int
+extern "C" fn stq_write_file_atomic(path : Ptr, buf : Ptr, len : Int) -> Int
 extern "C" fn stq_file_stamp(path : Ptr, w0 : Ptr, w1 : Ptr, w2 : Ptr, w3 : Ptr) -> Int
 
 pub fn file_id(path : String) -> Option[String] {
@@ -17,6 +22,76 @@ pub fn file_id(path : String) -> Option[String] {
   let ino = ptr_read_i64(out, 8L)
   ptr_free(out)
   Some("file:" + dev.to_string() + ":" + ino.to_string())
+}
+
+/// Returns `(file_id, file_size, mtime_ns)` for a regular file, or `None` if missing/non-regular.
+pub fn file_stat(path : String) -> Option[(String, Int64, Int64)] {
+  if path == "" || path.contains("\u{0}") { return None }
+  let out = ptr_alloc(32L)
+  let ok = stq_file_stat(
+    path.as_cstr(),
+    out,
+    ptr_offset(out, 8L),
+    ptr_offset(out, 16L),
+    ptr_offset(out, 24L),
+  )
+  let _ = path.length()
+  if ok == 0 {
+    ptr_free(out)
+    return None
+  }
+  let dev = ptr_read_i64(out, 0L)
+  let ino = ptr_read_i64(out, 8L)
+  let size = ptr_read_i64(out, 16L)
+  let mtime_ns = ptr_read_i64(out, 24L)
+  ptr_free(out)
+  Some(("file:" + dev.to_string() + ":" + ino.to_string(), size, mtime_ns))
+}
+
+/// Removes a file if present; returns `true` when deleted or already absent.
+pub fn unlink_file(path : String) -> Bool {
+  if path == "" || path.contains("\u{0}") { return false }
+  let ok = stq_unlink_file(path.as_cstr())
+  let _ = path.length()
+  ok != 0
+}
+
+/// Flushes a file's data and metadata to durable storage (`fsync` / `FlushFileBuffers`).
+pub fn fsync_file(path : String) -> Bool {
+  if path == "" || path.contains("\u{0}") { return false }
+  let ok = stq_fsync_file(path.as_cstr())
+  let _ = path.length()
+  ok != 0
+}
+
+/// Strictly reads a small regular file up to `max_bytes`; returns `None` if missing, non-regular, or larger.
+pub fn read_small_file(path : String, max_bytes : Int) -> Option[String] {
+  if path == "" || path.contains("\u{0}") || max_bytes <= 0 { return None }
+  let buf = ptr_alloc(max_bytes.to_int64())
+  let got = stq_read_small_file(path.as_cstr(), buf, max_bytes)
+  let _ = path.length()
+  if got < 0 {
+    ptr_free(buf)
+    return None
+  }
+  let out = bytes_from_ptr(buf, got)
+  ptr_free(buf)
+  Some(out.to_string())
+}
+
+/// Atomically writes UTF-8 text via temp file + fsync + rename.
+pub fn write_file_atomic(path : String, content : String) -> Bool {
+  if path == "" || path.contains("\u{0}") { return false }
+  let raw = content.to_bytes()
+  let n = raw.length()
+  let buf = ptr_alloc(if n > 0 { n.to_int64() } else { 1L })
+  for i in 0..<n {
+    ptr_write_u8(buf, i.to_int64(), raw[i].to_int())
+  }
+  let ok = stq_write_file_atomic(path.as_cstr(), buf, n)
+  let _ = path.length()
+  ptr_free(buf)
+  ok != 0
 }
 
 pub fn file_stamp(path : String) -> Option[(Int64, Int64, Int64, Int64)] {

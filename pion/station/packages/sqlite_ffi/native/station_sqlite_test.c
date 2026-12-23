@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <sys/stat.h>
 #include <sys/wait.h>
 #endif
 
@@ -1707,6 +1708,25 @@ int main(void) {
         REQUIRE(probe2 >= 0);
         close(probe2);
         REQUIRE(probe2 <= probe0 + 2);
+
+        // (d) stq_fsync_file, stq_write_file_atomic, and O_NONBLOCK FIFO rejection in stq_read_small_file.
+        {
+            char fs_path[192];
+            char fifo_path[192];
+            char buf[64];
+            const char *payload = "v=1\nmeta_crc=42\n";
+            snprintf(fs_path, sizeof(fs_path), "%s/seal.tmpcheck", dir);
+            snprintf(fifo_path, sizeof(fifo_path), "%s/fifo.seal", dir);
+            REQUIRE(stq_fsync_file(fs_path) == 0);
+            REQUIRE(stq_write_file_atomic(fs_path, (const uint8_t *)payload, (int32_t)strlen(payload)) == 1);
+            REQUIRE(stq_fsync_file(fs_path) == 1);
+            REQUIRE(stq_read_small_file(fs_path, (uint8_t *)buf, (int32_t)sizeof(buf)) == (int32_t)strlen(payload));
+            REQUIRE(memcmp(buf, payload, strlen(payload)) == 0);
+            REQUIRE(mkfifo(fifo_path, 0600) == 0);
+            REQUIRE(stq_read_small_file(fifo_path, (uint8_t *)buf, (int32_t)sizeof(buf)) == -1);
+            unlink(fifo_path);
+            unlink(fs_path);
+        }
 
         unlink(shm_path);
         unlink(db_path);

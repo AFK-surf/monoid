@@ -711,6 +711,7 @@ fn ReadIndexBuilder::run_work_with(
   turn_scans : Option[Map[String, builders_requested::TurnScan]] = None,
   on_err : Option[(String, String) -> Unit] = None,
   sidecar_state : Option[SearchSidecarWorkerState] = None,
+  w_opt : Option[World] = None,
 ) -> Result[Bool, builders_core::StepError] {
   let mut cleaned = false
   if self.handover_open.load() != 0 {
@@ -814,8 +815,8 @@ fn ReadIndexBuilder::run_work_with(
     SearchScope => self.step_search_scope(db)
     SessionListAudit => self.step_session_list_audit(db)
     SearchSidecar => match sidecar_state {
-      Some(st) => self.step_search_sidecar(db, st)
-      None => self.step_search_sidecar(db, SearchSidecarWorkerState::new())
+      Some(st) => self.step_search_sidecar(db, st, w_opt=w_opt)
+      None => self.step_search_sidecar(db, SearchSidecarWorkerState::new(), w_opt=w_opt)
     }
     PageLetters(tid) => builders_stateful::Letters::new(db).step(tid, limit=64)
     ClosedCards(tid) => builders_core::closed_cards_step(db, tid, limit=64)

@@ -65,7 +65,7 @@ pub fn SearchReadConn::sidecar_needs_build(self : SearchReadConn) -> Bool {
 
 pub fn SearchReadConn::invalidate_sidecar(self : SearchReadConn, evict_verified~ : Bool = false) -> Unit {
   if evict_verified && self.sidecar_path != "" {
-    builders_search::unmark_sidecar_verified(self.sidecar_path)
+    builders_search::mark_sidecar_suspect(self.sidecar_path, self.sidecar_file_id.unwrap_or(""))
   }
   match self.sidecar_db {
     Some(d) => d.close()
@@ -118,11 +118,14 @@ fn SearchReadConn::acquire_sidecar_with_fid(
   }
   let path = dir + "/" + name
   let cur_fid = file_id_fn(path)
-  if !builders_search::is_sidecar_verified(path, cur_fid.unwrap_or("")) {
-    self.invalidate_sidecar()
-    self.sidecar_status = "not_verified"
-    self.sidecar_needs_build = true
-    return None
+  let fid_str = cur_fid.unwrap_or("")
+  if !builders_search::is_sidecar_verified(path, fid_str) {
+    if !builders_search::try_verify_sidecar_seal(path, fid_str) {
+      self.invalidate_sidecar()
+      self.sidecar_status = "not_verified"
+      self.sidecar_needs_build = true
+      return None
+    }
   }
   match self.sidecar_db {
     Some(sdb) => {

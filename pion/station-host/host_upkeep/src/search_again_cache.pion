@@ -369,9 +369,22 @@ fn search_summary_fields(
   idx_cand_threads~ : Int = 0,
   idx_cand_blocks~ : Int = 0,
   idx_delta_rows~ : Int = 0,
+  deadline_truncated~ : Bool = false,
+  more_hits~ : Bool = false,
+  idx_eligible~ : Bool = false,
+  kind_ms~ : (Int64, Int64, Int64, Int64, Int64, Int64) = (0L, 0L, 0L, 0L, 0L, 0L),
 ) -> Array[(String, base_codec::Json)] {
   let elapsed_us = clock_monotonic_us() - t0_us
   let ms = if elapsed_us > 0L { elapsed_us / 1000L } else { 0L }
+  let (msg_ms, chat_ms, history_ms, file_ms, job_ms, other_ms) = kind_ms
+  let kind_ms_json = base_codec::json_obj([
+    ("message", base_codec::json_int64(msg_ms)),
+    ("chat", base_codec::json_int64(chat_ms)),
+    ("history", base_codec::json_int64(history_ms)),
+    ("file", base_codec::json_int64(file_ms)),
+    ("job", base_codec::json_int64(job_ms)),
+    ("other", base_codec::json_int64(other_ms)),
+  ])
   [
     ("source", base_codec::json_str(source)),
     ("again", base_codec::json_bool(again)),
@@ -383,6 +396,10 @@ fn search_summary_fields(
     ("cacheHit", base_codec::json_str(cache_hit)),
     ("preempted", base_codec::json_bool(preempted)),
     ("truncated", base_codec::json_bool(truncated)),
+    ("deadlineTruncated", base_codec::json_bool(deadline_truncated)),
+    ("moreHits", base_codec::json_bool(more_hits)),
+    ("idxEligible", base_codec::json_bool(idx_eligible)),
+    ("kindMs", kind_ms_json),
     ("hits", base_codec::json_int(hits)),
     ("idxStatus", base_codec::json_str(idx_status)),
     ("idxCandThreads", base_codec::json_int(idx_cand_threads)),
