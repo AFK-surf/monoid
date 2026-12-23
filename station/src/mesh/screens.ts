@@ -870,6 +870,7 @@ class ViewSession {
     if (this.#closed) return this.#over;
     const unwatch = this.hub.watch(() => {
       if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
+      if (this.source.sleeping?.() === true) return this.#stop("finished");
       const title = this.source.title();
       const site = this.source.site?.();
       const address = addressShown(this.source.address?.());
@@ -1139,6 +1140,8 @@ class ViewSession {
       if (next === null) {
         // Its source gone or going (a tab closed, a simulator shut down): over for good.
         if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
+        // A sleeping user tab closed its live Chrome page while remaining in the screen list.
+        if (this.source.sleeping?.() === true) return this.#stop("finished");
         // Its source stays but its capture ended (an Android device's scrcpy exiting): the view ends with no word, as a
         // broken link does, and the client opens it again; a run of quick ends is said with its words instead. Never "gone"
         // (the app's 此屏幕已不存在 with no way on).
