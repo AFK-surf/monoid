@@ -397,9 +397,15 @@ fn autoarchive_pass_core(
         match archived_tx {
           Ok(Some(outcome)) => {
             archived_count += 1
-            for leader in outcome.leaders { told_session(owner, leader) }
+            let seen_parents : Map[String, Bool] = Map::new()
+            for leader in outcome.leaders {
+              if leader != "" && !seen_parents.contains(leader) { seen_parents.set(leader, true); told_session(owner, leader) }
+            }
+            for parent in outcome.opened_parents {
+              if parent != "" && !seen_parents.contains(parent) { seen_parents.set(parent, true); told_session(owner, parent) }
+            }
             for ak in outcome.sessions { told_session(owner, ak); owner.archived.push(ak) }
-            let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders)
+            let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders, opened_parents=outcome.opened_parents)
             if change_rows.length() > 0 {
               match owner.told { Some(tell) => tell(change_rows); None => () }
             }

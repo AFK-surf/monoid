@@ -209,6 +209,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   if out is Ok(_) && made.length() > 0 {
     let rows : Array[base_codec::Json] = []
     for k in made { rows.push(comma_session_row(k)) }
+    if peer == "" && parent != "" { rows.push(comma_session_row(parent)) }
     for id in made_threads { rows.push(comma_thread_row(sql_db::int64_to_json(id))) }
     r.events.changed(rows)
   }
@@ -389,7 +390,15 @@ fn peer_configure_at(
         Some(row) if text_column(row,"parent_ws") != ws => return Err(reject("that chat is in another workspace"))
         _ => ()
       }
-      let _ = db_conn.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child=?1 AND child_station=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=opened_chats.parent AND COALESCE(s.ws,?3)=?4)",[child_j,peer_j,home_j,ws_j],child,true)?
+      let parents : Array[String] = []
+      for row in db_conn.all("SELECT DISTINCT parent FROM opened_chats WHERE child=?1 AND child_station=?2 AND parent_station='' AND led IS NOT 0 AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=opened_chats.parent AND COALESCE(s.ws,?3)=?4)",[child_j,peer_j,home_j,ws_j])? {
+        let p = text_column(row,"parent")
+        if p != "" && !parents.contains(p) { parents.push(p) }
+      }
+      let changed = db_conn.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child=?1 AND child_station=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM sessions s WHERE s.key=opened_chats.parent AND COALESCE(s.ws,?3)=?4)",[child_j,peer_j,home_j,ws_j],child,true)? > 0
+      if changed {
+        for p in parents { told_opened_parent(owner,p) }
+      }
       return Ok(peer_text("{\"updated\":true}"))
     }
     _ => ()
@@ -482,6 +491,7 @@ fn peer_configure_at(
   let lead = prop(ask,"lead")
   let previous = lead_was(db_conn,key)
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
+  let prev_parents : Array[(String,String)] = []
   let (out_json, lead_changed, eff) = db_conn.tx(fn(db : sql_db::Db) -> Result[(base_codec::Json,Bool,ConfigureEffect),sql_db::SqlError] {
     let before = describe(db,key_j)?
     let before_run = run_shown_from_db(db,key,cfg)?
@@ -496,6 +506,12 @@ fn peer_configure_at(
       None => None
     }
     let mode = field(lead,"mode")
+    if mode == "person" || mode == "me" {
+      match db.first("SELECT parent_station, parent FROM opened_chats WHERE child_station='' AND child=?1 LIMIT 1",[key_j])? {
+        Some(r) => prev_parents.push((text_column(r,"parent_station"),text_column(r,"parent")))
+        None => ()
+      }
+    }
     let mut changed = false
     if mode == "person" {
       changed = db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station='' AND child=?1 AND led IS NOT 0",[key_j],key,true)? > 0
@@ -521,7 +537,20 @@ fn peer_configure_at(
       ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh, by: peer_by, afresh: match parsed_change { Some(c) => base_codec::json_get(c, "afresh"); None => None } },
     ))
   })?
-  if lead_changed { on_lead(key,field(lead,"mode"),previous) }
+  if lead_changed {
+    on_lead(key,field(lead,"mode"),previous)
+    let notify_parents : Array[String] = []
+    for pair in prev_parents {
+      if pair.0 == "" && pair.1 != "" && pair.1 != key && !notify_parents.contains(pair.1) {
+        notify_parents.push(pair.1)
+      }
+    }
+    if peer == "" && field(lead,"mode") == "me" {
+      let np = field(lead,"parent")
+      if np != "" && np != key && !notify_parents.contains(np) { notify_parents.push(np) }
+    }
+    for p in notify_parents { told_opened_parent(owner,p) }
+  }
   if eff.updated {
     after_session_configured_with(w_opt,db_conn,owner,key,eff,now,now_switch=false,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   } else if change is Obj(_) || lead_changed {

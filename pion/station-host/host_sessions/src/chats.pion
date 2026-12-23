@@ -353,6 +353,7 @@ fn create_chat_in_db(
       ("childStation", base_codec::json_str("")), ("child", keyarg), ("parent", caller), ("title", title), ("openerTitle", base_codec::json_null()), ("createdAt", at),
     ])
     told.push(comma_session_row(key))
+    told.push(comma_session_row(session))
     told.push(comma_thread_row(sql_db::int64_to_json(thread)))
     told.push(base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", caller), ("opened", opened)]))
     made.push(key)
@@ -862,12 +863,22 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
   let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND COALESCE(c.ws,?3)=COALESCE(s.ws,?3)))",[target,src,base_codec::json_str(home_ws)])? { Some(r) => r; None => return Err(reject("unknown chat")) }
   if text_column(row,"archived_by") == "manual" { return Ok("Already archived "+key) }
   let outcome = station_store::archive_session(db,key,now)?
-  let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders)
+  let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders, opened_parents=outcome.opened_parents)
   if change_rows.length() > 0 {
     match owner.told { Some(tell) => tell(change_rows); None => () }
   }
+  let seen_parents : Map[String, Bool] = Map::new()
   for leader in outcome.leaders {
-    told_session(owner,leader)
+    if leader != "" && !seen_parents.contains(leader) {
+      seen_parents.set(leader, true)
+      told_session(owner,leader)
+    }
+  }
+  for parent in outcome.opened_parents {
+    if parent != "" && !seen_parents.contains(parent) {
+      seen_parents.set(parent, true)
+      told_session(owner,parent)
+    }
   }
   for archived in outcome.sessions {
     told_session(owner,archived)

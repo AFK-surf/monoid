@@ -133,6 +133,22 @@ fn ServeRunner::mark(
         ("key", base_codec::json_str(anchor)),
       ]),
     ]
+    match db.first("SELECT parent FROM opened_chats WHERE child_station = '' AND child = ?1 AND parent_station = '' AND NULLIF(title, '') IS NULL", [base_codec::json_str(anchor)]) {
+      Ok(Some(r)) => {
+        match sql_db::row_val(r, "parent") {
+          Str(parent) if parent != "" && parent != anchor => {
+            changes.push(
+              base_codec::json_obj([
+                ("type", base_codec::json_str("session")),
+                ("key", base_codec::json_str(parent)),
+              ]),
+            )
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
     if sql_db::is_json_null(home) {
       self.emit_changes(changes)
     } else {

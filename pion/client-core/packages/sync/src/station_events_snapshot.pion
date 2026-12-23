@@ -1468,6 +1468,9 @@ pub fn StationEvents::apply_shared_changed_delta(
       self.settle_shared_unwritten(effective_gen)
       self.publish_changed_rows(affected, false)
       self.read_committed(OverlayDomain::Shared, archive_epoch)
+      if rows.length() == 0 && gone_ids.length() == 0 {
+        match self.woke.on_shared_clean { Some(f) => f(self.station); None => () }
+      }
       sql::SqlResult::Ok(n)
     }
   }

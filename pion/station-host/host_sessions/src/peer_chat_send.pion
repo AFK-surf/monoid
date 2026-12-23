@@ -190,7 +190,7 @@ fn create_peer_chat_with(
     Err(e) => return Err(e.message)
     // (the opener told of the chat it opened there, before its first message: store.ts `insertOpened`; one opened
     // before and asked again inserts nothing and tells nothing)
-    Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms)])
+    Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms), comma_session_row(call.session)])
     Ok(_) => ()
   }
   if !(prop(got,"said") is Bool(true)) {
@@ -223,14 +223,19 @@ fn opener_ancestors(db : sql_db::Db, child : String, own : String) -> Result[Arr
 }
 
 fn remember_peer_leader(call : StationTool, station : String, mode : String, answer : base_codec::Json) -> Result[Unit,String] {
-  remember_peer_leader_in_dir(call.data,call.session,station,mode,answer)
+  remember_peer_leader_in_dir(call.data,call.session,station,mode,answer,box=call.box)
 }
 
-fn remember_peer_leader_in_dir(data : String, session : String, station : String, mode : String, answer : base_codec::Json) -> Result[Unit,String] {
+fn remember_peer_leader_in_dir(data : String, session : String, station : String, mode : String, answer : base_codec::Json, box~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[Unit,String] {
   let child = field(answer,"target")
   if child=="" { return Err("that station is not updated yet: ownership cannot be changed there") }
   let db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=500) { Ok(d) => d; Err(e) => return Err(e.message) }
   let id = [base_codec::json_str(station),base_codec::json_str(child)]
+  let prev = match db.first("SELECT parent_station, parent FROM opened_chats WHERE child_station=?1 AND child=?2 LIMIT 1",id) {
+    Ok(Some(r)) => Some((text_column(r,"parent_station"),text_column(r,"parent")))
+    Ok(None) => None
+    Err(e) => { db.close(); return Err(e.message) }
+  }
   let result = if mode=="person" {
     db.run_opened_view_child("UPDATE opened_chats SET led=0 WHERE child_station=?1 AND child=?2",id,child,true)
   } else {
@@ -239,5 +244,32 @@ fn remember_peer_leader_in_dir(data : String, session : String, station : String
     ],session,child,true)
   }
   db.close()
-  match result { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  match result {
+    Ok(n) => {
+      let notify_parents : Array[String] = []
+      if mode=="person" {
+        if n > 0 {
+          match prev {
+            Some((ps,pp)) if ps == "" && pp != "" => notify_parents.push(pp)
+            _ => ()
+          }
+        }
+      } else {
+        if session != "" { notify_parents.push(session) }
+        match prev {
+          Some((ps,pp)) if ps == "" && pp != "" && pp != session && !notify_parents.contains(pp) => notify_parents.push(pp)
+          _ => ()
+        }
+      }
+      if notify_parents.length() > 0 {
+        let rows : Array[base_codec::Json] = []
+        for p in notify_parents {
+          for r in opened_parent_rows(p) { rows.push(r) }
+        }
+        rows_to_actor(box, rows)
+      }
+      Ok(())
+    }
+    Err(e) => Err(e.message)
+  }
 }

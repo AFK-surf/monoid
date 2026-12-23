@@ -222,7 +222,7 @@ export const MEMBER_JOIN_IF_NEEDED = `INSERT INTO thread_sessions (thread, sessi
   SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS
     (SELECT 1 FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL)
   ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL`;
-const ARCHIVE_RETURNING = "RETURNING key, conv, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '' AND led = 1) AS leaders";
+const ARCHIVE_RETURNING = "RETURNING key, conv, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '' AND led = 1) AS leaders, (SELECT json_group_array(parent) FROM opened_chats WHERE child_station = '' AND child = sessions.key AND parent_station = '') AS opened_parents";
 export const ARCHIVE_SESSION_SQL = `UPDATE sessions SET archived_at = ?1, archived_by = ?2
   WHERE key IN (
     SELECT ?3
@@ -1543,7 +1543,11 @@ export class Store {
   }
 
   setTitle(key: string, title: string | null): void {
-    this.#updateSession(key, "UPDATE sessions SET title = ?1 WHERE key = ?2", title, key);
+    this.#with((changes) => {
+      this.#run("UPDATE sessions SET title = ?1 WHERE key = ?2", title, key);
+      changes.push({ type: "session", key });
+      this.#pushUntitledOpenedParent(key, changes);
+    });
   }
 
   /// null: none now (its context cleared by hand); those it ran in stay in `runtime_sessions`. Where its context stands
@@ -2598,7 +2602,7 @@ export class Store {
       // Told of the chat it was opened from, here (the parent's station is this one: '').
       if (o.parentStation === "") {
         const opened = { childStation: o.childStation, child: o.child, parent: o.parent, title: o.title, openerTitle: o.openerTitle ?? null, createdAt: at };
-        changes.push({ type: "chatMark", thread: null, session: o.parent, opened });
+        changes.push({ type: "chatMark", thread: null, session: o.parent, opened }, { type: "session", key: o.parent });
       }
     });
   }
@@ -2823,6 +2827,16 @@ export class Store {
     return { changed, prev };
   }
 
+  #pushUntitledOpenedParent(child: string, changes: Changes): void {
+    const r = this.#one(
+      "SELECT parent FROM opened_chats WHERE child_station = '' AND child = ? AND parent_station = '' AND NULLIF(title, '') IS NULL",
+      child,
+    );
+    if (typeof r?.parent === "string" && r.parent !== "" && r.parent !== child) {
+      changes.push({ type: "session", key: r.parent });
+    }
+  }
+
   /// A chat an agent opened, named as its opener named it (chat_create `title`): its session by it, and its chat by it as
   /// an agent's name (`autoTitle`), never as one people gave it.
   nameOpenedChat(child: string, thread: number, title: string): void {
@@ -2832,6 +2846,7 @@ export class Store {
         this.#run("UPDATE threads SET auto_title = ?, auto_title_n = ? WHERE id = ?", title, this.lastEntry(thread), thread);
       });
       changes.push({ type: "session", key: child }, { type: "thread", id: thread, entries: [] });
+      this.#pushUntitledOpenedParent(child, changes);
     });
   }
 
@@ -7523,17 +7538,19 @@ export class Store {
   #setArchived(key: string, archived: boolean, by: string, changes: Changes): void {
     const now = this.now();
     const leaders = new Set<string>();
+    const openedParents = new Set<string>();
     const settledSessions = new Set<string>();
     const settledThreads = new Set<number>();
     let targets: string[] = [key];
     this.#tx(() => {
       const rows = archived
-        ? (this.#all(ARCHIVE_SESSION_SQL, now, by, key) as { key: string; conv: string | null; leaders: string | null }[])
-        : (this.#all(UNARCHIVE_SESSION_SQL, by === MANUAL ? now : null, key) as { key: string; conv: string | null; leaders: string | null }[]);
+        ? (this.#all(ARCHIVE_SESSION_SQL, now, by, key) as { key: string; conv: string | null; leaders: string | null; opened_parents: string | null }[])
+        : (this.#all(UNARCHIVE_SESSION_SQL, by === MANUAL ? now : null, key) as { key: string; conv: string | null; leaders: string | null; opened_parents: string | null }[]);
       targets = rows.length > 0 ? rows.map((r) => r.key) : [key];
       const anchor = rows.find((r) => typeof r.conv === "string" && r.conv !== "")?.conv ?? key;
       for (const row of rows) {
         for (const parent of JSON.parse(String(row.leaders ?? "[]")) as string[]) leaders.add(parent);
+        for (const parent of JSON.parse(String(row.opened_parents ?? "[]")) as string[]) openedParents.add(parent);
       }
       this.#run("UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE home = ?", archived ? now : null, archived ? by : null, anchor);
       if (archived && this.#hasPasswordRequests) {
@@ -7569,7 +7586,19 @@ export class Store {
     }
     for (const id of touchedThreads) changes.push({ type: "thread", id, entries: [] });
     for (const s of touchedSessions) changes.push({ type: "session", key: s });
-    for (const parent of leaders) changes.push({ type: "session", key: parent });
+    const notifiedParents = new Set<string>(touchedSessions);
+    for (const parent of leaders) {
+      if (parent !== "" && !notifiedParents.has(parent)) {
+        notifiedParents.add(parent);
+        changes.push({ type: "session", key: parent });
+      }
+    }
+    for (const parent of openedParents) {
+      if (parent !== "" && !notifiedParents.has(parent)) {
+        notifiedParents.add(parent);
+        changes.push({ type: "session", key: parent });
+      }
+    }
   }
 
   #setThreadHidden(thread: number, hidden: boolean, by: string, changes: Changes): void {

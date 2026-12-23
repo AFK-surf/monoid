@@ -483,6 +483,9 @@ fn ClientCore::wire_station_hooks(
   events.woke.on_burst_rolled_back = Some(fn() -> Unit {
     local_outbox.rollback_staged_pending()
   })
+  events.woke.on_shared_clean = Some(fn(st : String) -> Unit {
+    self.recheck_active_opened(st)
+  })
   events.woke.on_chats_changed = Some(fn(st : String, ids : Array[String], commit : RowCommit) -> Unit {
     let marks_noop = events.woke.committed_marks_noop
     events.woke.committed_marks_noop = false

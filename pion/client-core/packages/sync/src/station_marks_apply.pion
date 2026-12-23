@@ -371,6 +371,9 @@ pub fn StationEvents::apply_marks_to_db(
     sql::SqlResult::Ok((viewer, refetch)) => {
       self.burst_committed()
       let handed = defer_slice is Some(out) && out.length() > 0
+      let delta_empty = ready_delta.is_some() &&
+      (match ready_delta_raw { Some((_, rs)) => rs.length(); None => ready_delta.unwrap_or([]).length() }) == 0 &&
+      self.woke.staged_delta_gone.length() == 0
       if is_whole { if refetch || relist[0] { self.woke.marks_kept = None } else { self.keep_whole_marks(payload, viewer, marks_tag) } }
       self.shared_viewer = Some(viewer)
       // (scoped marks never let go of a list owed whole)
@@ -402,6 +405,9 @@ pub fn StationEvents::apply_marks_to_db(
         Some(snapshot) => self.heard_list_read("chats", snapshot.reading, true)
         None => if ready_delta.is_some() && !refetch {
           self.heard_list_read("chats", staged_delta_reading, true)
+          if delta_empty {
+            match self.woke.on_shared_clean { Some(f) => f(self.station); None => () }
+          }
         }
       } }
       sql::SqlResult::Ok(affected)
