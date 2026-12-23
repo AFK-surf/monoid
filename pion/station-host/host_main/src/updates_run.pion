@@ -45,7 +45,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
   }
   let u = Updates::{
     data: data, app: app, station_only: station_only, door: door, stop: stop, works: Works::{ done: Mutex::new([]) }, trusted: trusted_keys(w), release: release, installed: installed,
-    override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, again: false, again_runtimes: false, station_check_due: false,
+    override_meta: read_override(w, app), items: items, kinds: kinds, checked_at: None, last_check: None, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, follow_at: -1L, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
     logins: logins,
@@ -134,7 +134,7 @@ fn Updates::timers(self : Updates, w : World, s : Scope) -> Unit {
       self.check(w, s, true, false, None)
     }
   }
-  match self.due_look(now) { Some((station, runtimes)) => self.check(w, s, station, runtimes, None); None => () }
+  match self.due_look(now) { Some((station, runtimes)) => self.check(w, s, station, runtimes, None, manual=false); None => () }
 }
 
 /// Return (station feed, runtimes) for the next check. Read both at startup and every six hours so a missed
@@ -211,9 +211,19 @@ fn Updates::end_check(self : Updates, now : Int64) -> Option[Bool] {
   Some(next_runtimes)
 }
 
+/// Whether a starting check should clear `MachineLogins`' cached shell paths.
+/// Only the first automatic startup runtime check preserves them; manual `CheckNow`, retries, and 6-hour periodic
+/// refreshes always clear them.
+fn Updates::consume_forget_shell(self : Updates, runtimes : Bool, manual : Bool) -> Bool {
+  if !runtimes { return false }
+  let keep = self.startup_shell_keep && !manual
+  self.startup_shell_keep = false
+  !keep
+}
+
 /// `check`: what is out read again (`station`) and the runtimes' versions (`runtimes`), once at a time; asked
 /// meanwhile with the station's, once more after it (`begin_check`). `reply` is told once it ended.
-fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes : Bool, reply : Option[Channel[Result[Unit, (Int, String, Option[String])]]]) -> Unit {
+fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes : Bool, reply : Option[Channel[Result[Unit, (Int, String, Option[String])]]], manual~ : Bool = true) -> Unit {
   let runtimes = runtimes && !self.station_only
   match self.begin_check(station, runtimes) {
     Answered => { match reply { Some(r) => { let _ = r.send(Ok(())) }; None => () }; return }
@@ -229,7 +239,7 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes
   let when = self.auto_when(w)
   let wants_included = match when { Some(x) => needs_included(x.wait); None => false }
   let logins = self.logins
-  if runtimes { logins.forget_shell_paths() }
+  if self.consume_forget_shell(runtimes, manual) { logins.forget_shell_paths() }
   let kinds : Array[(String, Int)] = []
   if runtimes { for k in self.kinds { if k != "station" { kinds.push((k, self.runtime_gen.get(k).unwrap_or(0))) } } }
   let stop = self.stop

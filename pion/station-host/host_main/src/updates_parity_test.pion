@@ -30,6 +30,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     last_check: None,
     checking: false,
     checking_runtimes: false,
+    startup_shell_keep: true,
     again: false,
     again_runtimes: false,
     station_check_due: false,
@@ -369,5 +370,38 @@ test "updates: worked coalesces StationRead and MarRead into Checked while keepi
     u.worked(w, s, Work::StationRead(seen_next))
     debug_assert(door.next_change(), "direct StationRead publishes when checking=false")
   })
+  door.stop()
+}
+
+test "L3(Rank 3①): consume_forget_shell skips only the first automatic startup runtime check" {
+  let door = host_upkeep::UpdatesDoor::new()
+  // 1. Normal boot: early station-only check preserves the flag; first automatic runtime check skips forget;
+  //    subsequent 60s retry (checked_at=None) and 6h periodic checks always clear shell paths.
+  let u = up_test_state(door, "0.1.1300", Some("0.1.1300"))
+  u.kinds.push("codex")
+  debug_assert(!u.consume_forget_shell(false, false), "station-only check never forgets shell paths")
+  debug_assert(u.startup_shell_keep, "station-only check does not consume startup_shell_keep")
+  debug_assert(u.due_look(5000000L) == Some((true, true)), "first due_look reads station and runtimes")
+  debug_assert(!u.consume_forget_shell(true, false), "first automatic startup runtime check preserves shell cache")
+  debug_assert(!u.startup_shell_keep, "startup_shell_keep consumed after first automatic runtime check")
+  debug_assert(u.consume_forget_shell(true, false), "retry with checked_at=None clears shell paths")
+  debug_assert(u.consume_forget_shell(true, false), "6h periodic refresh clears shell paths")
+  debug_assert(u.consume_forget_shell(true, true), "manual CheckNow clears shell paths")
+
+  // 2. Manual CheckNow before the first automatic boot check clears immediately and consumes the flag.
+  let u_manual = up_test_state(door, "0.1.1300", Some("0.1.1300"))
+  u_manual.kinds.push("codex")
+  debug_assert(u_manual.consume_forget_shell(true, true), "early manual CheckNow clears shell paths")
+  debug_assert(!u_manual.startup_shell_keep, "early manual CheckNow consumes startup_shell_keep")
+  debug_assert(u_manual.consume_forget_shell(true, false), "later automatic check after manual CheckNow also clears")
+
+  // 3. CheckNow queued behind an early station-only check still runs with manual=true (default) and clears.
+  let u_queued = up_test_state(door, "0.1.1300", Some("0.1.1300"))
+  u_queued.kinds.push("codex")
+  debug_assert(u_queued.begin_check(true, false) is Started, "early PutChannel station-only check started")
+  debug_assert(!u_queued.consume_forget_shell(false, true), "station-only check does not forget or consume flag")
+  debug_assert(u_queued.begin_check(true, true) is Queued, "manual CheckNow queued behind station-only check")
+  debug_assert(u_queued.end_check(5001000L) == Some(true), "queued check requests runtimes")
+  debug_assert(u_queued.consume_forget_shell(true, true), "check_waiting defaults to manual=true and clears shell paths")
   door.stop()
 }
