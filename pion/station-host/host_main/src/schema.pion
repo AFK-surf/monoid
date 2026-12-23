@@ -239,6 +239,7 @@ fn open_schema_db_detail(
   startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
   no_ckpt_on_close~ : Bool = false,
   on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_schema_phase~ : () -> Unit = fn() -> Unit { () },
 ) -> Result[(Option[String], Bool), String] {
   let data_dir = if path.ends_with("/stillfail.db") {
     path.slice(0, path.length() - "/stillfail.db".length())
@@ -307,6 +308,7 @@ fn open_schema_db_detail(
     let _ = station_sys::unlink(data + "/search.db")
   }
   if check.is_ok() {
+    on_schema_phase()
     let existing : Map[String, Bool] = Map::new()
     if !fresh_schema {
       let _ = db.set_busy_timeout_ms(nonfatal_busy_ms)
@@ -466,16 +468,22 @@ fn open_schema_db(
   startup_busy_budget_ms~ : Int = SCHEMA_STARTUP_BUSY_BUDGET_MS,
   no_ckpt_on_close~ : Bool = false,
   on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_schema_phase~ : () -> Unit = fn() -> Unit { () },
 ) -> Result[Option[String], String] {
   match open_schema_db_detail(path, now_ms, nonfatal_busy_ms=nonfatal_busy_ms,
     startup_busy_slice_ms=startup_busy_slice_ms, startup_busy_budget_ms=startup_busy_budget_ms,
-    no_ckpt_on_close=no_ckpt_on_close, on_busy_wait=on_busy_wait) {
+    no_ckpt_on_close=no_ckpt_on_close, on_busy_wait=on_busy_wait, on_schema_phase=on_schema_phase) {
     Ok((warn, _)) => Ok(warn)
     Err(e) => Err(e)
   }
 }
 
-fn open_schema(w : World, path : String, on_busy_wait~ : () -> Unit = fn() -> Unit { () }) -> Result[Bool,String] {
+fn open_schema(
+  w : World,
+  path : String,
+  on_busy_wait~ : () -> Unit = fn() -> Unit { () },
+  on_schema_phase~ : () -> Unit = fn() -> Unit { () },
+) -> Result[Bool,String] {
   // (a store that cannot have them now still opens: a member's read that needs one is refused, never the station)
   let mut warned = false
   let (warn, fresh) = match open_schema_db_detail(path, clock_now_ms(w), no_ckpt_on_close=true, on_busy_wait=fn() -> Unit {
@@ -484,7 +492,7 @@ fn open_schema(w : World, path : String, on_busy_wait~ : () -> Unit = fn() -> Un
       host_upkeep::station_log_warn(w, "station", "open schema waiting on database lock", [])
     }
     on_busy_wait()
-  }) {
+  }, on_schema_phase=on_schema_phase) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -493,4 +501,17 @@ fn open_schema(w : World, path : String, on_busy_wait~ : () -> Unit = fn() -> Un
   let args = world_args(w)
   take_back(w, path.slice(0, path.length() - "/stillfail.db".length()), export_program(w, reader_of(w, opt(args, "--app").unwrap_or(".")), args[0]))
   Ok(fresh)
+}
+
+fn open_schema_for_launcher(w : World, path : String, control : Launcher) -> Result[Bool, String] {
+  let mut schema_started = false
+  let enter_schema = fn() -> Unit {
+    if !schema_started {
+      schema_started = true
+      control.starting(w, "schema")
+    }
+  }
+  let fresh_schema = open_schema(w, path, on_busy_wait=enter_schema, on_schema_phase=enter_schema)?
+  control.starting(w, "actors")
+  Ok(fresh_schema)
 }

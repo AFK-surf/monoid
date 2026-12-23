@@ -323,8 +323,7 @@ fn serve_rig(
   assets : String = "",
   app : String = "",
 ) -> Result[Unit, String] {
-  open_schema(w, data + "/stillfail.db", on_busy_wait=fn() -> Unit { control.starting(w, "schema") })?
-  control.starting(w, "schema")
+  let _ = open_schema_for_launcher(w, data + "/stillfail.db", control)?
   let key = station_cloud::StationKey::from_seed(seed(w, data + "/mesh")?)?
   let station_id = key.id
   let home_ws = home_workspace_id(w, data)

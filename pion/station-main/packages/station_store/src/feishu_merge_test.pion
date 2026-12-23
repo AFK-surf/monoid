@@ -8,3 +8,26 @@ test "FB-220 fm_surface_tenant distinguishes tenant keys from connect IDs and ba
   expect(fm_surface_tenant("feishu:113cb8b3b8cad75d", ["my-bot@st1"]) is Some("113cb8b3b8cad75d"), "real tenant key")
   expect(fm_surface_tenant("feishu:113cb8b3b8cad75d@ws1", ["my-bot@st1"]) is Some("113cb8b3b8cad75d"), "ws-scoped real tenant key")
 }
+
+test "feishu_merge batch SQL builders reuse numbered params cleanly and isolate claim keys" {
+  let (case_sql, in_sql, min_idx, max_idx, params) = fm_case_params([(30L, 40L), (10L, 20L)], 0, 2)
+  expect(case_sql == "WHEN ?1 THEN ?2 WHEN ?3 THEN ?4", "case sql: " + case_sql)
+  expect(in_sql == "?1,?3", "in sql reuses donor slots: " + in_sql)
+  expect(min_idx == 3 && max_idx == 1, "min/max donor param indices")
+  expect(params.length() == 4, "two pairs bind 4 params")
+  let upd = fm_build_case_update_sql("usage", "thread", case_sql, in_sql, min_idx, max_idx, 2)
+  expect(
+    upd == "UPDATE usage SET thread = CASE thread WHEN ?1 THEN ?2 WHEN ?3 THEN ?4 ELSE thread END WHERE thread BETWEEN ?3 AND ?1 AND thread IN (?1,?3)",
+    "single-pass update sql with BETWEEN guard: " + upd,
+  )
+  let single = fm_build_case_update_sql("usage", "thread", "WHEN ?1 THEN ?2", "?1", 1, 1, 1)
+  expect(single == "UPDATE usage SET thread = ?2 WHERE thread = ?1", "single-pair fast sql: " + single)
+  let (del_in, del_params) = fm_id_in_params([10L, 30L, 50L], 1, 3)
+  expect(del_in == "?1,?2" && del_params.length() == 2, "chunked id slice")
+  let (where_sql, where_params) = fm_id_where_params("about_thread", [50L, 10L, 30L], 0, 3)
+  expect(where_sql == "about_thread BETWEEN ?2 AND ?1 AND about_thread IN (?1,?2,?3)" && where_params.length() == 3, "range where sql: " + where_sql)
+  expect(
+    fm_surface_claim_key("oc_a", "b:c", "feishu:t") != fm_surface_claim_key("oc_a:b", "c", "feishu:t"),
+    "length-prefixed claim key avoids delimiter collision",
+  )
+}
