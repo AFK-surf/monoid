@@ -1,5 +1,9 @@
 name: node
 description: The Node the repository pins (.node-version), from the runner's tool cache, the Actions cache or nodejs.org once a version
+inputs:
+  allow-preinstalled:
+    description: Reuse a preinstalled Node 24.x (PATH or $RUNNER_TOOL_CACHE/node/24.*) passing a .ts type-stripping probe instead of the pinned .node-version cache
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -17,12 +21,53 @@ runs:
     - id: node-dir
       if: runner.os != 'Windows'
       shell: bash
+      env:
+        ALLOW_PREINSTALLED: ${{ inputs.allow-preinstalled }}
       run: |
         v=$(tr -d 'v[:space:]' < .node-version); a=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
         o=$(uname -s | tr '[:upper:]' '[:lower:]')
         d="$RUNNER_TOOL_CACHE/node/$v/$a"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
         echo "key=node-$o-$a-$v" >> "$GITHUB_OUTPUT"
+        if [ "$ALLOW_PREINSTALLED" = "true" ]; then
+          probe="${RUNNER_TEMP:-/tmp}/node-ts-probe-$$.ts"
+          trap 'rm -f "$probe"' EXIT
+          printf "type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1); console.log(process.versions.node + ' ' + process.arch);\n" > "$probe"
+          check_node24() {
+            cand="$1"
+            [ -x "$cand" ] || return 1
+            info=$("$cand" "$probe" 2>/dev/null) || return 1
+            info=${info%$'\r'}
+            IFS=' ' read -r nv pa <<< "$info"
+            case "$nv" in 24.*) ;; *) return 1 ;; esac
+            [ "$pa" = "$a" ] || return 1
+            PRE_VER="$nv"
+            return 0
+          }
+          if path_node=$(command -v node 2>/dev/null) && check_node24 "$path_node"; then
+            echo "Using preinstalled v$PRE_VER ($path_node)"
+            echo "kept=true" >> "$GITHUB_OUTPUT"
+            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "${RUNNER_TOOL_CACHE:-}" ] && [ -d "$RUNNER_TOOL_CACHE/node" ]; then
+            while IFS= read -r dir; do
+              [ -n "$dir" ] || continue
+              bin_dir="$dir/$a/bin"
+              if check_node24 "$bin_dir/node"; then
+                echo "$bin_dir" >> "$GITHUB_PATH"
+                echo "Using preinstalled v$PRE_VER ($bin_dir/node)"
+                echo "kept=true" >> "$GITHUB_OUTPUT"
+                echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done <<EOF
+        $(find "$RUNNER_TOOL_CACHE/node" -maxdepth 1 -mindepth 1 -type d -name '24.*' 2>/dev/null \
+          | awk '{ n = split($0, p, "/"); m = split(p[n], vp, "."); if (m == 3 && vp[1] == "24" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf "%06d %06d %06d\t%s\n", vp[1], vp[2], vp[3], $0 }' \
+          | LC_ALL=C sort -r | cut -f2-)
+        EOF
+          fi
+        fi
         [ ! -f "$d.complete" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
     - if: runner.os != 'Windows' && steps.node-dir.outputs.kept != 'true'
       uses: actions/cache@v6
@@ -31,7 +76,7 @@ runs:
           ${{ steps.node-dir.outputs.dir }}
           ${{ steps.node-dir.outputs.dir }}.complete
         key: ${{ steps.node-dir.outputs.key }}
-    - if: runner.os != 'Windows'
+    - if: runner.os != 'Windows' && steps.node-dir.outputs.kept != 'true'
       shell: bash
       run: |
         t0=$(date +%s)
@@ -55,6 +100,8 @@ runs:
     - id: win-dir
       if: runner.os == 'Windows'
       shell: bash
+      env:
+        ALLOW_PREINSTALLED: ${{ inputs.allow-preinstalled }}
       run: |
         # (the runner's own architecture's: GitHub's windows-11-arm runs x64 programs too, and a Node for x64 there
         # would say x64 to scripts/native.ts, which builds for the machine it is on)
@@ -62,6 +109,50 @@ runs:
         v=$(tr -d 'v[:space:]' < .node-version); d="$RUNNER_TOOL_CACHE/node/$v/$a"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
         echo "key=node-win32-$a-$v" >> "$GITHUB_OUTPUT"
+        if [ "$ALLOW_PREINSTALLED" = "true" ]; then
+          tmp_u="$(cygpath -u "${RUNNER_TEMP:-/tmp}")"
+          probe_u="$tmp_u/node-ts-probe-$$.ts"
+          probe_w="$(cygpath -w "$probe_u")"
+          trap 'rm -f "$probe_u"' EXIT
+          printf "type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1); console.log(process.versions.node + ' ' + process.arch);\n" > "$probe_u"
+          check_node24() {
+            cand="$1"
+            [ -x "$cand" ] || return 1
+            info=$("$cand" "$probe_w" 2>/dev/null) || return 1
+            info=${info%$'\r'}
+            IFS=' ' read -r nv pa <<< "$info"
+            case "$nv" in 24.*) ;; *) return 1 ;; esac
+            [ "$pa" = "$a" ] || return 1
+            PRE_VER="$nv"
+            return 0
+          }
+          if path_node=$(command -v node 2>/dev/null) && check_node24 "$path_node"; then
+            echo "Using preinstalled v$PRE_VER ($path_node)"
+            echo "kept=true" >> "$GITHUB_OUTPUT"
+            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "${RUNNER_TOOL_CACHE:-}" ]; then
+            tc_u="$(cygpath -u "$RUNNER_TOOL_CACHE")/node"
+            if [ -d "$tc_u" ]; then
+              while IFS= read -r dir; do
+                [ -n "$dir" ] || continue
+                node_dir="$dir/$a"
+                if check_node24 "$node_dir/node.exe"; then
+                  cygpath -w "$node_dir" >> "$GITHUB_PATH"
+                  echo "Using preinstalled v$PRE_VER ($node_dir/node.exe)"
+                  echo "kept=true" >> "$GITHUB_OUTPUT"
+                  echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+                  exit 0
+                fi
+              done <<EOF
+        $(find "$tc_u" -maxdepth 1 -mindepth 1 -type d -name '24.*' 2>/dev/null \
+          | awk '{ n = split($0, p, "/"); m = split(p[n], vp, "."); if (m == 3 && vp[1] == "24" && vp[2] ~ /^[0-9]+$/ && vp[3] ~ /^[0-9]+$/) printf "%06d %06d %06d\t%s\n", vp[1], vp[2], vp[3], $0 }' \
+          | LC_ALL=C sort -r | cut -f2-)
+        EOF
+            fi
+          fi
+        fi
         [ ! -x "$(cygpath -u "$d")/node.exe" ] || echo "kept=true" >> "$GITHUB_OUTPUT"
     - if: runner.os == 'Windows' && steps.win-dir.outputs.kept != 'true'
       uses: actions/cache@v6
@@ -71,14 +162,14 @@ runs:
           ${{ steps.win-dir.outputs.dir }}.complete
         key: ${{ steps.win-dir.outputs.key }}
     - id: win-node
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && steps.win-dir.outputs.preinstalled != 'true'
       shell: bash
       run: |
         d="$(cygpath -u "$RUNNER_TOOL_CACHE")/node/$(tr -d 'v[:space:]' < .node-version)/${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}"
         [ -x "$d/node.exe" ] || exit 0
         cygpath -w "$d" >> "$GITHUB_PATH"
         echo "kept=true" >> "$GITHUB_OUTPUT"
-    - if: steps.win-node.outputs.kept != 'true'
+    - if: steps.node-dir.outputs.preinstalled != 'true' && steps.win-dir.outputs.preinstalled != 'true' && steps.win-node.outputs.kept != 'true'
       uses: actions/setup-node@v7
       with:
         # The Node the station ships (.node-version), not whichever 24 the runner has cached: node:sqlite on Linux

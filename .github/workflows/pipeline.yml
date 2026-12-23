@@ -154,6 +154,7 @@ jobs:
       # (commits, trees, origin/main without unretried promisor checkout; keep the old tag for the transition)
       - run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -779,6 +780,7 @@ jobs:
         if: (matrix.checkout == 'station-pion' || matrix.checkout == 'updater') && steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Try the merge_group station archive
         id: mq-station-pion
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64' || matrix.target == 'win32-x64' || matrix.target == 'win32-arm64') && (contains(matrix.parts, format('station-pion:{0}', matrix.target)) || contains(matrix.parts, format('pion-reader:{0}', matrix.target)) || contains(matrix.parts, format('updater:{0}', matrix.target)))
@@ -1302,6 +1304,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
       - if: (contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')) && github.event_name != 'merge_group'
@@ -1519,6 +1522,7 @@ jobs:
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - if: runner.environment != 'self-hosted'
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -1794,6 +1798,7 @@ jobs:
       # (GitHub's: the pinned Node, and rustup's Rust the image has, in a target of the job's own; no sccache there)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - if: runner.environment != 'self-hosted'
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -1941,6 +1946,7 @@ jobs:
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - if: runner.environment != 'self-hosted'
         run: |
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -2095,6 +2101,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Reuse and publish merge_group macOS station-pion artifact
         id: reuse
         env:
@@ -2148,6 +2155,7 @@ jobs:
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: actions/cache@v6
         with:
@@ -2360,6 +2368,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       # (the Windows shell in the native cache, as a run before fetched them: a download is not every run's
       # to break off, 39431384793)
       - name: The Windows natives' keys
@@ -2464,6 +2473,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       # Key by rustc -vV + test profile + screen's Cargo.toml and Cargo.lock (single 32-hex id -> cache-prune kind
       # `launcher-windows`): omitting rustc left an exact hit on an older image's target/ that recompiled every crate from
       # scratch on every run. native-cargo-cache.yml's warm-launcher-windows saves this key on main (same formula).
@@ -2624,6 +2634,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
+        with: { allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
         with: { targets: win32-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: Install station dependencies
@@ -2720,7 +2731,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
-        with: { pnpm-save: 'false' }
+        with: { pnpm-save: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
         with: { targets: win32-arm64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The release laid out for win32-arm64
@@ -2875,7 +2886,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/setup
-        with: { pnpm-save: 'false' }
+        with: { pnpm-save: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
         with: { targets: win32-arm64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: Agents' runners and terminals on Windows on ARM64
@@ -2914,6 +2925,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: The installer's architecture on Windows on ARM64
         run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses|handover reason|its own is not out|RescueTakesOver|RollbackRestart' cloud/test/install-windows.test.ts
 
@@ -2946,6 +2958,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Copy what the store lacks from the release
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
@@ -3176,6 +3189,7 @@ jobs:
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - if: github.event_name != 'merge_group'
         uses: actions/cache@v6
         with:
@@ -3274,7 +3288,7 @@ jobs:
       # (GitHub's: the pinned Node)
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/setup
-        with: { pnpm: 'false' }
+        with: { pnpm: 'false', allow-preinstalled-node: 'true' }
       - uses: ./.github/actions/natives
         with: { manifests: "${{ format('{0} {1}', needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '', needs.natives-mac-reader.result == 'success' && 'natives-mac-reader' || '') }}" }
       - name: Mac-only checks (helper, iOS crash reports, Mac release prebuild)
@@ -3953,6 +3967,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-sessions, seed: station-host }
@@ -4221,22 +4236,9 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - id: sys-node
-        if: runner.environment != 'self-hosted'
-        shell: bash
-        run: |
-          if command -v node >/dev/null 2>&1 \
-            && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>23||(a===23&&b>=6)?0:1)'; then
-            probe="${RUNNER_TEMP:-/tmp}/node-ts-probe-$$.ts"
-            trap 'rm -f "$probe"' EXIT
-            printf 'type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1);\n' > "$probe"
-            if node "$probe" >/dev/null 2>&1; then
-              echo "Using preinstalled $(node -v)"
-              echo "ok=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-      - if: runner.environment != 'self-hosted' && steps.sys-node.outputs.ok != 'true'
+      - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -4572,22 +4574,9 @@ jobs:
         timeout-minutes: 1
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
-      - id: sys-node
-        if: runner.environment != 'self-hosted'
-        shell: bash
-        run: |
-          if command -v node >/dev/null 2>&1 \
-            && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>23||(a===23&&b>=6)?0:1)'; then
-            probe="${RUNNER_TEMP:-/tmp}/node-ts-probe-$$.ts"
-            trap 'rm -f "$probe"' EXIT
-            printf 'type P = { ok: number }; const p: P = { ok: 1 }; if (p.ok !== 1) process.exit(1);\n' > "$probe"
-            if node "$probe" >/dev/null 2>&1; then
-              echo "Using preinstalled $(node -v)"
-              echo "ok=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-      - if: runner.environment != 'self-hosted' && steps.sys-node.outputs.ok != 'true'
+      - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -5004,6 +4993,7 @@ jobs:
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - name: Prefetch macOS host tools
         if: runner.environment != 'self-hosted'
         env:
@@ -6856,6 +6846,7 @@ jobs:
           bash scripts/git-sparse-expand.sh set --no-cone "${patterns[@]}"
       - if: runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
         uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       - if: steps.mac-reuse.outputs.hit != 'true'
         uses: ./.github/actions/natives
         with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && needs.plan.outputs.natives_mac_manifests || '' }}" }

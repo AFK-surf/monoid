@@ -4,6 +4,9 @@ inputs:
   node:
     description: Install the pinned Node (false when a job already installed it in an earlier setup step)
     default: 'true'
+  allow-preinstalled-node:
+    description: Reuse a preinstalled Node 24.x (forwarded to .github/actions/node allow-preinstalled)
+    default: 'false'
   native:
     description: Install Rust and WebAssembly tooling
     default: 'false'
@@ -25,6 +28,8 @@ runs:
     # The pinned Node (.github/actions/node: the tool cache's, the Actions cache's, or nodejs.org's once a version)
     - if: inputs.node == 'true'
       uses: ./.github/actions/node
+      with:
+        allow-preinstalled: ${{ inputs.allow-preinstalled-node }}
     # Merge queue refs are temporary. Restore caches without uploading a copy for each ref.
     # Windows' pnpm.exe kept in the Actions cache by its version: github.com's release fetched once a version, not every
     # run's (one run's fetch could not connect to github.com for 21 s, main c6764347, 40661676439)
