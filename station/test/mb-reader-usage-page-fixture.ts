@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { learn } from "../src/accounts/catalog.ts";
+import { catalog, learn } from "../src/accounts/catalog.ts";
 import { SOURCES } from "../src/agents/providers.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
@@ -23,6 +23,15 @@ const DAY = 86_400_000;
 export async function compareUsagePage(contexts: boolean, part: "all" | "a" | "b" = "all") {
   const binary = pionBinary();
   assert.ok(binary !== null, "the reader is not built here");
+  const prevCatalog = catalog().models;
+  try {
+    return await runUsagePage(binary, contexts, part);
+  } finally {
+    learn(prevCatalog);
+  }
+}
+
+async function runUsagePage(binary: string, contexts: boolean, part: "all" | "a" | "b") {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-usage-page-"));
   const baseProfiles: unknown[] = [
     { id: "cc", name: "  Claude  ", runtime: "claude", access: { kind: "subscription" } },
