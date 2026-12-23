@@ -5530,14 +5530,74 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - uses: ./.github/actions/node
+      - name: Start Apple station shell prefetch
+        id: shell-prefetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/shell-apple-station.dir" "$RUNNER_TEMP/shell-apple-station.err" \
+            "$RUNNER_TEMP/shell-apple-station.rc" "$RUNNER_TEMP/shell-apple-station.rc.tmp" \
+            "$RUNNER_TEMP/shell-apple-station.pid"
+          nohup env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
+            bash -c '
+              set +e
+              dir_file="$1"; err_file="$2"; rc_file="$3"
+              node scripts/native.ts fetch shell-apple-station darwin-arm64 >"$dir_file" 2>"$err_file"
+              rc=$?
+              printf "%s\n" "$rc" >"$rc_file.tmp" && mv "$rc_file.tmp" "$rc_file"
+            ' _ "$RUNNER_TEMP/shell-apple-station.dir" "$RUNNER_TEMP/shell-apple-station.err" "$RUNNER_TEMP/shell-apple-station.rc" \
+            </dev/null >/dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/shell-apple-station.pid"
       - id: pion-ui
         uses: ./.github/actions/pion-ui
         with: { slot: tui-mac, token: "${{ secrets.PION_TOKEN }}" }
       - name: Build the macOS 11 arm64 binary
+        id: tui-mac-build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          shell_dir=$(node scripts/native.ts fetch shell-apple-station darwin-arm64)
+          set -euo pipefail
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station.dir"
+          shell_err_file="$RUNNER_TEMP/shell-apple-station.err"
+          shell_rc_file="$RUNNER_TEMP/shell-apple-station.rc"
+          shell_pid_file="$RUNNER_TEMP/shell-apple-station.pid"
+          IFS= read -r shell_pid < "$shell_pid_file" 2>/dev/null || shell_pid=""
+          case "$shell_pid" in ''|*[!0-9]*|0) shell_pid="" ;; esac
+          waited=0
+          while [ ! -s "$shell_rc_file" ]; do
+            if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
+              sleep 0.1
+              if [ -s "$shell_rc_file" ]; then break; fi
+              echo "::error::shell-apple-station prefetch exited without writing rc" >&2
+              [ ! -s "$shell_err_file" ] || cat "$shell_err_file" >&2
+              rm -f "$shell_dir_file" "$shell_err_file" "$shell_rc_file" "$shell_rc_file.tmp" "$shell_pid_file"
+              exit 1
+            fi
+            if [ "$waited" -ge 1200 ]; then
+              if [ -n "$shell_pid" ]; then kill "$shell_pid" 2>/dev/null || true; fi
+              echo "::error::shell-apple-station prefetch timed out after 120s" >&2
+              [ ! -s "$shell_err_file" ] || cat "$shell_err_file" >&2
+              rm -f "$shell_dir_file" "$shell_err_file" "$shell_rc_file" "$shell_rc_file.tmp" "$shell_pid_file"
+              exit 1
+            fi
+            sleep 0.1
+            waited=$((waited + 1))
+          done
+          IFS= read -r shell_rc < "$shell_rc_file" || shell_rc=1
+          case "$shell_rc" in ''|*[!0-9]*) shell_rc=1 ;; esac
+          if [ -s "$shell_err_file" ]; then cat "$shell_err_file" >&2; fi
+          shell_dir=""
+          if [ -s "$shell_dir_file" ]; then IFS= read -r shell_dir < "$shell_dir_file" || true; fi
+          rm -f "$shell_dir_file" "$shell_err_file" "$shell_rc_file" "$shell_rc_file.tmp" "$shell_pid_file"
+          if [ "$shell_rc" -ne 0 ]; then
+            echo "::error::shell-apple-station prefetch failed (rc=$shell_rc)" >&2
+            exit "$shell_rc"
+          fi
+          if [ -z "$shell_dir" ]; then
+            echo "::error::shell-apple-station prefetch returned an empty path" >&2
+            exit 1
+          fi
           MONOID_TUI_VERSION="0.1.$TUI_BUILD" MONOID_TUI_SHELL_LIB="$shell_dir/libstillfail_shell.a" \
             sh pion/tui/scripts/build-monoid-tui.sh darwin-arm64 "$RUNNER_TEMP/monoid-tui"
           version=$("$RUNNER_TEMP/monoid-tui" --version </dev/null)
@@ -5550,14 +5610,85 @@ jobs:
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
         run: sh .github/sign-station.sh "$RUNNER_TEMP/monoid-tui" build.monoid.tui
       - name: Put the content-addressed macOS archive
+        id: tui-mac-archive
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/tui-release-put.log" "$RUNNER_TEMP/tui-release-put.rc" \
+            "$RUNNER_TEMP/tui-release-put.rc.tmp" "$RUNNER_TEMP/tui-release-put.pid"
           node scripts/tui-release.ts archive "$TUI_BUILD" "$TUI_COMMIT" darwin-arm64 \
             "$RUNNER_TEMP/monoid-tui" "$RUNNER_TEMP/tui-release" "$RUNNER_TEMP/tui-meta"
-          sh scripts/release-put.sh --files "$RUNNER_TEMP/tui-release"
+          nohup env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
+            bash -c '
+              set +e
+              log_file="$1"; rc_file="$2"; release_dir="$3"
+              sh scripts/release-put.sh --files "$release_dir" >"$log_file" 2>&1
+              rc=$?
+              printf "%s\n" "$rc" >"$rc_file.tmp" && mv "$rc_file.tmp" "$rc_file"
+            ' _ "$RUNNER_TEMP/tui-release-put.log" "$RUNNER_TEMP/tui-release-put.rc" "$RUNNER_TEMP/tui-release" \
+            </dev/null >/dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/tui-release-put.pid"
       - uses: actions/upload-artifact@v7
         with: { name: 'tui-meta-mac-${{ github.sha }}', path: '${{ runner.temp }}/tui-meta/*.json', if-no-files-found: error, retention-days: 1 }
+      - name: Wait for macOS archive upload
+        if: ${{ always() && !cancelled() }}
+        run: |
+          set -euo pipefail
+          if [ -f "$RUNNER_TEMP/shell-apple-station.pid" ]; then
+            read -r shell_pid < "$RUNNER_TEMP/shell-apple-station.pid" || shell_pid=""
+            case "$shell_pid" in ''|*[!0-9]*|0) ;; *) kill "$shell_pid" 2>/dev/null || true ;; esac
+            rm -f "$RUNNER_TEMP/shell-apple-station.dir" "$RUNNER_TEMP/shell-apple-station.err" \
+              "$RUNNER_TEMP/shell-apple-station.rc" "$RUNNER_TEMP/shell-apple-station.rc.tmp" \
+              "$RUNNER_TEMP/shell-apple-station.pid"
+          fi
+          put_log="$RUNNER_TEMP/tui-release-put.log"
+          put_rc_file="$RUNNER_TEMP/tui-release-put.rc"
+          put_pid_file="$RUNNER_TEMP/tui-release-put.pid"
+          if [ ! -f "$put_pid_file" ]; then exit 0; fi
+          read -r put_pid < "$put_pid_file" || put_pid=""
+          case "$put_pid" in ''|*[!0-9]*|0) put_pid="" ;; esac
+          waited=0
+          while [ ! -s "$put_rc_file" ]; do
+            if [ -n "$put_pid" ] && ! kill -0 "$put_pid" 2>/dev/null; then
+              sleep 0.1
+              if [ -s "$put_rc_file" ]; then break; fi
+              echo "::error::tui-release-put exited without writing rc" >&2
+              [ ! -s "$put_log" ] || cat "$put_log"
+              rm -f "$put_log" "$put_rc_file" "$put_rc_file.tmp" "$put_pid_file"
+              exit 1
+            fi
+            if [ "$waited" -ge 2400 ]; then
+              if [ -n "$put_pid" ]; then kill "$put_pid" 2>/dev/null || true; fi
+              echo "::error::tui-release-put timed out after 240s" >&2
+              [ ! -s "$put_log" ] || cat "$put_log"
+              rm -f "$put_log" "$put_rc_file" "$put_rc_file.tmp" "$put_pid_file"
+              exit 1
+            fi
+            sleep 0.1
+            waited=$((waited + 1))
+          done
+          IFS= read -r put_rc < "$put_rc_file" || put_rc=1
+          case "$put_rc" in ''|*[!0-9]*) put_rc=1 ;; esac
+          [ ! -s "$put_log" ] || cat "$put_log"
+          rm -f "$put_log" "$put_rc_file" "$put_rc_file.tmp" "$put_pid_file"
+          exit "$put_rc"
+      - name: Stop macOS archive upload on cancel
+        if: ${{ cancelled() }}
+        run: |
+          set -euo pipefail
+          for name in shell-apple-station tui-release-put; do
+            pid_file="$RUNNER_TEMP/${name}.pid"
+            if [ -f "$pid_file" ]; then
+              read -r pid < "$pid_file" || pid=""
+              case "$pid" in ''|*[!0-9]*|0) ;; *) kill "$pid" 2>/dev/null || true ;; esac
+            fi
+          done
+          rm -f "$RUNNER_TEMP/shell-apple-station.dir" "$RUNNER_TEMP/shell-apple-station.err" \
+            "$RUNNER_TEMP/shell-apple-station.rc" "$RUNNER_TEMP/shell-apple-station.rc.tmp" \
+            "$RUNNER_TEMP/shell-apple-station.pid" \
+            "$RUNNER_TEMP/tui-release-put.log" "$RUNNER_TEMP/tui-release-put.rc" \
+            "$RUNNER_TEMP/tui-release-put.rc.tmp" "$RUNNER_TEMP/tui-release-put.pid"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
