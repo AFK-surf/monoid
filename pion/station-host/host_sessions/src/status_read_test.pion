@@ -12,7 +12,7 @@ fn sr_run(out : String, err : String, waits : Array[(String, Int)]) -> (String, 
   let mut out_reads = 0
   let mut out_ended = false
   let mut err_said = false
-  status_read_loop(
+  let (got_out, got_err, end) = status_read_loop(
     fn(ms : Int) -> StatusRead {
       waits.push(("err", ms))
       // (nothing yet while stdout is open; what it said only after stdout ended)
@@ -28,6 +28,8 @@ fn sr_run(out : String, err : String, waits : Array[(String, Int)]) -> (String, 
     fn() -> Bool { false },
     fn(_o : String, _e : String) -> Bool { false },
   )
+  debug_assert(end is StatusReadEnd::Ended, "both streams closed naturally")
+  (got_out, got_err)
 }
 
 test "a status command's stderr is read to its end after its stdout ended" {

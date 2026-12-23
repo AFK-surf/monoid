@@ -534,10 +534,50 @@ describe("allowances and renewing", { concurrency: true }, () => {
     assert.deepEqual([nq.state, nq.unanswered, nq.detail], ["unavailable", true, "无法连接服务商，请检查此 station 的网络或代理"]);
     const eofQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Post https://cloudcode-pa.googleapis.com: unexpected EOF" }, undefined, URLS, "zh");
     assert.equal(eofQ.unanswered, true);
-    for (const msg of ["TypeError: fetch failed", "read ECONNRESET", "socket hang up", "request timed out"]) {
+    for (const msg of ["TypeError: fetch failed", "read ECONNRESET", "socket hang up", "request timed out", "failed to retrieve user quota summary: context canceled"]) {
       const transientQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
       assert.equal(transientQ.unanswered, true, `expected unanswered for ${msg}`);
     }
+    for (const [msg, status] of [
+      ['{"error":{"code":503,"message":"The service is currently unavailable.","status":"UNAVAILABLE"}}', 503],
+      ['{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}', 429],
+      ["upstream failed code: 502", 502],
+      ["upstream failed code : 500", 500],
+    ] as const) {
+      const statusQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
+      assert.deepEqual(
+        [statusQ.state, statusQ.unanswered, statusQ.detail],
+        ["unavailable", true, tr("zh", "station.quota.providerStatus", { provider: "Antigravity ", status })],
+        `expected unanswered HTTP ${status} for ${msg}`,
+      );
+    }
+    for (const msg of [
+      "HTTP 404 not found",
+      "HTTP 5031",
+      "xhttp 503",
+      "statuscode 503",
+      "HTTP/1.1 503",
+      "xcode: 503",
+      '{"error":{"code":5031}}',
+      '{"error":{"code":404}}',
+      '{"error":{"error_code":503}}',
+      'foo"code": 503',
+      "status_code: 503",
+      "code:\u00a0503",
+      "code:\u000b503",
+      "code:\u000c503",
+    ]) {
+      const nonTransientQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: msg }, undefined, URLS, "zh");
+      assert.equal(nonTransientQ.unanswered, undefined, `expected non-unanswered for ${msg}`);
+    }
+    const emptyExit1 = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EXIT: "1" }, undefined, URLS, "zh");
+    assert.deepEqual([emptyExit1.state, emptyExit1.unanswered, emptyExit1.detail], ["unavailable", true, tr("zh", "station.quota.unreachable")]);
+    if (platform.os !== "win32") {
+      const emptyKilled = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EXIT: "SIGKILL" }, undefined, URLS, "zh");
+      assert.deepEqual([emptyKilled.state, emptyKilled.unanswered, emptyKilled.detail], ["unavailable", true, tr("zh", "station.quota.unreachable")]);
+    }
+    const emptyExit0 = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_EXIT: "0" }, undefined, URLS, "zh");
+    assert.deepEqual([emptyExit0.state, emptyExit0.unanswered], ["unavailable", undefined]);
     const blockedQ = await checkQuota(profile, { PATH: fakePath, FAKE_AGY_USAGE_ERROR: "Your account has been suspended (typeof check)" }, undefined, URLS, "zh");
     assert.deepEqual([blockedQ.state, blockedQ.unanswered], ["blocked", undefined]);
     // Google holding the account until it is verified: blocked (the pool passes it over), with the page to verify it on,

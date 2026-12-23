@@ -158,6 +158,7 @@ function networkFailure(text: string): boolean {
     "connection reset",
     "no such host",
     "i/o timeout",
+    "context canceled",
     "context deadline exceeded",
     "tls handshake timeout",
     "network is unreachable",
@@ -454,6 +455,15 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   if (authPrompted) {
     throw new RenewRefused(401, noticeCode("station.quota.signInExpired"), lang);
   }
+  if (code !== 0 && stdout.trim() === "" && stderr.trim() === "") {
+    return {
+      state: "unavailable",
+      windows: [],
+      detail: tr(lang, "station.quota.unreachable"),
+      checkedAt: 0,
+      unanswered: true,
+    };
+  }
   const parsed = parseJsonLine(stdout);
   if (parsed !== null && parsed.status === "SUCCESS") {
     const { windows, scoped } = agyAllowance(parsed);
@@ -508,9 +518,9 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
     err.code = "ECONNREFUSED";
     throw err;
   }
-  const statusMatch = /\bHTTP\s+(429|5\d\d)\b|\bstatus(?:\s+code)?[:=\s]+(429|5\d\d)\b/i.exec(detail);
+  const statusMatch = /\bHTTP\s+(429|5\d\d)\b|\bstatus(?:\s+code)?[:=\s]+(429|5\d\d)\b|(?:(?<!\w)"code"|\bcode)[ \t\r\n]*:[ \t\r\n]*(429|5\d\d)\b/i.exec(detail);
   if (statusMatch) {
-    const status = Number(statusMatch[1] ?? statusMatch[2]);
+    const status = Number(statusMatch[1] ?? statusMatch[2] ?? statusMatch[3]);
     return {
       state: "unavailable",
       windows: [],
