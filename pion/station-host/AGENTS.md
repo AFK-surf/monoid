@@ -24,7 +24,7 @@ Rules only: a file's Node source is its head comment's to say.
 - Other long-lived work (updates, share, copies, managed MCP, memory, process watch, mesh directory, xshare, Comma
   indexes, mover, Garden chat sync) is an actor or thread owning its state: what others tell it is kept under a lock
   and wakes it once. Nothing waits on another actor's thread. `host_upkeep`'s `GardenChatSync` worker reads
-  `stillfail.db` read-only, except lazy 1000-row batched `turn_sync_seq` backfill transactions when Garden bindings are
+  `stillfail.db` read-only, except lazy 250-row batched `turn_sync_seq` backfill transactions when Garden bindings are
   active; `turn_sync_seq` advances only on newly recorded or genuinely changed declared turns (no delete trigger so
   cloud-archive eviction/restore is a no-op; permanent session/handover deletes clean `turn_sync_seq`; initial replay
   orders by `(ended_at, turn_id)` under a frozen `seq` ceiling before incremental `seq` paging).

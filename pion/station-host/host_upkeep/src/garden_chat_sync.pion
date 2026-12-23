@@ -49,9 +49,20 @@ pub struct GardenChatSync {
 
 enum GcSyncStep {
   Settled
+  SettledAdvanced
   More
   Deferred
+  DeferredAdvanced
   LocalDbErr
+}
+
+enum GcSnapPlan {
+  Missing
+  WrongWs
+  Evicted(GcThreadCursorRow)
+  RetryLater
+  Empty(GcThreadCursorRow)
+  Plan(GcThreadCursorRow, GcDeltaPlan)
 }
 
 fn gc_stop_word_addr(word : Ptr) -> Int64 {
@@ -285,6 +296,26 @@ fn gc_save_cursor_checked(w : World, sync_db : sql_db::Db, cur : GcThreadCursorR
   }
 }
 
+fn gc_save_cursor_step_checked(
+  w : World,
+  sync_db : sql_db::Db,
+  cur : GcThreadCursorRow,
+  ctx : String,
+  backfill_tid : Option[Int64],
+  now_ms : Int64,
+) -> Option[Bool] {
+  match backfill_tid {
+    Some(tid) => match gc_save_cursor_and_backfill(sync_db, cur, tid, now_ms) {
+      Ok(_) => Some(true)
+      Err(msg) => {
+        io_eprintln(w, "WARN: garden chat sync save cursor+backfill failed (" + ctx + ") thread=" + cur.thread_id.to_string() + ": " + msg)
+        None
+      }
+    }
+    None => if gc_save_cursor_checked(w, sync_db, cur, ctx) { Some(false) } else { None }
+  }
+}
+
 fn gc_handle_api_err(
   self : GardenChatSync,
   w : World,
@@ -293,7 +324,9 @@ fn gc_handle_api_err(
   cur : GcThreadCursorRow,
   err : GardenApiErr,
   now_ms : Int64,
+  backfill_tid : Option[Int64] = None,
 ) -> GcSyncStep {
+  let adv_tid = if host_runtime::cancelled(b.cancel) { None } else { backfill_tid }
   match err {
     GardenApiErr::Cancelled => GcSyncStep::Deferred
     GardenApiErr::Auth(_, _) => {
@@ -326,7 +359,7 @@ fn gc_handle_api_err(
     }
     GardenApiErr::NotFound => {
       let retries = cur.retries + 1
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{
+      match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{
         ..cur,
         garden_chat_id: "",
         visibility: "",
@@ -336,14 +369,15 @@ fn gc_handle_api_err(
         pending_state: "",
         retries: retries,
         next_retry_at: now_ms + garden_backoff_ms(retries - 1),
-      }, "404") {
-        return GcSyncStep::LocalDbErr
+      }, "404", adv_tid, now_ms) {
+        Some(true) => GcSyncStep::DeferredAdvanced
+        Some(false) => GcSyncStep::Deferred
+        None => GcSyncStep::LocalDbErr
       }
-      GcSyncStep::Deferred
     }
     GardenApiErr::Conflict => {
       let retries = cur.retries + 1
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{
+      match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{
         ..cur,
         garden_chat_id: "",
         visibility: "",
@@ -352,27 +386,29 @@ fn gc_handle_api_err(
         pending_state: "",
         retries: retries,
         next_retry_at: now_ms + garden_backoff_ms(retries - 1),
-      }, "409") {
-        return GcSyncStep::LocalDbErr
+      }, "409", adv_tid, now_ms) {
+        Some(true) => GcSyncStep::DeferredAdvanced
+        Some(false) => GcSyncStep::Deferred
+        None => GcSyncStep::LocalDbErr
       }
-      GcSyncStep::Deferred
     }
     GardenApiErr::ResponseTooLarge(msg) => {
       io_eprintln(
         w,
         "WARN: garden chat sync quarantined oversized response thread=" + cur.thread_id.to_string() + ": " + msg,
       )
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{
+      match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{
         ..cur,
         pending_key: "",
         pending_payload: "",
         pending_state: "",
         retries: cur.retries + 1,
         next_retry_at: now_ms + GARDEN_QUARANTINE_MS,
-      }, "413") {
-        return GcSyncStep::LocalDbErr
+      }, "413", adv_tid, now_ms) {
+        Some(true) => GcSyncStep::DeferredAdvanced
+        Some(false) => GcSyncStep::Deferred
+        None => GcSyncStep::LocalDbErr
       }
-      GcSyncStep::Deferred
     }
     GardenApiErr::Deterministic4xx(status, msg) => {
       io_eprintln(
@@ -380,17 +416,18 @@ fn gc_handle_api_err(
         "WARN: garden chat sync quarantined thread=" + cur.thread_id.to_string() +
         " status=" + status.to_string() + ": " + msg,
       )
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{
+      match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{
         ..cur,
         pending_key: "",
         pending_payload: "",
         pending_state: "",
         retries: cur.retries + 1,
         next_retry_at: now_ms + GARDEN_QUARANTINE_MS,
-      }, "4xx") {
-        return GcSyncStep::LocalDbErr
+      }, "4xx", adv_tid, now_ms) {
+        Some(true) => GcSyncStep::DeferredAdvanced
+        Some(false) => GcSyncStep::Deferred
+        None => GcSyncStep::LocalDbErr
       }
-      GcSyncStep::Deferred
     }
   }
 }
@@ -409,171 +446,245 @@ fn gc_sync_one_thread(
   thread_id : Int64,
   is_retry : Bool,
   now_ms : Int64,
+  backfill_tid : Option[Int64] = None,
 ) -> GcSyncStep {
   if host_runtime::cancelled(b.cancel) { return GcSyncStep::Deferred }
   let target_paused = gc_target_pause_left(self, b.target_key, b.garden.token, now_ms) > 0L
   if is_retry && target_paused { return GcSyncStep::Deferred }
-  let thread = match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id) {
-    Ok(Some(t)) => t
-    Ok(None) => {
-      gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
-      if is_retry && gc_delete_cursor(sync_db, b.target_key, thread_id).is_err() {
-        return GcSyncStep::LocalDbErr
-      }
-      return GcSyncStep::Settled
-    }
-    Err(msg) => {
-      io_eprintln(w, "WARN: garden chat sync load thread failed thread=" + thread_id.to_string() + ": " + msg)
-      return GcSyncStep::LocalDbErr
-    }
-  }
-  let tws = gc_str(thread, "ws")
-  if tws != b.ws || !garden_eligible_ws(tws) {
-    gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
-    if is_retry && gc_delete_cursor(sync_db, b.target_key, thread_id).is_err() {
-      return GcSyncStep::LocalDbErr
-    }
-    return GcSyncStep::Settled
-  }
-  let computed_addr = gc_thread_address(thread)
-  let mut cur = match gc_load_cursor(sync_db, b.target_key, thread_id, computed_addr) {
+  let mut cur = match gc_load_cursor(sync_db, b.target_key, thread_id, "") {
     Ok(c) => c
     Err(msg) => {
       io_eprintln(w, "WARN: garden chat sync load cursor failed thread=" + thread_id.to_string() + ": " + msg)
       return GcSyncStep::LocalDbErr
     }
   }
-  let is_evicted = match base_codec::json_get(thread, "cloud_evicted_at") {
-    Some(base_codec::Json::Num(_, _)) => true
-    _ => false
-  }
-  if is_evicted {
+  let has_adopt = cur.garden_chat_id == "" && gc_get_adopt_session(adopt_sessions, b.target_key, thread_id).is_some()
+  if cur.garden_chat_id != "" {
     gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
-    if cur.pending_key != "" {
-      if gc_reset_cursor_for_readopt(sync_db, b.target_key, thread_id).is_err() {
-        return GcSyncStep::LocalDbErr
-      }
-    } else if cur.retries > 0 || cur.next_retry_at > 0L {
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{ ..cur, retries: 0, next_retry_at: 0L }, "evicted") {
-        return GcSyncStep::LocalDbErr
-      }
-    }
-    return GcSyncStep::Settled
   }
-  // If target is currently paused (401/429/5xx), record durable wake on cursor so this dirty thread
-  // is never dropped and resumes automatically as soon as the target unpauses.
-  if target_paused {
-    if cur.next_retry_at == 0L {
+  // Fast path (no pre-delta HTTP I/O, target active): read thread + build delta inside ONE WAL snapshot.
+  let plan = if !target_paused && !has_adopt && cur.pending_key == "" {
+    let snap = station_db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[GcSnapPlan, String] {
+      let thread = match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id)? {
+        Some(t) => t
+        None => return Ok(GcSnapPlan::Missing)
+      }
+      let tws = gc_str(thread, "ws")
+      if tws != b.ws || !garden_eligible_ws(tws) { return Ok(GcSnapPlan::WrongWs) }
+      let computed_addr = gc_thread_address(thread)
       let addr = if cur.address != "" { cur.address } else { computed_addr }
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{ ..cur, address: addr, next_retry_at: gc_nonzero_ms(now_ms) }, "paused-wake") {
-        return GcSyncStep::LocalDbErr
+      let cur2 = GcThreadCursorRow::{ ..cur, address: addr }
+      let is_evicted = match base_codec::json_get(thread, "cloud_evicted_at") {
+        Some(base_codec::Json::Num(_, _)) => true
+        _ => false
       }
-    }
-    return GcSyncStep::Deferred
-  }
-  // Never let live dirty bypass an active backoff or quarantine window.
-  if !is_retry && cur.next_retry_at > now_ms { return GcSyncStep::Deferred }
-  let address = if cur.address != "" { cur.address } else { computed_addr }
-  cur = GcThreadCursorRow::{ ..cur, address: address }
-
-  // 0. Resume an in-progress paginated `/raw` adopt (1 page per round; yields between pages).
-  if cur.garden_chat_id == "" {
-    match gc_get_adopt_session(adopt_sessions, b.target_key, thread_id) {
-      Some(sess) => {
-        match gc_step_adopt_page(w, station_db, caps, adopt_sessions, adopt_limits, b, thread_id, sess) {
-          GcAdoptStep::More => {
-            gc_clear_target_pause(self, b.target_key)
-            return GcSyncStep::More
-          }
-          GcAdoptStep::Done(adopted) => {
-            gc_clear_target_pause(self, b.target_key)
-            cur = GcThreadCursorRow::{
-              ..cur,
-              garden_chat_id: sess.chat_id,
-              visibility: sess.visibility,
-              state: adopted,
-              retries: 0,
-              next_retry_at: 0L,
-            }
-            if !gc_save_cursor_checked(w, sync_db, cur, "adopt") { return GcSyncStep::LocalDbErr }
-            return GcSyncStep::More
-          }
-          GcAdoptStep::ApiErr(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w))
-          GcAdoptStep::LocalDb(msg) => {
-            io_eprintln(w, "WARN: garden chat sync adopt local db failed thread=" + thread_id.to_string() + ": " + msg)
-            return GcSyncStep::LocalDbErr
+      if is_evicted { return Ok(GcSnapPlan::Evicted(cur2)) }
+      if !is_retry && cur2.next_retry_at > now_ms { return Ok(GcSnapPlan::RetryLater) }
+      match gc_build_delta_loaded(station_db, sync_db, caps, b, home_ws, thread_id, thread, cur2, addr)? {
+        Some(p) => Ok(GcSnapPlan::Plan(cur2, p))
+        None => Ok(GcSnapPlan::Empty(cur2))
+      }
+    })
+    match snap {
+      Ok(GcSnapPlan::Missing) | Ok(GcSnapPlan::WrongWs) => {
+        gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
+        if is_retry && gc_delete_cursor(sync_db, b.target_key, thread_id).is_err() {
+          return GcSyncStep::LocalDbErr
+        }
+        return GcSyncStep::Settled
+      }
+      Ok(GcSnapPlan::Evicted(cur2)) => {
+        gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
+        if cur2.retries > 0 || cur2.next_retry_at > 0L {
+          return match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{ ..cur2, retries: 0, next_retry_at: 0L }, "evicted", backfill_tid, now_ms) {
+            Some(true) => GcSyncStep::SettledAdvanced
+            Some(false) => GcSyncStep::Settled
+            None => GcSyncStep::LocalDbErr
           }
         }
+        return GcSyncStep::Settled
       }
-      None => ()
+      Ok(GcSnapPlan::RetryLater) => return GcSyncStep::Deferred
+      Ok(GcSnapPlan::Empty(cur2)) => {
+        if cur2.retries > 0 || cur2.next_retry_at > 0L {
+          return match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{ ..cur2, retries: 0, next_retry_at: 0L }, "settled", backfill_tid, now_ms) {
+            Some(true) => GcSyncStep::SettledAdvanced
+            Some(false) => GcSyncStep::Settled
+            None => GcSyncStep::LocalDbErr
+          }
+        }
+        return GcSyncStep::Settled
+      }
+      Ok(GcSnapPlan::Plan(cur2, p)) => {
+        cur = cur2
+        p
+      }
+      Err(msg) => {
+        io_eprintln(w, "WARN: garden chat sync build delta failed thread=" + thread_id.to_string() + ": " + msg)
+        return GcSyncStep::LocalDbErr
+      }
     }
   } else {
-    gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
-  }
-
-  // 1. Replay durable pre-I/O outbox verbatim if a previous POST did not settle.
-  if cur.pending_key != "" {
-    if cur.garden_chat_id == "" {
-      cur = GcThreadCursorRow::{ ..cur, pending_key: "", pending_payload: "", pending_state: "", next_retry_at: 0L }
-      if !gc_save_cursor_checked(w, sync_db, cur, "clear-orphan-pending") { return GcSyncStep::LocalDbErr }
-    } else {
-      if cur.visibility != "tenant" {
-        match garden_set_visibility(w, b.garden.origin, b.garden.token, cur.garden_chat_id, b.cancel) {
-          Ok(vis) => {
-            cur = GcThreadCursorRow::{ ..cur, visibility: vis }
-            if !gc_save_cursor_checked(w, sync_db, cur, "vis-pending") { return GcSyncStep::LocalDbErr }
-          }
-          Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w)),
+    // Slow path (target paused, resumable adopt, or pending outbox replay): never hold a snapshot across HTTP I/O.
+    let thread = match gc_load_thread(station_db, caps.has_letters, home_ws, thread_id) {
+      Ok(Some(t)) => t
+      Ok(None) => {
+        gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
+        if is_retry && gc_delete_cursor(sync_db, b.target_key, thread_id).is_err() {
+          return GcSyncStep::LocalDbErr
         }
+        return GcSyncStep::Settled
       }
-      match garden_post_segments(w, b.garden.origin, b.garden.token, cur.garden_chat_id, cur.pending_payload, cur.pending_key, b.cancel) {
-        Ok(_) => {
-          gc_clear_target_pause(self, b.target_key)
-          let next_state = garden_cursor_from_json(cur.pending_state).unwrap_or(cur.state)
-          cur = GcThreadCursorRow::{
-            ..cur,
-            state: next_state,
-            pending_key: "",
-            pending_payload: "",
-            pending_state: "",
-            retries: 0,
-            next_retry_at: 0L,
-          }
-          if !gc_save_cursor_checked(w, sync_db, cur, "commit-pending") { return GcSyncStep::LocalDbErr }
-        }
-        Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w)),
+      Err(msg) => {
+        io_eprintln(w, "WARN: garden chat sync load thread failed thread=" + thread_id.to_string() + ": " + msg)
+        return GcSyncStep::LocalDbErr
       }
     }
-  }
-
-  // 2. Plan and upload one delta segment (single consistent WAL read snapshot; settle if empty/up-to-date).
-  let plan = match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address) {
-    Ok(Some(p)) => p
-    Ok(None) => {
-      if cur.retries > 0 || cur.next_retry_at > 0L {
-        if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{ ..cur, retries: 0, next_retry_at: 0L }, "settled") {
+    let tws = gc_str(thread, "ws")
+    if tws != b.ws || !garden_eligible_ws(tws) {
+      gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
+      if is_retry && gc_delete_cursor(sync_db, b.target_key, thread_id).is_err() {
+        return GcSyncStep::LocalDbErr
+      }
+      return GcSyncStep::Settled
+    }
+    let computed_addr = gc_thread_address(thread)
+    let is_evicted = match base_codec::json_get(thread, "cloud_evicted_at") {
+      Some(base_codec::Json::Num(_, _)) => true
+      _ => false
+    }
+    if is_evicted {
+      gc_drop_adopt_session(adopt_sessions, b.target_key, thread_id)
+      if cur.pending_key != "" {
+        if gc_reset_cursor_for_readopt(sync_db, b.target_key, thread_id).is_err() {
           return GcSyncStep::LocalDbErr
+        }
+      } else if cur.retries > 0 || cur.next_retry_at > 0L {
+        let addr = if cur.address != "" { cur.address } else { computed_addr }
+        return match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{ ..cur, address: addr, retries: 0, next_retry_at: 0L }, "evicted", backfill_tid, now_ms) {
+          Some(true) => GcSyncStep::SettledAdvanced
+          Some(false) => GcSyncStep::Settled
+          None => GcSyncStep::LocalDbErr
         }
       }
       return GcSyncStep::Settled
     }
-    Err(msg) => {
-      io_eprintln(w, "WARN: garden chat sync build delta failed thread=" + thread_id.to_string() + ": " + msg)
-      return GcSyncStep::LocalDbErr
+    // If target is currently paused (401/429/5xx), record durable wake on cursor so this dirty thread
+    // is never dropped and resumes automatically as soon as the target unpauses.
+    if target_paused {
+      if cur.next_retry_at == 0L {
+        let addr = if cur.address != "" { cur.address } else { computed_addr }
+        if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{ ..cur, address: addr, next_retry_at: gc_nonzero_ms(now_ms) }, "paused-wake") {
+          return GcSyncStep::LocalDbErr
+        }
+      }
+      return GcSyncStep::Deferred
+    }
+    // Never let live dirty bypass an active backoff or quarantine window.
+    if !is_retry && cur.next_retry_at > now_ms { return GcSyncStep::Deferred }
+    let address = if cur.address != "" { cur.address } else { computed_addr }
+    cur = GcThreadCursorRow::{ ..cur, address: address }
+
+    // 0. Resume an in-progress paginated `/raw` adopt (1 page per round; yields between pages).
+    if cur.garden_chat_id == "" {
+      match gc_get_adopt_session(adopt_sessions, b.target_key, thread_id) {
+        Some(sess) => {
+          match gc_step_adopt_page(w, station_db, caps, adopt_sessions, adopt_limits, b, thread_id, sess) {
+            GcAdoptStep::More => {
+              gc_clear_target_pause(self, b.target_key)
+              return GcSyncStep::More
+            }
+            GcAdoptStep::Done(adopted) => {
+              gc_clear_target_pause(self, b.target_key)
+              cur = GcThreadCursorRow::{
+                ..cur,
+                garden_chat_id: sess.chat_id,
+                visibility: sess.visibility,
+                state: adopted,
+                retries: 0,
+                next_retry_at: 0L,
+              }
+              if !gc_save_cursor_checked(w, sync_db, cur, "adopt") { return GcSyncStep::LocalDbErr }
+              return GcSyncStep::More
+            }
+            GcAdoptStep::ApiErr(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid)
+            GcAdoptStep::LocalDb(msg) => {
+              io_eprintln(w, "WARN: garden chat sync adopt local db failed thread=" + thread_id.to_string() + ": " + msg)
+              return GcSyncStep::LocalDbErr
+            }
+          }
+        }
+        None => ()
+      }
+    }
+
+    // 1. Replay durable pre-I/O outbox verbatim if a previous POST did not settle.
+    if cur.pending_key != "" {
+      if cur.garden_chat_id == "" {
+        cur = GcThreadCursorRow::{ ..cur, pending_key: "", pending_payload: "", pending_state: "", next_retry_at: 0L }
+        if !gc_save_cursor_checked(w, sync_db, cur, "clear-orphan-pending") { return GcSyncStep::LocalDbErr }
+      } else {
+        if cur.visibility != "tenant" {
+          match garden_set_visibility(w, b.garden.origin, b.garden.token, cur.garden_chat_id, b.cancel) {
+            Ok(vis) => {
+              cur = GcThreadCursorRow::{ ..cur, visibility: vis }
+              if !gc_save_cursor_checked(w, sync_db, cur, "vis-pending") { return GcSyncStep::LocalDbErr }
+            }
+            Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid),
+          }
+        }
+        match garden_post_segments(w, b.garden.origin, b.garden.token, cur.garden_chat_id, cur.pending_payload, cur.pending_key, b.cancel) {
+          Ok(_) => {
+            gc_clear_target_pause(self, b.target_key)
+            let next_state = garden_cursor_from_json(cur.pending_state).unwrap_or(cur.state)
+            cur = GcThreadCursorRow::{
+              ..cur,
+              state: next_state,
+              pending_key: "",
+              pending_payload: "",
+              pending_state: "",
+              retries: 0,
+              next_retry_at: 0L,
+            }
+            if !gc_save_cursor_checked(w, sync_db, cur, "commit-pending") { return GcSyncStep::LocalDbErr }
+          }
+          Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid),
+        }
+      }
+    }
+
+    // 2. Plan and upload one delta segment (single consistent WAL read snapshot; settle if empty/up-to-date).
+    match gc_build_delta(station_db, sync_db, caps, b, home_ws, thread_id, cur, address) {
+      Ok(Some(p)) => p
+      Ok(None) => {
+        if cur.retries > 0 || cur.next_retry_at > 0L {
+          return match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{ ..cur, retries: 0, next_retry_at: 0L }, "settled", backfill_tid, now_ms) {
+            Some(true) => GcSyncStep::SettledAdvanced
+            Some(false) => GcSyncStep::Settled
+            None => GcSyncStep::LocalDbErr
+          }
+        }
+        return GcSyncStep::Settled
+      }
+      Err(msg) => {
+        io_eprintln(w, "WARN: garden chat sync build delta failed thread=" + thread_id.to_string() + ": " + msg)
+        return GcSyncStep::LocalDbErr
+      }
     }
   }
+  let address = cur.address
 
   // Create chat + resumable 1-page-per-round `/raw` adopt + visibility="tenant" (never persist garden_chat_id before adopt completes).
   if cur.garden_chat_id == "" {
     let info = match garden_create_chat(w, b.garden.origin, b.garden.token, address, b.cancel) {
       Ok(i) => i
-      Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w)),
+      Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid),
     }
     let mut vis = info.visibility
     if vis != "tenant" {
       match garden_set_visibility(w, b.garden.origin, b.garden.token, info.id, b.cancel) {
         Ok(v) => vis = v
-        Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w)),
+        Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid),
       }
     }
     if info.segment_count > 0L {
@@ -611,7 +722,7 @@ fn gc_sync_one_thread(
           if !gc_save_cursor_checked(w, sync_db, cur, "adopt") { return GcSyncStep::LocalDbErr }
           return GcSyncStep::More
         }
-        GcAdoptStep::ApiErr(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w))
+        GcAdoptStep::ApiErr(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid)
         GcAdoptStep::LocalDb(msg) => {
           io_eprintln(w, "WARN: garden chat sync adopt local db failed thread=" + thread_id.to_string() + ": " + msg)
           return GcSyncStep::LocalDbErr
@@ -623,23 +734,28 @@ fn gc_sync_one_thread(
       if !gc_save_cursor_checked(w, sync_db, cur, "empty-chat-reset") { return GcSyncStep::LocalDbErr }
       return GcSyncStep::More
     }
+    // Persisted together with `empty-delta`, `outbox-cap`, or `pre-io-outbox` (no network I/O in between).
     cur = GcThreadCursorRow::{ ..cur, garden_chat_id: info.id, visibility: vis }
-    if !gc_save_cursor_checked(w, sync_db, cur, "create") { return GcSyncStep::LocalDbErr }
   } else if cur.visibility != "tenant" {
     match garden_set_visibility(w, b.garden.origin, b.garden.token, cur.garden_chat_id, b.cancel) {
-      Ok(vis) => {
-        cur = GcThreadCursorRow::{ ..cur, visibility: vis }
-        if !gc_save_cursor_checked(w, sync_db, cur, "vis") { return GcSyncStep::LocalDbErr }
-      }
-      Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w)),
+      // Persisted together with `empty-delta`, `outbox-cap`, or `pre-io-outbox` (no network I/O in between).
+      Ok(vis) => cur = GcThreadCursorRow::{ ..cur, visibility: vis }
+      Err(e) => return gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid),
     }
   }
 
   if plan.payload == "" {
     gc_clear_target_pause(self, b.target_key)
     cur = GcThreadCursorRow::{ ..cur, state: plan.next_state, retries: 0, next_retry_at: 0L }
-    if !gc_save_cursor_checked(w, sync_db, cur, "empty-delta") { return GcSyncStep::LocalDbErr }
-    return if plan.has_more { GcSyncStep::More } else { GcSyncStep::Settled }
+    if plan.has_more {
+      if !gc_save_cursor_checked(w, sync_db, cur, "empty-delta") { return GcSyncStep::LocalDbErr }
+      return GcSyncStep::More
+    }
+    return match gc_save_cursor_step_checked(w, sync_db, cur, "empty-delta", backfill_tid, clock_now_ms(w)) {
+      Some(true) => GcSyncStep::SettledAdvanced
+      Some(false) => GcSyncStep::Settled
+      None => GcSyncStep::LocalDbErr
+    }
   }
 
   // Enforce 32 MiB outbox hard cap before writing new pending payload (reclaim inactive targets first).
@@ -655,10 +771,12 @@ fn gc_sync_one_thread(
       Err(_) => return GcSyncStep::LocalDbErr
     }
     if used_bytes + payload_bytes > GARDEN_OUTBOX_MAX_BYTES {
-      if !gc_save_cursor_checked(w, sync_db, GcThreadCursorRow::{ ..cur, next_retry_at: now_ms + GARDEN_RETRY_BASE_MS }, "outbox-cap") {
-        return GcSyncStep::LocalDbErr
+      let adv_tid = if host_runtime::cancelled(b.cancel) { None } else { backfill_tid }
+      return match gc_save_cursor_step_checked(w, sync_db, GcThreadCursorRow::{ ..cur, next_retry_at: now_ms + GARDEN_RETRY_BASE_MS }, "outbox-cap", adv_tid, clock_now_ms(w)) {
+        Some(true) => GcSyncStep::DeferredAdvanced
+        Some(false) => GcSyncStep::Deferred
+        None => GcSyncStep::LocalDbErr
       }
-      return GcSyncStep::Deferred
     }
   }
 
@@ -683,9 +801,16 @@ fn gc_sync_one_thread(
         retries: 0,
         next_retry_at: 0L,
       }
-      if !gc_save_cursor_checked(w, sync_db, cur, "commit-delta") { return GcSyncStep::LocalDbErr }
-      if plan.has_more { GcSyncStep::More } else { GcSyncStep::Settled }
+      if plan.has_more {
+        if !gc_save_cursor_checked(w, sync_db, cur, "commit-delta") { return GcSyncStep::LocalDbErr }
+        return GcSyncStep::More
+      }
+      match gc_save_cursor_step_checked(w, sync_db, cur, "commit-delta", backfill_tid, clock_now_ms(w)) {
+        Some(true) => GcSyncStep::SettledAdvanced
+        Some(false) => GcSyncStep::Settled
+        None => GcSyncStep::LocalDbErr
+      }
     }
-    Err(e) => gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w)),
+    Err(e) => gc_handle_api_err(self, w, sync_db, b, cur, e, clock_now_ms(w), backfill_tid=backfill_tid),
   }
 }

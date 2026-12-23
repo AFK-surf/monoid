@@ -11,6 +11,13 @@ import "station_sys"
 
 pub let GARDEN_SYNC_DB_BUSY_MS : Int = 5000
 pub let GARDEN_DELTA_PAGE_ROWS : Int = 200
+pub let GARDEN_TURN_SYNC_SEQ_BATCH : Int = 250
+pub let GARDEN_TURN_SYNC_SEQ_YIELD_MS : Int64 = 50L
+
+pub struct GcBackfillCand {
+  pub id : Int64
+  pub ws : String
+}
 
 pub struct GcTargetRow {
   pub target_key : String
@@ -177,7 +184,7 @@ pub fn gc_step_turn_sync_seq_backfill(data : String, stop_ptr : Option[Ptr]) -> 
     Err(e) => return Err("stillfail.db backfill open: " + e.message)
   }
   match stop_ptr { Some(p) => { let _ = wdb.stop_on(p) }; None => () }
-  let res = match station_store::step_turn_sync_seq_backfill(wdb, batch_size=1000) {
+  let res = match station_store::step_turn_sync_seq_backfill(wdb, batch_size=GARDEN_TURN_SYNC_SEQ_BATCH) {
     Ok(done) => Ok(done)
     Err(e) => Err(e.message)
   }
@@ -355,6 +362,21 @@ pub fn gc_save_cursor(db : sql_db::Db, row : GcThreadCursorRow) -> Result[Unit, 
   }
 }
 
+pub fn gc_save_cursor_and_backfill(
+  db : sql_db::Db,
+  row : GcThreadCursorRow,
+  last_thread : Int64,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  db.tx_err(
+    fn(t : sql_db::Db) -> Result[Unit, String] {
+      gc_save_cursor(t, row)?
+      gc_update_target_backfill(t, row.target_key, false, 0L, last_thread, now_ms)
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+}
+
 pub fn gc_delete_cursor(db : sql_db::Db, target_key : String, thread_id : Int64) -> Result[Unit, String] {
   match db.run(
     "DELETE FROM thread_cursors WHERE target_key = ?1 AND thread_id = ?2",
@@ -409,20 +431,26 @@ pub fn gc_outbox_total_bytes(db : sql_db::Db) -> Result[Int64, String] {
 /// Releases global outbox bytes pinned by disconnected targets or non-schedulable rows (`next_retry_at = 0`)
 /// by converting them into clean re-adopt markers, preserving active targets' pending rows verbatim.
 pub fn gc_reclaim_inactive_outbox(db : sql_db::Db, active_target_keys : Array[String]) -> Result[Unit, String] {
-  let reset_cols =
-  "UPDATE thread_cursors SET garden_chat_id = '', visibility = '', " +
-  "entry_n = 0, letter_n = 0, turn_at = 0, turn_seq = 0, turn_hist_ceiling = 0, turn_hist_at = 0, turn_hist_id = '', " +
-  "meta_hash = '', links_hash = '', meta_seq = 0, " +
-  "pending_key = '', pending_payload = '', pending_state = '', retries = 0, next_retry_at = 0 " +
-  "WHERE pending_key != '' AND ("
-  let (sql, params) = if active_target_keys.length() == 0 {
-    (reset_cols + "1 = 1)", [])
+  let (cond, params) = if active_target_keys.length() == 0 {
+    ("1 = 1", [])
   } else {
     let ps : Array[base_codec::Json] = []
     for k in active_target_keys { ps.push(base_codec::json_str(k)) }
     let ph = gc_placeholders(active_target_keys.length(), 1)
-    (reset_cols + "next_retry_at <= 0 OR target_key NOT IN (" + ph + "))", ps)
+    ("next_retry_at <= 0 OR target_key NOT IN (" + ph + ")", ps)
   }
+  // Avoid taking a WAL write lock/COMMIT on `chat-sync.db` when no inactive pending rows exist.
+  match db.first("SELECT 1 FROM thread_cursors WHERE pending_key != '' AND (" + cond + ") LIMIT 1", params) {
+    Ok(None) => return Ok(())
+    Ok(Some(_)) => ()
+    Err(e) => return Err(e.message)
+  }
+  let sql =
+  "UPDATE thread_cursors SET garden_chat_id = '', visibility = '', " +
+  "entry_n = 0, letter_n = 0, turn_at = 0, turn_seq = 0, turn_hist_ceiling = 0, turn_hist_at = 0, turn_hist_id = '', " +
+  "meta_hash = '', links_hash = '', meta_seq = 0, " +
+  "pending_key = '', pending_payload = '', pending_state = '', retries = 0, next_retry_at = 0 " +
+  "WHERE pending_key != '' AND (" + cond + ")"
   match db.run(sql, params) {
     Ok(_) => Ok(())
     Err(e) => Err(e.message)
@@ -463,18 +491,22 @@ pub fn gc_next_retry_at(db : sql_db::Db, target_key : String) -> Result[Option[I
 
 /// Resolves thread workspace without ever falling back ownerless threads to `home_ws`.
 /// Matches `connects_live.pion`: only falls back to `?1` (`home_ws`) when a matching session row exists with NULL/empty `ws`.
-pub fn gc_thread_select_sql(has_letters : Bool) -> String {
+fn gc_thread_ws_expr(has_letters : Bool) -> String {
   let letter_fallback = if has_letters {
     "(SELECT COALESCE(NULLIF(s3.ws, ''), ?1) FROM letters l JOIN sessions s3 ON s3.key = l.author WHERE l.thread = t.id ORDER BY l.n LIMIT 1), "
   } else {
     ""
   }
-  "SELECT t.*, COALESCE(" +
+  "COALESCE(" +
   "(SELECT COALESCE(NULLIF(s.ws, ''), ?1) FROM sessions s WHERE s.key = t.home), " +
   "(SELECT COALESCE(NULLIF(s2.ws, ''), ?1) FROM thread_sessions ts JOIN sessions s2 ON s2.key = ts.session WHERE ts.thread = t.id ORDER BY ts.joined_at LIMIT 1), " +
   letter_fallback +
   "''" +
-  ") AS ws FROM threads t"
+  ")"
+}
+
+pub fn gc_thread_select_sql(has_letters : Bool) -> String {
+  "SELECT t.*, " + gc_thread_ws_expr(has_letters) + " AS ws FROM threads t"
 }
 
 pub fn gc_load_thread(
@@ -493,22 +525,36 @@ pub fn gc_load_thread(
   }
 }
 
-/// O(N) primary-key B-tree batch scan for backfill (zero full-table sort/scan).
+/// O(N) primary-key B-tree batch scan returning `(id, ws)` for backfill (eliminates per-candidate `gc_load_thread`).
 pub fn gc_next_backfill_batch(
   station_db : sql_db::Db,
+  has_letters : Bool,
+  home_ws : String,
   last_thread_id : Int64,
   limit : Int,
-) -> Result[Array[Int64], String] {
+) -> Result[Array[GcBackfillCand], String] {
   let cap = if limit < 1 { 1 } else { limit }
   match station_db.all(
-    "SELECT id FROM threads WHERE cloud_evicted_at IS NULL AND id > ?1 ORDER BY id ASC LIMIT ?2",
-    [sql_db::int64_to_json(last_thread_id), sql_db::int64_to_json(cap.to_int64())],
+    "SELECT t.id, " + gc_thread_ws_expr(has_letters) + " AS ws FROM threads t " +
+    "WHERE t.cloud_evicted_at IS NULL AND t.id > ?2 ORDER BY t.id ASC LIMIT ?3",
+    [base_codec::json_str(home_ws), sql_db::int64_to_json(last_thread_id), sql_db::int64_to_json(cap.to_int64())],
   ) {
     Ok(rows) => {
-      let out : Array[Int64] = []
-      for r in rows { out.push(gc_map_i64(r, "id")) }
+      let out : Array[GcBackfillCand] = []
+      for r in rows { out.push(GcBackfillCand::{ id: gc_map_i64(r, "id"), ws: gc_map_str(r, "ws") }) }
       Ok(out)
     }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_letter_recipient(station_db : sql_db::Db, thread_id : Int64, letter_n : Int64) -> Result[String, String] {
+  match station_db.first(
+    "SELECT session FROM letter_deliveries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(letter_n)],
+  ) {
+    Ok(Some(r)) => Ok(gc_map_str(r, "session"))
+    Ok(None) => Ok("")
     Err(e) => Err(e.message)
   }
 }
@@ -542,17 +588,41 @@ pub fn gc_parent_of(
   target_key : String,
   home_ws : String,
   thread_id : Int64,
+  thread_home : Option[String] = None,
 ) -> Result[String, String] {
   if !caps.has_opened_chats { return Ok("") }
-  let opened = match station_db.first(
-    "SELECT o.parent_station AS parent_station, o.parent AS parent FROM opened_chats o " +
-    "WHERE o.child = (SELECT home FROM threads WHERE id = ?1) " +
-    "OR o.child IN (SELECT session FROM thread_sessions WHERE thread = ?1) LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok("")
-    Err(e) => return Err(e.message)
+  let home = match thread_home {
+    Some(h) => gc_clean(h)
+    None => match station_db.first("SELECT home FROM threads WHERE id = ?1", [sql_db::int64_to_json(thread_id)]) {
+      Ok(Some(r)) => gc_clean(gc_map_str(r, "home"))
+      Ok(None) => ""
+      Err(e) => return Err(e.message)
+    }
+  }
+  let mut opened_opt : Option[Map[String, base_codec::Json]] = None
+  if home != "" {
+    opened_opt = match station_db.first(
+      "SELECT parent_station, parent FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+      [base_codec::json_str(home)],
+    ) {
+      Ok(opt) => opt
+      Err(e) => return Err(e.message)
+    }
+  }
+  if opened_opt.is_none() {
+    opened_opt = match station_db.first(
+      "SELECT o.parent_station AS parent_station, o.parent AS parent " +
+      "FROM thread_sessions ts CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = ts.session " +
+      "WHERE ts.thread = ?1 LIMIT 1",
+      [sql_db::int64_to_json(thread_id)],
+    ) {
+      Ok(opt) => opt
+      Err(e) => return Err(e.message)
+    }
+  }
+  let opened = match opened_opt {
+    Some(r) => r
+    None => return Ok("")
   }
   let parent = gc_map_str(opened, "parent")
   if gc_map_str(opened, "parent_station") != "" || parent == "" { return Ok(parent) }

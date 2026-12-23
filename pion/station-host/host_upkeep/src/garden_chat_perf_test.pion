@@ -1,0 +1,690 @@
+// Regression and adversarial performance tests for Wave P2-GardenHotfix:
+// - `gc_parent_of`: PK-only lookup (`child_station = ''`), zero SCAN opened_chats, >=95% VM step drop, remote mirror ignored
+// - `letters` / `letter_deliveries`: PK index EQP + deferred `letter_deliveries` lookup for `way == "in"` only
+// - Backfill `gc_next_backfill_batch` + single `gc_load_thread` + merged `chat-sync.db` write transactions
+//   covering create/post/settle, empty-delta, outbox-cap, adopt, vis-pending crash replay, moved, and 250-row turn_sync_seq batching.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+fn gcp_is_write_sql(sql : String) -> Bool {
+  sql.starts_with("INSERT") || sql.starts_with("UPDATE") || sql.starts_with("DELETE") || sql.starts_with("REPLACE")
+}
+
+fn gcp_plan_text(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(rs) => rs
+    Err(e) => panic("eqp failed: " + e.message + " :: " + sql)
+  }
+  let mut out = ""
+  for r in rows {
+    out = out + gc_map_str(r, "detail") + " | "
+  }
+  out
+}
+
+test "garden_chat_perf: gc_parent_of uses opened_chats PK, ignores remote mirrors, drops VM steps >=95%" (w : World) {
+  let data = gct_tmp(w, "perf-parent")
+  let db = gct_init_station_db(data)
+  let sdb = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+  let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+
+  // 1) Verify EXPLAIN QUERY PLAN for both Step 1 and Step 2: strict PK seeks, zero SCAN.
+  let step1_sql = "SELECT parent_station, parent FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1"
+  let step1_plan = gcp_plan_text(db, step1_sql, [base_codec::json_str("c-1")])
+  debug_assert(step1_plan.contains("sqlite_autoindex_opened_chats_1") && !step1_plan.contains("SCAN"), "step1 must seek opened_chats PK: " + step1_plan)
+
+  let step2_sql =
+  "SELECT o.parent_station AS parent_station, o.parent AS parent " +
+  "FROM thread_sessions ts CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = ts.session " +
+  "WHERE ts.thread = ?1 LIMIT 1"
+  let step2_plan = gcp_plan_text(db, step2_sql, [sql_db::int64_to_json(1L)])
+  io_eprintln(w, "EQP step1=" + step1_plan + " step2=" + step2_plan)
+  debug_assert(
+    step1_plan.contains("sqlite_autoindex_opened_chats_1 (child_station=? AND child=?)"),
+    "step1 must bind both PK columns: " + step1_plan,
+  )
+  debug_assert(
+    step2_plan.contains("sqlite_autoindex_thread_sessions_1 (thread=?)") &&
+    step2_plan.contains("sqlite_autoindex_opened_chats_1 (child_station=? AND child=?)") &&
+    step2_plan.index_of("thread_sessions") < step2_plan.index_of("opened_chats") &&
+    !step2_plan.contains("SCAN"),
+    "step2 must drive from thread_sessions PK and bind both opened_chats PK columns: " + step2_plan,
+  )
+
+  // 2) Seed 5,000 rows in opened_chats (2,500 local + 2,500 remote mirrors) inside one tx.
+  let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<2500 {
+      let c = "bulk-" + i.to_string()
+      let _ = t.run(
+        "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, created_at) VALUES('', ?1, 'st-bulk', 'p-bulk', ?2, 100)",
+        [base_codec::json_str(c), base_codec::json_str("k-" + i.to_string())],
+      )?
+      let _ = t.run(
+        "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, created_at) VALUES('remote', ?1, 'st-rem', 'p-rem', ?2, 100)",
+        [base_codec::json_str(c), base_codec::json_str("kr-" + i.to_string())],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(seed_res.is_ok(), "seed 5000 opened_chats rows")
+
+  // Collision rows: remote mirror must never shadow local row or produce false match.
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s-parent-home', 'ws-a'), ('s-parent-joined', 'ws-a'), ('child-local-home', 'ws-a'), ('child-local-joined', 'ws-a'), ('child-only-remote', 'ws-a'), ('nonexistent-child', 'ws-a')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 'p1', 'PH', 100, 's-parent-home'), (2, 'chat', 'CHAT', 'p2', 'PJ', 100, 's-parent-joined'), (100, 'chat', 'CHAT', 'c100', 'CH', 100, 'child-local-home'), (101, 'chat', 'CHAT', 'c101', 'CJ', 100, NULL), (102, 'chat', 'CHAT', 'c102', 'CR', 100, 'child-only-remote'), (103, 'chat', 'CHAT', 'c103', 'CM', 100, 'nonexistent-child')", [])
+  gct_must_run(db, "INSERT INTO thread_sessions(thread, session, joined_at) VALUES(101, 'child-local-joined', 100), (102, 'child-only-remote', 100)", [])
+  gct_must_run(db, "INSERT INTO opened_chats(child_station, child, parent_station, parent, key, created_at) VALUES('remote', 'child-local-home', 'st-bad', 'WRONG-REMOTE', 'kb1', 100), ('', 'child-local-home', '', 's-parent-home', 'kg1', 100), ('remote', 'child-local-joined', 'st-bad', 'WRONG-REMOTE-J', 'kb2', 100), ('', 'child-local-joined', '', 's-parent-joined', 'kg2', 100), ('remote', 'child-only-remote', 'st-bad', 'WRONG-REMOTE-ONLY', 'kb3', 100)", [])
+
+  let steps_ref : Array[Int] = [0]
+  db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _n : Int, vm_steps : Int) -> Unit {
+    steps_ref[0] = steps_ref[0] + vm_steps
+  }))
+
+  // Old SQL baseline on miss thread 103 (typical non-opened chat).
+  let old_sql =
+  "SELECT o.parent_station AS parent_station, o.parent AS parent FROM opened_chats o " +
+  "WHERE o.child = (SELECT home FROM threads WHERE id = ?1) " +
+  "OR o.child IN (SELECT session FROM thread_sessions WHERE thread = ?1) LIMIT 1"
+  steps_ref[0] = 0
+  let old_res = db.first(old_sql, [sql_db::int64_to_json(103L)])
+  let old_steps = steps_ref[0]
+  debug_assert(old_res is Ok(None), "old query misses thread 103")
+
+  // New gc_parent_of on thread 103 (miss), 100 (local home hit + fallback), 101 (joined hit), 102 (remote-only miss).
+  steps_ref[0] = 0
+  let p103 = match gc_parent_of(db, sdb, caps, "tk", "ws-a", 103L, thread_home=Some("nonexistent-child")) { Ok(s) => s; Err(e) => panic(e) }
+  let new_steps_103 = steps_ref[0]
+  debug_assert(p103 == "", "thread 103 has no parent")
+
+  steps_ref[0] = 0
+  let p100 = match gc_parent_of(db, sdb, caps, "tk", "ws-a", 100L, thread_home=Some("child-local-home")) { Ok(s) => s; Err(e) => panic(e) }
+  let new_steps_100 = steps_ref[0]
+  debug_assert(p100 == "s-parent-home", "thread 100 resolves local home parent, got " + p100)
+
+  let p100_fb = match gc_parent_of(db, sdb, caps, "tk", "ws-a", 100L) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(p100_fb == "s-parent-home", "thread 100 thread_home=None fallback resolves local home parent, got " + p100_fb)
+
+  steps_ref[0] = 0
+  let p101 = match gc_parent_of(db, sdb, caps, "tk", "ws-a", 101L, thread_home=Some("")) { Ok(s) => s; Err(e) => panic(e) }
+  let new_steps_101 = steps_ref[0]
+  debug_assert(p101 == "s-parent-joined", "thread 101 resolves joined parent ignoring remote mirror, got " + p101)
+
+  steps_ref[0] = 0
+  let p102 = match gc_parent_of(db, sdb, caps, "tk", "ws-a", 102L, thread_home=Some("child-only-remote")) { Ok(s) => s; Err(e) => panic(e) }
+  let new_steps_102 = steps_ref[0]
+  debug_assert(p102 == "", "thread 102 must ignore remote mirror row, got " + p102)
+
+  db.set_query_observer(None)
+  io_eprintln(
+    w,
+    "PERF gc_parent_of 5000 rows: old_miss=" + old_steps.to_string() +
+    " new_miss=" + new_steps_103.to_string() +
+    " new_home_hit=" + new_steps_100.to_string() +
+    " new_joined_hit=" + new_steps_101.to_string() +
+    " new_remote_only_miss=" + new_steps_102.to_string(),
+  )
+  debug_assert(old_steps > 0 && new_steps_103 * 20 <= old_steps, "expected >=95% VM step drop on miss: old=" + old_steps.to_string() + " new=" + new_steps_103.to_string())
+  debug_assert(new_steps_102 * 20 <= old_steps, "expected >=95% VM step drop on remote-only miss: old=" + old_steps.to_string() + " new=" + new_steps_102.to_string())
+
+  sdb.close()
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_perf: letters and letter_deliveries use PKs and skip deliveries lookup unless way=='in'" (w : World) {
+  let data = gct_tmp(w, "perf-letters")
+  let db = gct_init_station_db(data)
+  let sdb = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+
+  let l_sql = "SELECT n, author_kind, author, text, attachments, at, letter FROM letters WHERE thread = ?1 AND n > ?2 ORDER BY n ASC LIMIT 201"
+  let l_plan = gcp_plan_text(db, l_sql, [sql_db::int64_to_json(1L), sql_db::int64_to_json(0L)])
+  debug_assert(l_plan.contains("sqlite_autoindex_letters_1") && !l_plan.contains("SCAN") && !l_plan.contains("TEMP B-TREE"), "letters query must use PK: " + l_plan)
+
+  let ld_sql = "SELECT session FROM letter_deliveries WHERE thread = ?1 AND n = ?2 LIMIT 1"
+  let ld_plan = gcp_plan_text(db, ld_sql, [sql_db::int64_to_json(1L), sql_db::int64_to_json(1L)])
+  debug_assert(ld_plan.contains("sqlite_autoindex_letter_deliveries_1") && !ld_plan.contains("SCAN"), "letter_deliveries query must use PK: " + ld_plan)
+
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a'), ('s-author', 'ws-a'), ('s-recip', 'ws-a'), ('s-decoy', 'ws-a')", [])
+  gct_must_run(db, "INSERT INTO runtime_sessions(session_key, id, at, runtime) VALUES('s-author', 'rt-author', 10, 'codex'), ('s-recip', 'rt-recip', 10, 'claude'), ('s-decoy', 'rt-decoy', 10, 'codex')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 'no-l', 'NoL', 100, 's-a'), (2, 'chat', 'CHAT', 'out-l', 'OutL', 100, 's-a'), (3, 'chat', 'CHAT', 'in-l', 'InL', 100, 's-a')", [])
+  gct_must_run(db, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm', 100)", [])
+  gct_must_run(db, "INSERT INTO letters(thread, n, ts, author_kind, author, text, at, letter) VALUES(2, 1, '1', 'agent', 's-author', 'out-msg', 200, '{\"way\":\"out\",\"title\":\"Out\"}'), (3, 1, '1', 'agent', 's-author', 'in-msg', 300, '{\"way\":\"in\",\"title\":\"In\"}')", [])
+  gct_must_run(db, "INSERT INTO letter_deliveries(thread, n, session, delivered_at) VALUES(2, 1, 's-decoy', 200), (3, 1, 's-recip', 300)", [])
+
+  let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+  let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok" }
+  let b = GcBinding::{ ws: "ws-a", target_key: "tk", garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+
+  let ld_calls : Array[Int] = [0]
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM letter_deliveries") { ld_calls[0] = ld_calls[0] + 1 }
+  }))
+
+  ld_calls[0] = 0
+  let p1 = match gc_build_delta(db, sdb, caps, b, "ws-a", 1L, gc_empty_cursor_row("tk", 1L, "ws-a/chat/CHAT/no-l"), "ws-a/chat/CHAT/no-l") { Ok(Some(p)) => p; _ => panic("expected p1") }
+  debug_assert(ld_calls[0] == 0 && p1.payload.contains("\"m\""), "no-letter thread must not query letter_deliveries")
+
+  ld_calls[0] = 0
+  let p2 = match gc_build_delta(db, sdb, caps, b, "ws-a", 2L, gc_empty_cursor_row("tk", 2L, "ws-a/chat/CHAT/out-l"), "ws-a/chat/CHAT/out-l") { Ok(Some(p)) => p; _ => panic("expected p2") }
+  debug_assert(ld_calls[0] == 0, "way==out letter must not query letter_deliveries, got " + ld_calls[0].to_string())
+  debug_assert(p2.payload.contains("\"rt-author\"") && !p2.payload.contains("\"rt-decoy\""), "way==out must use author runtime: " + p2.payload)
+
+  ld_calls[0] = 0
+  let p3 = match gc_build_delta(db, sdb, caps, b, "ws-a", 3L, gc_empty_cursor_row("tk", 3L, "ws-a/chat/CHAT/in-l"), "ws-a/chat/CHAT/in-l") { Ok(Some(p)) => p; _ => panic("expected p3") }
+  debug_assert(ld_calls[0] == 1, "way==in letter must query letter_deliveries once, got " + ld_calls[0].to_string())
+  debug_assert(p3.payload.contains("\"rt-recip\"") && p3.payload.contains("\"claude_code\""), "way==in must use recipient runtime: " + p3.payload)
+
+  // Parity when `has_letter_deliveries == false`: no delivery query, still emits letter.
+  let caps_no_ld = GcStationCaps::{ ..caps, has_letter_deliveries: false }
+  ld_calls[0] = 0
+  let p3_no_ld = match gc_build_delta(db, sdb, caps_no_ld, b, "ws-a", 3L, gc_empty_cursor_row("tk", 3L, "ws-a/chat/CHAT/in-l"), "ws-a/chat/CHAT/in-l") { Ok(Some(p)) => p; _ => panic("expected p3_no_ld") }
+  debug_assert(ld_calls[0] == 0 && p3_no_ld.payload.contains("\"in-msg\"") && !p3_no_ld.payload.contains("\"rt-recip\""), "has_letter_deliveries=false parity: " + p3_no_ld.payload)
+
+  db.set_query_observer(None)
+  sdb.close()
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_perf: backfill merges chat-sync.db writes (<=2 COMMITs), batches candidate lookup, keeps all paths intact" (w : World) {
+  let data = gct_tmp(w, "perf-tx")
+  let st_db = gct_init_station_db(data)
+  gct_must_run(st_db, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a'), ('s-b', 'ws-b')", [])
+  // Threads 1,2 wrong-ws; 3 evicted; 4 brand-new create+post; 5 empty-delta; 6 outbox-cap; 7 adopt; 8 vis-pending crash replay.
+  gct_must_run(st_db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home, cloud_evicted_at) VALUES(1, 'chat', 'CHAT', 'b1', 'B1', 100, 's-b', NULL), (2, 'chat', 'CHAT', 'b2', 'B2', 100, 's-b', NULL), (3, 'chat', 'CHAT', 'ev3', 'EV3', 100, 's-a', 500), (4, 'chat', 'CHAT', 't4', 'T4', 100, 's-a', NULL), (5, 'chat', 'CHAT', 't5', 'T5', 100, 's-a', NULL), (6, 'chat', 'CHAT', 't6', 'T6', 100, 's-a', NULL), (7, 'chat', 'CHAT', 't7', 'T7', 100, 's-a', NULL), (8, 'chat', 'CHAT', 't8', 'T8', 100, 's-a', NULL)", [])
+  gct_must_run(st_db, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(4, 1, 'message', 'person', 'lin@example.com', 'm4', 100), (6, 1, 'message', 'person', 'lin@example.com', 'm6', 100), (7, 1, 'message', 'person', 'lin@example.com', 'm7', 100), (8, 1, 'message', 'person', 'lin@example.com', 'm8', 100)", [])
+  // Thread 5 has only an `internal_skip` turn: the trigger inserts `turn_sync_seq`, and encoding skips it -> empty-delta.
+  gct_must_run(st_db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t5-done', 's-a', 10, 20, 'internal_skip', 'ignored', 5)", [])
+
+  let sync_db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+  let caps = match gc_probe_station_caps(st_db) { Ok(c) => c; Err(e) => panic(e) }
+
+  let mock = gct_new_mock()
+  mock.with_lock(fn(st) {
+    // Thread 7 already exists on Garden with 1 segment for adopt test.
+    st.chats.set("ws-a/chat/CHAT/t7", ("chat-adopt-7", "private"))
+    st.chat_segs.push(("ws-a/chat/CHAT/t7", "{\"type\":\"message\",\"id\":\"1\",\"at\":\"1970-01-01T00:00:00.100Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"m7\"}\n"))
+    // Thread 8 exists with private visibility for vis-pending crash replay.
+    st.chats.set("ws-a/chat/CHAT/t8", ("chat-vis-8", "private"))
+  })
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    // Keep worker parked with zero bindings so we drive helpers directly with observed DB handles.
+    let sync = GardenChatSync::start_with_debounce(w, s, data + "-parked", sync_stop, 0L)
+    let g = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+    let tk = garden_target_key("ws-a", origin, "acme", "bot")
+    let b = GcBinding::{ ws: "ws-a", target_key: tk, garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+    let _ = match gc_upsert_target(sync_db, tk, "ws-a", g, 100L, false) { Ok(t) => t; Err(e) => panic(e) }
+
+    // 1) Observe station_db: gc_next_backfill_batch loads all non-evicted threads in 1 query;
+    //    gc_sync_one_thread loads thread 4 ONCE (zero duplicate gc_load_thread).
+    let thread_loads : Array[Int] = [0]
+    let batch_loads : Array[Int] = [0]
+    st_db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+      if sql.starts_with("SELECT t.*") && sql.contains("WHERE t.id = ?2") { thread_loads[0] = thread_loads[0] + 1 }
+      if sql.starts_with("SELECT t.id,") && sql.contains("cloud_evicted_at IS NULL") { batch_loads[0] = batch_loads[0] + 1 }
+    }))
+    let cands = match gc_next_backfill_batch(st_db, caps.has_letters, "ws-a", 0L, 64) { Ok(xs) => xs; Err(e) => panic(e) }
+    debug_assert(batch_loads[0] == 1 && thread_loads[0] == 0, "batch query replaces per-candidate gc_load_thread")
+    debug_assert(cands.length() == 7 && cands[0].ws == "ws-b" && cands[1].ws == "ws-b" && cands[2].id == 4L && cands[2].ws == "ws-a", "batch returns (id, ws) excluding evicted thread 3")
+
+    // 2) Observe sync_db: brand-new thread 4 (create + post + settle + advance backfill).
+    let in_tx : Array[Bool] = [false]
+    let wal_commits : Array[Int] = [0]
+    let cursor_writes : Array[Int] = [0]
+    let target_writes : Array[Int] = [0]
+    sync_db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _n : Int, _vm : Int) -> Unit {
+      if sql.starts_with("BEGIN") {
+        in_tx[0] = true
+      } else if sql == "COMMIT" {
+        in_tx[0] = false
+        wal_commits[0] = wal_commits[0] + 1
+      } else if sql == "ROLLBACK" {
+        in_tx[0] = false
+      } else if gcp_is_write_sql(sql) {
+        if sql.contains("thread_cursors") { cursor_writes[0] = cursor_writes[0] + 1 }
+        if sql.contains("UPDATE targets") { target_writes[0] = target_writes[0] + 1 }
+        if !in_tx[0] { wal_commits[0] = wal_commits[0] + 1 }
+      }
+    }))
+
+    thread_loads[0] = 0
+    let step4 = gc_sync_one_thread(sync, w, st_db, sync_db, caps, Map::new(), Map::new(), b, [tk], "ws-a", 4L, false, 1000L, backfill_tid=Some(4L))
+    debug_assert(step4 is GcSyncStep::SettledAdvanced, "thread 4 settled atomically with backfill advance")
+    debug_assert(thread_loads[0] == 1, "thread 4 loaded once across sync+delta, got " + thread_loads[0].to_string())
+    let c4 = match gc_load_cursor(sync_db, tk, 4L, "") { Ok(c) => c; Err(e) => panic(e) }
+    let t_after4 = match gc_load_target(sync_db, tk) { Ok(t) => t; Err(e) => panic(e) }
+    debug_assert(c4.garden_chat_id != "" && c4.visibility == "tenant" && c4.pending_key == "" && c4.state.entry_n == 1L && t_after4.last_backfill_thread == 4L, "thread 4 cursor + backfill committed")
+    debug_assert(cursor_writes[0] == 2 && target_writes[0] == 1 && wal_commits[0] == 2, "expected 2 cursor writes / 1 target write / 2 COMMITs, got cw=" + cursor_writes[0].to_string() + " tw=" + target_writes[0].to_string() + " commits=" + wal_commits[0].to_string())
+    io_eprintln(w, "PERF new-thread backfill: cursor_writes=" + cursor_writes[0].to_string() + " target_writes=" + target_writes[0].to_string() + " wal_commits=" + wal_commits[0].to_string() + " thread_loads=" + thread_loads[0].to_string())
+
+    // 3) Empty-delta path (thread 5): pre-seed `garden_chat_id="chat-empty-5"`, `visibility="private"`,
+    //    matching `meta_hash`/`links_hash`, and `turn_seq=0`. `t5-done` (`declared='internal_skip'`) is in
+    //    `turn_sync_seq` via trigger but produces no encoded line, so `plan.payload == ""` and `turn_seq` advances.
+    let t5_turn_seq = match gc_max_turn_seq(st_db, caps, 5L) { Ok(m) if m > 0L => m; _ => panic("expected trigger-inserted turn_sync_seq for t5-done") }
+    let t5_json = match gc_load_thread(st_db, caps.has_letters, "ws-a", 5L) { Ok(Some(j)) => j; _ => panic("missing t5") }
+    let t5_meta_hash = gc_sha256_str(garden_truncate_record(gc_monoid_meta(t5_json, "")))
+    let t5_links_hash = gc_sha256_str("")
+    let _ = gc_save_cursor(sync_db, GcThreadCursorRow::{
+      ..gc_empty_cursor_row(tk, 5L, "ws-a/chat/CHAT/t5"),
+      garden_chat_id: "chat-empty-5", visibility: "private",
+      state: GardenCursorState::{ ..GardenCursorState::empty(), meta_hash: t5_meta_hash, links_hash: t5_links_hash },
+    })
+    mock.with_lock(fn(st) { st.chats.set("ws-a/chat/CHAT/t5", ("chat-empty-5", "private")) })
+    cursor_writes[0] = 0
+    target_writes[0] = 0
+    wal_commits[0] = 0
+    let step5 = gc_sync_one_thread(sync, w, st_db, sync_db, caps, Map::new(), Map::new(), b, [tk], "ws-a", 5L, false, 1100L, backfill_tid=Some(5L))
+    debug_assert(step5 is GcSyncStep::SettledAdvanced, "empty-delta settles atomically with backfill advance")
+    debug_assert(cursor_writes[0] == 1 && wal_commits[0] == 1, "empty-delta must be 1 COMMIT (no redundant vis write), got cw=" + cursor_writes[0].to_string() + " commits=" + wal_commits[0].to_string())
+    let c5 = match gc_load_cursor(sync_db, tk, 5L, "") { Ok(c) => c; Err(e) => panic(e) }
+    debug_assert(c5.visibility == "tenant" && c5.state.turn_seq == t5_turn_seq, "empty-delta persisted tenant visibility + turn_seq")
+
+    // 4) Outbox-cap overflow (thread 6): pin active target's outbox at GARDEN_OUTBOX_MAX_BYTES.
+    let _ = sync_db.run(
+      "INSERT INTO thread_cursors(target_key, thread_id, address, garden_chat_id, visibility, pending_key, pending_payload, pending_state, next_retry_at) " +
+      "VALUES(?1, 999, 'ws-a/chat/CHAT/pin', 'chat-pin', 'tenant', 'k-pin', CAST(zeroblob(33554432) AS TEXT), '{}', 9999999999999)",
+      [base_codec::json_str(tk)],
+    )
+    cursor_writes[0] = 0
+    target_writes[0] = 0
+    wal_commits[0] = 0
+    let step6 = gc_sync_one_thread(sync, w, st_db, sync_db, caps, Map::new(), Map::new(), b, [tk], "ws-a", 6L, false, 1200L, backfill_tid=Some(6L))
+    debug_assert(step6 is GcSyncStep::DeferredAdvanced, "outbox-cap returns DeferredAdvanced")
+    let c6 = match gc_load_cursor(sync_db, tk, 6L, "") { Ok(c) => c; Err(e) => panic(e) }
+    let t_after6 = match gc_load_target(sync_db, tk) { Ok(t) => t; Err(e) => panic(e) }
+    debug_assert(c6.garden_chat_id != "" && c6.visibility == "tenant" && c6.next_retry_at > 1200L && c6.pending_key == "" && t_after6.last_backfill_thread == 6L, "outbox-cap persisted create+vis+retry+backfill atomically")
+    debug_assert(cursor_writes[0] == 1 && wal_commits[0] == 1, "outbox-cap must be 1 COMMIT, got cw=" + cursor_writes[0].to_string() + " commits=" + wal_commits[0].to_string())
+    let _ = gc_delete_cursor(sync_db, tk, 999L)
+
+    // 5) Adopt (thread 7): persists cursor and returns More WITHOUT advancing last_backfill_thread.
+    let adopt_map : Map[String, Map[Int64, GcAdoptSession]] = Map::new()
+    let adopt_lim : Map[String, Map[Int64, Int]] = Map::new()
+    let step7 = gc_sync_one_thread(sync, w, st_db, sync_db, caps, adopt_map, adopt_lim, b, [tk], "ws-a", 7L, false, 1300L, backfill_tid=Some(7L))
+    debug_assert(step7 is GcSyncStep::More, "adopt returns More")
+    let c7 = match gc_load_cursor(sync_db, tk, 7L, "") { Ok(c) => c; Err(e) => panic(e) }
+    let t_after7 = match gc_load_target(sync_db, tk) { Ok(t) => t; Err(e) => panic(e) }
+    debug_assert(c7.garden_chat_id == "chat-adopt-7" && c7.visibility == "tenant" && c7.state.entry_n == 1L && t_after7.last_backfill_thread == 6L, "adopt persisted without advancing backfill")
+
+    // 6) vis-pending + crash recovery replay (thread 8).
+    let pending_key = "k-vis-pending-8"
+    let pending_payload = "{\"type\":\"message\",\"id\":\"1\",\"at\":\"1970-01-01T00:00:00.100Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"m8\"}\n"
+    let pending_state = GardenCursorState::{ ..GardenCursorState::empty(), entry_n: 1L, meta_hash: "mh", links_hash: t5_links_hash, meta_seq: 1L }
+    let _ = gc_save_cursor(sync_db, GcThreadCursorRow::{
+      ..gc_empty_cursor_row(tk, 8L, "ws-a/chat/CHAT/t8"),
+      garden_chat_id: "chat-vis-8", visibility: "private",
+      pending_key: pending_key, pending_payload: pending_payload, pending_state: pending_state.to_json(),
+      next_retry_at: 1L,
+    })
+    let step8 = gc_sync_one_thread(sync, w, st_db, sync_db, caps, Map::new(), Map::new(), b, [tk], "ws-a", 8L, true, 1400L, backfill_tid=Some(8L))
+    debug_assert(step8 is GcSyncStep::SettledAdvanced, "vis-pending replay settled and advanced backfill")
+    let c8 = match gc_load_cursor(sync_db, tk, 8L, "") { Ok(c) => c; Err(e) => panic(e) }
+    debug_assert(c8.visibility == "tenant" && c8.pending_key == "" && c8.state.entry_n == 1L, "vis-pending replayed and settled cleanly")
+    mock.with_lock(fn(st) {
+      let mut saw_vis8 = false
+      let mut saw_seg8 = false
+      for r in st.reqs {
+        if r.method == "POST" && r.path == "/api/v1/chats/chat-vis-8/visibility" { saw_vis8 = true }
+        if r.method == "POST" && r.path == "/api/v1/chats/chat-vis-8/segments" && r.idem_key == pending_key { saw_seg8 = true }
+      }
+      debug_assert(saw_vis8 && saw_seg8, "vis-pending set visibility then replayed exact Idempotency-Key")
+    })
+
+    // 7) moved reset clears cursor across targets.
+    debug_assert(gc_reset_cursor_for_readopt_all(sync_db, 8L).is_ok(), "moved reset ok")
+    let c8_after = match gc_load_cursor(sync_db, tk, 8L, "") { Ok(c) => c; Err(e) => panic(e) }
+    debug_assert(c8_after.garden_chat_id == "" && c8_after.state.entry_n == 0L, "moved reset cleared thread 8 cursor")
+
+    st_db.set_query_observer(None)
+    sync_db.set_query_observer(None)
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  sync_db.close()
+  st_db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data + "-parked")
+}
+
+test "garden_chat_perf: gc_step_turn_sync_seq_backfill uses 250-row batches and 50ms yield constant" (w : World) {
+  debug_assert(GARDEN_TURN_SYNC_SEQ_BATCH == 250 && GARDEN_TURN_SYNC_SEQ_YIELD_MS == 50L, "gentle backfill constants")
+  let data = gct_tmp(w, "perf-turn-bf")
+  let db = match sql_db::Db::create_isolated(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  gct_must_exec(db, "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, running INTEGER NOT NULL DEFAULT 0)")
+  gct_must_exec(db, "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, project TEXT, tags TEXT, cloud_evicted_at INTEGER)")
+  gct_must_exec(db, "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL DEFAULT '', joined_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, session))")
+  gct_must_exec(db, "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'user', started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_for TEXT, need TEXT, about_thread INTEGER, thread INTEGER)")
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s1', 'ws-a')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 't1', 'T1', 100, 's1')", [])
+  let seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<300 {
+      let _ = t.run(
+        "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES(?1, 's1', ?2, ?3, 'all_done', 'd', 1)",
+        [base_codec::json_str("t-" + i.to_string()), sql_db::int64_to_json(i.to_int64()), sql_db::int64_to_json((i + 1).to_int64())],
+      )?
+    }
+    Ok(())
+  })
+  debug_assert(seed.is_ok(), "seed 300 turns")
+  db.close()
+
+  debug_assert(gc_step_turn_sync_seq_backfill(data, None) is Ok(false), "first 250-row batch leaves 50 rows")
+  debug_assert(gc_step_turn_sync_seq_backfill(data, None) is Ok(true), "second batch completes remaining 50 rows")
+  let check_db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  match check_db.first("SELECT COUNT(*) AS cnt FROM turn_sync_seq", []) {
+    Ok(Some(r)) => debug_assert(gc_map_i64(r, "cnt") == 300L, "all 300 turns backfilled")
+    _ => panic("count failed")
+  }
+  check_db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+struct GcpHookState {
+  fail_seg_ext : Map[String, Int]
+  fail_seg_keys : Map[String, String]
+  create_auth : Map[String, String]
+  mut hook_fired : Bool
+}
+
+fn gcp_handle_mock_r2(
+  w : World,
+  fd : Int,
+  mock : Mutex[GctMockState],
+  hook : Mutex[GcpHookState],
+  on_create_ext : String,
+  clear_ws_data : String,
+) -> Unit {
+  let (method, path, headers, body) = match gct_read_http_req(w, fd) { Ok(v) => v; Err(_) => return }
+  let auth = gct_header_get(headers, "authorization")
+  let idem = gct_header_get(headers, "idempotency-key")
+  let mut run_hook = false
+  let mut seg_ext = ""
+  let mut seg_hit = false
+  let (status, ct, res_body) = mock.with_lock(fn(st) {
+    st.reqs.push(GctReqLog::{ method: method, path: path, auth: auth, idem_key: idem, body: body })
+    let mut out : (Int, String, String) = (404, "application/json", "{}")
+    if method == "POST" && path == "/api/v1/chats" {
+      let ext = match gc_parse_json(body) { Some(j) => gc_str(j, "external_chat_id"); None => "" }
+      if ext != "" {
+        hook.with_lock(fn(h) {
+          if !h.create_auth.contains(ext) { h.create_auth.set(ext, auth) }
+          if on_create_ext != "" && ext == on_create_ext && !h.hook_fired {
+            h.hook_fired = true
+            run_hook = true
+          }
+        })
+      }
+      match st.chats.get(ext) {
+        Some((cid, vis)) => {
+          let seg_cnt = gct_segs_of(st, ext).length()
+          out = (200, "application/json", "{\"id\":\"" + cid + "\",\"visibility\":\"" + vis + "\",\"segment_count\":" + seg_cnt.to_string() + "}")
+        }
+        None => {
+          let cid = "chat-" + st.next_id.to_string()
+          st.next_id = st.next_id + 1
+          let vis = st.default_visibility
+          st.chats.set(ext, (cid, vis))
+          out = (201, "application/json", "{\"id\":\"" + cid + "\",\"visibility\":\"" + vis + "\",\"segment_count\":0}")
+        }
+      }
+    } else {
+      let clean_path = station_common::split_by_byte(path, 63)[0]
+      if method == "POST" && clean_path.ends_with("/visibility") {
+        let cid = clean_path.slice(14, clean_path.length() - 11)
+        for ext in st.chats.keys() {
+          match st.chats.get(ext) {
+            Some((id, _)) if id == cid => {
+              st.chats.set(ext, (id, "tenant"))
+              out = (200, "application/json", "{\"visibility\":\"tenant\"}")
+            }
+            _ => ()
+          }
+        }
+      } else if method == "POST" && clean_path.ends_with("/segments") {
+        let cid = clean_path.slice(14, clean_path.length() - 9)
+        for ext in st.chats.keys() {
+          match st.chats.get(ext) {
+            Some((id, _)) if id == cid => seg_ext = ext
+            _ => ()
+          }
+        }
+        if seg_ext != "" {
+          seg_hit = true
+        }
+      }
+    }
+    out
+  })
+  let mut final_status = status
+  let mut final_body = res_body
+  if seg_hit {
+    let fail_code = hook.with_lock(fn(h) {
+      match h.fail_seg_ext.get(seg_ext) {
+        Some(code) => {
+          let _ = h.fail_seg_ext.remove(seg_ext)
+          h.fail_seg_keys.set(seg_ext, idem)
+          code
+        }
+        None => 0
+      }
+    })
+    if fail_code > 0 {
+      final_status = fail_code
+      final_body = "{\"error\":\"injected\"}"
+    } else {
+      final_body = mock.with_lock(fn(st) {
+        st.chat_segs.push((seg_ext, body))
+        let seq = gct_segs_of(st, seg_ext).length()
+        "{\"seq\":" + seq.to_string() + ",\"first_seq\":" + seq.to_string() + ",\"last_seq\":" + seq.to_string() + "}"
+      })
+      final_status = 200
+    }
+  }
+  // Run mutation before replying so `sessions.ws = NULL` commits strictly before Round 1 finishes.
+  if run_hook && clear_ws_data != "" {
+    let db2 = match sql_db::Db::attach(clear_ws_data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    gct_must_run(db2, "UPDATE sessions SET ws = NULL WHERE ws = 'ws-old'", [])
+    db2.close()
+  }
+  gct_write_http_res(w, fd, final_status, ct, final_body)
+}
+
+test "garden_chat_perf: worker never drops threads whose ws changes to home_ws mid-backfill" (w : World) {
+  let data = gct_tmp(w, "perf-ws-chg")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a'), ('s-old', 'ws-old')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 't1', 'T1', 100, 's-a'), (2, 'chat', 'CHAT', 't2', 'T2', 100, 's-old'), (3, 'chat', 'CHAT', 't3', 'T3', 100, 's-old'), (4, 'chat', 'CHAT', 't4', 'T4', 100, 's-old'), (5, 'chat', 'CHAT', 't5', 'T5', 100, 's-old')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm1', 100), (2, 1, 'message', 'person', 'lin@example.com', 'm2', 100), (3, 1, 'message', 'person', 'lin@example.com', 'm3', 100), (4, 1, 'message', 'person', 'lin@example.com', 'm4', 100), (5, 1, 'message', 'person', 'lin@example.com', 'm5', 100)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  let hook = Mutex::new(GcpHookState::{
+    fail_seg_ext: Map::new(),
+    fail_seg_keys: Map::new(),
+    create_auth: Map::new(),
+    hook_fired: false,
+  })
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  let tk = garden_target_key("ws-a", origin, "acme", "bot")
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gcp_handle_mock_r2(w, cfd, mock, hook, "ws-a/chat/CHAT/t1", data)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    let g = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok-a" }
+    sync.sync_bindings("ws-a", [("ws-a", g)])
+
+    let done = gct_wait_until(w, 6000L, fn() -> Bool {
+      if !fs_exists(w, data + "/garden/chat-sync.db") { return false }
+      let d = match sql_db::Db::attach(data + "/garden/chat-sync.db", wait_ms=5000) { Ok(x) => x; Err(_) => return false }
+      let ok = match gc_load_target(d, tk) { Ok(t) => t.backfill_done; Err(_) => false }
+      d.close()
+      ok
+    })
+    debug_assert(done, "backfill completed for ws-a")
+    debug_assert(hook.with_lock(fn(h) { h.hook_fired }), "on_create hook mutated sessions.ws to NULL during thread 1 POST /chats")
+    mock.with_lock(fn(st) {
+      let mut synced = 0
+      for i in 1..<6 {
+        let ext = "ws-a/chat/CHAT/t" + i.to_string()
+        match st.chats.get(ext) {
+          Some((_, vis)) if vis == "tenant" && gct_segs_of(st, ext).length() == 1 => synced = synced + 1
+          _ => ()
+        }
+      }
+      debug_assert(synced == 5, "all 5 threads must sync after ws-old -> NULL (home_ws), got " + synced.to_string() + "/5")
+    })
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_perf: worker mixed backfill flushes skipped cursor before 429/504 pause and resumes cleanly after restart" (w : World) {
+  let data = gct_tmp(w, "perf-mixed-bf")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a'), ('s-b', 'ws-b'), ('s-o', 'ws-other')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', 't1', 'O1', 100, 's-o'), (2, 'chat', 'CHAT', 't2', 'B2', 100, 's-b'), (3, 'chat', 'CHAT', 't3', 'O3', 100, 's-o'), (4, 'chat', 'CHAT', 't4', 'A4', 100, 's-a'), (5, 'chat', 'CHAT', 't5', 'A5', 100, 's-a'), (6, 'chat', 'CHAT', 't6', 'B6', 100, 's-b')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm1', 100), (2, 1, 'message', 'person', 'lin@example.com', 'm2', 100), (3, 1, 'message', 'person', 'lin@example.com', 'm3', 100), (4, 1, 'message', 'person', 'lin@example.com', 'm4', 100), (5, 1, 'message', 'person', 'lin@example.com', 'm5', 100), (6, 1, 'message', 'person', 'lin@example.com', 'm6', 100)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  let f_init : Map[String, Int] = Map::new()
+  f_init.set("ws-a/chat/CHAT/t4", 429)
+  f_init.set("ws-b/chat/CHAT/t6", 504)
+  let hook = Mutex::new(GcpHookState::{
+    fail_seg_ext: f_init,
+    fail_seg_keys: Map::new(),
+    create_auth: Map::new(),
+    hook_fired: false,
+  })
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let ga = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme-a", handle: "bot", token: "tok-a" }
+  let gb = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme-b", handle: "bot", token: "tok-b" }
+  let tk_a = garden_target_key("ws-a", origin, "acme-a", "bot")
+  let tk_b = garden_target_key("ws-b", origin, "acme-b", "bot")
+  let server_stop = host_runtime::CancelToken::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gcp_handle_mock_r2(w, cfd, mock, hook, "", "")
+        let _ = tcp_close(w, cfd)
+      }
+    })
+
+    // Run 1: stop immediately once both targets hit 429/504 and flush their paused state.
+    let sync1 = GardenChatSync::start_with_debounce(w, s, data, host_runtime::CancelToken::new(), 0L)
+    sync1.sync_bindings("ws-a", [("ws-a", ga), ("ws-b", gb)])
+    let paused_ok = gct_wait_until(w, 6000L, fn() -> Bool {
+      if !fs_exists(w, data + "/garden/chat-sync.db") { return false }
+      let d = match sql_db::Db::attach(data + "/garden/chat-sync.db", wait_ms=5000) { Ok(x) => x; Err(_) => return false }
+      let ok = match (gc_load_target(d, tk_a), gc_load_target(d, tk_b), gc_load_cursor(d, tk_a, 4L, ""), gc_load_cursor(d, tk_b, 6L, "")) {
+        (Ok(ta), Ok(tb), Ok(ca4), Ok(cb6)) => ta.last_backfill_thread == 3L && tb.last_backfill_thread == 5L && ca4.pending_key != "" && cb6.pending_key != ""
+        _ => false
+      }
+      d.close()
+      ok
+    })
+    sync1.stop()
+    debug_assert(paused_ok, "run 1 must flush skipped cursors (A=3 before 429, B=5 before 504) with pending outbox")
+
+    let (key_a4, key_b6) = hook.with_lock(fn(h) {
+      (h.fail_seg_keys.get("ws-a/chat/CHAT/t4").unwrap_or(""), h.fail_seg_keys.get("ws-b/chat/CHAT/t6").unwrap_or(""))
+    })
+    debug_assert(key_a4 != "" && key_b6 != "", "recorded 429/504 Idempotency-Keys")
+
+    // Verify persisted cursors strictly skip already-checked threads before Run 2 starts.
+    let d1 = match sql_db::Db::attach(data + "/garden/chat-sync.db", wait_ms=5000) { Ok(x) => x; Err(e) => panic(e.message) }
+    let ta1 = match gc_load_target(d1, tk_a) { Ok(t) => t; Err(e) => panic(e) }
+    let tb1 = match gc_load_target(d1, tk_b) { Ok(t) => t; Err(e) => panic(e) }
+    let ca4_1 = match gc_load_cursor(d1, tk_a, 4L, "") { Ok(c) => c; Err(e) => panic(e) }
+    let cb6_1 = match gc_load_cursor(d1, tk_b, 6L, "") { Ok(c) => c; Err(e) => panic(e) }
+    d1.close()
+    debug_assert(ta1.last_backfill_thread == 3L && !ta1.backfill_done && ca4_1.pending_key == key_a4, "target A flushed skipped_to=3 before 429")
+    debug_assert(tb1.last_backfill_thread == 5L && !tb1.backfill_done && cb6_1.pending_key == key_b6, "target B flushed skipped_to=5 before 504")
+
+    // Run 2: restart worker on the same data dir; must replay exact Idempotency-Keys, finish both targets, drain outbox.
+    let sync2 = GardenChatSync::start_with_debounce(w, s, data, host_runtime::CancelToken::new(), 0L)
+    sync2.sync_bindings("ws-a", [("ws-a", ga), ("ws-b", gb)])
+    let done2 = gct_wait_until(w, 6000L, fn() -> Bool {
+      let d = match sql_db::Db::attach(data + "/garden/chat-sync.db", wait_ms=5000) { Ok(x) => x; Err(_) => return false }
+      let ok = match (gc_load_target(d, tk_a), gc_load_target(d, tk_b), d.first("SELECT COUNT(*) AS cnt FROM thread_cursors WHERE pending_key != ''", [])) {
+        (Ok(ta), Ok(tb), Ok(Some(r))) => ta.backfill_done && tb.backfill_done && gc_map_i64(r, "cnt") == 0L
+        _ => false
+      }
+      d.close()
+      ok
+    })
+    sync2.stop()
+    debug_assert(done2, "run 2 finished both targets and drained outbox")
+
+    mock.with_lock(fn(st) {
+      debug_assert(!st.chats.contains("ws-other/chat/CHAT/t1") && !st.chats.contains("ws-a/chat/CHAT/t1") && !st.chats.contains("ws-b/chat/CHAT/t1"), "ws-other t1 never leaked")
+      debug_assert(!st.chats.contains("ws-other/chat/CHAT/t3") && !st.chats.contains("ws-a/chat/CHAT/t3") && !st.chats.contains("ws-b/chat/CHAT/t3"), "ws-other t3 never leaked")
+      for ext in ["ws-a/chat/CHAT/t4", "ws-a/chat/CHAT/t5", "ws-b/chat/CHAT/t2", "ws-b/chat/CHAT/t6"] {
+        match st.chats.get(ext) {
+          Some((_, vis)) => debug_assert(vis == "tenant" && gct_segs_of(st, ext).length() == 1, "expected 1 tenant seg for " + ext)
+          None => panic("missing synced chat " + ext)
+        }
+      }
+      let mut a4_replays = 0
+      let mut b6_replays = 0
+      let cid_a4 = match st.chats.get("ws-a/chat/CHAT/t4") { Some((id, _)) => id; None => "" }
+      let cid_b6 = match st.chats.get("ws-b/chat/CHAT/t6") { Some((id, _)) => id; None => "" }
+      for r in st.reqs {
+        if r.method == "POST" && r.path == "/api/v1/chats/" + cid_a4 + "/segments" && r.idem_key == key_a4 { a4_replays = a4_replays + 1 }
+        if r.method == "POST" && r.path == "/api/v1/chats/" + cid_b6 + "/segments" && r.idem_key == key_b6 { b6_replays = b6_replays + 1 }
+      }
+      debug_assert(a4_replays == 2 && b6_replays == 2, "429 and 504 replayed exact Idempotency-Keys once each: a4=" + a4_replays.to_string() + " b6=" + b6_replays.to_string())
+    })
+    let auth_ok = hook.with_lock(fn(h) {
+      h.create_auth.get("ws-a/chat/CHAT/t4") == Some("Bearer tok-a") &&
+      h.create_auth.get("ws-a/chat/CHAT/t5") == Some("Bearer tok-a") &&
+      h.create_auth.get("ws-b/chat/CHAT/t2") == Some("Bearer tok-b") &&
+      h.create_auth.get("ws-b/chat/CHAT/t6") == Some("Bearer tok-b") &&
+      h.create_auth.length() == 4
+    })
+    debug_assert(auth_ok, "exact 4 chats created with matching tokens and zero cross-ws leak")
+
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
