@@ -33,8 +33,22 @@ trap 'rm -rf "$work"' EXIT
 node -e 'const m = require("fs").readFileSync(process.argv[1], "utf8").match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/);
   if (!m) process.exit(1); console.log(m[1]);' "$HOST_DIR/pion.lock" > "$work/toolchain"
 PION_SHA="$(cat "$work/toolchain")"
-ENV_OUT="$(PION_TOOLCHAIN_FILE="$work/toolchain" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)" || exit $?
-eval "$ENV_OUT"
+if [ -n "${PIONC:-}" ] && [ -x "$PIONC" ] \
+  && [ -n "${PION_QBE:-}" ] && [ -x "$PION_QBE" ] \
+  && [ -n "${PION_TOOLCHAIN_DIR:-}" ] && [ -f "$PION_TOOLCHAIN_DIR/SHA256SUMS" ] \
+  && [ "$(cat "$PION_TOOLCHAIN_DIR/TOOLCHAIN_SHA" 2>/dev/null || true)" = "$PION_SHA" ] \
+  && [ -n "${PION_RT_DIR:-}" ] && [ -f "$PION_RT_DIR/pion_rt.c" ] && [ -f "$PION_RT_DIR/pion_rt.h" ] \
+  && [ "${PION_PINNED_SHA:-}" = "$PION_SHA" ] && [ "${PION_BUILD_SHA:-}" = "$PION_SHA" ]; then
+  :
+else
+  if [ -n "${PION_PINNED_SHA:-}" ] && [ "${PION_PINNED_SHA}" != "$PION_SHA" ]; then
+    ENV_OUT="$(env -u PIONC -u PION_QBE -u PION_TOOLCHAIN_DIR -u PION_RT_DIR -u PION_PINNED_SHA -u PION_BUILD_SHA \
+      PION_TOOLCHAIN_FILE="$work/toolchain" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)" || exit $?
+  else
+    ENV_OUT="$(PION_TOOLCHAIN_FILE="$work/toolchain" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)" || exit $?
+  fi
+  eval "$ENV_OUT"
+fi
 
 # One install at a time into the shared cache (pion/station-main/scripts/build.sh's): flock where there is one, else a
 # lock directory.

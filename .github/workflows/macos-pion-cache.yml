@@ -471,17 +471,17 @@ jobs:
               bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
               (
                 set -euo pipefail
-                pionc build pion/station-host/host_connects/tests -o "$hc_bin"
+                PION_NO_PROVENANCE=1 pionc build pion/station-host/host_connects/tests -o "$hc_bin"
                 (
                   set -euo pipefail
-                  pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
-                  pionc build pion/station-host/tests/runtime -o "$rt_bin"
-                  pionc build pion/station-host/tests/streams -o "$st_bin"
+                  PION_NO_PROVENANCE=1 pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+                  PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/runtime -o "$rt_bin"
+                  PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/streams -o "$st_bin"
                 ) & pa=$!
                 (
                   set -euo pipefail
-                  pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
-                  pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+                  PION_NO_PROVENANCE=1 pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+                  PION_NO_PROVENANCE=1 pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
                 ) & pb=$!
                 drc=0
                 wait "$pa" || drc=1
