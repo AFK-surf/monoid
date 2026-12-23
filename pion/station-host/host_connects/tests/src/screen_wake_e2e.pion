@@ -241,6 +241,27 @@ fn sw_assert_balanced_watches(label : String, stats : host_connects::ScreenStrea
   Ok(())
 }
 
+/// Waits for `watch.sync(false)` to detach `source_fd` using the existing pre-wait signal
+/// (zero sleeps, zero extra timeouts). Needed for `Helper` streams where `has_desktop_sideband`
+/// keeps `source_fd` attached after congestion until a later loop turn consumes `f3` or EOF.
+fn sw_wait_source_unwatched(label : String, stats : host_connects::ScreenStreamStats) -> Result[Unit, String] {
+  for _ in 0..<16 {
+    let sig = stats.arm_wait_signal()
+    if stats.source_unwatches.load() >= 1 { return Ok(()) }
+    if stats.timeouts.load() != 0 {
+      return Err(label + ": unexpected timeout while waiting for source_unwatches>=1")
+    }
+    match sig.recv() {
+      Some(1) => {
+        if stats.source_unwatches.load() >= 1 { return Ok(()) }
+      }
+      _ => break
+    }
+  }
+  if stats.source_unwatches.load() >= 1 { return Ok(()) }
+  Err(label + ": expected source_unwatches>=1")
+}
+
 fn sw_run_helper(
   w : World,
   is_sim : Bool,
@@ -443,6 +464,7 @@ fn test_screen_wake_e2e_all(w : World) -> Result[Unit, String] {
     spe_write_all(w, peer, sw_helper_frame(2L, false))?
     cli.wait_videos(w, 2)?
     spe_write_all(w, peer, sw_helper_frame(3L, false) + sw_helper_frame(4L, false))?
+    sw_wait_source_unwatched("no_spin_ready_helper", stats)?
     sw_assert_no_spin("no_spin_ready_helper", cli, w, stats, 2, warmup=2)?
     if stats.source_unwatches.load() < 1 { return Err("no_spin_ready_helper: expected source_unwatches>=1") }
     spe_write_all(w, cli.fd, spe_ack_packet(2L))?
@@ -461,6 +483,7 @@ fn test_screen_wake_e2e_all(w : World) -> Result[Unit, String] {
     spe_write_all(w, peer, sw_helper_frame(2L, false))?
     cli.wait_videos(w, 2)?
     let _ = shutdown(peer, 1)
+    sw_wait_source_unwatched("no_spin_failed_helper", stats)?
     sw_assert_no_spin("no_spin_failed_helper", cli, w, stats, 2, warmup=2)?
     if stats.source_unwatches.load() < 1 { return Err("no_spin_failed_helper: expected source_unwatches>=1") }
     spe_write_all(w, cli.fd, spe_ack_packet(2L))?
