@@ -1666,6 +1666,31 @@ class WorkflowTableTest(unittest.TestCase):
                 self.assertTrue(visible(path, entries), path)
         for path in ("station/test/accept.test.ts", "pion/station-host/host_sessions/src/unrelated.pion"):
             self.assertFalse(visible(path, entries), path)
+        for path in (
+            "pion/app/packages/sfapp/src/home_wbtest_test.pion",
+            "pion/client-core/packages/sync/src/chat_test.pion",
+            "pion/ui/packages/sf/src/button_wbtest_test.pion",
+        ):
+            self.assertFalse(visible(path, entries), path)
+        for path in (
+            "pion/client-core/packages/vault/src/tofu_test.pion",
+            "pion/client-core/packages/sync/src/vault_tofu_test.pion",
+        ):
+            self.assertTrue(visible(path, entries), path)
+        import glob
+        import tomllib
+        manifest_tests: list[str] = []
+        for root in ("pion/client-core", "pion/app", "pion/ui"):
+            for manifest in sorted(glob.glob(os.path.join(REPO_ROOT, root, "**", "pion.toml"), recursive=True)):
+                with open(manifest, "rb") as fh:
+                    data = tomllib.load(fh)
+                pkg_dir = os.path.relpath(os.path.dirname(manifest), REPO_ROOT).replace(os.sep, "/")
+                for rel_file in data.get("targets", {}):
+                    if rel_file.endswith("_test.pion") or "_wbtest" in rel_file:
+                        manifest_tests.append(f"{pkg_dir}/{rel_file}")
+        self.assertTrue(manifest_tests)
+        for path in manifest_tests:
+            self.assertTrue(visible(path, entries), f"manifest [targets] file missing from contract checkout: {path}")
 
     def test_web_build_checkout_excludes_tests_except_manifest_targets(self) -> None:
         name = "pion-app-web-build"
@@ -2173,23 +2198,31 @@ class ClientCoreCasSeedTest(unittest.TestCase):
             text = f.read()
         steps = re.findall(r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)", text)
         self.assertEqual(len(steps), 2)
-        self.assertEqual(steps[0], steps[1])
         self.assertNotIn("client_core_contract", m.SCHEDULE_CACHE_RUNS)
         self.assertEqual(m.MAIN_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_CACHE_SEED_INPUTS["client_core_test"])
         self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"])
         hard_seeds = m.MAIN_CACHE_SEED_INPUTS["client_core_test"]
         foundational_seeds = m.MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS["client_core_test"]
         soft_seeds = m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"]
-        for args in steps:
+        pos_lists: list[list[str]] = []
+        for idx, args in enumerate(steps):
             globs = re.findall(r"'([^']+)'", args)
             self.assertTrue(globs, args)
             pos = [g for g in globs if not g.startswith("!")]
             neg = [g for g in globs if g.startswith("!")]
             self.assertTrue(pos, args)
+            pos_lists.append(pos)
             for g in pos:
                 self.assertTrue(g.endswith("/**"), g)
                 self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
-            self.assertEqual(neg, [f"!{g}/*.md" for g in pos], f"negative markdown globs must match positive dirs: {args}")
+            md_neg = [f"!{g}/*.md" for g in pos]
+            if idx == 0:
+                self.assertEqual(neg, md_neg, f"negative markdown globs must match positive dirs: {args}")
+            else:
+                # pion-client-core-contract excludes unused *_test.pion and *_wbtest*.pion from both checkout and CAS key
+                expected_neg = md_neg + [f"!{g}/*_test.pion" for g in pos] + [f"!{g}/*_wbtest*.pion" for g in pos]
+                self.assertEqual(neg, expected_neg, f"contract negative globs must match positive dirs: {args}")
+        self.assertEqual(pos_lists[0], pos_lists[1])
         expected_hard = frozenset({
             "pion/app/TOOLCHAIN",
             "pion/app/TOOLCHAIN_SEED",

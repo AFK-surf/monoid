@@ -6505,6 +6505,16 @@ jobs:
             /pion/ui/pion.lock
             /pion/ui/pion.toml
             /pion/ui/packages/sf_assets_data
+            !/pion/**/*_test.pion
+            !/pion/**/*_wbtest*.pion
+            /pion/client-core/packages/vault/src/tofu_test.pion
+            /pion/client-core/packages/sync/src/vault_tofu_test.pion
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -6588,7 +6598,7 @@ jobs:
         id: cas-key
         run: |
           set -euo pipefail
-          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**', '!pion/client-core/**/*.md', '!pion/base/**/*.md', '!pion/rules/**/*.md', '!pion/plugin_sdk/packages/plugin_proto/**/*.md', '!pion/plugin_registry/packages/plugin_registry/**/*.md', '!pion/station/packages/sqlite_ffi/**/*.md') }}"
+          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**', '!pion/client-core/**/*.md', '!pion/base/**/*.md', '!pion/rules/**/*.md', '!pion/plugin_sdk/packages/plugin_proto/**/*.md', '!pion/plugin_registry/packages/plugin_registry/**/*.md', '!pion/station/packages/sqlite_ffi/**/*.md', '!pion/client-core/**/*_test.pion', '!pion/base/**/*_test.pion', '!pion/rules/**/*_test.pion', '!pion/plugin_sdk/packages/plugin_proto/**/*_test.pion', '!pion/plugin_registry/packages/plugin_registry/**/*_test.pion', '!pion/station/packages/sqlite_ffi/**/*_test.pion', '!pion/client-core/**/*_wbtest*.pion', '!pion/base/**/*_wbtest*.pion', '!pion/rules/**/*_wbtest*.pion', '!pion/plugin_sdk/packages/plugin_proto/**/*_wbtest*.pion', '!pion/plugin_registry/packages/plugin_registry/**/*_wbtest*.pion', '!pion/station/packages/sqlite_ffi/**/*_wbtest*.pion') }}"
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
