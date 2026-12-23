@@ -222,7 +222,7 @@ pub fn subchats_search_results(src : Option[sfbase::Source], chat : Option[sfbas
 ///|
 /// Summary status mark on a chat's sub-chats composer pill (`chat_bar_wide_node`, Small `chat_bar_node`), matching
 /// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
-/// `"run"` -> yellow spokes, `"waiting"` -> breathing yellow ring (static 8-dash ring in Comma look), `""` -> nothing.
+/// `"run"` -> yellow spokes, `"waiting"` -> breathing yellow ring (a still hourglass in Comma look), `""` -> nothing.
 pub fn subchats_summary_mark_node(parent : view::View, tone : () -> String) -> Unit {
   let comma_side = 12.0
   parent.show(at_once=true, fn() { tone() != "" }, fn(m) {

@@ -205,7 +205,7 @@ fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 ///|
 /// A model's mark as the history's head has it (model_mark_big's, as nodes): its maker's mark on a tile with a
 /// hairline, `size` across, and its state's badge over the corner (solid accent waiting on someone, an accent ring at
-/// work, red failed, a breathing yellow ring (static 8-dash ring in Comma look) waiting on work it started: sfpages' waiting_ring_node) ringed in the page's
+/// work, red failed, a breathing yellow ring (a still hourglass in Comma look) waiting on work it started: sfpages' waiting_ring_node) ringed in the page's
 /// ground (or `around`: what it stands on, a sheet's); `plain`: no tile, the
 /// maker's mark alone (an agent's card's head), as wide and tall as that mark, with a smaller badge on its corner.
 fn model_mark_big_node(v : view::View, maker : () -> String, runtime : () -> String, size : Double, state : () -> String, around? : () -> Int64, plain? : Bool, corner? : Double) -> Unit {
@@ -250,7 +250,7 @@ fn model_mark_big_node(v : view::View, maker : () -> String, runtime : () -> Str
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfapp/history_node.pion@stillfail")
         |> ignore
-        // (waiting: static 8-dash ring in Comma look; otherwise a breathing yellow ring bound only while it waits)
+        // (waiting: a still hourglass in Comma look; otherwise a breathing yellow ring bound only while it waits)
         g.pick(at_once=true, fn() { (sf::comma_look(), state() == "waiting") }, fn(d, st) {
           let (is_comma, waiting) = st
           if waiting {

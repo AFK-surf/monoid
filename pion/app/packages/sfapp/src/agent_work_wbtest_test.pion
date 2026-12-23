@@ -258,9 +258,15 @@ test "the mark of an agent's work in comma look: static 12pt busy icon with zero
   t.frame_at(0.0)
   t.run_for(ui::move_most_ms)
   let before = t.drawlist()
-  let pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - 12.0).abs() < 0.05 && (a[3] - 12.0).abs() < 0.05 })
+  let pics = match ui::view_tree() {
+    Some(tree) =>
+    collections::arr_filter(tree.drawn(), fn(d) {
+      tree.drawn_name(d.id).starts_with("/icon/state-busy") && (d.w - 12.0).abs() < 0.05 && (d.h - 12.0).abs() < 0.05 && d.alpha > 0.5
+    }).length()
+    Option::None => 0
+  }
   let mut err = ""
-  if pics.length() != 1 { err = "expected 1 static 12pt busy icon in work_mark_node, got \{pics.length()}" }
+  if pics != 1 { err = "expected 1 static 12pt busy icon in work_mark_node, got \{pics}" }
   else if !t.drawn_lines().is_empty() { err = "work_mark_node drew spokes lines in comma look" }
   else {
     t.run_for(8.0 * sf::spoke_step_ms)

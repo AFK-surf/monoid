@@ -71,6 +71,18 @@ test "chat_mark_node: silent on initial mount, pure fade-in over @sf.dur_ms with
 }
 
 ///|
+/// The states' icons (`state-…`) drawn now in boxes `side` across.
+fn state_icons_drawn(side : Double) -> Int {
+  match ui::view_tree() {
+    Some(tree) =>
+    collections::arr_filter(tree.drawn(), fn(d) {
+      tree.drawn_name(d.id).starts_with("/icon/state-") && (d.w - side).abs() < 0.05 && (d.h - side).abs() < 0.05 && d.alpha > 0.5
+    }).length()
+    Option::None => 0
+  }
+}
+
+///|
 test "chat_mark_node: comma look busy icon settles at rest with zero wakeups" {
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=100.0, time=0.0)
   t.check_looks(false)
@@ -84,9 +96,9 @@ test "chat_mark_node: comma look busy icon settles at rest with zero wakeups" {
   t.frame_at(0.0)
   t.finish_all()
   t.frame_at(0.0)
-  let icon_pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - state_icon).abs() < 0.01 && (a[3] - state_icon).abs() < 0.01 })
+  let icon_pics = state_icons_drawn(state_icon)
   let mut err = ""
-  if icon_pics.length() != 1 { err = "expected 1 busy icon picture, got \{icon_pics.length()}" }
+  if icon_pics != 1 { err = "expected 1 busy icon picture, got \{icon_pics}" }
   else if !t.at_rest() { err = "comma busy mark should settle at rest" }
   else if t.wanted_after() != dmath::inf() { err = "comma busy mark asked for a frame: \{t.wanted_why()}" }
   else {
@@ -130,9 +142,9 @@ test "chat_mark_node and lead_icon_node: comma look waiting icon stays static at
     t.frame_at(0.0)
     t.finish_all()
     t.frame_at(0.0)
-    let icon_pics = collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - state_icon).abs() < 0.01 && (a[3] - state_icon).abs() < 0.01 })
+    let icon_pics = state_icons_drawn(state_icon)
     let mut err = ""
-    if icon_pics.length() != 1 { err = "expected 1 waiting icon picture (echoed=\{echoed}), got \{icon_pics.length()}" }
+    if icon_pics != 1 { err = "expected 1 waiting icon picture (echoed=\{echoed}), got \{icon_pics}" }
     else if !t.at_rest() { err = "comma waiting mark should settle at rest (echoed=\{echoed})" }
     else if t.wanted_after() != dmath::inf() { err = "comma waiting mark asked for a frame (echoed=\{echoed}): \{t.wanted_why()}" }
     else {
@@ -158,9 +170,9 @@ test "chat_mark_node and lead_icon_node: comma look waiting icon stays static at
   tl.frame_at(0.0)
   tl.finish_all()
   tl.frame_at(0.0)
-  let lead_pics = collections::arr_filter(tl.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - state_icon).abs() < 0.01 && (a[3] - state_icon).abs() < 0.01 })
+  let lead_pics = state_icons_drawn(state_icon)
   let mut err = ""
-  if lead_pics.length() != 1 { err = "expected 1 static comma wait lead icon, got \{lead_pics.length()}" }
+  if lead_pics != 1 { err = "expected 1 static comma wait lead icon, got \{lead_pics}" }
   else if !tl.at_rest() || tl.wanted_after() != dmath::inf() { err = "comma wait lead icon asked for a frame: \{tl.wanted_why()}" }
   else {
     let before = tl.drawn_instances()

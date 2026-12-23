@@ -465,21 +465,21 @@ test "comma look: agent_badge_slot and agent_badge_node draw static icons on a c
   t.finish_all()
   t.frame_at(0.0)
   let mut err = ""
-  let icon_pics = fn(side : Double) { collections::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && (a[2] - side).abs() < 0.05 && (a[3] - side).abs() < 0.05 }) }
+  let icon_pics = state_icons_drawn
   let discs = fn(side : Double, g : Int64) {
     collections::arr_filter(t.drawn_rects(), fn(r) { (r.2 - side).abs() < 0.05 && (r.3 - side).abs() < 0.05 && r.4 == g })
   }
   let g_slot = capsule_badge_ground()
   let g_node = sf::theme().p.bg
   if !t.drawn_lines().is_empty() { err = "comma run badge drew spokes lines: \{t.drawn_lines().length()}" }
-  else if icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 { err = "comma run badge expected 9.6 and 12.0 icons" }
+  else if icon_pics(9.6) != 1 || icon_pics(12.0) != 1 { err = "comma run badge expected 9.6 and 12.0 icons" }
   else if discs(9.6, g_slot).length() != 1 || discs(12.0, g_node).length() != 1 { err = "comma run badge missing cutout ground disc" }
   else if t.wanted_after() != dmath::inf() { err = "comma run badge requested a frame: \{t.wanted_why()}" }
   if err == "" {
     for st in ["block", "failed", "waiting"] {
       badge.set(st)
       t.draw()
-      if !t.drawn_lines().is_empty() || icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 || t.wanted_after() != dmath::inf() {
+      if !t.drawn_lines().is_empty() || icon_pics(9.6) != 1 || icon_pics(12.0) != 1 || t.wanted_after() != dmath::inf() {
         err = "comma \{st} badge did not render static icons"
         break
       }
@@ -488,14 +488,14 @@ test "comma look: agent_badge_slot and agent_badge_node draw static icons on a c
   if err == "" {
     badge.set("")
     t.draw()
-    if !icon_pics(9.6).is_empty() || !icon_pics(12.0).is_empty() || t.wanted_after() != dmath::inf() {
+    if icon_pics(9.6) != 0 || icon_pics(12.0) != 0 || t.wanted_after() != dmath::inf() {
       err = "empty badge kept an icon or clock"
     }
   }
   if err == "" {
     badge.set("run")
     t.draw()
-    if icon_pics(9.6).length() != 1 || icon_pics(12.0).length() != 1 || t.wanted_after() != dmath::inf() {
+    if icon_pics(9.6) != 1 || icon_pics(12.0) != 1 || t.wanted_after() != dmath::inf() {
       err = "restored comma run badge did not render static icons"
     }
   }
@@ -509,7 +509,7 @@ test "comma look: agent_badge_slot and agent_badge_node draw static icons on a c
   if err == "" {
     badge.set("waiting")
     t.draw()
-    if !icon_pics(9.6).is_empty() || !icon_pics(12.0).is_empty() || t.wanted_after() == dmath::inf() {
+    if icon_pics(9.6) != 0 || icon_pics(12.0) != 0 || t.wanted_after() == dmath::inf() {
       err = "toggling off comma look did not restore breathing waiting ring"
     }
   }

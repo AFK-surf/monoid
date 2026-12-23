@@ -2625,7 +2625,7 @@ fn card_title_marks(head : view::View, tips : sf::TipLayer, said : () -> CardHea
     s.says(.By(fn() { Some(view::said(.Image, label=says())) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
     match k {
       .Pinned => sf::icon_node(s, "pin", card_mark_icon, view::Live::By(fn() { sf::theme().p.muted }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-      .Unplugged => sf::icon_node(s, "unplug", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+      .Unplugged => sf::icon_node(s, "unplug", card_mark_icon, view::Live::By(ink), name_now=fn() { sf::state_icon_name("offline", "unplug") }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
       .Updating => sf::updating_mark_node(s, card_mark_icon, ink, loc="src/sfpages/board_node.pion@stillfail")
       CardMark::Opened => sf::icon_node(s, "spawned", card_mark_icon, view::Live::By(ink), loc="src/sfpages/board_node.pion@stillfail") |> ignore
     }
