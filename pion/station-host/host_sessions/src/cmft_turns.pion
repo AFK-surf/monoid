@@ -39,6 +39,8 @@ struct CmftUsage {
 
 struct CmftTurn {
   seq : Int64
+  turn_id : String
+  adopted : Bool
   key : String
   thread_key : String
   connect_id : String
@@ -54,6 +56,7 @@ struct CmftTurn {
   after_rowid : Int64
   base : CmftUsage
   buckets : Map[String, (String, Bool, Int64)]
+  confirmed : Array[CmftFrameToken]
   mut tool_calls : Int
   mut preview : String
   mut last_draft_ms : Int64
@@ -183,12 +186,13 @@ fn cmft_prepare_turn(db : sql_db::Db, state : CmftState, key : String) -> Result
 
 /// `onTurnStarted` core: uses the single-read `CmftPrepared` snapshot directly with zero second query to
 /// `cloud_channel_sessions` or `usage_totals`.
-fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared], now : Int64, now_mono : Int64, emit_initial_draft : Bool = true) -> Unit {
+fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connects::CommaBridge, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared], now : Int64, now_mono : Int64, emit_initial_draft : Bool = true, turn_id~ : String = "", adopted~ : Bool = false) -> Unit {
   if state.turns.contains(key) { return }
   let prep = match prepared { Some(p) => p; None => return }
   let cc = prep.cc
   let meta = match base_codec::json_parse(text_column(cc, "meta_json")) { Ok(m) => m; Err(_) => base_codec::json_obj([]) }
-  let latest = match db.first("SELECT started_at, kind FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
+  let latest = match db.first("SELECT id, started_at, kind FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(r) => r; Err(_) => None }
+  let tid = if turn_id != "" { turn_id } else { match latest { Some(r) => text_column(r, "id"); None => "" } }
   let started = match latest { Some(r) if row_int(r, "started_at") > 0L => row_int(r, "started_at"); _ => now }
   let kind = match latest { Some(r) => text_column(r, "kind"); None => "" }
   let cur = prep.base
@@ -210,10 +214,10 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
   }
   state.seq = state.seq + 1L
   let t = CmftTurn::{
-    seq: state.seq, key, thread_key: { let tk = text_column(cc, "thread_key"); if tk != "" { tk } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } },
+    seq: state.seq, turn_id: tid, adopted, key, thread_key: { let tk = text_column(cc, "thread_key"); if tk != "" { tk } else { station_connects::cloud_channel_thread_key(key).unwrap_or("") } },
     connect_id: text_column(cc, "connect_id"), project_id: field(meta, "project_id").trim(), agent_id: field(meta, "agent_id").trim(),
     cft_session_id: field(meta, "cft_session_id").trim(), role: field(meta, "role").trim(), conversation_id: field(meta, "conversation_id").trim(),
-    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets,
+    runtime: text_column(row, "runtime"), model: text_column(row, "model"), started_at: started, after_at, after_rowid, base: cur, buckets, confirmed: [],
     tool_calls: 0, preview: "", last_draft_ms: 0L, last_sent: "", suppress: kind == "title" || kind == "nudge", text_steps: [], tool_steps: [],
     heartbeat_at: now_mono + CMFT_DRAFT_HEARTBEAT_MS,
   }
@@ -229,8 +233,8 @@ fn cmft_turn_started_on(db : sql_db::Db, state : CmftState, bridge : host_connec
 }
 
 /// `onTurnStarted`: session `key` began running (its turn of `kind`).
-fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared]) -> Unit {
-  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, owner.wall_ms(w), owner.mono_ms())
+fn cmft_turn_started(w : World, db : sql_db::Db, owner : TurnOwner, key : String, row : Map[String, base_codec::Json], prepared : Option[CmftPrepared], turn_id~ : String = "") -> Unit {
+  cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, prepared, owner.wall_ms(w), owner.mono_ms(), turn_id=turn_id)
 }
 
 /// Reattaches CMFT turn tracking (`cmft.draft`, `cmft.usage`, `_meta.source_message_ids`) for a turn adopted
@@ -239,7 +243,7 @@ fn cmft_adopt_running_turn_at(db : sql_db::Db, owner : TurnOwner, key : String, 
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return }
   if owner.cmft.turns.contains(key) { return }
   match cmft_prepare_turn(db, owner.cmft, key) {
-    Ok(Some(prep)) => cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false)
+    Ok(Some(prep)) => cmft_turn_started_on(db, owner.cmft, owner.comma_bridge, key, row, Some(prep), now, now_mono, emit_initial_draft=false, adopted=true)
     _ => ()
   }
 }

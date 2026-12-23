@@ -423,6 +423,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
     Some(pending) => {
       let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
       run.pending = None
+      owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries)
       match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     }
     None => ()
@@ -490,6 +491,7 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
       if r.direct_in_flight() {
         r.direct_ack = 0
       } else {
+        match r.pending { Some(pending) => owner.cmft.reject_deliveries(key, pending.deliveries); None => () }
         r.pending = None
         r.clear_unread()
       }

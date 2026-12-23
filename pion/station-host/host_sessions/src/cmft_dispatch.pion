@@ -339,9 +339,9 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let meta_json = base_codec::json_stringify(msg.metadata)
   let mut instr_changed = false
   let mut mode_changed = false
-  let tx = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let tx = db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
     match t.first("SELECT chat_key FROM cloud_channel_inbound WHERE id=?1 LIMIT 1", [base_codec::json_str(msg.id)])? {
-      Some(r) => if text_column(r, "chat_key") == key { return Ok(false) } else { return Err(reject("channel_inbound: duplicate id belongs to another session")) }
+      Some(r) => if text_column(r, "chat_key") == key { return Ok((0L, false)) } else { return Err(reject("channel_inbound: duplicate id belongs to another session")) }
       None => ()
     }
     let prev = cmft_session_row(t, key)
@@ -361,14 +361,21 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       thread: tid, ts: Some(msg.id), author_kind: "person", author, agent_identity: None, text: Some(display_text), attachments: None,
       quotes: None, declared: None, client: Some(msg.id), card: None, options: None, proposal: None, at: now,
     }
-    let (_, inserted) = station_store::insert_message_in_tx(t, entry, deliver_to=[key])?
-    Ok(inserted)
+    let (entry_n, inserted) = station_store::insert_message_in_tx(t, entry, deliver_to=[key])?
+    Ok((entry_n, inserted))
   })
-  let inserted = match tx { Ok(v) => v; Err(e) => return Err(e.message) }
+  let (entry_n, inserted) = match tx { Ok(v) => v; Err(e) => return Err(e.message) }
   if !inserted {
     cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
     return Ok(ok)
   }
+  let mut cft_url = ""
+  let mut cft_headers : Array[(String, String)] = []
+  match mcp {
+    Some(specs) => { for sp in specs { if sp.name == "cft" && sp.kind == "http" { cft_url = sp.url; cft_headers = clone_headers(sp.headers); break } } }
+    None => ()
+  }
+  owner.cmft.stage_frame(key, CmftFrameToken::{ frame_id: msg.id, thread: tid, n: entry_n, metadata: msg.metadata, source_message_id: field(msg.metadata, "source_message_id").trim(), cft_url, cft_headers })
   // (its instructions, runs or host isolation changed: its process opened again before the turn)
   if existed && (instr_changed || cfg_changed || mode_changed) { cmft_reopen(owner, key) }
   if msg.session_mcp.is_some() { let _ = owner.cmft.hydrated_empty.remove(key) }

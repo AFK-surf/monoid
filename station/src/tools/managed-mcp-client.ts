@@ -42,7 +42,7 @@ export type McpClient = {
   readonly toolsTruncated?: boolean;
   connect(signal?: AbortSignal): Promise<UpstreamTool[]>;
   listTools(signal?: AbortSignal): Promise<UpstreamTool[]>;
-  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply>;
+  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>, headersOverride?: Record<string, string>): Promise<ToolReply>;
   updateHeaders?(headers: Record<string, string>): void;
   close(): Promise<void>;
 };
@@ -489,8 +489,9 @@ export class RemoteMcpClient implements McpClient {
     return tools;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
-    const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>, headersOverride?: Record<string, string>): Promise<ToolReply> {
+    const snap = this.cfg.type === "http" && headersOverride ? { ...headersOverride } : undefined;
+    const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal, true, snap);
     return parseCallResult(result);
   }
 
@@ -509,11 +510,11 @@ export class RemoteMcpClient implements McpClient {
     }
   }
 
-  private baseHeaders(): Record<string, string> {
+  private baseHeaders(headersOverride?: Record<string, string>): Record<string, string> {
     const h: Record<string, string> = {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
-      ...this.headers,
+      ...(headersOverride ?? this.headers),
     };
     if (this.sessionId) h["mcp-session-id"] = this.sessionId;
     return h;
@@ -643,6 +644,7 @@ export class RemoteMcpClient implements McpClient {
     timeoutMs: number,
     caller?: AbortSignal,
     allowReinit = true,
+    headersOverride?: Record<string, string>,
   ): Promise<unknown> {
     if (this.closed) throw new Error(`MCP server ${this.name} is closed`);
     const id = this.nextId++;
@@ -692,7 +694,7 @@ export class RemoteMcpClient implements McpClient {
     let retryAfter404 = false;
     const { signal, dispose } = combineSignals(timeoutMs, caller);
     try {
-      const headers = this.baseHeaders();
+      const headers = this.baseHeaders(headersOverride);
       delete headers["mcp-session-id"];
       if (sentSid) headers["mcp-session-id"] = sentSid;
       const res = await this.fetchImpl(this.cfg.url, {
@@ -747,7 +749,7 @@ export class RemoteMcpClient implements McpClient {
     }
     if (retryAfter404) {
       await this.waitOpened(this.reopen(sentGen), caller);
-      return await this.request(method, params, timeoutMs, caller, false);
+      return await this.request(method, params, timeoutMs, caller, false, headersOverride);
     }
     throw new Error("unreachable");
   }

@@ -662,6 +662,8 @@ export class MbActor {
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
+  #pendingFrames: string[] = [];
+  #promptRetried = false;
   /// Its runtime sessions being opened (`open`), by the program's number for the ask: each given up as the program gives
   /// it up (`node.cancelOpen`: a stop, a suspension, a close, its deadline), never here before it has (a stop's failure
   /// read there before its stop, as a start that failed), but for its close (`#closing`) or handover (`beginHandover`).
@@ -994,6 +996,8 @@ export class MbActor {
     this.#adopting = null;
     for (const then of after) then();
     this.#formatAbort?.abort();
+    this.#pendingFrames = [];
+    this.#promptRetried = false;
     this.#abortOpens();
     this.#program.forget(this.key, this, retainIfIdle);
     this.#onStateChange?.();
@@ -1171,6 +1175,10 @@ export class MbActor {
       if (typeof store[name] !== "function") return null;
       if (name === "startTurn") this.#turnStartedAt = this.#program.now();
       if (name === "markDelivered" || name === "markUndelivered") {
+        if (name === "markUndelivered" && this.#pendingFrames.length > 0) {
+          deps.onTurnFrames?.(this.key, this.#mirror.turn, this.#pendingFrames.splice(0), false);
+          this.#promptRetried = false;
+        }
         return store[name](args[0], args[1]);
       }
       return store[name](...args);
@@ -1196,13 +1204,34 @@ export class MbActor {
           this.#unroute(session);
           await session.dispose();
           return null;
-        default:
+        default: {
           if (typeof session[name] !== "function") return null;
           if (name === "send" || name === "compact") {
             const entry = this.#agents.get(handle);
             if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
           }
+          if (name === "prompt" || name === "steer") {
+            const turnId = this.#mirror.turn, frames = this.#pendingFrames;
+            try {
+              const res = (await session[name](...rest)) ?? null;
+              if (name === "prompt" || Boolean(res)) {
+                this.#pendingFrames = []; this.#promptRetried = false;
+                if (frames.length > 0 && this.#mirror.turn === turnId) deps.onTurnFrames?.(this.key, turnId, frames, true);
+              } else if (turnId !== null && !this.#promptRetried && frames.length > 0) {
+                this.#pendingFrames = []; deps.onTurnFrames?.(this.key, turnId, frames, false);
+              }
+              return res;
+            } catch (error) {
+              if (name === "prompt" && !this.#promptRetried) this.#promptRetried = true;
+              else if (!this.#promptRetried || name === "prompt") {
+                this.#pendingFrames = []; this.#promptRetried = false;
+                if (frames.length > 0) deps.onTurnFrames?.(this.key, turnId, frames, false);
+              }
+              throw error;
+            }
+          }
           return (await session[name](...rest)) ?? null;
+        }
       }
     }
     if (f === "t") return t(args[0], args[1] ?? undefined);
@@ -1502,6 +1531,8 @@ export class MbActor {
         ts: m.message.ts, thread: m.message.thread, n: m.message.n, apart: m.message.apart === true,
         authorKind: m.message.authorKind, person: m.message.authorKind === "person" ? personRef(m) : null, handed: handedOf(m),
       }));
+      this.#pendingFrames = light.filter((m: Json) => !m.apart && typeof m.ts === "string" && m.ts !== "").map((m: Json) => m.ts as string);
+      this.#promptRetried = false;
       return { pending: light, text, widgets };
     } finally { if (this.#formatAbort === abort) this.#formatAbort = null; }
   }

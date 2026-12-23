@@ -565,7 +565,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w))
-  cmft_turn_started(w,db,owner,key,row,cmft_prepared)
+  cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   let stop = host_runtime::CancelToken::new()
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))

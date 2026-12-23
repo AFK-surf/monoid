@@ -334,6 +334,7 @@ export const CommaLive = Layer.effectDiscard(
         agents.hub.setExtraInstructions((key) => rt.extraInstructions(key));
         agents.hub.setHostIsolated((key) => rt.hostIsolated(key));
         agents.hub.setHandoverReopen((key) => rt.handoverReopen(key));
+        agents.hub.setTurnFramesHook((k, t, ids, ok) => (ok ? rt.confirmTurnFrames(k, t, ids) : rt.rejectTurnFrames(k, t, ids)));
         agents.mcp.setSessionTools((session, server) => rt.resolveSessionToolsFor(session, server), (session) => rt.withheldFor(session));
         // Let go once the agents' door took its last request, before the sessions are handed over (agents.ts
         // `closeDoor`): an agent's `/mcp` call meanwhile still finds its session's servers, never none.
@@ -346,6 +347,7 @@ export const CommaLive = Layer.effectDiscard(
           agents.hub.setHandoverReopen(handoverReopen.size > 0 ? (key) => handoverReopen.has(key) : null);
           agents.hub.setExtraInstructions(null);
           agents.hub.setHostIsolated(null);
+          agents.hub.setTurnFramesHook(null);
           agents.mcp.setSessionTools(undefined);
           await rt.close();
         });

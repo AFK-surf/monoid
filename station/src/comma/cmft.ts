@@ -853,9 +853,19 @@ type PendingUsage = { connectId: string; payload: Record<string, unknown> };
 
 /// The `cmft.usage` reports kept to send again, at most: past it the oldest is dropped (logged).
 export const CMFT_USAGE_PENDING_MAX = 256;
+const CMFT_STAGED_MAX = 128, CMFT_TURN_FRAMES_MAX = 512, CMFT_META_SOURCE_CAP = 50;
+type CmftFrameToken = { frameId: string; metadata: Record<string, Json>; sourceMessageId: string; cftUrl: string; cftHeaders: Record<string, string> | null };
+const isTaskCreateTool = (n: string) => n === "im_api.internal.task.create" || n === "im_api__internal__task__create";
+function extractTaskCreateSourceId(tool: string, args: Record<string, unknown>): string | null {
+  const raw = isTaskCreateTool(tool) ? args.source_message_id : tool === "cft_tool_call" && typeof args.name === "string" && isTaskCreateTool(args.name.trim()) && isPlainObject(args.arguments) ? args.arguments.source_message_id : undefined;
+  const id = typeof raw === "string" ? raw.trim() : "";
+  return id !== "" ? id : null;
+}
 
 type ActiveTurn = {
   turnSeq: number;
+  turnId: string;
+  adopted: boolean;
   /// Its `cmft.usage`'s id.
   reportId: string;
   chatKey: string;
@@ -874,6 +884,7 @@ type ActiveTurn = {
   baseUsage: UsageTotals;
   /// The session's tokens by runtime, model and Fast as the turn began: what it adds to each tells its model.
   baseBuckets: UsageBuckets;
+  confirmed: CmftFrameToken[];
   mcpToolCalls: number;
   preview: string;
   lastDraftSentMs: number;
@@ -1083,6 +1094,8 @@ export class CmftConnectRuntime {
   private readonly instructionsCache = new Map<string, string>();
   /// Each CMFT session's `outbound_mode` as last read or written (`hostIsolated`).
   private readonly outboundModeCache = new Map<string, string>();
+  /// Bounded in-memory inbound frames awaiting confirmation by initial prompt or steer (never persisted to SQLite).
+  private readonly stagedFrames = new Map<string, CmftFrameToken[]>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastReportedUsage = new Map<string, UsageTotals>();
   private readonly pendingUsage: PendingUsage[] = [];
@@ -1144,6 +1157,7 @@ export class CmftConnectRuntime {
     this.stopLive = null;
     for (const turn of this.activeTurns.values()) turn.stopHeartbeat();
     this.activeTurns.clear();
+    this.stagedFrames.clear();
     this.runningState.clear();
     this.instructionsCache.clear();
     this.outboundModeCache.clear();
@@ -1491,8 +1505,11 @@ export class CmftConnectRuntime {
             }
             const turn = this.activeTurns.get(sessionKey);
             if (turn) turn.mcpToolCalls += 1;
-            const meta = this.buildCallMeta(sessionKey);
-            return await current.client.callTool(origName, args, signal, meta ?? undefined);
+            const resolved = this.resolveCallMetaAndHeaders(sessionKey, srvName, current, origName, args);
+            if ("error" in resolved) {
+              return { content: [{ type: "text", text: resolved.error }], isError: true };
+            }
+            return await current.client.callTool(origName, args, signal, resolved.meta ?? undefined, resolved.headersOverride);
           },
         });
       }
@@ -1500,12 +1517,86 @@ export class CmftConnectRuntime {
     return withheld === undefined ? { tools, shadowedServers } : { tools, shadowedServers, withheld };
   }
 
+  private stageFrame(chatKey: string, frame: CmftFrameToken): void {
+    const next = (this.stagedFrames.get(chatKey) ?? []).filter((f) => f.frameId !== frame.frameId);
+    next.push(frame);
+    if (next.length > CMFT_STAGED_MAX) next.splice(0, next.length - CMFT_STAGED_MAX);
+    this.stagedFrames.set(chatKey, next);
+  }
+
+  /// Promotes staged frames into the live turn ONLY after initial prompt succeeds or `steer` returns true.
+  confirmTurnFrames(chatKey: string, turnId: string | null, frameIds: readonly string[]): void {
+    const turn = this.activeTurns.get(chatKey);
+    const list = this.stagedFrames.get(chatKey);
+    if (!chatKey.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX) || !turn || turn.adopted || !list?.length) return;
+    if (turnId && turn.turnId && turn.turnId !== turnId) return;
+    const cft = this.sessionServers.get(chatKey)?.get("cft");
+    for (const id of frameIds) {
+      const idx = list.findIndex((f) => f.frameId === id);
+      if (idx < 0) continue;
+      const frame = list.splice(idx, 1)[0]!;
+      if (turn.confirmed.length >= CMFT_TURN_FRAMES_MAX) turn.confirmed.shift();
+      turn.confirmed.push(frame);
+      if (frame.cftUrl && frame.cftHeaders && cft?.type === "http" && cft.url === frame.cftUrl && cft.client && !cft.failed) {
+        cft.headers = { ...frame.cftHeaders };
+        cft.client.updateHeaders?.(cft.headers);
+      }
+    }
+    if (list.length === 0) this.stagedFrames.delete(chatKey);
+  }
+
+  /// Drops staged frames on steer rejection or rollback so rejected credentials cannot be promoted.
+  rejectTurnFrames(chatKey: string, _turnId: string | null, frameIds: readonly string[]): void {
+    const list = this.stagedFrames.get(chatKey);
+    if (!list || frameIds.length === 0) return;
+    const drop = new Set(frameIds);
+    const keep = list.filter((f) => !drop.has(f.frameId));
+    if (keep.length === 0) this.stagedFrames.delete(chatKey);
+    else this.stagedFrames.set(chatKey, keep);
+  }
+
+  private resolveCallMetaAndHeaders(
+    sessionKey: string, srvName: string, entry: SessionServerEntry, origName: string, args: Record<string, unknown>,
+  ): { meta: Record<string, unknown> | null; headersOverride?: Record<string, string> } | { error: string } {
+    const meta = this.buildCallMeta(sessionKey);
+    if (srvName !== "cft" || entry.type !== "http") return { meta };
+    const turn = this.activeTurns.get(sessionKey);
+    const targetId = extractTaskCreateSourceId(origName, args);
+    if (targetId !== null) {
+      const ids = Array.isArray(meta?.source_message_ids) ? (meta.source_message_ids as string[]) : [];
+      if (!turn || turn.adopted || turn.confirmed.length === 0 || !ids.slice(0, CMFT_META_SOURCE_CAP).includes(targetId)) {
+        return { error: `task_source_invalid: no active-turn credentials for source_message_id ${targetId}` };
+      }
+      const matches = turn.confirmed.filter((f) => f.sourceMessageId === targetId);
+      const matched = matches.length === 1 ? matches[0] : undefined;
+      if (!matched || matched.cftUrl !== entry.url || !matched.cftHeaders || Object.keys(matched.cftHeaders).length === 0) {
+        return { error: `task_source_invalid: source_message_id ${targetId} is not uniquely bound with matching HTTP credentials` };
+      }
+      return { meta, headersOverride: { ...matched.cftHeaders } };
+    }
+    if (turn && !turn.adopted && turn.confirmed.length > 0) {
+      for (let i = turn.confirmed.length - 1; i >= 0; i--) {
+        const f = turn.confirmed[i]!;
+        if (f.cftUrl === entry.url && f.cftHeaders && Object.keys(f.cftHeaders).length > 0) return { meta, headersOverride: { ...f.cftHeaders } };
+      }
+    }
+    return { meta };
+  }
+
   private buildCallMeta(sessionKey: string): Record<string, unknown> | null {
     const threadKey = cmftThreadKeyOf(sessionKey);
     if (threadKey === null || !this.hasTables()) return null;
     const db = this.deps.store.db;
     const turn = this.activeTurns.get(sessionKey);
-    // Every delivered inbound row of the active turn (after its pre-turn watermark), a page at a time by the
+    // Live non-adopted turns read strictly from `turn.confirmed` (single source of truth; no SQLite time window).
+    if (!turn || !turn.adopted) {
+      if (!turn || turn.confirmed.length === 0) return buildChannelMcpMeta(threadKey, {}, []);
+      const ids: string[] = [], seen = new Set<string>();
+      let latest: Record<string, Json> = {};
+      for (const f of turn.confirmed) { collectSourceIds(f.metadata, ids, seen); latest = f.metadata; }
+      return buildChannelMcpMeta(threadKey, latest, ids);
+    }
+    // Every delivered inbound row of an adopted turn (after its pre-turn watermark), a page at a time by the
     // deliveries' order: `source_message_id`s unioned across steered deliveries in delivery order. A read that
     // throws fails the call, never a guess from the last message (Pion's `cmft_call_meta`).
     let rows: { metadata_json: string }[] = [];
@@ -1531,21 +1622,7 @@ export class CmftConnectRuntime {
         rid = got[got.length - 1]!.rid;
       }
     }
-    if (rows.length === 0) {
-      // Fallback to latest delivered inbound row (never undelivered messages).
-      rows = db
-        .prepare(
-          `SELECT ci.metadata_json
-           FROM deliveries d
-           JOIN entries e ON e.thread = d.thread AND e.n = d.n
-           JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session
-           WHERE d.session = ?1 AND d.delivered_at IS NOT NULL
-           ORDER BY d.delivered_at DESC, d.rowid DESC
-           LIMIT 1`,
-        )
-        .all(sessionKey) as { metadata_json: string }[];
-    }
-    if (rows.length === 0) return null;
+    if (rows.length === 0) return buildChannelMcpMeta(threadKey, {}, []);
     const ids: string[] = [];
     const seen = new Set<string>();
     let latest: Record<string, Json> = {};
@@ -1601,8 +1678,11 @@ export class CmftConnectRuntime {
     for (const srv of validated) {
       const existing = map.get(srv.name);
       if (existing && existing.type === srv.config.type && existing.url === srv.config.url && existing.client && !existing.failed) {
-        existing.headers = { ...srv.headers };
-        existing.client.updateHeaders?.(existing.headers);
+        // Never overwrite an active turn's `cft` HTTP default headers before the inbound frame is confirmed.
+        if (!(srv.name === "cft" && srv.config.type === "http" && this.activeTurns.has(chatKey))) {
+          existing.headers = { ...srv.headers };
+          existing.client.updateHeaders?.(existing.headers);
+        }
         if (!existing.settled && existing.connectPromise) {
           pendingConnects.push(existing.connectPromise);
         }
@@ -1743,6 +1823,7 @@ export class CmftConnectRuntime {
     this.pendingIdle.delete(chatKey);
     this.activeTurns.get(chatKey)?.stopHeartbeat();
     this.activeTurns.delete(chatKey);
+    this.stagedFrames.delete(chatKey);
     this.runningState.delete(chatKey);
     this.instructionsCache.delete(chatKey);
     this.outboundModeCache.delete(chatKey);
@@ -2573,6 +2654,14 @@ export class CmftConnectRuntime {
       await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs);
       return { ok: true, chat_key: chatKey };
     }
+    const cftHttp = validatedMcp?.find((s) => s.name === "cft" && s.config.type === "http");
+    this.stageFrame(chatKey, {
+      frameId: msg.id,
+      metadata: msg.metadata,
+      sourceMessageId: strField(msg.metadata, "source_message_id").trim(),
+      cftUrl: cftHttp?.config.url ?? "",
+      cftHeaders: cftHttp ? { ...cftHttp.headers } : null,
+    });
     this.instructionsCache.set(chatKey, nextInstructions);
     this.outboundModeCache.set(chatKey, msg.outboundMode);
 
@@ -2712,6 +2801,8 @@ export class CmftConnectRuntime {
     const turnSeq = ++this.turnSeq;
     const turn: ActiveTurn = {
       turnSeq,
+      turnId: turnMeta?.id ?? "",
+      adopted,
       reportId: `${row.key}:${turnSeq}:${turnStartedAt}`,
       chatKey: row.key,
       threadKey: cc.threadKey || cmftThreadKeyOf(row.key) || "",
@@ -2728,6 +2819,7 @@ export class CmftConnectRuntime {
       batchAfterRowid: wm.rowid,
       baseUsage,
       baseBuckets: cur.buckets,
+      confirmed: [],
       mcpToolCalls: 0,
       preview: "",
       lastDraftSentMs: 0,
