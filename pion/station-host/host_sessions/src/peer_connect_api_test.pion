@@ -217,6 +217,13 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
     }
     let routes = workspace_slack_bots(routed, "ws_a", "ws_a")
     debug_assert(routes.length() == 2 && host_connects::slack_connects_same(routes, "old@st-a", "new@hub.ws_a"), "one route is one bot")
+    // It is who the Hub's own record says, called by that one's name and id alone; with no such record, by none.
+    debug_assert(pca_pick(routed, "Bot-new@hub.ws_a", "", "") == "new@hub.ws_a at hub", "who it is now")
+    for was in ["Bot-old@st-a", "old@st-a"] { debug_assert(pca_pick(routed, was, "", "").starts_with("refused: no enabled Slack bot matching "), "who it was: " + was) }
+    let unsure = pca_dir("bots-unsure-" + order.to_string())
+    for i in [order, 1 - order] { pca_learn_bot(unsure, "a" + i.to_string() + "@st-a", "hub", "new", "Bot-" + i.to_string(), "U" + i.to_string(), "claude") }
+    debug_assert(pca_pick(unsure, "Bot-0", "", "").ends_with("bot is one of: none") && pca_pick(unsure, "", "", "claude").starts_with("refused: "), "not known who")
+    debug_assert(host_connects::slack_connects_same(workspace_slack_bots(unsure, "ws_a", "ws_a"), "a0@st-a", "a1@st-a"), "one route still")
     debug_assert(!host_connects::slack_connects_same(routes, "old@st-a", "was@st-c") && pca_pick(routed, "was@st-c", "", "") == "was@st-c at st-c", "not the one elsewhere")
     // One told on by a station from where it was, with the record of where it is now: that one is called.
     let stale = pca_dir("bots-stale-" + order.to_string())
@@ -309,16 +316,38 @@ test "slack_api finds a bot another station serves by its name, by the chat's id
     Err(e) => debug_assert(e.starts_with("this chat's Slack connect cla is not enabled in this workspace: "), "taken out: " + e)
     Ok(t) => panic("another station's bot for one taken out: " + t.id)
   }
-  // One the Hub serves by now is called there, though this station's config still has it on, by its name here too.
+  // One on here is called here, though a record of its id says the Hub serves one: that may be another station's of the
+  // id. The chat's own goes where its record says.
   pca_local_bots(data, [("mov", "Moved-Bot", "grok")])
   pca_learn_bot(data, "mov", "hub", "mov-5", "", "", "")
-  for args in [pca_args([("bot", "mov")]), pca_args([("bot", "Moved-Bot")]), pca_args([])] {
+  pca_learn_bot(data, "mov-5@hub.ws_a", "hub", "mov-5", "Other-Bot", "U7", "")
+  for c in [("mov", "mov", ""), ("Moved-Bot", "mov", ""), ("Other-Bot", "mov-5@hub.ws_a", "hub"), ("", "mov", "hub")] {
+    let args = if c.0 == "" { pca_args([]) } else { pca_args([("bot", c.0)]) }
     match resolve_api_connect(db, mesh, data, "s1", args, true, "mov", "grok", "ws_a", "ws_a") {
-      Ok(t) => debug_assert(t.id == "mov" && t.station == "hub", "the Hub's: " + t.id + " at " + t.station)
-      Err(e) => panic("the Hub's: " + e)
+      Ok(t) => debug_assert(t.id == c.1 && t.station == c.2, "on here and on the Hub: " + c.0 + ": " + t.id + " at " + t.station)
+      Err(e) => panic("on here and on the Hub: " + e)
     }
   }
-  debug_assert(pca_pick(data, "", "", "grok") == "mov at hub", "its runtime here")
+  debug_assert(pca_pick(data, "", "", "grok") == "mov at ", "its runtime here")
+  // (a thread kept under its id may be either's)
+  let either = workspace_slack_bots(data, "ws_a", "ws_a")
+  debug_assert(host_connects::slack_connects_same(either, "mov-5@hub.ws_a", "mov") && !host_connects::slack_connects_same(either, "cla@st-b", "mov"), "a thread of its id")
+  // So it is once the worker here was stopped for a Hub connector of its id and another token.
+  let stopped = pca_dir("bots-stopped")
+  let on = "{\"connects\":[{\"id\":\"ops\",\"name\":\"Alpha\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws_a\",\"slack\":{\"botToken\":\"bot-1\",\"appToken\":\"app-1\"}}]}"
+  debug_assert(station_sys::write_file_atomic(stopped + "/config.json", on.to_bytes(), mode=384), "write config.json")
+  let theirs = base_codec::json_obj([
+    ("connectId", base_codec::json_str("ops")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-2")),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+  debug_assert(reconcile_local_connects_against_live_hub(stopped, "ws_a", [theirs]) == ["ops"], "stopped here")
+  match resolve_api_connect(db, mesh, stopped, "s1", pca_args([("bot", "Alpha")]), true, "chat", "claude", "ws_a", "ws_a") {
+    Ok(t) => debug_assert(t.id == "ops" && t.station == "", "stopped here, called here: " + t.id + " at " + t.station)
+    Err(e) => panic("stopped here: " + e)
+  }
   // One that moved to this station answers a chat with its id from before.
   pca_local_bots(data, [("came@st-c", "Came-Bot", "grok"), ("here", "Here-Bot", "codex")])
   debug_assert(pca_pick(data, "", "came", "codex") == "came@st-c at ", "moved here")

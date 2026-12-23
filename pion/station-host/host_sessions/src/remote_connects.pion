@@ -416,6 +416,15 @@ fn hub_kind_matches(row_kind : String, want_kind : String) -> Bool {
   hub_kind_norm(row_kind) == hub_kind_norm(want_kind)
 }
 
+/// Whether a live Hub row is of a connector that runs, of `want_ws` and `want_kind` where it says them.
+fn hub_row_serves(row : base_codec::Json, want_ws : String, want_kind : String) -> Bool {
+  if !is_hub_connect_id(field(row, "connectId")) { return false }
+  if !hub_row_enabled(row) && !(prop(row, "leaseHeld") is Bool(true)) { return false }
+  let row_ws = field(row, "workspace")
+  if want_ws != "" && row_ws != "" && row_ws != want_ws { return false }
+  hub_kind_matches(field(row, "kind"), want_kind)
+}
+
 /// Whether a live Hub row that has the short id `known_id` of a connect is another connect, as their fingerprints say:
 /// two stations may each name one of their own so. A row of the id the Hub makes of a whole id (`id@origin`) is not.
 fn hub_row_is_other(row : base_codec::Json, local : String, known_id : String, fp : String) -> Bool {
@@ -439,12 +448,8 @@ fn match_hub_connector_row(
   let hid_known = hub_connect_id_for(known_id)
   let mut by_id : Option[base_codec::Json] = None
   for row in hub_rows {
+    if !hub_row_serves(row, want_ws, want_kind) { continue }
     let cid = field(row, "connectId")
-    if !is_hub_connect_id(cid) { continue }
-    if !hub_row_enabled(row) && !(prop(row, "leaseHeld") is Bool(true)) { continue }
-    let row_ws = field(row, "workspace")
-    if want_ws != "" && row_ws != "" && row_ws != want_ws { continue }
-    if !hub_kind_matches(field(row, "kind"), want_kind) { continue }
     if fp != "" && field(row, "fingerprint") == fp { return Some(row) }
     if by_id.is_some() || hub_row_is_other(row, local, known_id, fp) { continue }
     if cid == local || cid == known_id || cid == hid_local || cid == hid_known { by_id = Some(row) }
@@ -585,11 +590,14 @@ fn reconcile_remote_connects_from_claims(
             } else if removed || holder == station_mesh::HUB_PEER {
               let matched_hub = {
                 let live = match_hub_connector_id(hub_rows, local, cid, fp, want_ws=ws, want_kind=claim_kind)
-                let mut kept_id = if live != "" { live } else { find_existing_hub_cid(ws, local, cid) }
-                for row in hub_rows {
-                  if field(row, "connectId") == kept_id && hub_row_is_other(row, local, cid, fp) { kept_id = "" }
+                if live != "" { live } else {
+                  let kept_id = find_existing_hub_cid(ws, local, cid)
+                  let mut other = false
+                  for row in hub_rows {
+                    if field(row, "connectId") == kept_id && hub_row_serves(row, ws, claim_kind) && hub_row_is_other(row, local, cid, fp) { other = true }
+                  }
+                  if other { "" } else { kept_id }
                 }
-                kept_id
               }
               if matched_hub != "" && (cur_station != station_mesh::HUB_PEER || field(had, "connectId") != matched_hub) {
                 let updated = base_codec::json_obj([

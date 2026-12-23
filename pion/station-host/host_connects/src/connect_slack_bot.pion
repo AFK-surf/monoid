@@ -3,11 +3,12 @@ import "js_json"
 
 /// A Slack bot of a workspace that slack_api may call as: a connect of this station's (`station` ""), or one another
 /// station or the Hub serves, called by its `id`. `ids` is every id it is kept under here, each with the one it had before
-/// it moved. `serves` is what the one serving it tells it by: the Hub's connector id, else its whole id (a station may
+/// it moved; `past` those it may be known by that say another bot now, so that it is not called by them. `serves` is what the one serving it tells it by: the Hub's connector id, else its whole id (a station may
 /// serve two of one short id that came from two others). `user` is its Slack team and user where known.
 pub struct SlackBot {
   pub id : String
   pub ids : Array[(String, String)]
+  pub past : Array[(String, String)]
   pub station : String
   pub serves : String
   pub names : Array[String]
@@ -33,7 +34,7 @@ pub fn local_slack_bots(data : String, want_ws : String, home_ws : String) -> Ar
     if c.kind != "slack" || !c.enabled { continue }
     let eff_ws = if c.workspace != "" { c.workspace } else { home_ws }
     if want_ws != "" && eff_ws != want_ws { continue }
-    out.push(SlackBot::{id:c.id,ids:[(c.id, c.id)],station:"",serves:c.id,names:[c.name,c.bot_name],runtime:c.bind_runtime,user:""})
+    out.push(SlackBot::{id:c.id,ids:[(c.id, c.id)],past:[],station:"",serves:c.id,names:[c.name,c.bot_name],runtime:c.bind_runtime,user:""})
   }
   out
 }
@@ -58,30 +59,52 @@ fn SlackBot::goes_before(self : SlackBot, o : SlackBot, hub : String) -> Bool {
   js_json::js_less(self.id, o.id)
 }
 
-/// One bot of its records: the one that goes before the others, with the ids and names of them all, their user (its
-/// route in place of several, so that it is no other bot's), and a runtime it does not say itself where the others that
-/// say one agree.
+/// Whether this record is of the Hub's connector itself (`connectId@hub.workspace`), which says who it is now. One kept
+/// under another id says who it was when it was kept.
+fn SlackBot::is_current(self : SlackBot, hub : String) -> Bool { self.station == hub && self.id.starts_with(self.serves + "@" + hub + ".") }
+
+/// One bot of its records: the one that goes before the others, with the ids and names of them all, their user, and a
+/// runtime it does not say itself where the others that say one agree. Of records of several users, those of who it is
+/// now alone say how it is called, none where that is not known: the ids of the others are `past`.
 fn slack_bot_of(records : Array[SlackBot], hub : String) -> SlackBot {
-  let mut best = records[0]
-  for r in records { if r.goes_before(best, hub) { best = r } }
+  let mut several = false
+  let mut user = ""
+  for r in records {
+    if r.user == "" { continue }
+    if user != "" && r.user != user { several = true }
+    user = r.user
+  }
+  if several {
+    user = ""
+    for r in records { if r.user != "" && r.is_current(hub) { user = r.user } }
+  }
+  let called : Array[SlackBot] = []
+  let past : Array[(String, String)] = []
+  for r in records {
+    for i in r.past { past.push(i) }
+    if r.ids.length() > 0 && (!several || (user != "" && r.user == user)) { called.push(r) } else { for i in r.ids { past.push(i) } }
+  }
+  if called.length() == 0 {
+    let r = records[0]
+    return SlackBot::{id:r.id,ids:[],past,station:r.station,serves:r.serves,names:[],runtime:"",user}
+  }
+  let mut best = called[0]
+  for r in called { if r.goes_before(best, hub) { best = r } }
   let ids : Array[(String, String)] = []
   let names : Array[String] = []
   for n in best.names { names.push(n) }
   let mut said = ""
   let mut agreed = true
-  let users : Array[String] = []
-  for r in records {
+  for r in called {
     for i in r.ids { ids.push(i) }
     for n in r.names { if !names.contains(n) { names.push(n) } }
     if r.runtime != "" {
       if said == "" { said = r.runtime }
       if said != r.runtime { agreed = false }
     }
-    if r.user != "" && !users.contains(r.user) { users.push(r.user) }
   }
   let runtime = if best.runtime != "" { best.runtime } else if agreed { said } else { "" }
-  let user = if users.length() > 1 { best.station + " " + best.serves } else { users.join("") }
-  SlackBot::{id:best.id,ids,station:best.station,serves:best.serves,names,runtime,user}
+  SlackBot::{id:best.id,ids,past,station:best.station,serves:best.serves,names,runtime,user}
 }
 
 /// `bots` with those `same` joins, straight or through others, made one; where that would make one of two users, only if
@@ -156,10 +179,25 @@ pub fn own_slack_bots(bots : Array[SlackBot], own : String, own_here~ : Bool = f
   })
 }
 
+/// The bots of `bots` that may hold a thread kept under the connect id `id`, by an id they are called by or a past one.
+fn slack_bots_holding(bots : Array[SlackBot], id : String) -> Array[SlackBot] {
+  let exact = slack_bots_where(bots, fn(b : SlackBot) -> Bool {
+    for i in b.ids { if i.0 == id { return true } }
+    for i in b.past { if i.0 == id { return true } }
+    false
+  })
+  if exact.length() > 0 { return exact }
+  slack_bots_where(bots, fn(b : SlackBot) -> Bool {
+    for i in b.ids { if i.1 == id { return true } }
+    for i in b.past { if i.1 == id { return true } }
+    false
+  })
+}
+
 /// Whether the connect ids `a` and `b` may be one bot's of `bots`.
 pub fn slack_connects_same(bots : Array[SlackBot], a : String, b : String) -> Bool {
   if a == b { return true }
-  for x in own_slack_bots(bots, a) { for y in own_slack_bots(bots, b) { if x.id == y.id { return true } } }
+  for x in slack_bots_holding(bots, a) { for y in slack_bots_holding(bots, b) { if x.station == y.station && x.serves == y.serves { return true } } }
   false
 }
 
@@ -167,7 +205,8 @@ pub fn slack_connects_same(bots : Array[SlackBot], a : String, b : String) -> Bo
 /// ids or names (any case), before anything else; else the chat's own Slack connect (`own`), never another in its place;
 /// else, for a chat with none (""), this station's one bot, the one bound to the chat's runtime, or the only one. Several
 /// that fit alike are refused, naming those to choose from.
-pub fn pick_slack_bot(bots : Array[SlackBot], bot : String, own : String, session_runtime : String, own_here~ : Bool = false) -> Result[SlackBot, String] {
+pub fn pick_slack_bot(kept : Array[SlackBot], bot : String, own : String, session_runtime : String, own_here~ : Bool = false) -> Result[SlackBot, String] {
+  let bots = slack_bots_where(kept, fn(b : SlackBot) -> Bool { b.ids.length() > 0 })
   let known = if bots.length() == 0 { "none" } else { slack_bots_said(bots) }
   if bot != "" {
     for b in bots { for i in b.ids { if i.0 == bot { return Ok(b) } } }

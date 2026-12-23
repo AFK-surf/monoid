@@ -177,6 +177,18 @@ test "FB-223: a removed connect never becomes a Hub connector of its short id wi
     let at = match remote_connect_of(sync, "ops@station-old") { Some((st, _)) => st; None => "" }
     debug_assert(at == (if want == "" { "station-old" } else { station_mesh::HUB_PEER }), "taken in: " + want + " at " + at)
   }
+  // Another workspace's connector of that id says nothing of this one's.
+  let two = fb223_dir("short-id-two-ws")
+  debug_assert(remote_connect_learn(two, "ops@station-old", "station-old", desc).is_ok(), "the record from before")
+  let theirs = base_codec::json_obj([
+    ("connectId", base_codec::json_str("ops")),
+    ("workspace", base_codec::json_str("ws-b")),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-2")),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+  let _ = reconcile_remote_connects_from_claims(two, "station-a", [fb223_removed_claim("ws-a", "ops", "station-old", "slack", "fp-1", 2L)], [row("ops", "fp-1"), theirs], home_ws="ws-a")
+  debug_assert(match remote_connect_of(two, "ops@station-old") { Some((st, _)) => st == station_mesh::HUB_PEER; None => false }, "its own workspace's is kept")
 }
 
 // ── 2. Cross-workspace isolation ─────────────────────────────────────────────
