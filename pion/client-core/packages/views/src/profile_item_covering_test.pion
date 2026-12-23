@@ -102,7 +102,7 @@ fn pic_read_all(
 }
 
 fn pic_open_with_schema_answers(sh : sqlite_shell::SqliteShell, name : String, answers : Map[String, String]) -> sql::Sql {
-  let head = "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*'"
+  let head = "SELECT type, tbl_name, name, sql FROM sqlite_master"
   let wrapped = shell::Shell::stood_in(
     effect::Runtime::new(),
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -116,9 +116,14 @@ fn pic_open_with_schema_answers(sh : sqlite_shell::SqliteShell, name : String, a
               for r in rows {
                 match r {
                   base_codec::Json::Arr(cols) => {
-                    let n = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
-                    let v = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
-                    answers.set(n, v)
+                    let typ = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
+                    let tbl = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
+                    let n = match cols[2] { base_codec::Json::Str(t) => t; _ => "" }
+                    let raw = match cols[3] { base_codec::Json::Str(t) => t; _ => "" }
+                    match store::schema_object_state(typ, tbl, n, raw) {
+                      Some(v) => answers.set(n, v)
+                      None => ()
+                    }
                   }
                   _ => ()
                 }

@@ -84,16 +84,16 @@ fn SlackCacheMock::answer(self : SlackCacheMock, op : String, args : base_codec:
     match self.fake.answer(op, args) {
       shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
         if self.has_said {
-          rows.push(base_codec::json_arr([base_codec::json_str("slack_said"), base_codec::json_null()]))
+          rows.push(fake_obj_null("table", "slack_said", "slack_said"))
         }
         if self.has_who {
-          rows.push(base_codec::json_arr([base_codec::json_str("slack_who"), base_codec::json_null()]))
+          rows.push(fake_obj_null("table", "slack_who", "slack_who"))
         }
         if self.has_user_idx {
-          rows.push(base_codec::json_arr([base_codec::json_str("slack_said_user"), base_codec::json_null()]))
+          rows.push(fake_obj_null("index", "slack_said", "slack_said_user"))
         }
         if self.has_at_idx {
-          rows.push(base_codec::json_arr([base_codec::json_str("slack_said_at"), base_codec::json_null()]))
+          rows.push(fake_obj_null("index", "slack_said", "slack_said_at"))
         }
         return shell::AskResult::Ok(base_codec::json_arr(rows))
       }

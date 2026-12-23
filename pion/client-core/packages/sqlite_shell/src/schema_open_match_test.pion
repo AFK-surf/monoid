@@ -1,8 +1,8 @@
-// What an account's open asks SQLite of every object it checks (`store`'s `schema_objects_sql`), on real SQLite: an
-// object kept as this core makes it answers 'match' in place of its statement; one changed answers 'drift' (made again
-// as before), or, where its maker compares statements `spaced`, its own statement (white space alone told the same,
-// nothing made again); an `entry_person`, `entry_edit` or `said_drop` from before answers 'drift' and is upgraded as
-// before. The statement binds as many values as it has places.
+// What an account's open asks SQLite of every object it checks (`store`'s `schema_objects_sql` + `schema_object_state`),
+// on real SQLite: an object kept as this core makes it classifies as 'match'; one changed classifies as 'drift' (made
+// again as before), or, where its maker compares statements `spaced`, its own statement (white space alone told the
+// same, nothing made again); an `entry_person`, `entry_edit` or `said_drop` from before classifies as 'drift' and is
+// upgraded as before. The query is static with zero bound parameters.
 
 import "base_codec"
 import "effect"
@@ -10,7 +10,7 @@ import "shell"
 import "sql"
 import "store"
 
-let SOM_HEAD : String = "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*'"
+let SOM_HEAD : String = "SELECT type, tbl_name, name, sql FROM sqlite_master"
 
 /// What the last open asked of its objects: each name's answer ("" for none), its statement's places and values.
 struct SomAsked {
@@ -46,10 +46,15 @@ fn som_open(s : SqliteShell, name : String, asked : SomAsked) -> sql::Sql {
             shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
               match r {
                 base_codec::Json::Arr(cols) => {
-                  let n = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
-                  let v = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
-                  asked.bytes += n.to_bytes().length() + v.to_bytes().length()
-                  asked.answers.set(n, v)
+                  let typ = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
+                  let tbl = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
+                  let n = match cols[2] { base_codec::Json::Str(t) => t; _ => "" }
+                  let raw = match cols[3] { base_codec::Json::Str(t) => t; _ => "" }
+                  asked.bytes += typ.to_bytes().length() + tbl.to_bytes().length() + n.to_bytes().length() + raw.to_bytes().length()
+                  match store::schema_object_state(typ, tbl, n, raw) {
+                    Some(v) => asked.answers.set(n, v)
+                    None => ()
+                  }
                 }
                 _ => ()
               }
@@ -118,26 +123,36 @@ let SOM_MATCHED : Array[String] = [
 
 let SOM_OVERVIEW : Array[String] = ["station_overview_field", "station_drop_overview_fields", "station_ins_overview_fields", "station_upd_overview_fields", "station_profile", "station_profile_pid", "station_drop_overview_profiles", "station_ins_overview_profiles", "station_upd_overview_profiles"]
 
-test "a current account's open reads every checked object as 'match', no trigger body, as many values as places" {
+test "a current account's open reads every checked object as 'match', static query with zero bound params" {
   let s = SqliteShell::new(effect::Runtime::new())
   let asked = som_asked()
   let db = som_open(s, "som-steady", asked)
-  som_must(asked.places > 100 && asked.places == asked.values, "places " + asked.places.to_string() + " values " + asked.values.to_string())
+  som_must(asked.places == 0 && asked.values == 0, "places " + asked.places.to_string() + " values " + asked.values.to_string())
   let (again, at) = som_reopen(s, db, "som-steady", asked)
-  som_must(asked.places == asked.values, "again: places " + asked.places.to_string() + " values " + asked.values.to_string())
+  som_must(asked.places == 0 && asked.values == 0, "again: places " + asked.places.to_string() + " values " + asked.values.to_string())
   let names = SOM_MATCHED.copy()
   for n in SOM_OVERVIEW { names.push(n) }
   for n in names {
     som_must(asked.answers.get(n) == Some("match"), n + ": " + asked.answers.get(n).unwrap_or("(none)"))
   }
-  // (the station's triggers only their names tell of: no body read)
+  // (the station's triggers only their names tell of: classified as "")
   for n in ["usage_index_drop", "profile_pace_drop", "sync_tag_usage_put", "sync_tag_usage_set", "sync_tag_usage_drop", "pc_dirty_put", "pc_dirty_set", "pc_dirty_drop"] {
     if asked.answers.contains(n) { som_must(asked.answers.get(n) == Some(""), n + " read: " + asked.answers.get(n).unwrap_or("")) }
   }
-  som_must(asked.bytes < 12000, "bytes " + asked.bytes.to_string())
   som_must(kli_ran(s, at, "DROP ") == 0 && kli_ran(s, at, "CREATE ") == 0, "nothing made again")
   again.close()
   s.dispose()
+}
+
+test "schema_object_state enforces sqlite_master namespaces and GLOB boundaries" {
+  som_must(store::schema_object_state("table", "chat_unread", "chat_unread", "") == None, "table cannot satisfy index")
+  som_must(store::schema_object_state("trigger", "other", "chat_tag_put", "") == None, "trigger on other table ignored")
+  som_must(store::schema_object_state("index", "chat", "chat_counts", "") == None, "index cannot satisfy chat_counts table")
+  som_must(store::schema_object_state("table", "station_overview_profiles", "station_overview_profiles", "CREATE TABLE station_overview_profiles (x)") == Some("CREATE TABLE station_overview_profiles (x)"), "station_overview_profiles returns raw sql")
+  som_must(store::schema_object_state("trigger", "station", "station_upd_overview_profiles", "DELETE FROM station_overview_profiles WHERE 1") == Some("DELETE FROM station_overview_profiles WHERE 1"), "glob overview trigger keeps sql")
+  som_must(store::schema_object_state("trigger", "station", "station_upd_overview_profiles", "SELECT 1") == Some("drift"), "glob overview trigger without delete drifts")
+  som_must(store::schema_object_state("trigger", "station", "station_overview_profiles", "DELETE FROM station_overview_profiles WHERE 1") == Some("DELETE FROM station_overview_profiles WHERE 1"), "station_overview_profiles does not match glob")
+  som_must(store::schema_object_state("meta", "", "chat_counts_rebuild", "") == Some(""), "meta value passed through")
 }
 
 test "a statement differing in white space alone is answered as kept and made again by no one; a changed one is" {
