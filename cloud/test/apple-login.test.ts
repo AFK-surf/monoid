@@ -164,6 +164,7 @@ test("switching to email signs in with the selected address", async t => {
   const email = "lin@example.test";
   assert.equal((await b.post({ via: "email", email })).status, 200);
   const tokens = await b.exchange(await b.post({ via: "code", code: codeFor(h, email) }));
+  assert.equal(await h.signInProof(tokens.subject), "code");
   assert.equal(tokens.email, email);
   assert.match(tokens.subject, /^em-/);
   const dir = await h.object("DIRECTORY", "primary");
