@@ -1038,13 +1038,14 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
   assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
   const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));
-  assert.equal(lookupBlocks.length, 5, "expected 5 lookup-only cache probes in check job");
+  assert.equal(lookupBlocks.length, 6, "expected 6 lookup-only cache probes in check job");
   const expectedLookupPaths: Record<string, string> = {
     "hit-git": "~/.cache/pion/git",
     "hit-tc": "~/.cache/pion-station-toolchain",
     "hit-macos": "~/.cache/pion/cas",
     "hit-sessions": "~/.cache/pion/cas",
     "hit-build": "~/.cache/pion/cas",
+    "hit-reach": "~/.cache/pion-reach/host-sessions-darwin-arm64",
   };
   for (const blk of lookupBlocks) {
     const id = blk.match(/id: (hit-[a-z]+)/)?.[1] ?? "";
@@ -1052,15 +1053,37 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     assert.equal(path, expectedLookupPaths[id], `lookup-only step ${id} must use verbatim save path`);
     assert.match(blk, /^          lookup-only: true$/m);
   }
+  assert.match(warmer, /id: hit-reach[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_prefix \}\}-/);
 
   const planner = warmer.match(/slots=\$\(node -e '([\s\S]*?)'\)/)?.[1];
   assert.ok(planner);
   const hits = spawnSync(process.execPath, ["-e", planner], {
-    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true" },
+    env: {
+      HIT_GIT: "true",
+      HIT_TC: "true",
+      HIT_MACOS: "true",
+      HIT_SESSIONS: "true",
+      HIT_BUILD: "true",
+      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v1-tc-sha-1-1",
+    },
     encoding: "utf8",
   });
   assert.equal(hits.status, 0, hits.stderr);
-  assert.deepEqual(JSON.parse(hits.stdout), [], "five cache hits must leave no macOS jobs");
+  assert.deepEqual(JSON.parse(hits.stdout), [], "six cache hits must leave no macOS jobs");
+  const reachMiss = spawnSync(process.execPath, ["-e", planner], {
+    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true", HIT_REACH: "" },
+    encoding: "utf8",
+  });
+  assert.equal(reachMiss.status, 0, reachMiss.stderr);
+  assert.deepEqual(JSON.parse(reachMiss.stdout), [
+    {
+      name: "macos-sessions",
+      slot: "pipeline-station-host-macos-sessions",
+      seed: "pipeline-station-host-macos",
+      refresh_reach: true,
+    },
+  ], "reach miss alone must schedule macos-sessions with refresh_reach");
+  assert.match(warmer, /matrix\.refresh_reach == true/, "install step must run when refresh_reach is set");
   assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.slots != '\[\]'$/m);
 
   // Keep macos-build pionc build targets in exact lockstep with pipeline.yml's station-host-macos-build.
