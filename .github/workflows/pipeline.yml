@@ -4162,26 +4162,92 @@ jobs:
           echo "LIBRARY_PATH=${SHELL_DIR}${LIBRARY_PATH:+:$LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
-      - name: Run macOS non-sessions host unit tests
+      - name: Resolve host compiler and reach key
+        id: reach-key
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
-          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
+          toolchain_file="$RUNNER_TEMP/host-toolchain"
+          node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$toolchain_file"
+          toolchain_rev="$(cat "$toolchain_file")"
+          export PION_TOOLCHAIN_FILE="$toolchain_file"
           real_clang="$(xcrun --find clang)"
           cc_wrap="$RUNNER_TEMP/pion-rt-cc"
           printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
           chmod +x "$cc_wrap"
           compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          shell_key=$(node scripts/native.ts key shell-apple-station darwin-arm64)
+          pionc_sha=$(shasum -a 256 "$compiler" | awk '{print $1}')
+          [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
+          printf '%s' "$shell_key" | grep -Eq '^[0-9a-f]{24}$' || { echo "::error::invalid shell-apple-station key '$shell_key'"; exit 1; }
+          [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$compiler' to key reach cache by"; exit 1; }
+          echo "PION_TOOLCHAIN_FILE=$toolchain_file" >> "$GITHUB_ENV"
+          echo "PION_HOST_PIONC=$compiler" >> "$GITHUB_ENV"
+          # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
+          # same `(toolchain_rev, shell_key, pionc_sha)` tuple; `cache_prune.pion` collapses `<shell_key><pionc_sha>-<run_id>-<attempt>`.
+          echo "prefix=pion-station-reach-station-host-macos-darwin-arm64-v2-${toolchain_rev}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
+      - name: Restore station-host-macos reach snapshot (PR / merge_group)
+        id: reach-cache
+        if: runner.environment != 'self-hosted' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-reach/station-host-macos-darwin-arm64
+          key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.reach-key.outputs.prefix }}-
+      - name: Run macOS non-sessions host unit tests
+        id: test
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          compiler="$PION_HOST_PIONC"
           if [ -n "${PION_TOKEN:-}" ]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          reach_in="$HOME/.cache/pion-reach/station-host-macos-darwin-arm64/reach.json"
+          ext_in="$HOME/.cache/pion-reach/station-host-macos-darwin-arm64/ext.sha256"
+          reach_out="$RUNNER_TEMP/station-host-macos-reach.json"
+          ext_out="$RUNNER_TEMP/station-host-macos-ext.sha256"
+          # Non-.pion fixtures, golden files, bundle script, and plugin testdata/examples read by non-host_sessions tests.
+          ext_now=$(
+            find \
+              station/test/front-wire-golden.json \
+              libs/mesh-transport/tests/fixtures/registration.json \
+              station/test/replica-patch-golden.json \
+              scripts/station-bundle.sh \
+              pion/sched/vectors/plugin_conformance.json \
+              pion/sched/packages/sched_plugin/testdata \
+              pion/plugin_sdk/examples \
+              pion/station-host/host_plugins/testdata \
+              -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256 | awk '{print $1}'
+          )
+          [ "${#ext_now}" -eq 64 ] || { echo "::error::invalid station-host-macos ext_now '$ext_now'"; exit 1; }
+          reach_args=()
+          use_aff=0
+          if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+            if [ -s "$reach_in" ] && [ -s "$ext_in" ] && [ "$(cat "$ext_in")" = "$ext_now" ]; then
+              echo "Using station-host-macos reach baseline: $reach_in"
+              reach_args+=(--affected-from "$reach_in")
+              use_aff=1
+            elif [ -s "$reach_in" ]; then
+              echo "station-host-macos external fixtures missing or changed; running full suite"
+            else
+              echo "No station-host-macos reach baseline restored; running full suite"
+            fi
+          elif [ "${GITHUB_REF:-}" = refs/heads/main ] && [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            rm -f "$reach_out" "$ext_out"
+            printf '%s\n' "$ext_now" > "$ext_out"
+            reach_args+=(--write-reach "$reach_out")
+          fi
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          hm_out="$RUNNER_TEMP/station-host-macos-test.out"
+          rm -f "$hm_out"
           test_pid=
           cleanup() {
             trap '' INT TERM
@@ -4197,15 +4263,157 @@ jobs:
           # --jobs 8: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
           # so the VM's 3 cores sit idle at the default 3; at >= 8, pionc caps forked emit workers to jobs / 2 (4 vs 6),
           # keeping peak compile RSS bounded on the 7 GB macOS runner while matching Linux host_sessions.
-          pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 & test_pid=$!
+          ( set -o pipefail; pionc test --json --timings --exclude host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hm_out" ) & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
-          exit "$rc"
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          # Static source-scanning tests across host_upkeep and host_plugins always run on affected PR / merge_group
+          # runs that skipped any test, so cross-package invariants are never skipped. When affected-v1 already ran
+          # every candidate (skipped == 0), skip the duplicate pass.
+          run_guards=0
+          if [ "$use_aff" -eq 1 ]; then
+            if python3 - "$hm_out" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          try:
+              lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          except OSError:
+              sys.exit(1)
+          for line in reversed(lines):
+              if not line.startswith('{"ok":'):
+                  continue
+              try:
+                  d = json.loads(line)
+              except ValueError:
+                  sys.exit(1)
+              sel = d.get("selection")
+              pkgs = sel.get("packages") if isinstance(sel, dict) else None
+              if d.get("ok") is not True or not isinstance(sel, dict) or sel.get("mode") != "affected":
+                  sys.exit(1)
+              if not isinstance(pkgs, list) or not pkgs:
+                  sys.exit(1)
+              names = {p.get("package") for p in pkgs if isinstance(p, dict)}
+              if not {"host_upkeep", "host_plugins"}.issubset(names):
+                  sys.exit(1)
+              cand_sum = 0
+              for p in pkgs:
+                  if not isinstance(p, dict):
+                      sys.exit(1)
+                  c = p.get("candidates")
+                  s = p.get("selected")
+                  k = p.get("skipped")
+                  if not (isinstance(c, int) and c > 0 and s == c and k == 0):
+                      sys.exit(1)
+                  cand_sum += c
+              if d.get("total") != cand_sum:
+                  sys.exit(1)
+              print(f"[station-host-macos-guards] skipped (affected-v1 ran {cand_sum}/{cand_sum} tests, skipped=0)")
+              sys.exit(0)
+          sys.exit(1)
+          PY
+            then
+              run_guards=0
+            else
+              run_guards=1
+            fi
+          fi
+          if [ "$run_guards" -eq 1 ]; then
+            pionc test --json --timings --package host_upkeep pion/station-host --jobs 8 \
+              --filter "each periodic step has one caller in the station, so none runs twice" \
+              --filter "parity(storage-classes): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST" \
+              > "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" 2>&1 & test_pid=$!
+            grc=0
+            wait "$test_pid" || grc=$?
+            test_pid=
+            if [ "$grc" -ne 0 ]; then
+              tail -n 40 "$RUNNER_TEMP/station-host-macos-guards-upkeep.out"
+              exit "$grc"
+            fi
+            python3 - "$RUNNER_TEMP/station-host-macos-guards-upkeep.out" <<'PY'
+          import json, sys
+          found = False
+          for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
+              if line.startswith('{"ok":'):
+                  d = json.loads(line)
+                  assert d.get("ok") is True and d.get("total", 0) >= 2, f"bad upkeep guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
+                  t = d.get("timings") or {}
+                  print(f"[station-host-macos-guards:host_upkeep] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
+                  found = True
+                  break
+          assert found, "missing JSON summary line (host_upkeep)"
+          PY
+            pionc test --json --timings --package host_plugins pion/station-host --jobs 8 \
+              --filter "connect (1): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module" \
+              > "$RUNNER_TEMP/station-host-macos-guards-plugins.out" 2>&1 & test_pid=$!
+            grc=0
+            wait "$test_pid" || grc=$?
+            test_pid=
+            if [ "$grc" -ne 0 ]; then
+              tail -n 40 "$RUNNER_TEMP/station-host-macos-guards-plugins.out"
+              exit "$grc"
+            fi
+            python3 - "$RUNNER_TEMP/station-host-macos-guards-plugins.out" <<'PY'
+          import json, sys
+          found = False
+          for line in reversed(open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines()):
+              if line.startswith('{"ok":'):
+                  d = json.loads(line)
+                  assert d.get("ok") is True and d.get("total", 0) >= 1, f"bad plugins guard result: ok={d.get('ok')!r} total={d.get('total')!r}"
+                  t = d.get("timings") or {}
+                  print(f"[station-host-macos-guards:host_plugins] ok={d.get('ok')} passed={d.get('passed')}/{d.get('total')} build_ms={t.get('build_ms')} run_ms={t.get('run_ms')}")
+                  found = True
+                  break
+          assert found, "missing JSON summary line (host_plugins)"
+          PY
+          fi
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: pipeline-station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Check station-host-macos reach save budget (main / workflow_dispatch)
+        id: reach-budget
+        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && steps.test.outcome == 'success'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -lt 4 ]; then
+            echo "Skipping station-host-macos reach save (${left}s left, 4 s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reach_out="$RUNNER_TEMP/station-host-macos-reach.json"
+          ext_out="$RUNNER_TEMP/station-host-macos-ext.sha256"
+          if [ ! -s "$reach_out" ] || [ ! -s "$ext_out" ]; then
+            echo "::warning title=station-host-macos reach snapshot missing::skipping reach cache save"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - "$reach_out" <<'PY' || { echo "::warning title=station-host-macos reach snapshot invalid::skipping reach cache save"; echo "ok=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert isinstance(d, dict), "not object"
+          assert d.get("format") == "reach-snap-v1", f"bad format: {d.get('format')!r}"
+          assert d.get("verified") is True, f"not verified: {d.get('verified')!r}"
+          pkgs = d.get("packages")
+          assert isinstance(pkgs, list) and len(pkgs) > 0, "empty packages"
+          for p in pkgs:
+              efp = p.get("env_fp") if isinstance(p, dict) else None
+              assert isinstance(efp, str) and len(efp) == 64, f"bad env_fp: {efp!r}"
+          PY
+          reach_dir="$HOME/.cache/pion-reach/station-host-macos-darwin-arm64"
+          rm -rf "$reach_dir" && mkdir -p "$reach_dir"
+          mv "$reach_out" "$reach_dir/reach.json"
+          mv "$ext_out" "$reach_dir/ext.sha256"
+          echo "Reach snapshot: $(du -sh "$reach_dir" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - name: Save station-host-macos reach cache (main / workflow_dispatch)
+        if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && steps.reach-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-reach/station-host-macos-darwin-arm64
+          key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # macOS arm64 host_sessions unit test shard (parallel with station-host-macos and station-host-macos-build).
   station-host-macos-sessions:
@@ -4315,14 +4523,16 @@ jobs:
           printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
           chmod +x "$cc_wrap"
           compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          shell_key=$(node scripts/native.ts key shell-apple-station darwin-arm64)
           pionc_sha=$(shasum -a 256 "$compiler" | awk '{print $1}')
           [ "${#toolchain_rev}" -eq 40 ] || { echo "::error::invalid host toolchain rev '$toolchain_rev'"; exit 1; }
+          printf '%s' "$shell_key" | grep -Eq '^[0-9a-f]{24}$' || { echo "::error::invalid shell-apple-station key '$shell_key'"; exit 1; }
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$compiler' to key reach cache by"; exit 1; }
           echo "PION_TOOLCHAIN_FILE=$toolchain_file" >> "$GITHUB_ENV"
           echo "PION_HOST_PIONC=$compiler" >> "$GITHUB_ENV"
           # Decoupled from source hashes so PR / merge_group runs can restore the latest main reach snapshot for the
-          # same `(toolchain_rev, pionc_sha)` pair; `cache_prune.pion` collapses `<pionc_sha>-<run_id>-<attempt>`.
-          echo "prefix=pion-station-reach-host-sessions-darwin-arm64-v1-${toolchain_rev}-${pionc_sha}" >> "$GITHUB_OUTPUT"
+          # same `(toolchain_rev, shell_key, pionc_sha)` tuple; `cache_prune.pion` collapses `<shell_key><pionc_sha>-<run_id>-<attempt>`.
+          echo "prefix=pion-station-reach-host-sessions-darwin-arm64-v2-${toolchain_rev}-${shell_key}${pionc_sha}" >> "$GITHUB_OUTPUT"
       - name: Restore host_sessions reach snapshot (PR / merge_group)
         id: reach-cache
         if: runner.environment != 'self-hosted' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')

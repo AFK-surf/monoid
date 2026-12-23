@@ -446,6 +446,33 @@ test("pipeline: station-host-sessions guards external fixtures and static source
   assert.match(guardMatch[1]!, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
 });
 
+test("pipeline: station-host-macos guards external fixtures and static source scanners before --affected-from", () => {
+  const job = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos"]!;
+  const testStep = job.steps!.find((s) => s.name === "Run macOS non-sessions host unit tests")!;
+  const budgetStep = job.steps!.find((s) => s.name === "Check station-host-macos reach save budget (main / workflow_dispatch)")!;
+  const keyStep = job.steps!.find((s) => s.name === "Resolve host compiler and reach key")!;
+  const run = String(testStep.run ?? "");
+  const budget = String(budgetStep.run ?? "");
+  const keyRun = String(keyStep.run ?? "");
+  assert.match(keyRun, /shell_key=\$\(node scripts\/native\.ts key shell-apple-station darwin-arm64\)/);
+  assert.match(keyRun, /pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  assert.match(run, /^set -euo pipefail$/m, "test step fails loudly on missing find paths");
+  assert.match(
+    run,
+    /\[ -s "\$reach_in" \] && \[ -s "\$ext_in" \] && \[ "\$\(cat "\$ext_in"\)" = "\$ext_now" \]/,
+    "affected-from requires both reach.json and matching ext.sha256",
+  );
+  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
+  assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
+  assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
+  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*\{"host_upkeep", "host_plugins"\}\.issubset\(names\)/, "skipped=0 bypass requires both host_upkeep and host_plugins");
+  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*each periodic step has one caller in the station, so none runs twice/);
+  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*parity\(storage-classes\): every top-level name Pion station joins onto <data> is registered in STORAGE_MANIFEST/);
+  assert.match(run, /if \[ "\$run_guards" -eq 1 \]; then[\s\S]*connect \(1\): the runtime listens on nothing: no listener in host_plugins, no import of one in a connect's module/);
+  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 2/, "host_upkeep guard fails closed if fewer than 2 tests run");
+  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 1/, "host_plugins guard fails closed if fewer than 1 test runs");
+});
+
 test("put-*: each waits for its own part's chain alone, never for another part's", () => {
   assert.doesNotMatch(pipeline, /^  put:\n/m, "no one put for every part");
   assert.deepEqual([...pipeline.matchAll(/^  (put-[\w-]+):\n/gm)].map((m) => m[1]).sort(), Object.keys(PUTS).sort());
