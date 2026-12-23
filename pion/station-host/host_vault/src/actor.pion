@@ -161,7 +161,7 @@ fn VaultHandover::try_legacy_copy(self : VaultHandover, db : sql_db::Db, retire 
 }
 
 fn write_indexes(path : String, handover : VaultHandover, previous_gone : Bool, queue : Channel[String], done_box : host_runtime::Mailbox[PrepareDone], ready : Channel[Bool]) -> Unit {
-  let db = match sql_db::Db::create(path, wait_ms=2000) {
+  let db = match if sql_db::file_id_of(path).is_some() { sql_db::Db::attach(path, wait_ms=2000) } else { sql_db::Db::create(path, wait_ms=2000) } {
     Ok(db) => db
     Err(_) => {
       let _ = ready.send(false)

@@ -5,6 +5,7 @@
 // single-session `run_opened_view_session`, `threads.project`/`threads.home` rebuilds,
 // 15 s external-writer `PRAGMA data_version` detection, and bounds/ring-overflow/old-schema fallback.
 import "base_codec"
+import "builders_search"
 import "jscase"
 import "readops_chats"
 import "readops_core"
@@ -888,6 +889,132 @@ test "search_chats_cache: uncached fallback matches cache across every field, cr
   ]
   for q in large_queries {
     let _ = scc_oracle_check(db, scc_args([("query", base_codec::json_str(q.1))]), SCC_NOW, q.0)
+  }
+  db.close()
+}
+
+test "search_chats_cache: concurrent gen bump during cold fill avoids waiter fallback scans" (w : World) {
+  station_sys::set_world(w)
+  // Run both interleavings:
+  // mode 0 (Race 1): waiters capture gen 31 before writer bumps to 32 while leader fills 31.
+  // mode 1 (Race 2): writer bumps to 32 first, then waiters capture gen 32 behind leader filling 31.
+  for mode in 0..<2 {
+    let tag = if mode == 0 { "scc-bump-r1" } else { "scc-bump-r2" }
+    let next_title = if mode == 0 { "deploy-32-r1" } else { "deploy-32-r2" }
+    let (path, db) = scc_db(w, tag)
+    let writer = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let entered : Channel[Bool] = Channel::new(1)
+    let release : Channel[Bool] = Channel::new(1)
+    let scans = AtomicInt::new(0)
+    let leader_ok = AtomicInt::new(0)
+    let waiters_ok = AtomicInt::new(0)
+    let leader_title = "Deploy Pipeline"
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+        let paused = AtomicInt::new(0)
+        reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+          if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+            let _ = scans.fetch_add(1)
+            if sql.contains("typeof(t.project)") && paused.fetch_add(1) == 0 {
+              let _ = entered.send(true)
+              debug_assert(release.recv_timeout(10000L) == Ok(Some(true)), "release leader")
+            }
+          }
+        }))
+        match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+          Ok(v) => {
+            let body = sql_db::stringify_json(v)
+            if body.contains(leader_title) && !body.contains(next_title) { let _ = leader_ok.fetch_add(1) }
+          }
+          Err(e) => panic(readops_core::read_error_message(e))
+        }
+        reader.close()
+      })
+      debug_assert(entered.recv_timeout(10000L) == Ok(Some(true)), "leader entered fill")
+      if mode == 1 {
+        scc_ok(writer.run("UPDATE threads SET title = ?1 WHERE id = 101", [base_codec::json_str(next_title)]), "bump before waiters")
+      }
+      for _ in 0..<5 {
+        spawn(s, fn() -> Unit {
+          let reader = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+          reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+            if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+              let _ = scans.fetch_add(1)
+            }
+          }))
+          match readops_chats::search_chat_list_at(reader, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW) {
+            Ok(v) => {
+              let body = sql_db::stringify_json(v)
+              if body.contains(next_title) && !body.contains(leader_title) { let _ = waiters_ok.fetch_add(1) }
+            }
+            Err(e) => panic(readops_core::read_error_message(e))
+          }
+          reader.close()
+        })
+      }
+      let mut spins = 0
+      while readops_chats::search_chats_waiter_count() < 5 && spins < 2000 {
+        sleep_ms(w, 1)
+        spins += 1
+      }
+      debug_assert(readops_chats::search_chats_waiter_count() == 5, tag + " waiters parked: " + readops_chats::search_chats_waiter_count().to_string())
+      if mode == 0 {
+        scc_ok(writer.run("UPDATE threads SET title = ?1 WHERE id = 101", [base_codec::json_str(next_title)]), "bump while waiters parked")
+      }
+      let _ = release.send(true)
+    })
+    debug_assert(leader_ok.load() == 1, tag + " leader saw snapshot")
+    debug_assert(scans.load() == 2, tag + " expected 2 fills (no fallback storm), got " + scans.load().to_string())
+    debug_assert(waiters_ok.load() == 5, tag + " waiters saw bumped row: " + waiters_ok.load().to_string())
+    writer.close()
+    db.close()
+  }
+}
+
+test "search_chats_cache: non-shared sidecar and usage_counter DDLs keep shared generations unchanged" (w : World) {
+  station_sys::set_world(w)
+  let (_, db) = scc_db(w, "scc-non-shared-ddl")
+  // Install usage_counter in the four-column pre-timed_v shape so ALTER TABLE executes the real DDL.
+  match db.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,files INTEGER NOT NULL,bytes INTEGER NOT NULL)") {
+    Ok(_) => ()
+    Err(e) => panic("usage_counter create: " + e.message)
+  }
+  let og0 = sql_db::outflow_chats_write_gen()
+  let vg0 = sql_db::opened_view_write_gen()
+  let pg0 = sql_db::thread_project_write_gen()
+  match builders_search::ensure_sidecar_epoch_installed(db) {
+    Ok(_) => ()
+    Err(e) => panic("ensure_sidecar_epoch_installed: " + e)
+  }
+  debug_assert(sql_db::outflow_chats_write_gen() == og0, "sidecar epoch kept outflow_gen")
+  debug_assert(sql_db::opened_view_write_gen() == vg0, "sidecar epoch kept opened_gen")
+  debug_assert(sql_db::thread_project_write_gen() == pg0, "sidecar epoch kept proj_gen")
+  match db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0;") {
+    Ok(_) => ()
+    Err(e) => panic("usage_counter alter: " + e.message)
+  }
+  debug_assert(sql_db::outflow_chats_write_gen() == og0, "usage_counter timed_v kept outflow_gen")
+  debug_assert(sql_db::opened_view_write_gen() == vg0, "usage_counter timed_v kept opened_gen")
+  debug_assert(sql_db::thread_project_write_gen() == pg0, "usage_counter timed_v kept proj_gen")
+  // Unknown or altered DDLs must still bump all shared generations (fail-open).
+  let shared = [
+    "CREATE TABLE IF NOT EXISTS search_sidecar_epoch_extra (id INTEGER PRIMARY KEY)",
+    "ALTER TABLE usage_counter ADD COLUMN other INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE threads ADD COLUMN extra_col INTEGER",
+    "CREATE TRIGGER IF NOT EXISTS bad_t AFTER DELETE ON entries BEGIN DELETE FROM threads; END",
+  ]
+  for sql in shared {
+    let og = sql_db::outflow_chats_write_gen()
+    let vg = sql_db::opened_view_write_gen()
+    let pg = sql_db::thread_project_write_gen()
+    match db.exec(sql) {
+      Ok(_) => ()
+      Err(e) => panic("shared ddl " + sql + ": " + e.message)
+    }
+    debug_assert(sql_db::outflow_chats_write_gen() > og, "outflow_gen bumped: " + sql)
+    debug_assert(sql_db::opened_view_write_gen() > vg, "opened_gen bumped: " + sql)
+    debug_assert(sql_db::thread_project_write_gen() > pg, "proj_gen bumped: " + sql)
   }
   db.close()
 }

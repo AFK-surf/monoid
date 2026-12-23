@@ -379,7 +379,7 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
   if self.note_snapshot_sql(sql, sqlite_readonly) { return }
   // After binding, every autocommit writer steps next (including streaming RETURNING).
   // Budget probes that only prepare a write run inside a transaction.
-  if !sqlite_readonly && self.raw.autocommit() {
+  if !sqlite_readonly && self.raw.autocommit() && !is_non_shared_ddl(sql) {
     let touches = match sql_write_target_table(sql) {
       Some(tbl) => sessions_conv_write_touches(tbl, sql)
       None => true
