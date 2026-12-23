@@ -33,7 +33,7 @@ pub fn Sql::in_soon_tx[T](
       SqlResult::Err(e) => return SqlResult::Err(e)
       SqlResult::Ok(true) => return f(Burst::in_step(self))
       SqlResult::Ok(false) =>
-      match self.exec_now("BEGIN IMMEDIATE") {
+      match self.exec_now("BEGIN IMMEDIATE", materialize=false) {
         SqlResult::Err(e) => return SqlResult::Err(e)
         SqlResult::Ok(_) => {
           self.soon_open = true
@@ -102,10 +102,12 @@ fn Sql::do_rollback_soon(self : Sql) -> Unit {
   self.soon_open = false
   self.soon_before_commit.clear()
   self.savepoint_owners.clear()
+  self.savepoint_flags.clear()
+  self.unmaterialized_sp = 0
   self.savepoint_depth = 0
   self.stop_soon_timer()
   self.soon_losses += 1L
-  let _ = self.exec_now("ROLLBACK")
+  let _ = self.exec_now("ROLLBACK", materialize=false)
   self.run_savepoint_undo(1)
 }
 
@@ -198,9 +200,11 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   self.stop_soon_timer()
   // (each write of the batch advanced the generation as it was written; its commit shows nothing new on this handle,
   // so what was read and shared since, a page's first value among it, stands)
-  match self.exec_now("COMMIT", seen=false) {
+  match self.exec_now("COMMIT", seen=false, materialize=false) {
     SqlResult::Ok(_) => {
       self.savepoint_owners.clear()
+      self.savepoint_flags.clear()
+      self.unmaterialized_sp = 0
       self.savepoint_depth = 0
       self.savepoint_undo.clear()
       self.soon_commits += 1L

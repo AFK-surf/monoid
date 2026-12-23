@@ -1,0 +1,307 @@
+// Wave 2 #150 end-to-end verification on real SQLite ClientCore + StationEvents (lossless lazy SAVEPOINT):
+//   - zero-write staged `event: thread` (`letters_told`) skips SAVEPOINT (0/0/0);
+//   - writing bursts materialize 1 SAVEPOINT for lossless rollback isolation (user drafts,
+//     `inbox.keep`, prior `s1`, and `heard` survive a later `event: session` failure with `soon_losses == 0`);
+//   - rolling back an unmaterialized staged thread write invalidates `ThreadRead` cache.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn w207_meter_sp(json : String) -> (Int64, Int64, Int64) {
+  let root = match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("w207: bad meter json: " + e)
+  }
+  match base_codec::json_get(root, "other") {
+    Some(o) =>
+    match base_codec::json_get(o, "calls") {
+      Some(base_codec::Json::Num(n, _)) =>
+      if !(n == 0.0) {
+        panic("w207: meter spill (other.calls=" + n.to_string() + "): " + json)
+      }
+      _ => panic("w207: missing numeric other.calls: " + json)
+    }
+    None => panic("w207: missing meter other: " + json)
+  }
+  let entries = match base_codec::json_get(root, "entries") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("w207: missing meter entries: " + json)
+  }
+  let mut sp = 0L
+  let mut rel = 0L
+  let mut rb = 0L
+  for e in entries {
+    let calls = match base_codec::json_get(e, "calls") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => panic("w207: missing numeric calls in meter entry: " + json)
+    }
+    match base_codec::json_get(e, "text") {
+      Some(base_codec::Json::Str("SAVEPOINT ?")) => sp += calls
+      Some(base_codec::Json::Str("RELEASE SAVEPOINT ?")) => rel += calls
+      Some(base_codec::Json::Str("ROLLBACK TO SAVEPOINT ?")) => rb += calls
+      _ => ()
+    }
+  }
+  (sp, rel, rb)
+}
+
+fn w207_session_event(id : String, key : String, title : String, at : Int) -> wire::Event {
+  wire::Event::{
+    id: Some(id),
+    name: "session",
+    data: "{\"key\":\"" + key + "\",\"title\":\"" + title + "\",\"lastActiveAt\":" + at.to_string() + ",\"agents\":[]}",
+  }
+}
+
+fn w207_count_rows(db : sql::Sql, query : String) -> Int {
+  sql::col_int(mt_rows(db, query)[0], 0)
+}
+
+fn w207_assert_zero_sp(label : String) -> Unit {
+  let (sp, rel, rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(sp == 0L && rel == 0L && rb == 0L, label + ": expected 0/0/0 savepoint ops, got " + sp.to_string() + "/" + rel.to_string() + "/" + rb.to_string())
+}
+
+test "w207 hot ClientCore and StationEvents paths skip redundant SAVEPOINTs and keep heard/data exact" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w207-e2e")
+  let db = core.db
+  let ev = core.events
+  ev.set_mirror_commit_timer(mirror_commit_timer(rt))
+  ev.set_heard_commit_timer(heard_commit_timer(rt))
+  letters_seed(db)
+
+  // Seed legacy listed=1 session row (no `list` row yet), profile pace row, and listed chat_row.
+  prb_exec(db, "INSERT INTO session(station, key, listed, ord, summary) VALUES ('ws/a', 's_legacy', 1, 0.0, '{\"key\":\"s_legacy\"}')")
+  let pace_held = pwa_first(core, OR_ST, pwa_view(1, 1000))
+  lr_put(db, 77, "listed")
+  let _ = csp_list(db, core.rows_memo, views::ViewerMarks::new("lin@example.com"), "Station A")
+  wpk_ok(db.flush_soon(), "seed flush")
+
+  // 1) First event: session with cold list_known=None opens soon_tx and materializes 1 savepoint (writes `list` + `session`).
+  let _ = sqlite_ffi::take_meter_json()
+  wpk_ok(ev.apply_sse_batch([w207_session_event("abc1.10", "s0", "Seed", 100)]), "cold root session")
+  wpk_must(db.has_soon_open(), "soon_tx remains open after root session")
+  wpk_must(ev.rd.hot_sessions.list_known == Some(true), "list_known warmed by cold session")
+  let (root_sp, root_rel, root_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(root_sp == 1L && root_rel == 1L && root_rb == 0L, "cold root session materializes 1 savepoint, got " + root_sp.to_string() + "/" + root_rel.to_string() + "/" + root_rb.to_string())
+
+  // 2) Cold list_known=None while soon_tx is already open safely falls back (materializes savepoint).
+  ev.rd.hot_sessions.clear()
+  let _ = sqlite_ffi::take_meter_json()
+  wpk_ok(ev.apply_sse_batch([w207_session_event("abc1.11", "s1", "ColdInner", 101)]), "cold inner session")
+  wpk_must(ev.rd.hot_sessions.list_known == Some(true), "list_known re-warmed")
+  let (cold_sp, cold_rel, cold_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(cold_sp == 1L && cold_rel == 1L && cold_rb == 0L, "cold nested session fell back to 1 savepoint, got " + cold_sp.to_string() + "/" + cold_rel.to_string() + "/" + cold_rb.to_string())
+
+  // 3) Consecutive warm event: session (list_known == Some(true)) materializes 1 savepoint each (lossless isolation).
+  let _ = sqlite_ffi::take_meter_json()
+  for i in 0..<5 {
+    let id = "abc1." + (12 + i).to_string()
+    let key = "sw" + i.to_string()
+    wpk_ok(ev.apply_sse_batch([w207_session_event(id, key, "Warm" + i.to_string(), 110 + i)]), "warm session " + i.to_string())
+  }
+  let (warm_sp, warm_rel, warm_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(warm_sp == 5L && warm_rel == 5L && warm_rb == 0L, "5 warm sessions materialize 1 savepoint each, got " + warm_sp.to_string() + "/" + warm_rel.to_string() + "/" + warm_rb.to_string())
+
+  // 4) Single event: chat-changed (writes attachmentPending/11) materializes 1 savepoint.
+  let _ = sqlite_ffi::take_meter_json()
+  wpk_ok(ev.apply_sse_batch([wire::Event::{ id: Some("abc1.17"), name: "chat-changed", data: "{\"id\":\"sw0\",\"thread\":11}" }]), "chat-changed")
+  let (cc_sp, cc_rel, cc_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(cc_sp == 1L && cc_rel == 1L && cc_rb == 0L, "chat-changed materializes 1 savepoint, got " + cc_sp.to_string() + "/" + cc_rel.to_string() + "/" + cc_rb.to_string())
+
+  // 5) event: thread via log_put_letters_soon (0 eager SQLite writes) -> 0 SAVEPOINT / 0 RELEASE.
+  let start_letters = sh.ran.length()
+  let _ = sqlite_ffi::take_meter_json()
+  core.letters_told(OR_ST, cws_letters_payload(11, 2, 2))
+  core.letters_told(OR_ST, cws_letters_payload(11, 3, 3))
+  wpk_must(w193_count_substr(sh, start_letters, "INSERT OR REPLACE INTO letter") == 0, "letters stay staged in memory")
+  w207_assert_zero_sp("letters_told staged")
+
+  // 6) put_workspace_pref_soon materializes 1 savepoint.
+  let _ = sqlite_ffi::take_meter_json()
+  wpk_ok(core.put_workspace_pref_soon("ws", "theme", "\"dark\""), "put_workspace_pref_soon")
+  let (pref_sp, pref_rel, pref_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(pref_sp == 1L && pref_rel == 1L && pref_rb == 0L, "put_workspace_pref_soon materializes 1 savepoint, got " + pref_sp.to_string() + "/" + pref_rel.to_string() + "/" + pref_rb.to_string())
+
+  // 7) write_profile_pace_now meta-only update materializes 1 savepoint.
+  pace_held.etag = "e1"
+  pace_held.rev = "r1"
+  pace_held.last_written_at = None
+  let _ = sqlite_ffi::take_meter_json()
+  core.write_profile_pace_now(OR_ST, pace_held)
+  let (pace_sp, pace_rel, pace_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(pace_sp == 1L && pace_rel == 1L && pace_rb == 0L, "update_profile_pace_meta_in_burst materializes 1 savepoint, got " + pace_sp.to_string() + "/" + pace_rel.to_string() + "/" + pace_rb.to_string())
+
+  // 8) flush_listed_rows_soon inside an already-open soon_tx materializes 1 savepoint (`lr_put` above uses bare `db.run`).
+  lr_put(db, 78, "listed2")
+  let _ = csp_list(db, core.rows_memo, views::ViewerMarks::new("lin@example.com"), "Station A")
+  wpk_ok(core.put_workspace_pref_soon("ws", "pre_list", "\"1\""), "open soon_tx before flush_listed")
+  let _ = sqlite_ffi::take_meter_json()
+  core.flush_listed_rows_soon()
+  let (list_sp, list_rel, list_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(list_sp == 1L && list_rel == 1L && list_rb == 0L, "flush_listed_rows_soon materializes 1 savepoint, got " + list_sp.to_string() + "/" + list_rel.to_string() + "/" + list_rb.to_string())
+
+  // 9) prefs_doc_put overlay compaction (2 writes: put prefs + del prefs:overlay) stays safe on cache_step_in_soon_tx.
+  db.verified_tables.set("station_overview_field", true)
+  let base_raw = "{\"appearance\":\"dark\",\"pad\":\"" + w174_text(4200) + "\"}"
+  let ov_raw = "{\"appearance\":\"light\"}"
+  let _ = wpk_ok(store::put_account_doc(db, "prefs", base_raw), "seed prefs base")
+  let _ = wpk_ok(store::put_account_doc(db, "prefs:overlay", ov_raw), "seed prefs overlay")
+  let compact_doc = base_codec::json_obj([
+    ("appearance", base_codec::json_str("light")),
+    ("pad", base_codec::json_str(w174_text(4200))),
+    ("onlyMine", base_codec::json_bool(true)),
+  ])
+  wpk_ok(core.prefs_doc_put(compact_doc, true), "prefs_doc_put compaction")
+  wpk_must(db.has_soon_open(), "prefs_doc_put kept soon_tx open")
+
+  // Flush and verify durable state + heard watermark on a fresh connection.
+  wpk_ok(db.flush_soon(), "final flush")
+  let other = prb_open(sh, "w207-e2e")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM session WHERE station = 'ws/a'") == 8, "legacy + 7 sessions durable")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM list WHERE station = 'ws/a' AND list = 'sessions'") == 1, "sessions list row durable")
+  wpk_must(store::heard_read(other, "ws", ev.heard_address()) == Some("abc1.17"), "heard watermark == abc1.17")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM letter WHERE station = 'ws/a' AND thread = 11") == 2, "2 letters durable")
+  wpk_must(wpk_ok(store::get_workspace_pref(other, "ws", "theme"), "read pref") == Some("\"dark\""), "pref durable")
+  wpk_must(pwa_kept_etag(other, OR_ST) == "e1", "pace etag updated")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM chat_row WHERE station = 'ws/a'") >= 2, "chat_row durable")
+  wpk_must(wpk_ok(store::get_account_doc(other, "prefs:overlay"), "overlay gone").is_none(), "prefs overlay compacted")
+  wpk_must(wpk_ok(store::get_account_doc(other, "prefs"), "prefs saved").unwrap_or("").contains("onlyMine"), "prefs doc persisted")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM station WHERE address = 'ws/a' AND kind = 'memory\nattachmentPending/11'") == 1, "chat-changed doc durable")
+  other.close()
+  db.close()
+  sh.dispose()
+}
+
+fn pwa_kept_etag(db : sql::Sql, st : String) -> String {
+  match store::get_profile_pace_head(db, st) {
+    sql::SqlResult::Ok(Some(row)) => row.etag
+    _ => panic("w207: missing profile_pace head")
+  }
+}
+
+test "w207 SQL error injection preserves soon_tx isolation, heard watermark, and hot_sessions" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fail_sess = [false]
+  let fail_key = [""]
+  seed_empty_account(sh, "w207-err")
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if fail_sess[0] && (op == "sql.run" || op == "sql.run_typed") && j_str(args, "sql").contains("INTO session") {
+      let raw_params = base_codec::json_stringify(base_codec::json_get(args, "params").unwrap_or(base_codec::json_null()))
+      if fail_key[0].length() == 0 || raw_params.contains(fail_key[0]) {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected session write error" })
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "w207-err"), "open").db
+  let core = ClientCore::new("ws", OR_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let ev = core.events
+  ev.set_mirror_commit_timer(mirror_commit_timer(rt))
+  ev.set_heard_commit_timer(heard_commit_timer(rt))
+
+  // Seed legacy listed=1 row on ws/a (without `list` row) so cold session warms list_known=Some(true).
+  prb_exec(db, "INSERT INTO session(station, key, listed, ord, summary) VALUES ('ws/a', 's_legacy', 1, 0.0, '{\"key\":\"s_legacy\"}')")
+  prb_exec(db, "INSERT INTO session(station, key, listed, ord, summary) VALUES ('ws/b', 'sb_legacy', 1, 0.0, '{\"key\":\"sb_legacy\"}')")
+
+  // Warm session s0 and flush.
+  wpk_ok(ev.apply_sse_batch([w207_session_event("abc1.20", "s0", "Base", 100)]), "base session")
+  wpk_ok(db.flush_soon(), "base flush")
+  wpk_must(store::heard_read(db, "ws", ev.heard_address()) == Some("abc1.20"), "base heard == abc1.20")
+
+  // Start new batch with s1 (heard=abc1.21) plus an uncommitted user pref write, warming list_known=Some(true).
+  wpk_ok(ev.apply_sse_batch([w207_session_event("abc1.21", "s1", "Keep", 101)]), "s1")
+  wpk_ok(core.put_workspace_pref_soon("ws", "draft", "\"d1\""), "draft d1")
+  wpk_must(db.has_soon_open() && ev.rd.hot_sessions.list_known == Some(true), "soon open and list_known warm")
+
+  // 1) Inject failure on warm event: session s2:
+  //    lossless Pillar 1 + Pillar 2 rolls back ONLY s2 via 1 savepoint (`s1`, `draft=d1`, and `heard=abc1.21` survive with 0 losses).
+  fail_sess[0] = true
+  fail_key[0] = "s2"
+  let _ = sqlite_ffi::take_meter_json()
+  let losses_before_s2 = db.soon_rollback_count()
+  let s2_res = ev.apply_sse_batch([w207_session_event("abc1.22", "s2", "FailWarm", 102)])
+  fail_sess[0] = false
+  let (s2_sp, s2_rel, s2_rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(s2_sp == 1L && s2_rel == 1L && s2_rb == 1L, "failed warm session rolls back via 1 savepoint, got " + s2_sp.to_string() + "/" + s2_rel.to_string() + "/" + s2_rb.to_string())
+  wpk_must(s2_res is sql::SqlResult::Err(_), "warm session fail")
+  // `clear_overview_baselines()` deletes `sync_tag` outside `in_soon_tx`, committing the surviving batch (`s1`, `draft=d1`, `heard=abc1.21`) with 0 losses.
+  wpk_must(db.soon_rollback_count() == losses_before_s2, "warm failure kept 0 soon_losses")
+  wpk_must(w207_count_rows(db, "SELECT count(*) FROM session WHERE station = 'ws/a' AND key = 's1'") == 1, "s1 survived s2 failure")
+  wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", "draft"), "read draft") == Some("\"d1\""), "draft d1 survived s2 failure")
+  wpk_must(w207_count_rows(db, "SELECT count(*) FROM session WHERE key = 's2'") == 0, "s2 rolled back")
+  wpk_must(store::heard_read(db, "ws", ev.heard_address()) == Some("abc1.21"), "heard stayed at abc1.21 after s2 failure")
+
+  // 2) Inject failure on cold list_known=None session (write #1 INTO list succeeds, write #2 INTO session fails):
+  //    construct `fresh_ev` before advancing `s1b` so `ClientCore::new` doesn't flush `s1`/`d1`,
+  //    then lazy savepoint materializes and rolls back both writes on ws/b.
+  let fresh_ev = ClientCore::new("ws", "ws/b", rt, db, SimStation::new(rt).transport(), fn() -> Unit {}).events
+  fresh_ev.set_mirror_commit_timer(mirror_commit_timer(rt))
+  fresh_ev.set_heard_commit_timer(heard_commit_timer(rt))
+  wpk_ok(ev.apply_sse_batch([w207_session_event("abc1.23", "s1b", "KeepB", 102)]), "s1b")
+  wpk_must(db.has_soon_open(), "soon_tx open before cold failure")
+  let losses_before_cold = db.soon_rollback_count()
+  fail_sess[0] = true
+  fail_key[0] = "sb0"
+  let _ = sqlite_ffi::take_meter_json()
+  wpk_must(fresh_ev.apply_sse_batch([w207_session_event("abc1.30", "sb0", "FailCold", 103)]) is sql::SqlResult::Err(_), "cold session fail")
+  fail_sess[0] = false
+  let (sp, rel, rb) = w207_meter_sp(sqlite_ffi::take_meter_json())
+  wpk_must(sp == 1L && rel == 1L && rb == 1L, "cold multi-write failure rolled back via 1 savepoint, got " + sp.to_string() + "/" + rel.to_string() + "/" + rb.to_string())
+  wpk_must(db.soon_rollback_count() == losses_before_cold, "cold multi-write failure did not roll back outer soon_tx")
+  wpk_must(w207_count_rows(db, "SELECT count(*) FROM list WHERE station = 'ws/b' AND list = 'sessions'") == 0, "ws/b list write rolled back")
+
+  // Verify fresh connection state: s0, s1, s1b, and draft=d1 durable; s2/sb0 absent; heard stopped at abc1.23.
+  let _ = wpk_ok(db.flush_soon(), "flush surviving")
+  let other = prb_open(sh, "w207-err")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM session WHERE station = 'ws/a' AND key IN ('s0', 's1', 's1b')") == 3, "s0, s1, and s1b durable")
+  wpk_must(wpk_ok(store::get_workspace_pref(other, "ws", "draft"), "read draft") == Some("\"d1\""), "uncommitted draft d1 survived s2 failure")
+  wpk_must(w207_count_rows(other, "SELECT count(*) FROM session WHERE key IN ('s2', 'sb0')") == 0, "rolled-back sessions absent")
+  wpk_must(store::heard_read(other, "ws", ev.heard_address()) == Some("abc1.23"), "heard stopped at abc1.23")
+  other.close()
+  db.close()
+  sh.dispose()
+}
+
+test "w207 P1-4 rolling back unmaterialized staged thread write invalidates ThreadRead cache" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w207-p14")
+  let db = core.db
+  letters_seed(db)
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let prev = "{\"id\":11,\"surface\":\"chat\",\"letters\":1}"
+  let stale = "{\"id\":11,\"surface\":\"chat\",\"letters\":99}"
+  let _ = wpk_ok(sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = wpk_ok(b.begin(), "open soon batch")
+    store::put_thread_json_soon(b, OR_ST, 11, prev)
+  }), "stage prev")
+  wpk_must(db.has_soon_open(), "soon_tx must be open with prev staged")
+  let _ = sqlite_ffi::take_meter_json()
+  let held_box : Array[Option[store::ThreadRead]] = [None]
+  let rb_res = sql::Burst::new(db).in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::put_thread_json_soon(b, OR_ST, 11, stale), "stage stale")
+    let seen = wpk_ok(store::read_thread(db, OR_ST, 11), "read stale")
+    let seen_json = match seen.rec { Some(r) => r.json; None => "" }
+    wpk_must(seen_json == stale, "read inside burst sees stale")
+    held_box[0] = Some(seen)
+    sql::SqlResult::Err(shell::ShellError::{ message: "rollback staged" })
+  })
+  wpk_must(rb_res is sql::SqlResult::Err(_), "staged burst must fail")
+  w207_assert_zero_sp("P1-4 unmaterialized staged rollback")
+  let after = wpk_ok(store::read_thread(db, OR_ST, 11, held=held_box[0]), "read after rollback")
+  let after_json = match after.rec { Some(r) => r.json; None => "" }
+  wpk_must(after_json == prev, "P1-4 read_thread must return prev instead of rolled-back stale cache")
+  db.close()
+  sh.dispose()
+}

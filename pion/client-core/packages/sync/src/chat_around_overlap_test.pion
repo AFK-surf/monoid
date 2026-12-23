@@ -32,51 +32,158 @@ fn quote_trace(name : String, ran : Array[String], start : Int) -> Unit {
 }
 
 // The station contact can commit before this page. The window can read the same range after it.
-fn quote_check_range(ran : Array[String], start : Int, expected : String) -> Unit {
+fn quote_range_check(ran : Array[String], start : Int, expected : String) -> Option[String] {
   let range_sql = "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
   let ops : Array[String] = []
+  let sp_stack : Array[String] = []
+  let page_write_depths : Array[Int] = []
   let mut opened = false
+  let mut tx_open = false
   let mut page = false
+  let mut page_depth = -1
+  let mut released_page = false
+  let mut released_depth = -1
   let mut reads = 0
   for i in start..<ran.length() {
     let stmt = ran[i]
     if stmt == "BEGIN IMMEDIATE" {
-      ch_must(!opened, "nested transaction")
+      if tx_open || opened { return Some("nested transaction") }
+      tx_open = true
       opened = true
+      sp_stack.clear()
+      page_write_depths.clear()
     } else if stmt.starts_with("SAVEPOINT ") {
+      sp_stack.push(stmt.slice(10, stmt.length()))
       opened = true
+      if page && page_write_depths.length() == 0 {
+        page_depth = sp_stack.length()
+      }
     } else if stmt.starts_with("RELEASE SAVEPOINT ") {
-      if page {
-        ops.push("COMMIT")
+      let name = stmt.slice(18, stmt.length())
+      let mut idx = sp_stack.length() - 1
+      while idx >= 0 && sp_stack[idx] != name {
+        idx -= 1
+      }
+      if idx < 0 { return Some("unknown savepoint: " + name) }
+      while sp_stack.length() > idx {
+        let _ = sp_stack.pop()
+      }
+      let new_depth = sp_stack.length()
+      for k in 0..<page_write_depths.length() {
+        if page_write_depths[k] > new_depth {
+          page_write_depths[k] = new_depth
+        }
+      }
+      if page && page_depth > new_depth {
         page = false
+        released_page = true
+        released_depth = new_depth
+      } else if released_page && released_depth > new_depth {
+        released_depth = new_depth
       }
-      opened = false
+      opened = sp_stack.length() > 0
     } else if stmt == "COMMIT" || stmt == "ROLLBACK" || stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
-      if stmt == "COMMIT" && !opened && reads > 0 && !page {
+      if stmt.starts_with("ROLLBACK TO SAVEPOINT ") {
+        let name = stmt.slice(22, stmt.length())
+        let mut idx = sp_stack.length() - 1
+        while idx >= 0 && sp_stack[idx] != name {
+          idx -= 1
+        }
+        if idx < 0 { return Some("unknown savepoint: " + name) }
+        let target_depth = idx + 1
+        while sp_stack.length() > target_depth {
+          let _ = sp_stack.pop()
+        }
+        if !(reads == 0 || opened || tx_open) { return Some("duplicate transaction end") }
+        if page || released_page {
+          if page_write_depths.length() > 0 {
+            let mut rolled = 0
+            let mut kept = 0
+            for d in page_write_depths {
+              if d >= target_depth { rolled += 1 } else { kept += 1 }
+            }
+            if rolled > 0 && kept > 0 {
+              return Some("partial page rollback")
+            }
+            if rolled > 0 {
+              ops.push("ROLLBACK")
+              page = false
+              page_depth = -1
+              released_page = false
+              released_depth = -1
+              page_write_depths.clear()
+            }
+          } else if (page && page_depth >= target_depth) || (released_page && released_depth >= target_depth) {
+            ops.push("ROLLBACK")
+            page = false
+            page_depth = -1
+            released_page = false
+            released_depth = -1
+          }
+        }
+        opened = sp_stack.length() > 0
         continue
       }
-      if stmt == "ROLLBACK" && !opened && reads > 0 && !page && ops.length() > 0 && ops[ops.length() - 1] == "COMMIT" {
-        ops[ops.length() - 1] = "ROLLBACK"
+      if stmt == "COMMIT" && released_page {
+        if !tx_open { return Some("commit without open transaction") }
+        ops.push("COMMIT")
+        released_page = false
+        released_depth = -1
+        page_write_depths.clear()
+        tx_open = false
+        opened = false
+        sp_stack.clear()
         continue
       }
-      ch_must(reads == 0 || opened, "duplicate transaction end")
-      if page { ops.push(if stmt.starts_with("ROLLBACK TO SAVEPOINT ") { "ROLLBACK" } else { stmt }) }
+      if stmt == "ROLLBACK" && released_page {
+        if !tx_open { return Some("rollback without open transaction") }
+        ops.push("ROLLBACK")
+        released_page = false
+        released_depth = -1
+        page_write_depths.clear()
+        tx_open = false
+        opened = false
+        sp_stack.clear()
+        continue
+      }
+      if !(reads == 0 || opened || tx_open) { return Some("duplicate transaction end") }
+      if page { ops.push(stmt) }
       page = false
+      page_depth = -1
+      page_write_depths.clear()
       opened = false
-    } else if opened && stmt == range_sql {
-      ch_must(i > start && (ran[i - 1] == "BEGIN IMMEDIATE" || ran[i - 1].starts_with("SAVEPOINT ")), "range under write lock")
+      tx_open = false
+      sp_stack.clear()
+    } else if stmt == range_sql {
+      if !tx_open { return Some("range under write lock") }
       reads += 1
       page = true
+      page_depth = sp_stack.length()
+      page_write_depths.clear()
     } else if stmt.starts_with("INSERT OR REPLACE INTO entry_preview ") {
-      ch_must(page, "original outside the range transaction")
+      if !page { return Some("original outside the range transaction") }
+      page_write_depths.push(sp_stack.length())
       ops.push("preview")
     } else if stmt.starts_with("INSERT OR REPLACE INTO entry ") || stmt == sql_outbox_put() || stmt == sql_outbox_delete() {
-      ch_must(page, "write outside the range transaction")
+      if !page { return Some("write outside the range transaction") }
+      page_write_depths.push(sp_stack.length())
       ops.push(if stmt.starts_with("INSERT OR REPLACE INTO entry ") { "entry" } else if stmt == sql_outbox_put() { "pending" } else { "delete" })
     }
   }
-  ch_must(reads == 1 && !page, "one completed range transaction")
-  ch_must(ops.join(",") == expected, "page operations: " + ops.join(","))
+  if !(reads == 1 && !page && !released_page && !tx_open) {
+    return Some("one completed range transaction: reads=" + reads.to_string() + " page=" + page.to_string() + " released_page=" + released_page.to_string() + " tx_open=" + tx_open.to_string() + " ops=" + ops.join(","))
+  }
+  if ops.join(",") != expected {
+    return Some("page operations: " + ops.join(","))
+  }
+  None
+}
+
+fn quote_check_range(ran : Array[String], start : Int, expected : String) -> Unit {
+  match quote_range_check(ran, start, expected) {
+    None => ()
+    Some(err) => ch_must(false, err)
+  }
 }
 
 fn quote_events(core : ClientCore) -> (String, String) {
@@ -132,6 +239,7 @@ test "chat.around overlap writes only new or byte-different rows of a sparse pag
   let start = sh.ran.length()
   remote.answer("GET", pt_unanswered(remote), 200, quote_test_page("27", [a, b, hit, changed, end]))
   quote_test_result(core, 1, "27")
+  ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush sparse page")
   quote_trace("sparse", sh.ran, start)
   ch_must(quote_puts(sh.ran, start) == (3, 2), "two identical rows must not be replaced")
   quote_check_range(sh.ran, start, "entry,entry,COMMIT")
@@ -319,6 +427,8 @@ test "chat.around overlap compares preview markers and commits the original with
     let result = core.events.apply_thread_entries(8, page, around_found=true)
     if fail {
       core.events.set_mirror_commit_timer(mirror_commit_timer(rt))
+    } else {
+      ch_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush page")
     }
     quote_trace("preview", sh.ran, start)
     quote_check_range(sh.ran, start, ops)
@@ -358,4 +468,61 @@ test "chat.around overlap compares preview markers and commits the original with
   replay("", "entry,COMMIT", 1, false)
   quote_check_preview(core, sh, "", 0)
   sh.dispose()
+}
+
+test "chat.around overlap quote_check_range tracks outer ROLLBACK TO over released page" {
+  let range_sql = "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n"
+  let reverted = [
+    "BEGIN IMMEDIATE",
+    "SAVEPOINT burst_1",
+    "SAVEPOINT burst_2",
+    range_sql,
+    sql_entry_put(),
+    "RELEASE SAVEPOINT burst_2",
+    "ROLLBACK TO SAVEPOINT burst_1",
+    "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]
+  quote_check_range(reverted, 0, "entry,ROLLBACK")
+  let sibling_rb = [
+    "BEGIN IMMEDIATE",
+    "SAVEPOINT burst_1",
+    "SAVEPOINT burst_2",
+    range_sql,
+    sql_entry_put(),
+    "RELEASE SAVEPOINT burst_2",
+    "SAVEPOINT burst_3",
+    "ROLLBACK TO SAVEPOINT burst_3",
+    "RELEASE SAVEPOINT burst_3",
+    "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]
+  quote_check_range(sibling_rb, 0, "entry,COMMIT")
+  let lazy_reverted = [
+    "BEGIN IMMEDIATE",
+    range_sql,
+    "SAVEPOINT burst_1",
+    sql_entry_put(),
+    "ROLLBACK TO SAVEPOINT burst_1",
+    "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]
+  quote_check_range(lazy_reverted, 0, "entry,ROLLBACK")
+  let partial_rb = [
+    "BEGIN IMMEDIATE",
+    range_sql,
+    "SAVEPOINT burst_1",
+    sql_entry_put(),
+    "SAVEPOINT burst_2",
+    "INSERT OR REPLACE INTO entry_preview (station, thread, n, json) VALUES (?, ?, ?, ?)",
+    "ROLLBACK TO SAVEPOINT burst_2",
+    "RELEASE SAVEPOINT burst_2",
+    "RELEASE SAVEPOINT burst_1",
+    "COMMIT",
+  ]
+  ch_must(quote_range_check(partial_rb, 0, "entry,preview,COMMIT") == Some("partial page rollback"), "partial rollback must fail whole-page check")
+  let unknown_rel = ["BEGIN IMMEDIATE", range_sql, "RELEASE SAVEPOINT missing_sp", "COMMIT"]
+  ch_must(quote_range_check(unknown_rel, 0, "COMMIT") == Some("unknown savepoint: missing_sp"), "unknown RELEASE savepoint must fail")
+  let unknown_rb = ["BEGIN IMMEDIATE", range_sql, "ROLLBACK TO SAVEPOINT missing_sp", "COMMIT"]
+  ch_must(quote_range_check(unknown_rb, 0, "COMMIT") == Some("unknown savepoint: missing_sp"), "unknown ROLLBACK TO savepoint must fail")
 }

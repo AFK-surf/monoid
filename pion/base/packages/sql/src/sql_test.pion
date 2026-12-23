@@ -1726,6 +1726,7 @@ test "Sql::in_soon_tx: auto-rollback rejects follow-up writes, rolls back reopen
   let losses3 = db.soon_rollback_count()
   let b = Burst::new(db)
   let _ = unwrap_sql(b.begin())
+  let _ = unwrap_sql(b.run("INSERT INTO alpha (k) VALUES (?)", params=[base_codec::json_int(2)]))
   db.on_savepoint_rollback(fn() -> Unit { undo_runs[0] += 1 })
   fail_sp_rb[0] = true
   b.rollback()
@@ -2276,5 +2277,97 @@ test "soon + Burst: rollback failure while tx stays active rolls back whole soon
       }
     }
     db.close()
+  }
+}
+
+test "w2-150 lexer classifies plain savepoints and read-only queries safely" {
+  // Quoted semicolons, `$`, and comment markers stay allowed; unquoted `--`, `/*`, `$`, and non-trailing `;` are rejected.
+  if sql_has_unquoted_multi_or_comment("SELECT 'a;b', '$.field', 'it''s -- /* ; */ ok'") { panic("quoted markers must stay allowed") }
+  if sql_has_unquoted_multi_or_comment("SELECT 1;") { panic("single trailing ';' must stay allowed") }
+  if !sql_has_unquoted_multi_or_comment("SELECT $x(--); INSERT INTO alpha (k) VALUES (1)") { panic("$x(--) bypass must be rejected") }
+  if !sql_has_unquoted_multi_or_comment("SELECT $x('); INSERT INTO alpha (k) VALUES (1); SELECT ''") { panic("$x(') bypass must be rejected") }
+  if !sql_has_unquoted_multi_or_comment("/* c */ SELECT 1;") { panic("unquoted block comment must be rejected") }
+  if !sql_has_unquoted_multi_or_comment("SELECT 1 -- comment") { panic("unquoted line comment must be rejected") }
+  if !sql_has_unquoted_multi_or_comment("SELECT 1; INSERT INTO alpha (k) VALUES (2)") { panic("multi-statement query must be rejected") }
+  if !sql_has_unquoted_multi_or_comment("SELECT 'unterminated") { panic("unterminated quote must be rejected") }
+  // P1-3: sql_tx_control rejects prefixed multi-statement strings.
+  if !sql_tx_control("SAVEPOINT burst_1") || !sql_tx_control("RELEASE SAVEPOINT burst_1") || !sql_tx_control("ROLLBACK TO SAVEPOINT burst_1") {
+    panic("plain savepoint control must match")
+  }
+  if sql_tx_control("SAVEPOINT x; INSERT INTO alpha (k) VALUES (1); RELEASE SAVEPOINT x") {
+    panic("chained savepoint exec must not match sql_tx_control")
+  }
+  if sql_tx_control("RELEASE SAVEPOINT x; DROP TABLE alpha") {
+    panic("chained release must not match sql_tx_control")
+  }
+  // sql_is_read_only_query allows pure reads (and EXPLAIN QUERY PLAN over them) and rejects plain EXPLAIN, comments, `$` params, DML RETURNING, and mutating PRAGMAs.
+  if !sql_is_read_only_query("SELECT 1") || !sql_is_read_only_query("SELECT 1;") || !sql_is_read_only_query("SELECT 'a;b', '$.field'") || !sql_is_read_only_query("VALUES (1)") || !sql_is_read_only_query("EXPLAIN QUERY PLAN SELECT 1") || !sql_is_read_only_query("EXPLAIN QUERY PLAN WITH cte AS (SELECT 1) SELECT * FROM cte") {
+    panic("pure reads and EXPLAIN QUERY PLAN SELECT must be read-only")
+  }
+  for bad_ex in ["EXPLAIN PRAGMA query_only=ON", "EXPLAIN SELECT 1", "EXPLAIN QUERY PLAN PRAGMA query_only=ON", "EXPLAIN QUERY PLAN PRAGMA user_version", "EXPLAIN QUERY PLAN INSERT INTO alpha VALUES (1)", "EXPLAIN QUERY PLAN EXPLAIN SELECT 1", "EXPLAIN QUERY PLAN WITH cte AS (SELECT 1) INSERT INTO alpha VALUES (1) RETURNING k"] {
+    if sql_is_read_only_query(bad_ex) {
+      panic("unsafe EXPLAIN must not be classified read-only: " + bad_ex)
+    }
+  }
+  if !sql_is_read_only_query("WITH cte AS (SELECT 1) SELECT * FROM cte") {
+    panic("WITH ... SELECT must be read-only")
+  }
+  if !sql_is_read_only_query("WITH RECURSIVE c(x) AS NOT MATERIALIZED (SELECT 1), d AS MATERIALIZED (SELECT ')' AS s) VALUES (1)") {
+    panic("WITH RECURSIVE ... VALUES must be read-only")
+  }
+  if sql_is_read_only_query("/* c */ SELECT 1;") || sql_is_read_only_query("SELECT 1 -- c") || sql_is_read_only_query("SELECT $x(--); INSERT INTO alpha VALUES (1)") || sql_is_read_only_query("SELECT $x(--)") {
+    panic("comments and $ parameters must not be classified read-only")
+  }
+  if sql_is_read_only_query("WITH cte AS (SELECT 1) INSERT INTO alpha VALUES (1) RETURNING k") {
+    panic("WITH ... INSERT RETURNING must not be read-only")
+  }
+  if sql_is_read_only_query("INSERT INTO alpha VALUES (1) RETURNING k") || sql_is_read_only_query("UPDATE alpha SET k = 2 RETURNING k") || sql_is_read_only_query("DELETE FROM alpha RETURNING k") || sql_is_read_only_query("PRAGMA user_version = 1") {
+    panic("DML RETURNING and mutating PRAGMA must not be read-only")
+  }
+  // Allowlisted read-only query-form PRAGMAs must not bump write/table generations.
+  for ro_p in ["PRAGMA user_version", "PRAGMA page_size;", "PRAGMA page_count", "PRAGMA freelist_count", "PRAGMA auto_vacuum", "PRAGMA query_only", "PRAGMA table_info(chat)", "PRAGMA table_info('chat_tag')", "PRAGMA table_xinfo(\"station\")", "PRAGMA index_list(chat)"] {
+    if !sql_is_read_only_query(ro_p) { panic("read-only PRAGMA rejected: " + ro_p) }
+  }
+  for rw_p in ["PRAGMA user_version=2", "PRAGMA page_size(4096)", "PRAGMA auto_vacuum = INCREMENTAL", "PRAGMA incremental_vacuum(1)", "PRAGMA wal_checkpoint(TRUNCATE)", "PRAGMA wal_checkpoint(PASSIVE)", "PRAGMA shrink_memory", "PRAGMA optimize", "PRAGMA table_info(chat) = 1", "PRAGMA main.user_version", "PRAGMA user_version; INSERT INTO alpha VALUES (1)"] {
+    if sql_is_read_only_query(rw_p) { panic("mutating/non-allowlisted PRAGMA admitted: " + rw_p) }
+  }
+  if sql_is_read_only_query("SELECT 1; INSERT INTO alpha VALUES (2)") {
+    panic("multi-stmt query must not be read-only")
+  }
+  // R4 Invariant 3: `:`, `@`, `#` named parameter markers outside quotes cannot bypass read-only checks.
+  for bypass in [
+    "WITH c AS (SELECT :x('), ')) SELECT ', :y(')) INSERT INTO alpha VALUES (1) RETURNING k",
+    "SELECT @x('); INSERT INTO alpha VALUES (1)",
+    "SELECT #x('); INSERT INTO alpha VALUES (1)",
+  ] {
+    if !sql_has_unquoted_multi_or_comment(bypass) || sql_is_read_only_query(bypass) {
+      panic("named parameter bypass must not be read-only: " + bypass)
+    }
+  }
+  for quoted in ["SELECT 'heard:%'", "SELECT 'a@b'", "SELECT '#tag'"] {
+    if sql_has_unquoted_multi_or_comment(quoted) || !sql_is_read_only_query(quoted) {
+      panic("quoted colon/at/hash literal must stay read-only: " + quoted)
+    }
+  }
+}
+
+test "pure-memory write observer triggers zero sql.inTransaction checks during savepoint materialization and writes" {
+  let stand = Stand::new()
+  let db = unwrap_sql(Sql::open(stand.shell, "acct"))
+  let seen : Array[String] = []
+  db.observe_writes(fn(q : String) -> Unit { seen.push(q) })
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db.run_soon("INSERT INTO alpha (k) VALUES (?)", [base_codec::json_int(1)], schedule))
+  let before = stand.asked.length()
+  let _ = unwrap_sql(Burst::new(db).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    b.run("INSERT INTO alpha (k) VALUES (?)", params=[base_codec::json_int(2)])
+  }))
+  let mut in_tx_asks = 0
+  for i in before..<stand.asked.length() {
+    if stand.asked[i].op == "sql.inTransaction" { in_tx_asks += 1 }
+  }
+  let _ = unwrap_sql(db.flush_soon())
+  if in_tx_asks != 0 || !seen.contains("SAVEPOINT burst_1") {
+    panic("expected 0 sql.inTransaction asks with pure-memory observer, got " + in_tx_asks.to_string() + " seen=" + seen.join(","))
   }
 }

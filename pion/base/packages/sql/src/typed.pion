@@ -265,9 +265,35 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
       }
     }
   }
-  match self.trace_reads { Some(trace) => trace(sql); None => () }
+  let q = match self.trace_reads {
+    Some(trace) => {
+      let had_soon = self.soon_open
+      let losses_before = self.soon_losses
+      let write_seq_before = self.sql_write_seq
+      let (owner_len, owner_top) = self.owner_mark()
+      let ro_before = self.read_only
+      trace(sql)
+      let built = self.as_built(sql)
+      if !sql_is_read_only_query(built) {
+        let err = self.check_after_callback(had_soon, losses_before, write_seq_before, owner_len, owner_top, !ro_before, "read trace")
+        if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+        if !self.read_only {
+          let berr = self.before_query_sql(built)
+          if berr != "" { return SqlResult::Err(shell::ShellError::{ message: berr }) }
+        }
+      }
+      built
+    }
+    None => {
+      let built = self.as_built(sql)
+      if !sql_is_read_only_query(built) && !self.read_only {
+        let berr = self.before_query_sql(built)
+        if berr != "" { return SqlResult::Err(shell::ShellError::{ message: berr }) }
+      }
+      built
+    }
+  }
   let f = the_driver().query_each
-  let q = self.as_built(sql)
   let r = self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
     f(self.id, q, params, on_row)
   })

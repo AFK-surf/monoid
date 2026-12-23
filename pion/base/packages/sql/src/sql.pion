@@ -45,6 +45,11 @@ pub struct Sql {
   mut soon_losses : Int64
   mut savepoint_seq : Int64
   savepoint_owners : Array[Int64]
+  /// Parallel to `savepoint_owners`: `1` = lazy unmaterialized,
+  /// `2` = materialized in SQLite as `SAVEPOINT burst_<idx+1>`.
+  savepoint_flags : Array[Int]
+  mut unmaterialized_sp : Int
+  mut sql_write_seq : Int64
   savepoint_undo : Array[(Int, () -> Unit)]
   mut savepoint_depth : Int
   mut in_soon_depth : Int
@@ -89,7 +94,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new() }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_flags: [], unmaterialized_sp: 0, sql_write_seq: 0L, savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new() }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -341,7 +346,7 @@ pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
 
 fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false) -> Unit {
   if is_exec {
-    if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") {
+    if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql_is_plain_sp(sql, "SAVEPOINT ") || sql_is_plain_sp(sql, "RELEASE SAVEPOINT ") {
       return
     }
     self.any_table_gen += 1L
@@ -409,9 +414,328 @@ fn typed_payload_bytes(params : Array[SqlParam]) -> Int64 {
   n
 }
 
+fn sql_is_plain_sp(sql : String, prefix : String) -> Bool {
+  sql.starts_with(prefix) && sql.length() > prefix.length() && sql_plain_name_end(sql, prefix.length()) == sql.length()
+}
+
 /// A transaction's own boundary: it writes no page of its own.
 fn sql_tx_control(sql : String) -> Bool {
-  sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") || sql.starts_with("ROLLBACK TO SAVEPOINT ")
+  sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" || sql_is_plain_sp(sql, "SAVEPOINT ") || sql_is_plain_sp(sql, "RELEASE SAVEPOINT ") || sql_is_plain_sp(sql, "ROLLBACK TO SAVEPOINT ")
+}
+
+fn sql_skip_quoted(sql : String, start : Int, close : Int, doubled : Bool) -> Int {
+  let n = sql.length()
+  let mut i = start + 1
+  while i < n {
+    if sql.code_unit_at(i) == close {
+      if doubled && i + 1 < n && sql.code_unit_at(i + 1) == close {
+        i += 2
+        continue
+      }
+      return i + 1
+    }
+    i += 1
+  }
+  n + 1
+}
+
+fn sql_skip_ws(sql : String, start : Int) -> Int {
+  let n = sql.length()
+  let mut i = start
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if sql_is_space(c) || c == 11 || c == 12 {
+      i += 1
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn sql_skip_parens(sql : String, open_at : Int) -> Int {
+  let n = sql.length()
+  let mut depth = 1
+  let mut i = open_at + 1
+  while i < n {
+    let ws = sql_skip_ws(sql, i)
+    if ws >= n { return n + 1 }
+    i = ws
+    let c = sql.code_unit_at(i)
+    if c == 39 {
+      i = sql_skip_quoted(sql, i, 39, true)
+    } else if c == 34 {
+      i = sql_skip_quoted(sql, i, 34, true)
+    } else if c == 96 {
+      i = sql_skip_quoted(sql, i, 96, true)
+    } else if c == 91 {
+      i = sql_skip_quoted(sql, i, 93, false)
+    } else if c == 40 {
+      depth += 1
+      i += 1
+    } else if c == 41 {
+      depth -= 1
+      i += 1
+      if depth == 0 { return i }
+    } else {
+      i += 1
+    }
+    if i > n { return n + 1 }
+  }
+  n + 1
+}
+
+fn sql_read_ident_or_quoted(sql : String, start : Int) -> (String, Int) {
+  let n = sql.length()
+  if start >= n { return ("", start) }
+  let c = sql.code_unit_at(start)
+  if c == 34 || c == 96 || c == 39 {
+    return ("", sql_skip_quoted(sql, start, c, true))
+  }
+  if c == 91 {
+    return ("", sql_skip_quoted(sql, start, 93, false))
+  }
+  if sql_is_ident(c) {
+    let mut i = start
+    while i < n && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
+    return (sql_ascii_lower(sql.slice(start, i)), i)
+  }
+  ("", start)
+}
+
+/// Detect unquoted `--`, `/*`, `$`, `:`, `@`, `#` (SQLite parameter syntax), unterminated quotes, or any
+/// `;` followed by non-whitespace. Comments are never skipped, so `$x(--); INSERT ...` is rejected.
+fn sql_has_unquoted_multi_or_comment(sql : String) -> Bool {
+  let n = sql.length()
+  let mut i = 0
+  let mut saw_semi = false
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if sql_is_space(c) || c == 11 || c == 12 {
+      i += 1
+      continue
+    }
+    if saw_semi { return true }
+    if c == 59 {
+      saw_semi = true
+      i += 1
+    } else if c == 36 || c == 58 || c == 64 || c == 35 {
+      return true
+    } else if c == 45 && i + 1 < n && sql.code_unit_at(i + 1) == 45 {
+      return true
+    } else if c == 47 && i + 1 < n && sql.code_unit_at(i + 1) == 42 {
+      return true
+    } else if c == 39 {
+      i = sql_skip_quoted(sql, i, 39, true)
+    } else if c == 34 {
+      i = sql_skip_quoted(sql, i, 34, true)
+    } else if c == 96 {
+      i = sql_skip_quoted(sql, i, 96, true)
+    } else if c == 91 {
+      i = sql_skip_quoted(sql, i, 93, false)
+    } else {
+      i += 1
+    }
+    if i > n { return true }
+  }
+  false
+}
+
+/// Classify strictly read-only query-form `PRAGMA` statements (no `=`, no mutating/checkpoint pragmas).
+fn sql_is_read_only_pragma(sql : String, after_pragma : Int) -> Bool {
+  let n = sql.length()
+  let mut i = sql_skip_ws(sql, after_pragma)
+  if i >= n { return false }
+  let (name, p1) = sql_read_ident_or_quoted(sql, i)
+  if name == "" { return false }
+  i = sql_skip_ws(sql, p1)
+  if i >= n || sql.code_unit_at(i) == 59 {
+    return match name {
+      "user_version" | "schema_version" | "data_version" | "page_size" | "page_count" | "freelist_count" | "auto_vacuum" | "query_only" | "locking_mode" | "max_page_count" | "journal_mode" | "foreign_keys" | "cache_size" | "synchronous" => true
+      _ => false
+    }
+  }
+  if sql.code_unit_at(i) != 40 { return false }
+  let info_ok = match name {
+    "table_info" | "table_xinfo" | "index_list" | "index_info" | "index_xinfo" => true
+    _ => false
+  }
+  if !info_ok { return false }
+  i = sql_skip_ws(sql, i + 1)
+  if i >= n { return false }
+  let (arg, p2) = sql_read_ident_or_quoted(sql, i)
+  if p2 <= i || p2 > n { return false }
+  if arg == "" && sql_is_ident(sql.code_unit_at(i)) { return false }
+  i = sql_skip_ws(sql, p2)
+  if i >= n || sql.code_unit_at(i) != 41 { return false }
+  i = sql_skip_ws(sql, i + 1)
+  i >= n || sql.code_unit_at(i) == 59
+}
+
+/// Conservatively classify whether a query is strictly read-only (`SELECT`, `VALUES`,
+/// `WITH ... SELECT|VALUES`, `EXPLAIN QUERY PLAN` wrapping those, or allowlisted read-only query-form `PRAGMA`).
+/// Plain `EXPLAIN`, mutating queries, comments, `$`/`:`/`@`/`#` parameters, and non-trailing `;` return `false`.
+fn sql_is_read_only_query(sql : String) -> Bool {
+  if sql.starts_with("SELECT ") && !sql.contains(";") && !sql.contains("--") && !sql.contains("/*") && !sql.contains("$") && !sql.contains(":") && !sql.contains("@") && !sql.contains("#") {
+    return true
+  }
+  if sql_has_unquoted_multi_or_comment(sql) { return false }
+  let n = sql.length()
+  let mut i = sql_skip_ws(sql, 0)
+  if i >= n { return false }
+  let (first0, p1_0) = sql_read_ident_or_quoted(sql, i)
+  let is_eqp = first0 == "explain"
+  let (first, p1) = if is_eqp {
+    let i1 = sql_skip_ws(sql, p1_0)
+    let (w1, p2) = sql_read_ident_or_quoted(sql, i1)
+    if w1 != "query" { return false }
+    let i2 = sql_skip_ws(sql, p2)
+    let (w2, p3) = sql_read_ident_or_quoted(sql, i2)
+    if w2 != "plan" { return false }
+    let i3 = sql_skip_ws(sql, p3)
+    if i3 >= n { return false }
+    i = i3
+    let (inner_first, inner_p1) = sql_read_ident_or_quoted(sql, i3)
+    if inner_first == "explain" || inner_first == "pragma" { return false }
+    (inner_first, inner_p1)
+  } else {
+    (first0, p1_0)
+  }
+  if first == "select" || first == "values" { return true }
+  if first == "pragma" { return sql_is_read_only_pragma(sql, p1) }
+  if first != "with" { return false }
+  i = sql_skip_ws(sql, p1)
+  if i >= n { return false }
+  let (maybe_rec, p2) = sql_read_ident_or_quoted(sql, i)
+  if maybe_rec == "recursive" {
+    i = sql_skip_ws(sql, p2)
+  }
+  while true {
+    if i >= n { return false }
+    let (cte_name, after_name) = sql_read_ident_or_quoted(sql, i)
+    if after_name <= i || after_name > n { return false }
+    if cte_name == "" && sql_is_ident(sql.code_unit_at(i)) { return false }
+    i = sql_skip_ws(sql, after_name)
+    if i >= n { return false }
+    if sql.code_unit_at(i) == 40 {
+      i = sql_skip_parens(sql, i)
+      if i > n { return false }
+      i = sql_skip_ws(sql, i)
+      if i >= n { return false }
+    }
+    let (as_kw, after_as) = sql_read_ident_or_quoted(sql, i)
+    if as_kw != "as" { return false }
+    i = sql_skip_ws(sql, after_as)
+    if i >= n { return false }
+    if sql.code_unit_at(i) != 40 {
+      let (m1, pm1) = sql_read_ident_or_quoted(sql, i)
+      if m1 == "not" {
+        i = sql_skip_ws(sql, pm1)
+        let (m2, pm2) = sql_read_ident_or_quoted(sql, i)
+        if m2 != "materialized" { return false }
+        i = sql_skip_ws(sql, pm2)
+      } else if m1 == "materialized" {
+        i = sql_skip_ws(sql, pm1)
+      } else {
+        return false
+      }
+    }
+    if i >= n || sql.code_unit_at(i) != 40 { return false }
+    i = sql_skip_parens(sql, i)
+    if i > n { return false }
+    i = sql_skip_ws(sql, i)
+    if i >= n { return false }
+    if sql.code_unit_at(i) == 44 {
+      i = sql_skip_ws(sql, i + 1)
+      continue
+    }
+    let (main_kw, _) = sql_read_ident_or_quoted(sql, i)
+    return main_kw == "select" || main_kw == "values"
+  }
+  false
+}
+
+/// Materialize lazy savepoints and advance generations before a non-read-only query.
+/// Callers guard with `!sql_is_read_only_query(sql) && !self.read_only`.
+/// Returns `""` on success, or a non-empty error message (zero allocation on the success path).
+fn Sql::before_query_sql(self : Sql, sql : String) -> String {
+  if self.unmaterialized_sp > 0 {
+    let err = self.materialize_savepoints()
+    if err != "" { return err }
+  }
+  self.generation += 1L
+  self.note_write(sql, false)
+  self.sql_write_seq += 1L
+  ""
+}
+
+fn Sql::owner_mark(self : Sql) -> (Int, Int64) {
+  let n = self.savepoint_owners.length()
+  (n, if n > 0 { self.savepoint_owners[n - 1] } else { 0L })
+}
+
+/// Zero-allocation post-callback survival and owner verification. Because `savepoint_seq` is
+/// monotonic and frames are only pushed or truncated from the tail, checking the top slot at
+/// `owner_len - 1` is equivalent to verifying the entire owner prefix. `transaction_state()` is
+/// queried only when the callback actually passed through a SQL write path (`sql_write_seq` moved).
+/// Returns `""` on success, or a non-empty error message.
+fn Sql::check_after_callback(
+  self : Sql,
+  had_soon : Bool,
+  losses_before : Int64,
+  write_seq_before : Int64,
+  owner_len : Int,
+  owner_top : Int64,
+  check_read_only : Bool,
+  phase : String,
+) -> String {
+  if self.closed {
+    return "sql handle closed during " + phase
+  }
+  if check_read_only && self.read_only {
+    return "sql handle became read-only during " + phase
+  }
+  if had_soon && (!self.soon_open || self.soon_losses != losses_before || (self.sql_write_seq != write_seq_before && (self.transaction_state() is SqlResult::Ok(Some(false))))) {
+    return "deferred batch ended during " + phase
+  }
+  if owner_len > 0 && (self.savepoint_owners.length() < owner_len || self.savepoint_owners[owner_len - 1] != owner_top) {
+    return "savepoint closed during " + phase
+  }
+  ""
+}
+
+/// Materialize all lazy (`flag == 1`) savepoints before executing any SQL write.
+/// Non-reentrant (zero user callbacks): rescans from `i = 0`, executes `SAVEPOINT burst_<i+1>`
+/// with `notify_write=false`, and flips `flag` to `2`. Returns `""` on success, non-empty on error.
+fn Sql::materialize_savepoints(self : Sql) -> String {
+  if self.unmaterialized_sp == 0 {
+    return ""
+  }
+  while self.unmaterialized_sp > 0 {
+    let mut found = -1
+    let mut i = 0
+    while i < self.savepoint_owners.length() {
+      if i < self.savepoint_flags.length() && self.savepoint_flags[i] == 1 {
+        found = i
+        break
+      }
+      i += 1
+    }
+    if found < 0 { break }
+    let stmt = if found == 0 { "SAVEPOINT burst_1" } else { "SAVEPOINT burst_" + (found + 1).to_string() }
+    match self.exec_now(stmt, seen=false, materialize=false, notify_write=false) {
+      SqlResult::Err(e) =>
+      return if e.message == "" { "savepoint materialization failed" } else { e.message }
+      SqlResult::Ok(_) =>
+      if found < self.savepoint_flags.length() && self.savepoint_flags[found] == 1 {
+        self.savepoint_flags[found] = 2
+        self.unmaterialized_sp -= 1
+      } else {
+        break
+      }
+    }
+  }
+  ""
 }
 
 /// Hold this handle read-only from now (or writable again): see `read_only`.
@@ -526,19 +850,51 @@ fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[
 
 /// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
 /// writes did not already say, so the reads made since stand).
-fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true) -> SqlResult[Unit] {
-  if self.read_only {
+/// `materialize`: false only for `Sql`/`Burst`-internal transaction control statements so caller
+/// `SAVEPOINT` statements still materialize enclosing lazy `burst_*` savepoints first.
+/// `notify_write`: false only when `materialize_savepoints` emits `SAVEPOINT` or when `Burst`
+/// already delivered the logical savepoint notification before deferring the physical SQL.
+/// `allow_read_only`: true only when `Burst` finishes releasing/rolling back a savepoint whose
+/// logical observer flipped `read_only` after SQLite already saw the savepoint.
+fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, materialize : Bool = true, notify_write : Bool = true, allow_read_only : Bool = false) -> SqlResult[Unit] {
+  if self.read_only && !allow_read_only {
     return SqlResult::Ok(())
+  }
+  let is_tx = sql_tx_control(sql)
+  if materialize && self.unmaterialized_sp > 0 {
+    let err = self.materialize_savepoints()
+    if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
   }
   if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
   if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
-  match self.on_write { Some(f) => f(sql); None => () }
+  if notify_write {
+    match self.on_write {
+      Some(f) =>
+      if materialize {
+        let had_soon = self.soon_open
+        let losses_before = self.soon_losses
+        let write_seq_before = self.sql_write_seq
+        let (owner_len, owner_top) = self.owner_mark()
+        f(sql)
+        let err = self.check_after_callback(had_soon, losses_before, write_seq_before, owner_len, owner_top, true, "write observer")
+        if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+      } else {
+        f(sql)
+      }
+      None => ()
+    }
+  }
+  if materialize && self.unmaterialized_sp > 0 {
+    let err = self.materialize_savepoints()
+    if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+  }
   self.occupied = None
   // Arbitrary DDL may contain a VACUUM that applies a new page size.
-  if self.page_bytes > 0L && sql != "BEGIN IMMEDIATE" && sql != "COMMIT" && sql != "ROLLBACK" && !sql.starts_with("SAVEPOINT ") && !sql.starts_with("RELEASE SAVEPOINT ") && !sql.starts_with("ROLLBACK TO SAVEPOINT ") {
+  if self.page_bytes > 0L && !is_tx {
     self.page_bytes = 0L
   }
+  self.sql_write_seq += 1L
   let asked = if self.use_native {
     self.native_exec(sql)
   } else {
@@ -553,7 +909,9 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
     }
     shell::AskResult::Ok(_) => {
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
-      if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
+      if !is_tx {
+        self.note_wal_write(1, sql.length().to_int64())
+      }
       SqlResult::Ok(())
     }
   }
@@ -589,10 +947,30 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
   if self.read_only {
     return SqlResult::Ok(0)
   }
+  if self.unmaterialized_sp > 0 {
+    let err = self.materialize_savepoints()
+    if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+  }
   self.generation += 1L
   self.note_write(sql, false)
-  match self.on_write { Some(f) => f(sql); None => () }
+  match self.on_write {
+    Some(f) => {
+      let had_soon = self.soon_open
+      let losses_before = self.soon_losses
+      let write_seq_before = self.sql_write_seq
+      let (owner_len, owner_top) = self.owner_mark()
+      f(sql)
+      let err = self.check_after_callback(had_soon, losses_before, write_seq_before, owner_len, owner_top, true, "write observer")
+      if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+    }
+    None => ()
+  }
+  if self.unmaterialized_sp > 0 {
+    let err = self.materialize_savepoints()
+    if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+  }
   self.occupied = None
+  self.sql_write_seq += 1L
   let asked = match typed {
     Some(p) => self.native_run(sql, p, None)
     None => {
@@ -673,16 +1051,43 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 }
 
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
-  match self.trace_reads { Some(trace) => trace(sql); None => () }
+  let built = match self.trace_reads {
+    Some(trace) => {
+      let had_soon = self.soon_open
+      let losses_before = self.soon_losses
+      let write_seq_before = self.sql_write_seq
+      let (owner_len, owner_top) = self.owner_mark()
+      let ro_before = self.read_only
+      trace(sql)
+      let q = self.as_built(sql)
+      if !sql_is_read_only_query(q) {
+        let err = self.check_after_callback(had_soon, losses_before, write_seq_before, owner_len, owner_top, !ro_before, "read trace")
+        if err != "" { return SqlResult::Err(shell::ShellError::{ message: err }) }
+        if !self.read_only {
+          let berr = self.before_query_sql(q)
+          if berr != "" { return SqlResult::Err(shell::ShellError::{ message: berr }) }
+        }
+      }
+      q
+    }
+    None => {
+      let q = self.as_built(sql)
+      if !sql_is_read_only_query(q) && !self.read_only {
+        let berr = self.before_query_sql(q)
+        if berr != "" { return SqlResult::Err(shell::ShellError::{ message: berr }) }
+      }
+      q
+    }
+  }
   if self.use_native {
-    return match self.native_all(self.as_built(sql), params_of_json(params), None) {
+    return match self.native_all(built, params_of_json(params), None) {
       SqlResult::Err(e) => self.failed(e)
       SqlResult::Ok(rows) => SqlResult::Ok(rows)
     }
   }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(self.as_built(sql))),
+    ("sql", base_codec::json_str(built)),
     ("params", base_codec::json_arr(params)),
   ])
   match self.read_rows(args) {
@@ -751,6 +1156,8 @@ pub fn Sql::close(self : Sql) -> Unit {
   let _ = self.flush_soon()
   self.closed = true
   self.savepoint_owners.clear()
+  self.savepoint_flags.clear()
+  self.unmaterialized_sp = 0
   self.savepoint_depth = 0
   self.savepoint_undo.clear()
   self.wal_dirty_writes = 0L
@@ -903,6 +1310,14 @@ fn Sql::truncate_savepoint_owners(self : Sql, new_len : Int) -> Unit {
   while self.savepoint_owners.length() > target {
     let _ = self.savepoint_owners.pop()
   }
+  while self.savepoint_flags.length() > target {
+    let _ = self.savepoint_flags.pop()
+  }
+  let mut pending = 0
+  for f in self.savepoint_flags {
+    if f == 1 { pending += 1 }
+  }
+  self.unmaterialized_sp = pending
   self.savepoint_depth = self.savepoint_owners.length()
 }
 

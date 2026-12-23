@@ -62,15 +62,20 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
 /// interrupted read).
 pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Array[Array[base_codec::Json]]] {
+  let built = self.as_built(sql)
+  if !sql_is_read_only_query(built) && !self.read_only {
+    let err = self.before_query_sql(built)
+    if err != "" { return Within::Failed(shell::ShellError::{ message: err }) }
+  }
   if self.use_native {
-    return match self.native_all(self.as_built(sql), params_of_json(params), Some(b)) {
+    return match self.native_all(built, params_of_json(params), Some(b)) {
       SqlResult::Err(e) => within_of(e)
       SqlResult::Ok(rows) => Within::Done(rows)
     }
   }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(self.as_built(sql))),
+    ("sql", base_codec::json_str(built)),
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
@@ -85,6 +90,10 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   if self.read_only {
     return Within::Done(0)
   }
+  if self.unmaterialized_sp > 0 {
+    let err = self.materialize_savepoints()
+    if err != "" { return Within::Failed(shell::ShellError::{ message: err }) }
+  }
   match self.flush_soon() {
     SqlResult::Err(e) => return Within::Failed(e)
     SqlResult::Ok(_) => ()
@@ -92,6 +101,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   self.generation += 1L
   self.note_write(sql, false)
   self.occupied = None
+  self.sql_write_seq += 1L
   let asked = if self.use_native {
     self.native_run(sql, params_of_json(params), Some(b))
   } else {
