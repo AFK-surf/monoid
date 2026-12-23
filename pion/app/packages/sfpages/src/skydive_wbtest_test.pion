@@ -552,3 +552,94 @@ test "skydive settings page shows Profile subscription picker, binds/unbinds, an
   }
   settings::reset()
 }
+
+test "skydive capsule composer preserves input when start_prompt rejects and submits once ready" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let ready = signals::ref_new(false)
+  let attempts : signals::Ref[Array[String]] = signals::ref_new([])
+  let started : signals::Ref[Array[String]] = signals::ref_new([])
+  let waiting_msg = "Waiting for workspace Codex subscription authorization"
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    capsule_open: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-b",
+    auth_profile_id: "cx-b",
+    auth_status: "signing_in",
+    phase: "idle",
+    last_error: "",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    start_prompt: fn(prompt) {
+      attempts.v.push(prompt)
+      if !ready.v {
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+        })
+        return false
+      }
+      started.v.push(prompt)
+      true
+    },
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true)
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let send_label = sf::t("web-pages.skydive.capsule.send")
+  let type_label = sf::t("web-pages.skydive.capsule.type")
+  let field_rect = t.get(.TextField, label=type_label).rect
+  t.tap(field_rect.0 + field_rect.2 / 2.0, field_rect.1 + field_rect.3 / 2.0)
+  t.type_text("Check unread mail")
+  t.draw()
+  if t.get(.TextField, label=type_label).value != "Check unread mail" {
+    panic("composer did not show typed prompt before submit, got: " + t.get(.TextField, label=type_label).value)
+  }
+  // Profile B lease is still in flight: pressing Enter keeps composer open and preserves input.
+  t.key(ui::key_code_enter)
+  t.draw()
+  if attempts.v != ["Check unread mail"] || !started.v.is_empty() {
+    panic("expected 1 rejected attempt and 0 accepted starts")
+  }
+  if t.query(.Button, label=send_label) is None {
+    panic("composer closed when start_prompt rejected")
+  }
+  if t.get(.TextField, label=type_label).value != "Check unread mail" {
+    panic("composer cleared user input when start_prompt rejected")
+  }
+  let rejected = settings::skydive_state_untracked()
+  if rejected.phase != "idle" || rejected.last_error != waiting_msg {
+    panic("rejected capsule submit must stay idle and keep waiting message")
+  }
+  // Once Profile B lease arrives, clicking Send submits once, clears input, and closes composer.
+  ready.v = true
+  t.click(.Button, label=send_label)
+  t.draw()
+  if started.v != ["Check unread mail"] {
+    panic("expected exactly 1 accepted start after Profile B becomes ready")
+  }
+  if t.query(.Button, label=send_label) is Some(_) {
+    panic("composer stayed open after accepted submit")
+  }
+  let accepted = settings::skydive_state_untracked()
+  if accepted.phase != "connecting" || accepted.activity != "Check unread mail" || accepted.last_error != "" {
+    panic("accepted capsule submit did not enter connecting and clear last_error")
+  }
+  // Reopening composer confirms the text field itself was cleared.
+  t.click(.Button, label=type_label)
+  t.draw()
+  if t.get(.TextField, label=type_label).value != "" {
+    panic("reopened composer retained previously submitted text")
+  }
+  settings::reset()
+}

@@ -716,9 +716,10 @@ pub fn skydive_capsule_node(
         let send = fn() {
           if disabled() || field.composing() { return }
           let text = field.text()
-          composer.set(false)
-          field.set("")
-          let _ = settings::skydive_capsule_submit(text)
+          if settings::skydive_capsule_submit(text) {
+            composer.set(false)
+            field.set("")
+          }
         }
         well.box(fn(input_wrap : view::View) -> Unit {
           input_wrap
