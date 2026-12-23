@@ -312,6 +312,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#workspaces.identityProfile(sub);
   }
 
+  ensureIdentityUser(identity: Identity, opts: { matchEmail: boolean }): { sub: string; name: string; picture: string; blocked: boolean } {
+    return this.#workspaces.ensureIdentityUser(identity, opts);
+  }
+
   federatedAccount(issuer: string, externalSub: string, email: string, fallback: string) {
     return this.#workspaces.federatedAccount(issuer, externalSub, email, fallback);
   }

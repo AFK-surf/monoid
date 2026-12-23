@@ -976,8 +976,16 @@ export async function audited(env: Env, actor: string, action: string, target: s
 
 /** Blocks an account or lets it back, in its own object (which keeps it out) and in the directory (which lists it). */
 export async function blockAccount(env: Env, sub: string, on: boolean): Promise<Response> {
+  const dir = env.DIRECTORY.getByName("primary");
   const answer = await env.ACCOUNTS.getByName(sub).administer(on);
-  if (answer.ok) await env.DIRECTORY.getByName("primary").setBlocked(sub, on);
+  if (answer.ok) {
+    await dir.setBlocked(sub, on);
+    return answer;
+  }
+  if (answer.status === 404 && (await dir.identityProfile(sub))) {
+    await dir.setBlocked(sub, on);
+    return reply({ blocked: on });
+  }
   return answer;
 }
 

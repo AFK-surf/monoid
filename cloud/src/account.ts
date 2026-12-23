@@ -594,7 +594,12 @@ export class Account extends DurableObject<Env> {
   async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
-      const data = this.data() ?? { ...identity, blocked: false, sessions: [] };
+      const existing = this.data();
+      if (!existing) {
+        const profile = await this.env.DIRECTORY.getByName("primary").identityProfile(identity.sub);
+        if (profile?.blocked) return reply({ error: "account_blocked" }, 403);
+      }
+      const data = existing ?? { ...identity, blocked: false, sessions: [] };
       if (data.sub !== identity.sub || !validId(id) || name.length > 80) return denied();
       if (data.blocked) return reply({ error: "account_blocked" }, 403);
       await this.prune(data);

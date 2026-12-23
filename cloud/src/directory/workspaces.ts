@@ -202,6 +202,50 @@ export class DirectoryWorkspaces {
     return { blocked: Boolean(row.blocked), name: String(row.name ?? ""), picture: String(row.picture ?? "") };
   }
 
+  /**
+   * Atomically looks up or inserts a minimal `users` row for a scoped identity sign-in (e.g. monoid.link) without
+   * calling `upsertUser`, running enterprise sign-in hooks, joining added workspaces, or claiming pending rights.
+   */
+  ensureIdentityUser(identity: Identity, opts: { matchEmail: boolean }): { sub: string; name: string; picture: string; blocked: boolean } {
+    return this.#db.ctx.storage.transactionSync(() => {
+      const bySub = this.#db.one(`SELECT sub, name, ${SHOWN_PICTURE} AS picture, blocked FROM users WHERE sub = ?`, identity.sub);
+      if (bySub) {
+        return {
+          sub: String(bySub.sub),
+          name: String(bySub.name ?? ""),
+          picture: String(bySub.picture ?? ""),
+          blocked: Boolean(bySub.blocked),
+        };
+      }
+      if (opts.matchEmail) {
+        const matched = this.#accountByEmail(identity.email);
+        if (matched) {
+          const row = this.#db.one(`SELECT sub, name, ${SHOWN_PICTURE} AS picture, blocked FROM users WHERE sub = ?`, String(matched.sub));
+          if (row) {
+            return {
+              sub: String(row.sub),
+              name: String(row.name ?? ""),
+              picture: String(row.picture ?? ""),
+              blocked: Boolean(row.blocked),
+            };
+          }
+        }
+      }
+      const now = nowSeconds();
+      this.#db.run(
+        "INSERT INTO users (sub, email, email_lower, name, picture, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        identity.sub,
+        identity.email,
+        identity.email.toLowerCase(),
+        identity.name,
+        identity.picture,
+        now,
+        now,
+      );
+      return { sub: identity.sub, name: identity.name, picture: identity.picture, blocked: false };
+    });
+  }
+
   #accountByEmail(email: string) {
     this.#db.lowerEmails();
     return this.#db.one(

@@ -159,9 +159,12 @@ function againFrom(env: Env, redirect: string | undefined): string | undefined {
 }
 
 /** The page of a sign-in that ended (`title` says why): where it began, a button that begins it again. */
-function endedPage(lang: Lang, title: string, again?: string, cookies?: string): Response {
+function endedPage(lang: Lang, title: string, again?: string, cookies?: string, client?: IdentityClient | null): Response {
+  const body = client
+    ? tr(lang, "cloud.login.identity.endedBody", { client: `<strong>${escape(client.displayName)}</strong>` })
+    : tr(lang, "cloud.login.ended.body");
   const button = again ? `<p class="links"><a class="button" href="${escape(again)}/login">${tr(lang, "cloud.login.ended.again")}</a></p>` : "";
-  return devicePage(lang, tr(lang, title), `<p>${tr(lang, "cloud.login.ended.body")}</p>${button}`, cookies);
+  return devicePage(lang, tr(lang, title), `<p>${body}</p>${button}`, cookies);
 }
 
 /** One login attempt, single-use callback and PKCE code, removed on its alarm. */
@@ -217,6 +220,15 @@ export class LoginAttempt extends DurableObject<Env> {
 
   private identityClientOf(attempt: Attempt): IdentityClient | null {
     return attempt.identityClient ? lookupIdentityClient(attempt.identityClient) : null;
+  }
+
+  private mailClientName(attempt: Attempt): string {
+    const client = this.identityClientOf(attempt);
+    if (!client) return attempt.device ? attempt.name : "";
+    if (!attempt.device || !attempt.name) return client.displayName;
+    return attempt.name.toLowerCase().includes(client.displayName.toLowerCase())
+      ? attempt.name
+      : `${client.displayName} (${attempt.name})`;
   }
 
   private identityNotice(lang: Lang, client: IdentityClient): string {
@@ -287,7 +299,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const lang = request.method === "GET" ? requestLang(request) : (attempt?.lang ?? requestLang(request));
-      if (!attempt?.device || attempt.expires <= nowSeconds() || attempt.phase !== "waiting") return endedPage(lang, "cloud.login.ended.title");
+      if (!attempt?.device || attempt.expires <= nowSeconds() || attempt.phase !== "waiting") return endedPage(lang, "cloud.login.ended.title", undefined, undefined, attempt ? this.identityClientOf(attempt) : null);
       if (request.method === "GET") {
         const browser = randomSecret();
         attempt.browserHash = await digest(browser);
@@ -485,7 +497,7 @@ export class LoginAttempt extends DurableObject<Env> {
             }
             const otp = newMailCode();
             try {
-              await sendCode(this.env, lang, match.account.email, otp, attempt.device ? attempt.name : "", "apple_link");
+              await sendCode(this.env, lang, match.account.email, otp, this.mailClientName(attempt), "apple_link");
             } catch (error) {
               console.error("login: no apple link code sent", (error as { code?: string }).code ?? String(error));
               attempt.phase = "choosing";
@@ -518,6 +530,9 @@ export class LoginAttempt extends DurableObject<Env> {
           } else {
             // New email (including privaterelay.appleid.com) or mail not configured (never silent-merge without OTP).
             const sub = appleAccount(verified.appleSub);
+            if (attempt.identityClient) {
+              await dir.ensureIdentityUser({ sub, email: verified.email, name: verified.name, picture: "" }, { matchEmail: false });
+            }
             await dir.linkApple(verified.appleSub, sub, verified.email, sealedRefresh);
             finish = await this.complete(id, attempt, { sub, email: verified.email, name: verified.name, picture: "" });
             done = true;
@@ -556,19 +571,38 @@ export class LoginAttempt extends DurableObject<Env> {
           if (provider === "afk") {
             const identity = await afkIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
             const fallback = `afk-${(await digest(`${identity.issuer}\0${identity.externalSub}`)).slice(0, 32)}`;
-            const account = await this.env.DIRECTORY.getByName("primary").federatedAccount(identity.issuer, identity.externalSub, identity.email, fallback);
-            finish = await this.complete(id, attempt, { sub: account.sub, email: identity.email,
-              name: account.status === "linked" && account.name || identity.name,
-              picture: account.status === "linked" && account.picture || identity.picture });
+            const dir = this.env.DIRECTORY.getByName("primary");
+            const account = await dir.federatedAccount(identity.issuer, identity.externalSub, identity.email, fallback);
+            const resolved: Identity = {
+              sub: account.sub,
+              email: identity.email,
+              name: (account.status === "linked" && account.name) || identity.name,
+              picture: (account.status === "linked" && account.picture) || identity.picture,
+            };
+            if (attempt.identityClient && account.status === "new") {
+              await dir.ensureIdentityUser(resolved, { matchEmail: false });
+            }
+            finish = await this.complete(id, attempt, resolved);
           } else {
             const { role, proof, ...identity } = await googleIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
             // Whom the operator's own OpenID provider lets in joins the workspaces open to it (selfhost/setup.ts), with
             // the role it gives them there (OIDC_ROLE_CLAIM).
             const oidc = identity.sub.startsWith("oi-");
-            if (oidc && !attempt.identityClient) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
-            // An account that signed up with this email (a code sent to it) is this one too.
-            const account = await this.env.DIRECTORY.getByName("primary").accountFor(identity.sub, identity.email);
-            finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub }, oidc ? undefined : proof);
+            const dir = this.env.DIRECTORY.getByName("primary");
+            if (attempt.identityClient) {
+              const ensured = await dir.ensureIdentityUser(identity, { matchEmail: true });
+              finish = await this.complete(
+                id,
+                attempt,
+                { ...identity, sub: ensured.sub, name: ensured.name || identity.name, picture: ensured.picture || identity.picture },
+                oidc ? undefined : proof,
+              );
+            } else {
+              if (oidc) await dir.joinBySignIn(identity.email, role ?? null);
+              // An account that signed up with this email (a code sent to it) is this one too.
+              const account = await dir.accountFor(identity.sub, identity.email);
+              finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub }, oidc ? undefined : proof);
+            }
           }
           done = true;
         } catch {
@@ -684,7 +718,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return devicePage(
       lang,
       tr(lang, "cloud.login.password.title"),
-      (client ? this.identityNotice(lang, client) : "") +
+      (client ? `<p>${tr(lang, "cloud.login.identity.title", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>${this.identityNotice(lang, client)}` : "") +
         `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="password"><input type="email" name="email" value="${escape(email)}" placeholder="${tr(lang, "cloud.login.email.placeholder")}" autocomplete="username" required maxlength="254"${email ? "" : " autofocus"}><input type="password" name="password" placeholder="${tr(lang, "cloud.login.password.field")}" autocomplete="current-password" required maxlength="256"${email ? " autofocus" : ""}><button>${tr(lang, "cloud.login.password.submit")}</button></form>` +
         (wrong ? `<p class="error">${tr(lang, "cloud.login.password.wrong")}</p>` : "") +
         `<p class="links"><button form="back" class="link">${tr(lang, "cloud.login.password.other")}</button></p><form id="back" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="back"></form>`,
@@ -706,7 +740,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return devicePage(
       lang,
       tr(lang, linking ? "cloud.login.appleLink.title" : "cloud.login.code.title"),
-      (client ? this.identityNotice(lang, client) : "") +
+      (client ? `<p>${tr(lang, "cloud.login.identity.title", { client: `<strong>${escape(client.displayName)}</strong>` })}</p>${this.identityNotice(lang, client)}` : "") +
         `<p>${tr(lang, linking ? "cloud.login.appleLink.sent" : "cloud.login.code.sent", { email: `<strong>${escape(attempt.email ?? "")}</strong>` })}</p>` +
         `<form class="wide" method="post" action="${action}">${csrf}<input type="hidden" name="via" value="code"><input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" placeholder="${tr(lang, "cloud.login.code.placeholder")}" aria-label="${tr(lang, "cloud.login.code.placeholder")}" required autofocus><button>${tr(lang, linking ? "cloud.login.appleLink.submit" : "cloud.login.code.submit")}</button></form>` +
         (error ? `<p class="error">${escape(error)}</p>` : "") +
@@ -720,9 +754,14 @@ export class LoginAttempt extends DurableObject<Env> {
   }
 
   /** The account a code sent to `email` signs in to: the one with that email (a Google one too), else a new one of its own. */
-  private async emailIdentity(email: string): Promise<Identity> {
+  private async emailIdentity(email: string, ensureIdentity = false): Promise<Identity> {
     const own = `em-${(await digest(email)).slice(0, 32)}`;
-    const account = await this.env.DIRECTORY.getByName("primary").accountFor(own, email);
+    const dir = this.env.DIRECTORY.getByName("primary");
+    if (ensureIdentity) {
+      const ensured = await dir.ensureIdentityUser({ sub: own, email, name: "", picture: "" }, { matchEmail: true });
+      return { sub: ensured.sub, email, name: ensured.name, picture: ensured.picture };
+    }
+    const account = await dir.accountFor(own, email);
     return { sub: account?.sub ?? own, email, name: account?.name ?? "", picture: account?.picture ?? "" };
   }
 
@@ -735,7 +774,7 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const lang = attempt?.lang ?? requestLang(request);
-      const ended = (title = "cloud.login.ended.title") => endedPage(lang, title, attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0));
+      const ended = (title = "cloud.login.ended.title") => endedPage(lang, title, attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), attempt ? this.identityClientOf(attempt) : null);
       if (!attempt || attempt.expires <= nowSeconds() || !(attempt.phase === "choosing" || attempt.phase === "code" || (attempt.phase === "waiting" && attempt.device)) || !(afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env))) return ended();
       const browser = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
       let form: URLSearchParams;
@@ -758,8 +797,8 @@ export class LoginAttempt extends DurableObject<Env> {
           return onFail(tr(lang, "cloud.login.email.limited"));
         const code = newMailCode();
         try {
-          // A device's sign-in names the device in the mail: someone asked to read a code out for another's device can tell.
-          await sendCode(this.env, lang, email, code, attempt.device ? attempt.name : "", linking ? "apple_link" : "login");
+          // A device's sign-in or third-party identity flow names the target in the mail so the user can tell what it authorizes.
+          await sendCode(this.env, lang, email, code, this.mailClientName(attempt), linking ? "apple_link" : "login");
         } catch (error) {
           console.error("login: no code sent", (error as { code?: string }).code ?? String(error));
           return onFail(tr(lang, "cloud.login.email.failed"));
@@ -872,7 +911,7 @@ export class LoginAttempt extends DurableObject<Env> {
             picture: pending.targetPicture,
           };
         } else {
-          identity = await this.emailIdentity(attempt.email);
+          identity = await this.emailIdentity(attempt.email, Boolean(attempt.identityClient));
         }
         const finish = await this.complete(id, attempt, identity, "code");
         if (attempt.device) finish.searchParams.delete("state");

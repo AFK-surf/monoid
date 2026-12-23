@@ -155,9 +155,9 @@ test("standalone PKCE flow issues scoped monoid-identity+jwt without creating se
       const flow = await startIdentityFlow(h, `10.5.0.${i + 1}`, "lin", callback, nonce, lang);
       assert.match(flow.chooseHtml, /monoid\.link/);
       if (lang === "zh") {
-        assert.match(flow.chooseHtml, /仅共享账号标识、显示名称与头像，不包含邮箱/);
+        assert.match(flow.chooseHtml, /使用 Monoid 账号，仅共享账号 ID、显示名称和头像，不含邮箱/);
       } else {
-        assert.match(flow.chooseHtml, /shares your account ID, display name, and avatar only — not your email/);
+        assert.match(flow.chooseHtml, /Uses your Monoid account — shares your account ID, display name, and avatar only, not your email/);
       }
 
       const code = await flow.completeViaGoogle();
@@ -202,6 +202,11 @@ test("standalone PKCE flow issues scoped monoid-identity+jwt without creating se
     await verifyIdentityJwt(h, freshBody.identity_token, freshNonce, "brand-new");
     const freshStatus = await (await h.object("ACCOUNTS", "brand-new")).identityStatus();
     assert.equal(freshStatus, null, "brand-new identity login must not create an Account DO record or session");
+    const freshProfile = await (await h.object("DIRECTORY", "primary")).identityProfile("brand-new");
+    assert.deepEqual(
+      freshProfile ? { blocked: freshProfile.blocked, name: freshProfile.name, picture: freshProfile.picture } : null,
+      { blocked: false, name: "Name of brand-new", picture: "https://example.test/p.png" },
+    );
   } finally {
     await h.close();
   }
@@ -217,8 +222,10 @@ test("email code page discloses monoid.link and keeps monoidlink: in CSP form-ac
     assert.match(sent.headers.get("content-security-policy") ?? "", /form-action[^;]*monoidlink:/);
     const codeHtml = await sent.text();
     assert.match(codeHtml, /monoid\.link/);
-    assert.match(codeHtml, /仅共享账号标识、显示名称与头像，不包含邮箱/);
+    assert.match(codeHtml, /使用 Monoid 账号，仅共享账号 ID、显示名称和头像，不含邮箱/);
     const mail = h.mails.at(-1)!;
+    assert.match(mail.text, /monoid\.link/);
+    assert.match(mail.html, /monoid\.link/);
     const match = /\b(\d{3}) (\d{3})\b/.exec(mail.text)!;
     const finished = await flow.post({ via: "code", code: match[1]! + match[2]! });
     assert.equal(finished.status, 302);
@@ -266,7 +273,8 @@ test("device code flow discloses monoid.link, preserves session count, supports 
     assert.equal(authPageRes.status, 200);
     const authHtml = await authPageRes.text();
     assert.match(authHtml, /monoid\.link/);
-    assert.match(authHtml, /shares your account ID, display name, and avatar only — not your email/);
+    assert.match(authHtml, /Uses your Monoid account — shares your account ID, display name, and avatar only, not your email/);
+    assert.doesNotMatch(authHtml, /<p class="identity">.*monoid\.link.*<\/p>/);
     assert.doesNotMatch(authHtml, /reach stations in your workspaces/);
     const cookie = authPageRes.headers.get("set-cookie")!.split(";")[0]!;
     const csrf = cookie.split("=")[1]!;
@@ -357,7 +365,8 @@ test("Google-only device authorize page also discloses monoid.link", async () =>
     const verifyPath = new URL(verification_uri).pathname;
     const zh = await (await h.fetch(`${verifyPath}?lang=zh`)).text();
     assert.match(zh, /monoid\.link/);
-    assert.match(zh, /仅共享账号标识、显示名称与头像，不包含邮箱/);
+    assert.match(zh, /使用 Monoid 账号，仅共享账号 ID、显示名称和头像，不含邮箱/);
+    assert.doesNotMatch(zh, /<p class="identity">.*monoid\.link.*<\/p>/);
     assert.doesNotMatch(zh, /访问你所在 workspace 里的 station/);
   } finally {
     await h.close();
@@ -569,6 +578,475 @@ test("invalid client_id, nonce, and redirect_uri are rejected with 400", async (
       });
       assert.equal(res.status, 400, JSON.stringify(extra));
     }
+  } finally {
+    await h.close();
+  }
+});
+
+async function startIdentityEmailStep(
+  h: H,
+  ip: string,
+  email: string,
+  callback: string,
+  nonce: string,
+  lang = "zh",
+) {
+  const flow = await startIdentityFlow(h, ip, "unused", callback, nonce, lang);
+  const sent = await flow.post({ via: "email", email });
+  assert.equal(sent.status, 200);
+  const mail = [...h.mails].reverse().find((m) => m.to === email)!;
+  const match = /\b(\d{3}) (\d{3})\b/.exec(mail.text)!;
+  const otp = match[1]! + match[2]!;
+  return { flow, otp, mail };
+}
+
+async function exchangeIdentityCode(h: H, code: string, verifier: string, callback: string) {
+  const res = await h.fetch("/v1/auth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, code_verifier: verifier, redirect_uri: callback }),
+  });
+  return res;
+}
+
+async function startStandardGoogleFlow(h: H, ip: string, sub: string, callback = "http://127.0.0.1:43210/oauth/callback") {
+  const verifier = randomSecret();
+  const state = randomSecret();
+  const q = new URLSearchParams({
+    state,
+    redirect_uri: callback,
+    code_challenge: await digest(verifier),
+    code_challenge_method: "S256",
+    name: "Monoid Desktop",
+  });
+  const start = await h.fetch(`/v1/auth/google/start?${q}`, { redirect: "manual", headers: { "cf-connecting-ip": ip } });
+  let cookie: string;
+  let loc: URL;
+  if (start.status === 200) {
+    const html = await start.text();
+    const id = /action="\/v1\/auth\/login\/([A-Za-z0-9_-]{43})"/.exec(html)![1]!;
+    cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    const csrf = cookie.split("=")[1]!;
+    const gone = await h.fetch(`/v1/auth/login/${id}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.origin, cookie, "cf-connecting-ip": ip },
+      body: new URLSearchParams({ csrf, via: "google" }).toString(),
+    });
+    assert.equal(gone.status, 302);
+    loc = new URL(gone.headers.get("location")!);
+    cookie = gone.headers.get("set-cookie")!.split(";")[0]!;
+  } else {
+    assert.equal(start.status, 302);
+    loc = new URL(start.headers.get("location")!);
+    cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+  }
+  const gCode = randomSecret();
+  h.codes.set(gCode, { nonce: loc.searchParams.get("nonce")!, challenge: loc.searchParams.get("code_challenge")!, sub });
+  const cb = await h.fetch(`/v1/auth/google/callback?${new URLSearchParams({ state: loc.searchParams.get("state")!, code: gCode })}`, {
+    headers: { cookie },
+    redirect: "manual",
+  });
+  assert.equal(cb.status, 302);
+  const code = new URL(cb.headers.get("location")!).searchParams.get("code")!;
+  return () =>
+    h.fetch("/v1/auth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, code_verifier: verifier, redirect_uri: callback }),
+    });
+}
+
+test("first-time Google and email OTP logins for monoid.link converge on one stable sub in both directions", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    const cb = "monoidlink://auth/callback";
+
+    // Direction 1: Google -> Email OTP
+    const n1 = randomSecret();
+    const g1 = await startIdentityFlow(h, "10.10.0.1", "lin-ge", cb, n1, "zh");
+    const b1 = (await (await exchangeIdentityCode(h, await g1.completeViaGoogle(), g1.verifier, cb)).json()) as IdentityResponse;
+    await verifyIdentityJwt(h, b1.identity_token, n1, "lin-ge");
+
+    const n2 = randomSecret();
+    const e1 = await startIdentityEmailStep(h, "10.10.0.2", "lin-ge@example.test", cb, n2, "zh");
+    const e1Done = await e1.flow.post({ via: "code", code: e1.otp });
+    assert.equal(e1Done.status, 302);
+    const e1Code = new URL(e1Done.headers.get("location")!).searchParams.get("code")!;
+    const b2 = (await (await exchangeIdentityCode(h, e1Code, e1.flow.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(b2.subject, b1.subject);
+    await verifyIdentityJwt(h, b2.identity_token, n2, b1.subject!);
+    assert.equal((await dir.sqlRows("SELECT sub FROM users WHERE email_lower = ?", "lin-ge@example.test")).length, 1);
+
+    // Direction 2: Email OTP -> Google
+    const n3 = randomSecret();
+    const e2 = await startIdentityEmailStep(h, "10.10.0.3", "lin-eg@example.test", cb, n3, "en");
+    const e2Done = await e2.flow.post({ via: "code", code: e2.otp });
+    assert.equal(e2Done.status, 302);
+    const e2Code = new URL(e2Done.headers.get("location")!).searchParams.get("code")!;
+    const b3 = (await (await exchangeIdentityCode(h, e2Code, e2.flow.verifier, cb)).json()) as IdentityResponse;
+    assert.match(b3.subject!, /^em-/);
+    await verifyIdentityJwt(h, b3.identity_token, n3, b3.subject!);
+
+    const n4 = randomSecret();
+    const g2 = await startIdentityFlow(h, "10.10.0.4", "lin-eg", cb, n4, "en");
+    const b4 = (await (await exchangeIdentityCode(h, await g2.completeViaGoogle(), g2.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(b4.subject, b3.subject);
+    await verifyIdentityJwt(h, b4.identity_token, n4, b3.subject!);
+    assert.equal((await dir.sqlRows("SELECT sub FROM users WHERE email_lower = ?", "lin-eg@example.test")).length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("monoid.link login followed by normal Monoid login via the other method keeps the same sub for identity-token", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const cb = "monoidlink://auth/callback";
+
+    // Email OTP on monoid.link -> normal Google Monoid login -> POST /v1/auth/identity-token
+    const n1 = randomSecret();
+    const e1 = await startIdentityEmailStep(h, "10.11.0.1", "cross-a@example.test", cb, n1, "zh");
+    const e1Done = await e1.flow.post({ via: "code", code: e1.otp });
+    const e1Res = (await (await exchangeIdentityCode(h, new URL(e1Done.headers.get("location")!).searchParams.get("code")!, e1.flow.verifier, cb)).json()) as IdentityResponse;
+    const exchangeNormal = await startStandardGoogleFlow(h, "10.11.0.2", "cross-a");
+    const normalTokens = (await (await exchangeNormal()).json()) as Tokens;
+    assert.equal(normalTokens.subject, e1Res.subject);
+    const n2 = randomSecret();
+    const idRes = (await (await h.as(normalTokens)("POST", "/v1/auth/identity-token", { audience: "monoid.link", nonce: n2 })).json()) as IdentityResponse;
+    await verifyIdentityJwt(h, idRes.identity_token, n2, e1Res.subject!);
+
+    // Google on monoid.link -> normal Email OTP Monoid login -> POST /v1/auth/identity-token
+    const n3 = randomSecret();
+    const g1 = await startIdentityFlow(h, "10.11.0.3", "cross-b", cb, n3, "en");
+    const g1Res = (await (await exchangeIdentityCode(h, await g1.completeViaGoogle(), g1.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(g1Res.subject, "cross-b");
+    const verifier = randomSecret();
+    const state = randomSecret();
+    const normalCb = "http://127.0.0.1:43210/oauth/callback";
+    const start = await h.fetch(`/v1/auth/google/start?${new URLSearchParams({ state, redirect_uri: normalCb, code_challenge: await digest(verifier), code_challenge_method: "S256" })}`, {
+      redirect: "manual",
+      headers: { "cf-connecting-ip": "10.11.0.4" },
+    });
+    const html = await start.text();
+    const id = /action="\/v1\/auth\/login\/([A-Za-z0-9_-]{43})"/.exec(html)![1]!;
+    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+    const csrf = cookie.split("=")[1]!;
+    const postNormal = (fields: Record<string, string>) =>
+      h.fetch(`/v1/auth/login/${id}`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: h.origin, cookie, "cf-connecting-ip": "10.11.0.4" },
+        body: new URLSearchParams({ csrf, ...fields }).toString(),
+      });
+    assert.equal((await postNormal({ via: "email", email: "cross-b@example.test" })).status, 200);
+    const mail = [...h.mails].reverse().find((m) => m.to === "cross-b@example.test")!;
+    const match = /\b(\d{3}) (\d{3})\b/.exec(mail.text)!;
+    const finished = await postNormal({ via: "code", code: match[1]! + match[2]! });
+    const normalTokensB = (await (await h.fetch("/v1/auth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: new URL(finished.headers.get("location")!).searchParams.get("code"), code_verifier: verifier, redirect_uri: normalCb }),
+    })).json()) as Tokens;
+    assert.equal(normalTokensB.subject, "cross-b");
+    const n4 = randomSecret();
+    const idResB = (await (await h.as(normalTokensB)("POST", "/v1/auth/identity-token", { audience: "monoid.link", nonce: n4 })).json()) as IdentityResponse;
+    await verifyIdentityJwt(h, idResB.identity_token, n4, "cross-b");
+  } finally {
+    await h.close();
+  }
+});
+
+test("concurrent first-time Google and email OTP logins for monoid.link create one users row and return the same sub", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    const cb = "monoidlink://auth/callback";
+    const gNonce = randomSecret();
+    const eNonce = randomSecret();
+
+    const gFlow = await startIdentityFlow(h, "10.12.0.1", "race-user", cb, gNonce, "en");
+    const gone = await gFlow.post({ via: "google" });
+    const googleUrl = new URL(gone.headers.get("location")!);
+    const googleCode = randomSecret();
+    h.codes.set(googleCode, {
+      nonce: googleUrl.searchParams.get("nonce")!,
+      challenge: googleUrl.searchParams.get("code_challenge")!,
+      sub: "race-user",
+    });
+
+    const eStep = await startIdentityEmailStep(h, "10.12.0.2", "race-user@example.test", cb, eNonce, "zh");
+
+    const [gCb, eCb] = await Promise.all([
+      h.fetch(`/v1/auth/google/callback?${new URLSearchParams({ state: googleUrl.searchParams.get("state")!, code: googleCode })}`, {
+        headers: { cookie: gone.headers.get("set-cookie")!.split(";")[0]! },
+        redirect: "manual",
+      }),
+      eStep.flow.post({ via: "code", code: eStep.otp }),
+    ]);
+    assert.equal(gCb.status, 302);
+    assert.equal(eCb.status, 302);
+    const gRes = (await (await exchangeIdentityCode(h, new URL(gCb.headers.get("location")!).searchParams.get("code")!, gFlow.verifier, cb)).json()) as IdentityResponse;
+    const eRes = (await (await exchangeIdentityCode(h, new URL(eCb.headers.get("location")!).searchParams.get("code")!, eStep.flow.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(gRes.subject, eRes.subject);
+    assert.equal((await dir.sqlRows("SELECT sub FROM users WHERE email_lower = ?", "race-user@example.test")).length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Apple login on monoid.link never auto-merges matching email without OTP and creates minimal row for new Apple account", async () => {
+  const h = await harness({ apple: true, mail: true });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    const cb = "monoidlink://auth/callback";
+
+    // Seed an existing Google-only monoid.link user (minimal users row, no Account DO).
+    const gNonce = randomSecret();
+    const gFlow = await startIdentityFlow(h, "10.13.0.1", "apple-target", cb, gNonce, "zh");
+    const gRes = (await (await exchangeIdentityCode(h, await gFlow.completeViaGoogle(), gFlow.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(gRes.subject, "apple-target");
+
+    const runApple = async (ip: string, appleSub: string, email: string, nonce: string) => {
+      const flow = await startIdentityFlow(h, ip, "unused", cb, nonce, "zh");
+      const gone = await flow.post({ via: "apple" });
+      assert.equal(gone.status, 302);
+      const auth = new URL(gone.headers.get("location")!);
+      const cookie = gone.headers.get("set-cookie")!.split(";")[0]!;
+      const appleCode = ulid();
+      h.appleCodes.set(appleCode, { nonce: auth.searchParams.get("nonce")!, sub: appleSub, email, refreshToken: `rt-${appleSub}` });
+      const posted = await h.fetch("/v1/auth/apple/callback", {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": ip },
+        body: new URLSearchParams({ state: auth.searchParams.get("state")!, code: appleCode, user: JSON.stringify({ name: { firstName: "Lin", lastName: "Test" } }) }).toString(),
+      });
+      assert.equal(posted.status, 303);
+      const again = new URL(posted.headers.get("location")!);
+      const back = await h.fetch(again.pathname + again.search, { headers: { cookie, "cf-connecting-ip": ip }, redirect: "manual" });
+      return { flow, back };
+    };
+
+    // Matching email MUST enter OTP confirmation instead of auto-merging.
+    const conflictNonce = randomSecret();
+    const conflict = await runApple("10.13.0.2", "001234.conflict.0001", "apple-target@example.test", conflictNonce);
+    assert.equal(conflict.back.status, 200);
+    const conflictHtml = await conflict.back.text();
+    assert.match(conflictHtml, /apple-target@example\.test/);
+    assert.match(conflictHtml, /验证邮箱以关联 Apple 登录/);
+    assert.deepEqual(await dir.sqlRows("SELECT user_sub FROM apple_identities WHERE apple_sub = ?", "001234.conflict.0001"), []);
+    const linkMail = [...h.mails].reverse().find((m) => m.to === "apple-target@example.test")!;
+    assert.match(linkMail.text, /monoid\.link/);
+    const otpMatch = /\b(\d{3}) (\d{3})\b/.exec(linkMail.text)!;
+    const linked = await conflict.flow.post({ via: "code", code: otpMatch[1]! + otpMatch[2]! });
+    assert.equal(linked.status, 302);
+    const linkedRes = (await (await exchangeIdentityCode(h, new URL(linked.headers.get("location")!).searchParams.get("code")!, conflict.flow.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(linkedRes.subject, "apple-target");
+    assert.deepEqual(await dir.sqlRows("SELECT user_sub FROM apple_identities WHERE apple_sub = ?", "001234.conflict.0001"), [{ user_sub: "apple-target" }]);
+    assert.equal(await (await h.object("ACCOUNTS", "apple-target")).identityStatus(), null);
+
+    // Brand-new Apple email creates minimal users row with zero Account DO data.
+    const newNonce = randomSecret();
+    const fresh = await runApple("10.13.0.3", "001234.fresh.0002", "fresh-relay@privaterelay.appleid.com", newNonce);
+    assert.equal(fresh.back.status, 302);
+    const freshRes = (await (await exchangeIdentityCode(h, new URL(fresh.back.headers.get("location")!).searchParams.get("code")!, fresh.flow.verifier, cb)).json()) as IdentityResponse;
+    assert.match(freshRes.subject!, /^apple_/);
+    assert.equal(await (await h.object("ACCOUNTS", freshRes.subject!)).identityStatus(), null);
+    assert.ok(await dir.identityProfile(freshRes.subject!));
+  } finally {
+    await h.close();
+  }
+});
+
+test("first monoid.link login creates minimal users row without joining workspaces or claiming pending rights until normal login", async () => {
+  const h = await harness({ afk: true, mail: true });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    const owner = await h.login("ws-owner");
+    const ws = (await (await h.as(owner)("POST", "/v1/workspaces", { name: "Pending Studio" })).json()) as { id: string };
+    const cb = "monoidlink://auth/callback";
+
+    // Google monoid.link login leaves added workspace & pending rights untouched until normal login.
+    const inviteeEmail = "invitee@example.test";
+    await dir.sqlRun("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, 'member', ?, ?)", ws.id, inviteeEmail, owner.subject, h.now());
+    await dir.sqlRun("INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES (?, 1, 1, ?, ?)", inviteeEmail, owner.subject, h.now());
+
+    const gFlow = await startIdentityFlow(h, "10.14.0.1", "invitee", cb, randomSecret(), "zh");
+    const gRes = (await (await exchangeIdentityCode(h, await gFlow.completeViaGoogle(), gFlow.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(gRes.subject, "invitee");
+    assert.equal(await (await h.object("ACCOUNTS", "invitee")).identityStatus(), null);
+    assert.deepEqual(await dir.sqlRows("SELECT sub FROM members WHERE workspace = ? AND sub = ?", ws.id, "invitee"), []);
+    assert.equal((await dir.sqlRows("SELECT email FROM pending WHERE email = ?", inviteeEmail)).length, 1);
+    assert.equal((await dir.sqlRows("SELECT email FROM added WHERE workspace = ? AND email = ?", ws.id, inviteeEmail)).length, 1);
+    assert.deepEqual(await dir.sqlRows("SELECT beta, admitted FROM users WHERE sub = ?", "invitee"), [{ beta: null, admitted: null }]);
+
+    const normalInvitee = (await (await (await startStandardGoogleFlow(h, "10.14.0.2", "invitee"))()).json()) as Tokens;
+    assert.equal(normalInvitee.subject, "invitee");
+    assert.deepEqual(await dir.sqlRows("SELECT role FROM members WHERE workspace = ? AND sub = ?", ws.id, "invitee"), [{ role: "member" }]);
+    assert.deepEqual(await dir.sqlRows("SELECT email FROM pending WHERE email = ?", inviteeEmail), []);
+    assert.deepEqual(await dir.sqlRows("SELECT email FROM added WHERE workspace = ? AND email = ?", ws.id, inviteeEmail), []);
+    assert.deepEqual(await dir.sqlRows("SELECT beta, admitted FROM users WHERE sub = ?", "invitee"), [{ beta: 1, admitted: "granted" }]);
+
+    // AFK monoid.link login also creates a minimal users row without claiming pending rights or creating Account DO data.
+    const afkSub = "usr_afk_link";
+    const afkEmail = "afk-link@example.test";
+    await dir.sqlRun("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, 'member', ?, ?)", ws.id, afkEmail, owner.subject, h.now());
+    await dir.sqlRun("INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES (?, 1, 1, ?, ?)", afkEmail, owner.subject, h.now());
+    const afkNonce = randomSecret();
+    const afkVerifier = randomSecret();
+    const afkStart = await h.fetch(`/v1/auth/afk/start?${new URLSearchParams({
+      state: randomSecret(),
+      redirect_uri: cb,
+      code_challenge: await digest(afkVerifier),
+      code_challenge_method: "S256",
+      client_id: "monoid-link",
+      nonce: afkNonce,
+    })}`, { redirect: "manual", headers: { "cf-connecting-ip": "10.14.0.3" } });
+    assert.equal(afkStart.status, 302);
+    const afkAuth = new URL(afkStart.headers.get("location")!);
+    const afkCode = randomSecret();
+    h.codes.set(afkCode, { sub: afkSub, claims: { email: afkEmail, name: "AFK Lin" }, nonce: afkAuth.searchParams.get("nonce")!, challenge: afkAuth.searchParams.get("code_challenge")! });
+    const afkCb = await h.fetch(`/v1/auth/afk/callback?state=${afkAuth.searchParams.get("state")!}&code=${afkCode}`, {
+      headers: { cookie: afkStart.headers.get("set-cookie")!.split(";")[0]! },
+      redirect: "manual",
+    });
+    assert.equal(afkCb.status, 302);
+    const afkRes = (await (await exchangeIdentityCode(h, new URL(afkCb.headers.get("location")!).searchParams.get("code")!, afkVerifier, cb)).json()) as IdentityResponse;
+    assert.equal(afkRes.subject, afkSub);
+    assert.equal(await (await h.object("ACCOUNTS", afkSub)).identityStatus(), null);
+    assert.deepEqual(await dir.sqlRows("SELECT beta, admitted FROM users WHERE sub = ?", afkSub), [{ beta: null, admitted: null }]);
+    assert.deepEqual(await dir.sqlRows("SELECT sub FROM members WHERE workspace = ? AND sub = ?", ws.id, afkSub), []);
+    assert.equal((await dir.sqlRows("SELECT email FROM pending WHERE email = ?", afkEmail)).length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("admin can block and delete a monoid.link-only user (users row with zero Account DO data)", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const dir = await h.object("DIRECTORY", "primary");
+    const cb = "monoidlink://auth/callback";
+
+    // Create minimal users row via monoid.link only.
+    const first = await startIdentityFlow(h, "10.15.0.1", "only-link", cb, randomSecret(), "zh");
+    const firstRes = (await (await exchangeIdentityCode(h, await first.completeViaGoogle(), first.verifier, cb)).json()) as IdentityResponse;
+    assert.equal(firstRes.subject, "only-link");
+    assert.equal(await (await h.object("ACCOUNTS", "only-link")).identityStatus(), null);
+
+    // Prepare pending standalone, device, and normal Monoid exchanges.
+    const pkce = await startIdentityFlow(h, "10.15.0.2", "only-link", cb, randomSecret(), "en");
+    const pkceCode = await pkce.completeViaGoogle();
+    const normalExchange = await startStandardGoogleFlow(h, "10.15.0.3", "only-link");
+
+    const devId = randomSecret();
+    const devVerifier = randomSecret();
+    const devStart = await h.fetch("/v1/auth/device", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "10.15.0.4" },
+      body: JSON.stringify({ id: devId, code_challenge: await digest(devVerifier), name: "My Laptop", client_id: "monoid-link", nonce: randomSecret() }),
+    });
+    const { verification_uri } = (await devStart.json()) as { verification_uri: string };
+    const pageRes = await h.fetch(new URL(verification_uri).pathname);
+    const cookie = pageRes.headers.get("set-cookie")!.split(";")[0]!;
+    const csrf = cookie.split("=")[1]!;
+    const gone = await h.fetch(`/v1/auth/login/${devId}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.origin, cookie, "cf-connecting-ip": "10.15.0.4" },
+      body: new URLSearchParams({ csrf, via: "google" }).toString(),
+    });
+    const gUrl = new URL(gone.headers.get("location")!);
+    const gCode = randomSecret();
+    h.codes.set(gCode, { nonce: gUrl.searchParams.get("nonce")!, challenge: gUrl.searchParams.get("code_challenge")!, sub: "only-link" });
+    assert.equal((await h.fetch(`/v1/auth/google/callback?${new URLSearchParams({ state: gUrl.searchParams.get("state")!, code: gCode })}`, {
+      headers: { cookie: gone.headers.get("set-cookie")!.split(";")[0]! },
+      redirect: "manual",
+    })).status, 302);
+
+    // Blocking a monoid.link-only user succeeds with 200 and does NOT fabricate an Account DO row.
+    const blockRes = await h.fetch("/v1/admin/accounts/only-link", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${h.adminToken}` },
+      body: JSON.stringify({ blocked: true }),
+    });
+    assert.equal(blockRes.status, 200);
+    assert.deepEqual(await blockRes.json(), { blocked: true });
+    assert.equal(await (await h.object("ACCOUNTS", "only-link")).identityStatus(), null);
+
+    // Standalone, device, and normal Monoid login are all blocked with 403.
+    assert.equal((await exchangeIdentityCode(h, pkceCode, pkce.verifier, cb)).status, 403);
+    assert.equal((await h.fetch("/v1/auth/device/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: devId, code_verifier: devVerifier }),
+    })).status, 403);
+    assert.equal((await normalExchange()).status, 403);
+
+    // A live session whose Directory row is blocked also gets 403 from POST /v1/auth/identity-token.
+    const fullTokens = await h.login("dir-blocked");
+    await dir.setBlocked("dir-blocked", true);
+    assert.equal((await h.as(fullTokens)("POST", "/v1/auth/identity-token", { audience: "monoid.link", nonce: randomSecret() })).status, 403);
+
+    // Deleting a monoid.link-only user succeeds cleanly (no HTTP admin DELETE route exists; exercise dir.deleteAccount).
+    const deleted = await dir.deleteAccount("only-link");
+    assert.deepEqual({ appleTokens: [...deleted.appleTokens] }, { appleTokens: [] });
+    assert.equal(await dir.identityProfile("only-link"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("endedPage and OTP emails explicitly name monoid.link instead of still.fail", async () => {
+  const h = await harness({ mail: true, origin: "https://app.monoid.build" });
+  try {
+    const cb = "monoidlink://auth/callback";
+
+    // Standalone email OTP mail names monoid.link; 5 wrong codes render endedPage naming monoid.link (not still.fail).
+    const step = await startIdentityEmailStep(h, "10.16.0.1", "ended-user@example.test", cb, randomSecret(), "zh");
+    assert.match(step.mail.text, /monoid\.link/);
+    assert.match(step.mail.html, /monoid\.link/);
+    const wrongCode = step.otp === "000000" ? "111111" : "000000";
+    let endedHtml = "";
+    for (let i = 0; i < 5; i++) {
+      const res = await step.flow.post({ via: "code", code: wrongCode });
+      assert.equal(res.status, 200);
+      if (i === 4) endedHtml = await res.text();
+    }
+    assert.match(endedHtml, /返回 <strong>monoid\.link<\/strong> 重新发起登录/);
+    assert.doesNotMatch(endedHtml, /still\.fail/);
+
+    // Device flow with custom name includes both monoid.link and device name in OTP email; cancelled device endedPage names monoid.link.
+    const devId = randomSecret();
+    const devVerifier = randomSecret();
+    const devStart = await h.fetch("/v1/auth/device", {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": "10.16.0.2" },
+      body: JSON.stringify({ id: devId, code_challenge: await digest(devVerifier), name: "Desk Mac", client_id: "monoid-link", nonce: randomSecret() }),
+    });
+    const { verification_uri } = (await devStart.json()) as { verification_uri: string };
+    const authRes = await h.fetch(`${new URL(verification_uri).pathname}?lang=en`);
+    const cookie = authRes.headers.get("set-cookie")!.split(";")[0]!;
+    const csrf = cookie.split("=")[1]!;
+    const sentRes = await h.fetch(`/v1/auth/login/${devId}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.origin, cookie, "cf-connecting-ip": "10.16.0.2" },
+      body: new URLSearchParams({ csrf, via: "email", email: "dev-mail@example.test" }).toString(),
+    });
+    assert.equal(sentRes.status, 200);
+    const devMail = [...h.mails].reverse().find((m) => m.to === "dev-mail@example.test")!;
+    assert.match(devMail.text, /monoid\.link \(Desk Mac\)/);
+
+    assert.equal((await h.fetch("/v1/auth/device/cancel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: devId, code_verifier: devVerifier }),
+    })).status, 200);
+    const devEndedHtml = await (await h.fetch(`${new URL(verification_uri).pathname}?lang=en`)).text();
+    assert.match(devEndedHtml, /Return to <strong>monoid\.link<\/strong> and sign in again/);
+    assert.doesNotMatch(devEndedHtml, /still\.fail/);
   } finally {
     await h.close();
   }
