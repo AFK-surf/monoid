@@ -8,7 +8,7 @@
 # still.fail's failing fails this. monoid's warns, its log printed and MONOID_OUT removed, never holding still.fail's
 # back (as desktop-win's). Only the DMG background is shared. monoid has its own STILLFAIL_CACHE (beta.sh's logs) and
 # STILLFAIL_MAC_OUT (mac-app.sh's bundle and entitlements).
-# monoid's is waited for MONOID_BUDGET_S (210) from the start at most, and MONOID_GRACE_S (75) after still.fail's is
+# monoid's is waited for MONOID_BUDGET_S (235) from the start at most, and MONOID_GRACE_S (75) after still.fail's is
 # done: past that (Apple's notary slow for it) every process of it is stopped, so the job's 5 minutes still leave
 # still.fail's put and hand theirs. Its log (its notary submission's id among it, `notarytool: submitted <id>`) is in
 # the job's output only once it ended or was stopped, printed whole here then.
@@ -26,20 +26,41 @@ if [ -z "${STILLFAIL_SKIP_DMG:-}" ] && command -v swift >/dev/null 2>&1 && comma
   bash pion/app/scripts/mac-dmg.sh --render-bg "$SF_MAC_DMG_BG_CACHE_DIR" || exit $?
 fi
 monoid=
+dmg_gate=
 if [ "${MONOID_CI:-}" = on ]; then
+  # Keep a read-write fd open on the gate FIFO so monoid never observes premature EOF before still.fail finishes.
+  dmg_gate=$tmp/stillfail-dmg-done.fifo
+  rm -f "$dmg_gate"
+  mkfifo "$dmg_gate" || exit $?
+  exec 8<>"$dmg_gate"
   (
+    exec 8>&-
     (
-      unset STILLFAIL_MAC_CACHE
+      unset STILLFAIL_MAC_CACHE SF_MAC_DMG_NOTIFY_FIFO
       export STILLFAIL_CACHE="$tmp/app-cache-monoid" STILLFAIL_MAC_OUT="$tmp/mac-monoid"
-      exec sh .github/release-desktop.sh --product monoid --out "$monoid_out"
+      export SF_MAC_DMG_WAIT_FIFO="$dmg_gate"
+      exec nice -n 10 sh .github/release-desktop.sh --product monoid --out "$monoid_out"
     ) > "$log" 2>&1
     echo "$?" > "$ended"
   ) &
   monoid=$!
 fi
 status=0
-sh .github/release-desktop.sh --out "$out" || status=$?
+if [ -n "$dmg_gate" ]; then
+  (
+    exec 8>&-
+    unset SF_MAC_DMG_WAIT_FIFO
+    SF_MAC_DMG_NOTIFY_FIFO="$dmg_gate" exec sh .github/release-desktop.sh --out "$out"
+  ) || status=$?
+else
+  sh .github/release-desktop.sh --out "$out" || status=$?
+fi
 [ "$status" = 0 ] || echo "::error::still.fail's beta Mac app was not signed and notarized (exit $status)"
+if [ -n "$dmg_gate" ]; then
+  # Always wake monoid if still.fail exited early or skipped DMG creation. Keep fd 8 open until monoid exits
+  # so the buffered token is not dropped before monoid opens the FIFO.
+  printf 'go\n' >&8 || true
+fi
 
 # PID and every process under it, deepest first (pgrep -P: macOS's and Linux's alike)
 tree() {
@@ -47,7 +68,7 @@ tree() {
   echo "$1"
 }
 if [ -n "$monoid" ]; then
-  until=$((began + ${MONOID_BUDGET_S:-210}))
+  until=$((began + ${MONOID_BUDGET_S:-235}))
   grace=$(($(date +%s) + ${MONOID_GRACE_S:-75}))
   [ "$grace" -ge "$until" ] || until=$grace
   # (by its own status file, not kill -0: a child that ended stays a zombie until waited for)
@@ -75,6 +96,9 @@ if [ -n "$monoid" ]; then
       rm -rf "$monoid_out"
     fi
   fi
-  rm -f "$ended"
+  if [ -n "$dmg_gate" ]; then
+    exec 8>&-
+  fi
+  rm -f "$ended" "$dmg_gate"
 fi
 exit "$status"

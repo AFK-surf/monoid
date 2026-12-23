@@ -169,6 +169,7 @@ ATTACHED=""
 ATTACH_DEV=""
 MOUNT_POINT=""
 COMPRESS_SIGNALED=0
+NOTIFY_SIGNALED=0
 signal_compress_done() {
   local fifo=${SF_MAC_DMG_COMPRESS_DONE_FIFO:-}
   if [ "$COMPRESS_SIGNALED" = 0 ] && [ -n "$fifo" ] && [ -p "$fifo" ]; then
@@ -176,6 +177,56 @@ signal_compress_done() {
     # Open both ends so even a stale FIFO without a reader cannot block a standalone run.
     printf 'go\n' 1<>"$fifo" || true
   fi
+  local notify_fifo=${SF_MAC_DMG_NOTIFY_FIFO:-}
+  if [ "$NOTIFY_SIGNALED" = 0 ] && [ -n "$notify_fifo" ] && [ -p "$notify_fifo" ]; then
+    NOTIFY_SIGNALED=1
+    # Open both ends so even a stale FIFO without a reader cannot block a standalone run.
+    printf 'go\n' 1<>"$notify_fifo" || true
+  fi
+}
+# Optional fail-open gate so the secondary brand starts hdiutil/ULMO only after the primary finishes codesign.
+wait_dmg_gate() {
+  local fifo=${SF_MAC_DMG_WAIT_FIFO:-}
+  local wait_s=${SF_MAC_DMG_WAIT_S:-60}
+  [ -n "$fifo" ] && [ -p "$fifo" ] || return 0
+  python3 -c '
+import math, os, select, sys, time
+path = sys.argv[1]
+try:
+    timeout = float(sys.argv[2])
+    if not math.isfinite(timeout):
+        timeout = 60.0
+    timeout = max(0.0, timeout)
+except ValueError:
+    timeout = 60.0
+deadline = time.monotonic() + timeout
+fd = None
+try:
+    # The parent holds an RW fd so EOF only happens once the writer closes; non-blocking open never stalls past wait_s.
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    while True:
+        try:
+            os.read(fd, 4096)
+            break
+        except BlockingIOError:
+            pass
+        left = deadline - time.monotonic()
+        if left <= 0:
+            print(f"mac-dmg.sh: {path} not signaled after {timeout:g} s; going on without it", file=sys.stderr, flush=True)
+            break
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            print(f"mac-dmg.sh: {path} not signaled after {timeout:g} s; going on without it", file=sys.stderr, flush=True)
+            break
+except OSError as exc:
+    print(f"mac-dmg.sh: failed waiting on {path} ({exc}); going on without it", file=sys.stderr, flush=True)
+finally:
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+' "$fifo" "$wait_s" || echo "mac-dmg.sh: wait gate failed on $fifo; going on without it" >&2
 }
 cleanup() {
   signal_compress_done
@@ -192,6 +243,7 @@ APP_KB="$(du -sk "$APP_PATH" | awk '{print $1}')"
 BG_KB="$(du -sk "$BG_CACHE" | awk '{print $1}')"
 STAGE_KB=$(( APP_KB + BG_KB ))
 IMAGE_KB=$(( STAGE_KB + STAGE_KB / 4 + 32768 ))
+wait_dmg_gate
 T_LOCK_START="$(phase_now)"
 lock_hdiutil
 T_LOCK_END="$(phase_now)"

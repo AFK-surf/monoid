@@ -6417,10 +6417,10 @@ jobs:
       STILLFAIL_CACHE: ${{ github.workspace }}/.ci/release
       STILLFAIL_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
     steps:
-      # (Apple's notary is waited for until STILLFAIL_NOTARY_UNTIL at most: the job's end less 90 s for the staple, the
-      # release's checks and the hand-over after the verdict. The 90 s is a budget, not a measured bound: on main
-      # 2026-12-09/10 the last real step ended at most 37 s after the whole signing step did (Apple's verdict is
-      # inside it, earlier), the job itself 88 s after (48351652821).
+      # (Apple's notary is waited for until STILLFAIL_NOTARY_UNTIL at most: the job's end less 45 s for the staple, the
+      # release's checks and the hand-over after the verdict. On 2026-12-23, after #14629/#14687/#15218, the post-verdict
+      # work took ~26 s total: run 51302176370 uploaded both brands and ended 18 s after the signing step, and run
+      # 51304808267 took ~2 s from Accepted to mac-app.sh exit plus ~6 s for release.sh checks (45 s keeps 1.7x headroom).
       # Every notary command (the upload, the wait, the log of a refusal) shares that one deadline; one not answered by
       # then fails this job by its own exit, its submission's id said, never cut by the runner; the other parts' puts
       # go out either way and the next round plans the Mac's again)
@@ -6428,7 +6428,7 @@ jobs:
           echo "SF_MAC_DMG_BG_CACHE_DIR=$RUNNER_TEMP/dmg-bg-cache" >> "$GITHUB_ENV"
           now=$(date +%s)
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          echo "STILLFAIL_NOTARY_UNTIL=$(( now + 5 * 60 - 5 - 90 ))" >> "$GITHUB_ENV"
+          echo "STILLFAIL_NOTARY_UNTIL=$(( now + 5 * 60 - 5 - 45 ))" >> "$GITHUB_ENV"
           sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - name: Disable Spotlight indexing on GitHub-hosted macOS

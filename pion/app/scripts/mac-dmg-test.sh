@@ -78,6 +78,10 @@ entry_of() {  # image path, device or mount point -> entry file
 case "$cmd" in
   create)
     [ "${ROLE:-}" != a ] || echo locked > "$SYNC/a-locked"
+    if [ "${CREATE_FAIL:-0}" = 1 ]; then
+      echo "hdiutil: create failed - simulated failure" >&2
+      exit 1
+    fi
     : > "$(last "$@")" ;;
   attach)
     img=$(last "$@")
@@ -120,6 +124,8 @@ case "$cmd" in
     fi
     ! entry_of "$1" >/dev/null || { echo "hdiutil: convert failed - Resource temporarily unavailable" >&2; exit 35; }
     [ "$2 $3 $4 $5" = "-format ULMO -ov -o" ] || { echo "unexpected conversion: $*" >&2; exit 2; }
+    if [ -n "${CONVERT_IN_FIFO:-}" ]; then printf 'in_convert\n' 1<>"$CONVERT_IN_FIFO"; fi
+    if [ -n "${CONVERT_GO_FIFO:-}" ]; then read -r _ < "$CONVERT_GO_FIFO"; fi
     printf 'ulmo\n' > "$6" ;;
   verify)
     [ "${ROLE:-}" != b ] || echo verified > "$SYNC/b-verified" ;;
@@ -153,6 +159,15 @@ cat > "$T/bin/tiffutil" <<'EOF'
 while [ "$#" -gt 0 ]; do [ "$1" != -out ] || { shift; printf 'tiff\n' > "$1"; }; shift; done
 EOF
 for tool in chflags xattr; do printf '#!/bin/sh\n' > "$T/bin/$tool"; done
+REAL_DU=$(command -v du)
+cat > "$T/bin/du" <<'EOF'
+#!/bin/sh
+out=$("$REAL_DU" "$@") || exit $?
+if [ -n "${DU_DONE_FIFO:-}" ] && [ "${1:-}" = -sk ]; then
+  case "${2:-}" in *.tiff) printf 'du\n' 1<>"$DU_DONE_FIFO" ;; esac
+fi
+printf '%s\n' "$out"
+EOF
 chmod +x "$T/bin"/*
 
 # start NAME [ENV=VALUE...]: mac-dmg.sh in the background in a case of its own (PID in $PID, stderr in $T/NAME/err
@@ -161,7 +176,7 @@ start() {
   local name=$1; shift
   local at="$T/$name"
   mkdir -p "$at/state/images" "$at/Volumes" "$at/out"
-  env PATH="$T/bin:$PATH" BIN="$T/bin" STATE="${SHARED_STATE:-$at/state}" VOLUMES="${SHARED_VOLUMES:-$at/Volumes}" \
+  env PATH="$T/bin:$PATH" BIN="$T/bin" REAL_DU="$REAL_DU" STATE="${SHARED_STATE:-$at/state}" VOLUMES="${SHARED_VOLUMES:-$at/Volumes}" \
     SYNC="$T/sync" LOCKFILE="${LOCKFILE:-$at/hdiutil.lock}" SF_MAC_DMG_LOCK="${LOCKFILE:-$at/hdiutil.lock}" \
     TMPDIR="$at" MAC_SIGN_IDENTITY= SF_MAC_DMG_RETRY_SLEEPS="0 0 0 0 0" "$@" \
     bash "$T/scripts/mac-dmg.sh" "$T/app/Test.app" "$at/out/Test.dmg" "Test $name" > "$at/out.log" 2> "${ERR:-$at/err}" &
@@ -314,4 +329,70 @@ grep -q 'still held after 1 s; going on without it' "$T/stuck/err" || fail "stuc
 kill "$HOLDER"
 wait "$HOLDER" 2>/dev/null || true
 HOLDER=""
+
+# Primary/secondary gate: B starts first and waits on SF_MAC_DMG_WAIT_FIFO while A is blocked in convert.
+# B must not enter create or take the hdiutil lock until A finishes codesign --verify and signals SF_MAC_DMG_NOTIFY_FIFO.
+mkdir -p "$T/gate1/state/images" "$T/gate1/Volumes"
+mkfifo "$T/gate1/gate_fifo" "$T/gate1/b_du_done" "$T/gate1/a_in_convert" "$T/gate1/a_convert_go"
+exec 8<>"$T/gate1/gate_fifo"
+export SF_MAC_DMG_BG_CACHE_DIR="$T/shared background"
+export SHARED_STATE="$T/gate1/state" SHARED_VOLUMES="$T/gate1/Volumes" LOCKFILE="$T/gate1/hdiutil.lock"
+start gb ROLE=gb CHECK_LOCK=1 DU_DONE_FIFO="$T/gate1/b_du_done" SF_MAC_DMG_WAIT_FIFO="$T/gate1/gate_fifo" SF_MAC_DMG_WAIT_S=30 8>&-
+pid_gb=$PID
+read -r _ < "$T/gate1/b_du_done"
+start ga ROLE=ga CHECK_LOCK=1 SF_MAC_DMG_NOTIFY_FIFO="$T/gate1/gate_fifo" \
+  CONVERT_IN_FIFO="$T/gate1/a_in_convert" CONVERT_GO_FIFO="$T/gate1/a_convert_go" 8>&-
+pid_ga=$PID
+read -r _ < "$T/gate1/a_in_convert"
+if grep -q '^gb create' "$SHARED_STATE/events"; then
+  printf 'release\n' 1<>"$T/gate1/a_convert_go"
+  exec 8>&-
+  finish ga "$pid_ga" || true
+  finish gb "$pid_gb" || true
+  fail "gate1: b entered create before a finished codesign: $(cat "$SHARED_STATE/events")"
+fi
+python3 "$T/bin/lockcheck.py" free "$LOCKFILE" > /dev/null || {
+  printf 'release\n' 1<>"$T/gate1/a_convert_go"
+  exec 8>&-
+  finish ga "$pid_ga" || true
+  finish gb "$pid_gb" || true
+  fail "gate1: lock held while a was in convert"
+}
+printf 'go\n' 1<>"$T/gate1/a_convert_go"
+finish ga "$pid_ga"
+finish gb "$pid_gb"
+exec 8>&-
+cp -R "$SHARED_STATE" "$T/ga/state"; cp -R "$SHARED_STATE" "$T/gb/state"
+unset SHARED_STATE SHARED_VOLUMES LOCKFILE
+ok ga
+ok gb
+! grep -q 'not signaled after' "$T/gb/err" || fail "gate1: b timed out instead of receiving a's signal: $(cat "$T/gb/err")"
+events=$T/gate1/state/events
+last_ga_verify=$(grep -n '^ga codesign --verify' "$events" | tail -1 | cut -d: -f1)
+first_gb_create=$(grep -n '^gb create' "$events" | head -1 | cut -d: -f1)
+if ! { [ -n "$last_ga_verify" ] && [ -n "$first_gb_create" ] && [ "$last_ga_verify" -lt "$first_gb_create" ]; }; then
+  fail "gate1: b's create did not follow a's codesign --verify: $(cat "$events")"
+fi
+
+# Fail-open negative case: A fails during create, so cleanup signals SF_MAC_DMG_NOTIFY_FIFO while the parent still
+# holds the RW fd open; B proceeds immediately without waiting for timeout.
+mkdir -p "$T/gate2/state/images" "$T/gate2/Volumes"
+mkfifo "$T/gate2/gate_fifo" "$T/gate2/b_du_done"
+exec 8<>"$T/gate2/gate_fifo"
+export SHARED_STATE="$T/gate2/state" SHARED_VOLUMES="$T/gate2/Volumes" LOCKFILE="$T/gate2/hdiutil.lock"
+start gb2 ROLE=gb2 CHECK_LOCK=1 DU_DONE_FIFO="$T/gate2/b_du_done" SF_MAC_DMG_WAIT_FIFO="$T/gate2/gate_fifo" SF_MAC_DMG_WAIT_S=30 8>&-
+pid_gb2=$PID
+read -r _ < "$T/gate2/b_du_done"
+start ga2 ROLE=ga2 CHECK_LOCK=1 CREATE_FAIL=1 SF_MAC_DMG_NOTIFY_FIFO="$T/gate2/gate_fifo" 8>&-
+pid_ga2=$PID
+finish ga2 "$pid_ga2"
+finish gb2 "$pid_gb2"
+exec 8>&-
+cp -R "$SHARED_STATE" "$T/ga2/state"; cp -R "$SHARED_STATE" "$T/gb2/state"
+unset SHARED_STATE SHARED_VOLUMES LOCKFILE SF_MAC_DMG_BG_CACHE_DIR
+[ "$(status ga2)" != 0 ] || fail "gate2: failing create succeeded"
+[ "$(attached ga2)" = 0 ] || fail "gate2: an image left attached"
+python3 "$T/bin/lockcheck.py" free "$T/gate2/hdiutil.lock" > /dev/null || fail "gate2: lock still held after create failure"
+ok gb2
+! grep -q 'not signaled after' "$T/gb2/err" || fail "gate2: b timed out instead of being woken by cleanup: $(cat "$T/gb2/err")"
 echo "mac-dmg-test: ok"
