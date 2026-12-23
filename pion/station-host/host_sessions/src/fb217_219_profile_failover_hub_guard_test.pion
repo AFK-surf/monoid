@@ -148,6 +148,33 @@ test "Root cause A: directory claim reconciles stale remote-connects and handoff
     None => panic("missing converged remote-connects entry")
   }
   debug_assert(remote_hub_wire_id(dir, stale_cid) == hub_cid, "hub wire id recorded")
+  // 2c. Removed claim with no Hub match prunes stale non-Hub peer entry and double-`@` residue while keeping Hub alias.
+  let gone_cid = "gone-bot@retired-st"
+  let gone_ghost = "gone-bot@retired-st@old-peer"
+  let stale_double = stale_cid + "@old-peer"
+  let peer_desc = base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-demo"))])
+  debug_assert(remote_connect_learn(dir, gone_cid, "old-peer", peer_desc).is_ok(), "seed gone peer")
+  debug_assert(remote_connect_learn(dir, gone_ghost, "old-peer", peer_desc).is_ok(), "seed gone double-@")
+  debug_assert(remote_connect_learn(dir, stale_double, "old-peer", peer_desc).is_ok(), "seed stale double-@")
+  let gone_claim = base_codec::json_obj([
+    ("known", base_codec::json_obj([("id", base_codec::json_str("gone-bot")), ("origin", base_codec::json_str("retired-st"))])),
+    ("workspace", base_codec::json_str("ws-demo")),
+    ("holder", base_codec::json_str("old-peer")),
+    ("epoch", base_codec::json_int64(4L)),
+    ("kind", base_codec::json_str("slack")),
+    ("fingerprint", base_codec::json_str("fp-gone")),
+    ("removed", base_codec::json_bool(true)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws-demo", "gone-bot", "retired-st", "old-peer", 4L, "fp-gone", true))),
+  ])
+  let pruned = reconcile_remote_connects_from_claims(dir, "station-b", [removed_claim, gone_claim], [])
+  debug_assert(pruned == 3, "expected 3 pruned entries (gone, gone@@, stale@@), got " + pruned.to_string())
+  debug_assert(remote_connect_of(dir, gone_cid).is_none(), "removed non-Hub peer must be pruned")
+  debug_assert(remote_connect_of(dir, gone_ghost).is_none(), "removed double-@ residue must be pruned")
+  debug_assert(remote_connect_of(dir, stale_double).is_none(), "Hub-migrated double-@ residue must be pruned")
+  match remote_connect_of(dir, stale_cid) {
+    Some((st, _)) => debug_assert(st == station_mesh::HUB_PEER, "Hub alias must remain intact, got " + st)
+    None => panic("Hub alias must not be pruned")
+  }
 }
 
 // ── 3. Root cause B: No literal "cc" placeholder + legacy "cc" recovery ──────

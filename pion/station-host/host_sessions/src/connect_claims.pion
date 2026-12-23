@@ -223,18 +223,16 @@ fn MoveHandle::refresh_directory(self : MoveHandle, w : World, data : String, pl
       for id in r.ids { ids.push(base_codec::json_str(id)) }
       self.set("dirLocal",base_codec::json_arr(ids))
       if r.won.length() > 0 { self.dir_changed(); tell_claims(plane,here,r.won) }
-      if hub_rows.length() > 0 {
-        let dir_claims : Array[base_codec::Json] = []
-        for ws in wss {
-          for c in host_upkeep::directory_of(w, data, ws) {
-            if prop(c, "removed") is Bool(true) || field(c, "holder") == station_mesh::HUB_PEER {
-              dir_claims.push(c)
-            }
+      let dir_claims : Array[base_codec::Json] = []
+      for ws in wss {
+        for c in host_upkeep::directory_of(w, data, ws) {
+          if prop(c, "removed") is Bool(true) || field(c, "holder") != "" {
+            dir_claims.push(c)
           }
         }
-        if dir_claims.length() > 0 {
-          let _ = reconcile_remote_connects_from_claims(data, here, dir_claims, hub_rows, home_ws=home)
-        }
+      }
+      if dir_claims.length() > 0 {
+        let _ = reconcile_remote_connects_from_claims(data, here, dir_claims, hub_rows, home_ws=home)
       }
       match yield_connects(w,data,box,here,home,r.yields) { Err(e) => io_eprintln(w,"connects: " + e); Ok(_) => () }
       if r.yields.length() > 0 {

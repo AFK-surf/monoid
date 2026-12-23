@@ -716,7 +716,10 @@ export class RemoteConnects {
     // (one the file may keep: once it is read)
     if (!this.loaded) return void this.loading.then(() => this.moved(id, station, hubConnectId, workspace));
     const had = this.known.get(id);
-    if (had === undefined) return;
+    if (had === undefined) {
+      if (id.includes("@") && this.#pruneDoubleAt(id, workspace)) this.save();
+      return;
+    }
     if (workspace !== undefined && workspace !== "" && had.described.workspace !== "" && had.described.workspace !== workspace) return;
     if (station === this.here()) {
       this.known.delete(id);
@@ -728,8 +731,41 @@ export class RemoteConnects {
     } else {
       this.known.set(id, { station, described: had.described });
     }
+    if (id.includes("@")) this.#pruneDoubleAt(id, workspace ?? had.described.workspace);
     this.surfaces.delete(id);
     this.save();
+  }
+
+  /// Removes a stale non-Hub peer entry (and any double-`@` residue `id@peer`) once the directory confirms removal.
+  /// Hub aliases (`station === "hub"`) and entries belonging to other workspaces are never removed.
+  pruneRemoved(id: string, workspace?: string): void {
+    if (!this.loaded) return void this.loading.then(() => this.pruneRemoved(id, workspace));
+    let changed = false;
+    const had = this.known.get(id);
+    if (
+      had !== undefined &&
+      had.station !== HUB_PEER &&
+      (workspace === undefined || workspace === "" || had.described.workspace === "" || had.described.workspace === workspace)
+    ) {
+      this.known.delete(id);
+      this.surfaces.delete(id);
+      changed = true;
+    }
+    if (id.includes("@") && this.#pruneDoubleAt(id, workspace)) changed = true;
+    if (changed) this.save();
+  }
+
+  #pruneDoubleAt(id: string, workspace?: string): boolean {
+    let changed = false;
+    for (const [key, r] of [...this.known]) {
+      if (r.station === "" || r.station === HUB_PEER) continue;
+      if (key !== `${id}@${r.station}`) continue;
+      if (workspace !== undefined && workspace !== "" && r.described.workspace !== "" && r.described.workspace !== workspace) continue;
+      this.known.delete(key);
+      this.surfaces.delete(key);
+      changed = true;
+    }
+    return changed;
   }
 
   /// Its surface: a connect of another station a chat here ran on (none for any other id).

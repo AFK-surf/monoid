@@ -360,8 +360,12 @@ fn handoff_handle_prepare(
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change")?
   let known = prop(sess, "knownConnect")
-  let known_id = { let v = field(known, "id"); if v != "" { v } else { field(sess, "connect") } }
-  let known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
+  let raw_known_id = field(known, "id")
+  let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
+  let raw_connect = if raw_known_id != "" { raw_known_id } else { field(sess, "connect") }
+  let (k1, o1) = connect_known_of(raw_connect, raw_known_origin)
+  let (known_id, known_origin) = if o1 == peer && k1.contains("@") { connect_known_of(k1, o1) } else { (k1, o1) }
+  if known_id == "" { return Err("invalid handoff: connect required") }
   let connect_host = { let v = field(sess, "connectHost"); if v != "" { v } else { peer } }
   let local_connect = if connect_host == station_mesh::HUB_PEER {
     let hub_cid = { let v = field(sess, "hubConnectId"); if v != "" { v } else { known_id } }

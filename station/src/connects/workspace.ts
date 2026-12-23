@@ -1992,7 +1992,9 @@ export class WorkspaceConnects {
       const here = this.d.here();
       for (const c of await this.directory.mergeDurable(claims)) {
         const id = localOf(c.known, here);
-        if (this.entryOf(id) === undefined && !c.removed && c.holder !== here) this.remote.moved(id, c.holder);
+        if (this.entryOf(id) !== undefined) continue;
+        if (c.removed) this.remote.pruneRemoved(id, c.workspace);
+        else if (c.holder !== here) this.remote.moved(id, c.holder, undefined, c.workspace);
       }
       // (every connect here the directory says another holds, or removed, let go: not only those this merge won, so a
       // yield cut short before is done now; one that fails throws, and what asked is not taken as settled)

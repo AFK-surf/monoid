@@ -540,6 +540,7 @@ fn reconcile_remote_connects_from_claims(
   let kept = remote_connects_kept(data)
   let mut changed = 0
   let dirty_keys : Array[String] = []
+  let deleted_keys : Array[String] = []
   match kept {
     Obj(fs) => {
       // Index existing Hub entries in `remote-connects.json` by workspace for quick fallback matching.
@@ -581,7 +582,7 @@ fn reconcile_remote_connects_from_claims(
                 for kv in next_fs { fs.push(kv) }
                 dirty_keys.push(local)
                 changed = changed + 1
-              } else if cur_station != holder {
+              } else if cur_station != holder && cur_station != station_mesh::HUB_PEER {
                 let updated = base_codec::json_obj([("station", base_codec::json_str(holder)), ("described", prop(had, "described"))])
                 base_codec::json_obj_set(fs, local, updated)
                 dirty_keys.push(local)
@@ -607,6 +608,13 @@ fn reconcile_remote_connects_from_claims(
                 ])
                 base_codec::json_obj_set(fs, local, updated)
                 dirty_keys.push(local)
+                changed = changed + 1
+              } else if removed && matched_hub == "" && cur_station != station_mesh::HUB_PEER && !is_active_local_connect_in_ws(data, local, ws, home_ws) {
+                let next_fs : Array[(String, base_codec::Json)] = []
+                for kv in fs { if kv.0 != local { next_fs.push(kv) } }
+                fs.clear()
+                for kv in next_fs { fs.push(kv) }
+                deleted_keys.push(local)
                 changed = changed + 1
               }
             }
@@ -634,11 +642,37 @@ fn reconcile_remote_connects_from_claims(
             }
           }
         }
+        // Prune stale double-`@` residue (`id@origin@peer`) written by older handoff targets once the claim updates.
+        if local.contains("@") && (removed || holder != "") {
+          let ghost_keys : Array[String] = []
+          for kv in fs {
+            let st = field(kv.1, "station")
+            if st == "" || st == station_mesh::HUB_PEER { continue }
+            if kv.0 != local + "@" + st { continue }
+            let rws = field(prop(kv.1, "described"), "workspace")
+            if ws != "" && rws != "" && rws != ws { continue }
+            ghost_keys.push(kv.0)
+          }
+          if ghost_keys.length() > 0 {
+            let next_fs : Array[(String, base_codec::Json)] = []
+            for kv in fs { if !ghost_keys.contains(kv.0) { next_fs.push(kv) } }
+            fs.clear()
+            for kv in next_fs { fs.push(kv) }
+            for gk in ghost_keys {
+              deleted_keys.push(gk)
+              changed = changed + 1
+            }
+          }
+        }
       }
       if changed > 0 {
         if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
           for k in dirty_keys {
             remote_meta_note_route(data, k)
+            remote_meta_invalidate(k)
+          }
+          for k in deleted_keys {
+            remote_meta_drop_route(data, k)
             remote_meta_invalidate(k)
           }
         } else {

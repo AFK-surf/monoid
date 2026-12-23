@@ -291,9 +291,10 @@ export class HubConnectSurface extends RemoteSurface {
 
   constructor(id: string, known: Known, described: Described, link: () => HubClient, names: NameBook | null) {
     super(id, known, HUB_PEER, described, async (_station, request) => {
+      const connectId = known.id;
+      if (connectId === "") throw new Error("Hub connector id is missing");
       const client = link();
       const { workspace, op, args } = request;
-      const connectId = known.id;
       if (op === "download" || (op === "api" && described.kind === "feishu")) {
         const { meta, bytes } = await client.connectorStreams.open(workspace, connectId, op, args);
         if (typeof meta.error === "string") throw new Error(meta.error);

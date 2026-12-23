@@ -492,3 +492,77 @@ test "handoff_bugs: Bug 4 handoff_outcome_log_err sanitizes and truncates, and a
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "handoff target never appends peer origin onto an already-qualified connect id" (w : World) {
+  station_sys::set_world(w)
+  let dir_b = csh_test_dir("double-at-target")
+  csh_write_config(dir_b, true)
+  let db_b = csh_test_db(dir_b)
+  let owner_b = wt_test_owner(dir_b)
+  let cloud_b = hbf_jp("{\"station\":\"station-b\",\"name\":\"Station B\",\"workspace\":\"ws-1\",\"origin\":\"https://app.example.test\"}")
+  let prep_req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_PREPARE)),
+    ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str("hid-no-double-at")),
+    ("reason", base_codec::json_str("manual")),
+    ("origin", base_codec::json_obj([
+      ("station", base_codec::json_str("station-p")),
+      ("stationName", base_codec::json_str("Station P")),
+      ("session", base_codec::json_str("s-dbl")),
+      ("link", base_codec::json_str("https://app.example.test/o/ws-1/station-p/s-dbl")),
+      ("workspace", base_codec::json_str("ws-1")),
+      ("workspacePath", base_codec::json_str("/tmp/ws-p")),
+    ])),
+    ("session", base_codec::json_obj([
+      ("connect", base_codec::json_str("claude-bot@station-a")),
+      ("knownConnect", base_codec::json_obj([("id", base_codec::json_str("")), ("origin", base_codec::json_str(""))])),
+      ("connectHost", base_codec::json_str("station-p")),
+      ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session"))])),
+      ("title", base_codec::json_str("No Double At")),
+      ("createdBy", base_codec::json_str("lin@example.com")),
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str("claude-sonnet-4-6")),
+    ])),
+    ("threads", base_codec::json_arr([
+      base_codec::json_obj([
+        ("surface", base_codec::json_str("slack:T1")),
+        ("channel", base_codec::json_str("C1")),
+        ("threadTs", base_codec::json_str("1.1")),
+        ("title", base_codec::json_str("No Double At")),
+        ("autoTitle", base_codec::json_str("")),
+      ]),
+    ])),
+  ])
+  let ans = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-p", "ws-1", prep_req, 2000L) {
+    Ok(v) => v
+    Err(e) => panic("prepare failed: " + e)
+  }
+  let target_key = field(ans, "session")
+  match db_b.first("SELECT connect FROM sessions WHERE key=?1", [base_codec::json_str(target_key)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "connect") {
+      Str(c) => debug_assert(c == "claude-bot@station-a", "must keep single origin without double-@, got " + c)
+      _ => panic("connect column is not text")
+    }
+    _ => panic("missing prepared session")
+  }
+  debug_assert(remote_connect_of(dir_b, "claude-bot@station-a@station-p").is_none(), "must not learn double-@ entry")
+  debug_assert(remote_connect_of(dir_b, "claude-bot@station-a").is_some(), "must learn single-@ entry")
+  // Also handle an already double-encoded `sess.connect` from an older peer.
+  let prep_req2 = with_key(prep_req, "handoffId", base_codec::json_str("hid-no-double-at-2"))
+  let sess2 = with_key(prop(prep_req, "session"), "connect", base_codec::json_str("claude-bot@station-a@station-p"))
+  let prep_req2 = with_key(prep_req2, "session", sess2)
+  let ans2 = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-p", "ws-1", prep_req2, 3000L) {
+    Ok(v) => v
+    Err(e) => panic("prepare2 failed: " + e)
+  }
+  let target_key2 = field(ans2, "session")
+  match db_b.first("SELECT connect FROM sessions WHERE key=?1", [base_codec::json_str(target_key2)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "connect") {
+      Str(c) => debug_assert(c == "claude-bot@station-a", "must peel peer suffix on double-@ input, got " + c)
+      _ => panic("connect column 2 is not text")
+    }
+    _ => panic("missing prepared session 2")
+  }
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
+}
