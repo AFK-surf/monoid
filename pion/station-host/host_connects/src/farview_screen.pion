@@ -288,5 +288,5 @@ fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen
   let clipboard = BrowserClipboardPort::{state:clip,watch:fn(_ : Bool) -> Unit { () },paste:fn(text : String) -> Result[Unit,String] {
     farview_send(w,link,"text",base_codec::json_str(text))
   }}
-  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None,gone:None})
+  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:id,title:source.title,address:source.url,owner:source.owner,farview:true,meta:None,gone:None,wake:None})
 }

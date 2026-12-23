@@ -1,0 +1,213 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+
+fn sw_make_pcm_packet() -> String {
+  let body = Bytes::new(8 + 3840)
+  for i in 0..<3840 { body[8 + i] = ((i & 63) + 1).to_byte() }
+  sw_helper_msg(9, body)
+}
+
+fn sw_no_spin_congested_android_case(w : World) -> Result[Unit, String] {
+  let (res, stats) = sw_run_android(w, true, fn(cli, v_peer, _c_peer, stats, ready) {
+    cli.wait_videos(w, 1)?
+    let _ = ready.recv()
+    spe_write_all(w, v_peer, sw_scrcpy_key(2L))?
+    cli.wait_videos(w, 2)?
+    // Congested (outstanding=2) + Idle on Android: unread frame 3 must be un-watched and never wake.
+    spe_write_all(w, v_peer, sw_scrcpy_key(3L))?
+    sw_assert_no_spin("no_spin_congested_android", cli, w, stats, 2, warmup=1)?
+    if stats.source_unwatches.load() < 1 { return Err("no_spin_congested_android: expected source_unwatches>=1") }
+    spe_write_all(w, cli.fd, spe_ack_packet(2L))?
+    cli.wait_videos(w, 3)
+  })?
+  if res != "" || stats.timeouts.load() != 0 { return Err("no_spin_congested_android: " + res) }
+  sw_assert_balanced_watches("no_spin_congested_android", stats)
+}
+
+fn sw_buffered_no_client_msg_case(w : World) -> Result[Unit, String] {
+  let stop = host_runtime::CancelToken::new()
+  let (link_fd, cli_fd) = sw_pair_nb(w)?
+  let (src_fd, src_peer) = sw_pair_nb(w)?
+  let cli = SwClient::new(w, cli_fd)?
+  let (views, view) = sw_views_and_view("desktop")
+  let stats = host_connects::ScreenStreamStats::new()
+  let ready = stats.arm_wait_signal()
+  let err_slot = Mutex::new("")
+  let has_buf = AtomicInt::new(0)
+  let served_two = AtomicInt::new(0)
+
+  let mut body_err = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let stats_t = stats
+    let views_t = views
+    let view_t = view
+    spawn(s, fn() -> Unit {
+      let words = host_upkeep::config_lang(w, ".")
+      let r = sw_with_link(w, link_fd, stop, fn(link : host_connects::SocketStream) -> Result[Unit, String] {
+        let base_cap = host_connects::ScreenCapture::from_backend(
+          "desktop",
+          "buf-only",
+          fn(first : Bool, _force : Bool) -> Result[Option[host_connects::ScreenVideo], String] {
+            if first {
+              return Ok(Some(host_connects::ScreenVideo::{ config: "{}", payload: spe_video_payload(1L, true, 8) }))
+            }
+            if has_buf.load() == 0 {
+              // Initial prefetch returns None, then marks a complete record buffered in userspace
+              // while src_fd remains completely empty.
+              has_buf.store(1)
+              return Ok(None)
+            }
+            if served_two.load() == 0 {
+              served_two.store(1)
+              has_buf.store(0)
+              return Ok(Some(host_connects::ScreenVideo::{ config: "{}", payload: spe_video_payload(2L, false, 8) }))
+            }
+            Ok(None)
+          },
+          fn(_a, _b, _c) { Ok(()) },
+        )
+        let wake = host_connects::ScreenSourceWake::{
+          fd: src_fd,
+          can_watch: fn() -> Bool { true },
+          has_buffered: fn() -> Bool { has_buf.load() == 1 },
+        }
+        let cap = host_connects::ScreenCapture::{ ..base_cap, wake: Some(wake) }
+        let first = match (cap.next)(true, true)? { Some(v) => v; None => return Err("missing first") }
+        host_connects::screen_stream_loop(w, link, views_t, Some(view_t), cap, first, SW_FALLBACK_MS, words, stats=Some(stats_t))
+      })
+      sw_set_err(err_slot, r)
+      stats_t.signal_wait(0)
+      let _ = shutdown(link_fd, 1)
+    })
+    let step = (fn() -> Result[Unit, String] {
+      cli.wait_videos(w, 1)?
+      let _ = ready.recv()
+      // No ACK, no client message, no kernel bytes on src_fd: only has_buffered==true wakes poll_ms=0.
+      cli.wait_videos(w, 2)
+    })()
+    if let Err(e) = step { body_err = e }
+    host_runtime::cancel(stop)
+  })
+  cli.close(w)
+  tcp_close(w, src_peer)
+  tcp_close(w, src_fd)
+  tcp_close(w, link_fd)
+  if body_err != "" { return Err(body_err) }
+  let se = sw_take_err(err_slot)
+  if se != "" && se != "station stopping" { return Err("buffered_no_client_msg: " + se) }
+  if stats.timeouts.load() != 0 {
+    return Err("buffered_no_client_msg: unexpected timeouts=" + stats.timeouts.load().to_string())
+  }
+  sw_assert_balanced_watches("buffered_no_client_msg", stats)
+}
+
+fn sw_wake_fixed_fps_audio_case(w : World) -> Result[Unit, String] {
+  let op1_seen = AtomicInt::new(0)
+  let (res, stats) = sw_run_helper(
+    w,
+    false,
+    15,
+    true,
+    fn(cli, peer, _stats, _stop, ready) {
+      cli.wait_videos(w, 1)?
+      let _ = ready.recv()
+      // No client ACK/message before observing the 2nd op 1: at fps=15 (the lowest valid fixed fps),
+      // initial pace.due is gap/2 (~33ms) while audio.video_at is gap (~67ms).
+      // Only ask_wait_ms clamping wakes at ~67ms without the 10s fallback.
+      let mut seen = spe_read_all(w, peer)
+      let mut op1 = sw_count_kind(seen, 1)
+      let mut got_op9 = sw_count_kind(seen, 9) > 0
+      let pr : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())?
+      let _ = pr.add(w, peer, 0, net::EV_READ)
+      while op1 < 2 {
+        let chunk = sw_read_some(w, peer, pr, 15000)?
+        if chunk == "" { pr.close(w); return Err("fixed_fps_audio: peer closed before 2nd op 1") }
+        seen = seen + chunk
+        op1 = sw_count_kind(seen, 1)
+        if sw_count_kind(chunk, 9) > 0 { got_op9 = true }
+      }
+      op1_seen.store(op1)
+      // Now ACK frame 1 so DesktopAudio::timed becomes true, then reply with frame 2 and PCM.
+      spe_write_all(w, cli.fd, spe_ack_packet(1L))?
+      spe_write_all(w, peer, sw_helper_frame(2L, false))?
+      while !got_op9 {
+        let chunk = sw_read_some(w, peer, pr, 15000)?
+        if chunk == "" { pr.close(w); return Err("fixed_fps_audio: peer closed before op 9") }
+        if sw_count_kind(chunk, 9) > 0 { got_op9 = true }
+      }
+      pr.close(w)
+      spe_write_all(w, peer, sw_make_pcm_packet())?
+      cli.wait_videos(w, 2)?
+      while cli.audios < 1 && !cli.eof { cli.pump_one(w, 15000)? }
+      if cli.audios < 1 || cli.videos < 2 {
+        return Err("fixed_fps_audio: audios=" + cli.audios.to_string() + " videos=" + cli.videos.to_string())
+      }
+      Ok(())
+    },
+    audio=true,
+  )?
+  if res != "" { return Err("fixed_fps_audio: " + res) }
+  if op1_seen.load() != 2 {
+    return Err("fixed_fps_audio: expected exactly 2 op 1 requests, got " + op1_seen.load().to_string())
+  }
+  if stats.timeouts.load() != 0 {
+    return Err("fixed_fps_audio: unexpected fallback timeouts=" + stats.timeouts.load().to_string())
+  }
+  sw_assert_balanced_watches("fixed_fps_audio", stats)
+}
+
+fn sw_fixed_fps_due_wait_case(w : World) -> Result[Unit, String] {
+  // Queue frame 2 behind frame 1 before pace.due (fps=15 -> gap=66.7ms, initial due=33.3ms) with no client message.
+  // Only due_wait_ms clamping delivers frame 2 without hitting the 10s fallback.
+  // Do not assert source_wakes >= 1: frame 2 may be prefetched or read when due expires rather than via source_ready.
+  let (res, stats) = sw_run_helper(
+    w,
+    false,
+    15,
+    true,
+    fn(cli, _peer, _stats, _stop, _ready) {
+      cli.wait_videos(w, 1)?
+      cli.wait_videos(w, 2)
+    },
+    queued=sw_helper_frame(2L, false),
+  )?
+  if res != "" { return Err("fixed_fps_due_wait: " + res) }
+  if stats.timeouts.load() != 0 {
+    return Err("fixed_fps_due_wait: unexpected fallback timeouts=" + stats.timeouts.load().to_string())
+  }
+  sw_assert_balanced_watches("fixed_fps_due_wait", stats)
+}
+
+fn sw_helper_write_cancelled_case(w : World) -> Result[Unit, String] {
+  let (srv_fd, peer_fd) = sw_pair_nb(w)?
+  let stop = host_runtime::CancelToken::new()
+  let res = host_connects::with_helper_socket_frames(w, stop, srv_fd, sw_opts(0), "h264", false, fn(df : host_connects::DesktopFrames) -> Result[Unit, String] {
+    host_runtime::cancel(stop)
+    let wres = df.input(base_codec::json_obj([("op", base_codec::json_str("ping"))]), base_codec::json_null(), base_codec::json_null())
+    if wres != Err("station stopping") { return Err("helper_write_cancelled: expected Err(station stopping), got " + (if wres.is_ok() { "Ok" } else { "other Err" })) }
+    Ok(())
+  })
+  let buf = StringBuilder()
+  let n = tcp_read_nb(w, peer_fd, buf, 64)
+  tcp_close(w, peer_fd)
+  res?
+  if n > 0 { return Err("helper_write_cancelled: wrote bytes after cancel: " + n.to_string()) }
+  Ok(())
+}
+
+fn test_screen_wake_extra_e2e_all(w : World) -> Result[Unit, String] {
+  sw_no_spin_congested_android_case(w)?
+  io_println(w, "PASS: no_spin_congested_android")
+  sw_buffered_no_client_msg_case(w)?
+  io_println(w, "PASS: buffered_no_client_msg")
+  sw_wake_fixed_fps_audio_case(w)?
+  io_println(w, "PASS: wake_fixed_fps_audio")
+  sw_fixed_fps_due_wait_case(w)?
+  io_println(w, "PASS: fixed_fps_due_wait")
+  sw_helper_write_cancelled_case(w)?
+  io_println(w, "PASS: helper_write_cancelled")
+  Ok(())
+}

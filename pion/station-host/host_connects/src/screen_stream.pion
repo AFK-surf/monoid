@@ -366,7 +366,7 @@ fn ScreenPacer::note_video(self : ScreenPacer, video : ScreenVideo, stalled : Do
 
 /// A view's stream as a desktop's runs it (tests/src/screen_stream_e2e.pion), its helper's curtain and resolution
 /// answered by `curtain` and `resolution` where given.
-pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words, curtain : Option[(Option[Bool],Bool,Int) -> Option[(Bool,String,Bool)]] = None, resolution : Option[(Array[(String,base_codec::Json)]) -> Option[base_codec::Json]] = None, fps : Int = 0, drop_folder : Option[() -> String] = None) -> Result[Unit,String] {
+pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, ms : Int, words : host_upkeep::Words, curtain : Option[(Option[Bool],Bool,Int) -> Option[(Bool,String,Bool)]] = None, resolution : Option[(Array[(String,base_codec::Json)]) -> Option[base_codec::Json]] = None, fps : Int = 0, drop_folder : Option[() -> String] = None, stats : Option[ScreenStreamStats] = None) -> Result[Unit,String] {
   let curtain = match curtain {
     Some(ask) => Some(screen_curtain_over(views,fn() -> Int { match view { Some(v) => views.take_handed(v.id); None => 0 } },ask))
     None => None
@@ -377,7 +377,7 @@ pub fn screen_stream_loop(w : World, link : SocketStream, views : ScreenViews, v
     None => None
   }
   let opts_doc = if fps > 0 { base_codec::json_obj([input_int("fps",fps)]) } else { base_codec::json_obj([]) }
-  let run = run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(opts_doc),ms,words,ScreenLinkStats::new(None),curtain=curtain,resolution=resolution,drop_folder=drop_folder)
+  let run = run_screen_stream(w,link,views,view,pipe,first,desktop_video_options(opts_doc),ms,words,ScreenLinkStats::new(None),curtain=curtain,resolution=resolution,drop_folder=drop_folder,stats_obs=stats)
   if curtain is Some(_) { screen_view_left(views,view,curtain) }
   run
 }
@@ -422,7 +422,7 @@ fn screen_prefetch_one(pipe : ScreenCapture) -> ScreenPrefetch {
   }
 }
 
-fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None, drop_folder : Option[() -> String] = None, writer_failed : Option[AtomicInt] = None) -> Result[Unit,String] {
+fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, first : ScreenVideo, options : DesktopVideoOptions, ms : Int, words : host_upkeep::Words, stats : ScreenLinkStats, curtain : Option[ScreenCurtain] = None, resolution : Option[ScreenResolution] = None, drop_folder : Option[() -> String] = None, writer_failed : Option[AtomicInt] = None, stats_obs : Option[ScreenStreamStats] = None) -> Result[Unit,String] {
   let resolve_drop = match drop_folder {
     Some(f) => f
     None => fn() -> String { screen_drop_folder(screen_home_dir(w)) }
@@ -439,9 +439,11 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
   stall.use_at(start_ms)
   stats.request(start_ms)
   let pace = stats.pacer(options)
+  if stats_obs.is_some() { pace.stall_fail_open_ms = 1000000000000.0 }
   screen_video_pace(pace,first.config,options)
   pace.note_video(first,stalled=stall.stalled(screen_clock_ms()))
   let writer = ScreenWriter::new()
+  let watch = ScreenSourceWatch::new(pipe.wake)
   let fd_out = link.fd
   let stop_out = link.stop
   let mut result : Result[Unit,String] = Ok(())
@@ -476,8 +478,9 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
       } else {
         ScreenPrefetch::Idle
       }
-      screen_frames_loop(w,link,writer,views,view,pipe,input,(version,downs,gone),driving,first.config,options,pace,stats,stall,ms,words,curtain,resolution,resolve_drop,initial_pending)
+      screen_frames_loop(w,link,writer,views,view,pipe,input,(version,downs,gone),driving,first.config,options,pace,stats,stall,ms,words,curtain,resolution,resolve_drop,initial_pending,watch,stats_obs)
     })()
+    watch.detach(w,link.reactor,stats_obs)
     writer.tx.close()
   })
   stall.done()
@@ -492,7 +495,7 @@ fn screen_exit_release(pipe : ScreenCapture, input : ScreenInput) -> Unit {
   } else { input.release(pipe) }
 }
 
-fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first : (Int,Int,Int), first_driving : Bool, first_config : String, options : DesktopVideoOptions, pace : ScreenPacer, stats : ScreenLinkStats, stall : ScreenLoopStall, ms : Int, words : host_upkeep::Words, curtain : Option[ScreenCurtain], resolution : Option[ScreenResolution], drop_folder : () -> String, initial_pending : ScreenPrefetch) -> Result[Unit,String] {
+fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, views : ScreenViews, view : Option[ScreenView], pipe : ScreenCapture, input : ScreenInput, first : (Int,Int,Int), first_driving : Bool, first_config : String, options : DesktopVideoOptions, pace : ScreenPacer, stats : ScreenLinkStats, stall : ScreenLoopStall, ms : Int, words : host_upkeep::Words, curtain : Option[ScreenCurtain], resolution : Option[ScreenResolution], drop_folder : () -> String, initial_pending : ScreenPrefetch, watch : ScreenSourceWatch, stats_obs : Option[ScreenStreamStats]) -> Result[Unit,String] {
   let (first_version,first_downs,first_gone) = first
   let mut version = first_version
   let mut curtain_seen = first_gone
@@ -510,13 +513,10 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
   let mut told_rate = 0.0
   let mut pending : ScreenPrefetch = initial_pending
   while !link.eof && !host_runtime::cancelled(link.stop) {
+    if let Some(s) = stats_obs { let _ = s.loop_iters.fetch_add(1) }
     if !input_queue.at_limit() && link.can_read_screen_more() {
-      let poll_ms = if input_queue.has_pending() { 0 } else { ms }
-      let wait_from = screen_clock_ms()
-      stall.tick(wait_from)
-      // timer: pace capture and let the client's input or FIN wake the view first.
-      link.wait_screen_input(w,poll_ms)?
-      stall.skip(wait_from,screen_clock_ms(),poll_ms.to_double())
+      let pending_kind = match pending { Idle => 0; Ready(_) => 1; Failed(_) => 2 }
+      screen_wait_turn(w,link,pipe,pace,stall,watch,ms,input_queue.has_pending(),pending_kind,stats_obs)?
       if link.eof { break }
     }
     if let Some(v) = view {

@@ -65,6 +65,20 @@ fn AndroidScreen::size_changed(self : AndroidScreen, views : ScreenViews, width 
 }
 
 fn android_frames(w : World, video : SocketStream, control : SocketStream, device : AndroidScreen, views : ScreenViews, child : proc::Child, trace : AndroidTrace, open_by : Int64, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  android_frames_with_drain(w,video,control,device,views,trace,open_by,fn() -> Unit { android_drain(w,child,trace,0,true) },use)
+}
+
+/// Test helper exposing the real `android_frames_with_drain` + `AndroidVideo` path over socketpairs.
+pub fn with_android_socket_capture(w : World, video : SocketStream, control : SocketStream, views : ScreenViews, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
+  let device = AndroidScreen::{
+    id: "android:test", adb: "", serial: Mutex::new("test"), title: "Android Test", model: "Test",
+    panels: [], size: Mutex::new((0, 0)), since: 0L, stop: video.stop,
+    presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
+  }
+  android_frames_with_drain(w,video,control,device,views,AndroidTrace::new(),clock_monotonic_us()+8000000L,fn() -> Unit { () },use)
+}
+
+fn android_frames_with_drain(w : World, video : SocketStream, control : SocketStream, device : AndroidScreen, views : ScreenViews, trace : AndroidTrace, open_by : Int64, drain_child : () -> Unit, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   let decoder = AndroidVideo::new()
   let input = AndroidInput::{finger:false}
   let pending : Array[ScreenVideo] = []
@@ -92,11 +106,11 @@ fn android_frames(w : World, video : SocketStream, control : SocketStream, devic
     // (the first picture is of the opening: by its deadline too)
     let until = if first { android_sooner(8000000L,open_by) } else { clock_monotonic_us() }
     while !host_runtime::cancelled(video.stop) && !host_runtime::cancelled(device.stop) {
-      android_drain(w,child,trace,0,true)
-      control.wait_input(w,0)?
+      drain_child()
+      if first { control.wait_input(w,0)? } else { control.try_read_nb(w)? }
       control.received = ""
       if control.eof { return Err("the Android control channel closed") }
-      video.wait_input(w,if first { android_left_ms(100,until) } else { 0 })?
+      if first { video.wait_input(w,android_left_ms(100,until))? } else { video.try_read_nb(w)? }
       let data = video.received.to_bytes()
       video.received = ""
       if video.eof && data.length() == 0 { return Err("the Android video channel closed") }
@@ -135,6 +149,11 @@ fn android_frames(w : World, video : SocketStream, control : SocketStream, devic
       }
     },volume:Some(fn(level : Option[Int]) -> Option[base_codec::Json] { device.media_volume(w,video.stop,level) }),
     desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,screen:device.id,title:device.title,address:"",owner:"",farview:false,meta:None,gone:None,
+    wake:Some(ScreenSourceWake::{
+      fd:video.fd,
+      can_watch:fn() -> Bool { !video.eof && !control.eof },
+      has_buffered:fn() -> Bool { pos < pending.length() || video.eof || control.eof },
+    }),
   }
   use(capture)
 }

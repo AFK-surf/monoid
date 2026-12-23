@@ -653,7 +653,7 @@ test "CoreSimulator shutdown ends view and preview with complete gone frame whil
           },
           input: fn(_a, _b, _c) { Ok(()) },
           volume: None, desktop: None, browser_clip: None, browser_mic: None, browser_login: None, browser_passkeys: None, rate: None,
-          screen: "simulator:test", title: "Sim", address: "", owner: "", farview: false, meta: None, gone: Some(sim_stop),
+          screen: "simulator:test", title: "Sim", address: "", owner: "", farview: false, meta: None, gone: Some(sim_stop), wake: None,
         }
         let _ = tcp_set_nonblock(w, server_fd, true)
         let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, station_stop)

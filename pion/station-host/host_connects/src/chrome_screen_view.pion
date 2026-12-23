@@ -687,7 +687,7 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
       }
     }
   }) }
-  let res = use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false,meta,gone:None})
+  let res = use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false,meta,gone:None,wake:None})
   if let (Some(sc),Some(enq)) = (screencast,enqueue) {
     if sc.active { let _ = enq("Page.stopScreencast",[]) }
   }

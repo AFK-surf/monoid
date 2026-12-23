@@ -109,6 +109,7 @@ struct ScreenPacer {
   mut first_ack : Option[Double]
   gap : Double
   mut due : Double
+  mut stall_fail_open_ms : Double
 }
 
 fn pace_min(a : Double, b : Double) -> Double { if a < b { a } else { b } }
@@ -122,7 +123,7 @@ fn ScreenPacer::new(rate : Double, fps : Int) -> ScreenPacer {
     trend_overuse_ms:-1.0,trend_overuse_count:0,
     cut_streak:0,loss:0.0,last_lost:PACE_NEVER,last_lost_cut:PACE_NEVER,
     pixels:0,rate,ceiling:0.0,down:PACE_NEVER,up:PACE_NEVER,held_since:None,held_at:PACE_NEVER,first_ack:None,
-    gap:if fps > 0 { 1000.0/fps.to_double() } else { 0.0 },due:PACE_NEVER}
+    gap:if fps > 0 { 1000.0/fps.to_double() } else { 0.0 },due:PACE_NEVER,stall_fail_open_ms:2000.0}
 }
 
 fn pace_window(samples : Array[PaceSample], floor : Double, keep_tail : Bool = false) -> Array[PaceSample] {
@@ -189,12 +190,30 @@ fn ScreenPacer::backlogged(self : ScreenPacer, now : Double, stalled : Double = 
   match self.rtt() { Some(rtt) => self.waited(now,rtt,stalled=stalled)>pace_queue(rtt,self.jitter); None => false }
 }
 
+/// Read-only check: whether the 2 s ACK-loss fail-open allows clearing `outstanding`.
+fn ScreenPacer::ack_stalled(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
+  let head = self.outstanding[0]
+  let quiet = pace_min(now - head.frame.at - pace_max(0.0, stalled - head.stall), now - self.last_ack_at)
+  quiet >= pace_max(self.stall_fail_open_ms, 8.0 * self.rtt().unwrap_or(0.0))
+}
+
+/// Read-only check: whether sending is allowed now (no side effects).
+fn ScreenPacer::can_send_now(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
+  if !self.free(now, stalled=stalled) && !self.ack_stalled(now, stalled=stalled) { return false }
+  now >= self.due
+}
+
+/// Remaining wait in ms (ceil, >= 1) until `self.due` when fixed fps (`gap > 0`) is active.
+fn ScreenPacer::next_due_ms(self : ScreenPacer, now : Double) -> Option[Int] {
+  if self.gap <= 0.0 || now >= self.due { return None }
+  let rem = (self.due - now + 0.999).to_int()
+  Some(if rem < 1 { 1 } else { rem })
+}
+
 fn ScreenPacer::may_send(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
   if !self.free(now,stalled=stalled) {
     if let Some(rtt) = self.rtt() { self.queuing(now,self.waited(now,rtt,stalled=stalled)>pace_severe(pace_queue(rtt,self.jitter))) }
-    let head = self.outstanding[0]
-    let quiet = pace_min(now - head.frame.at - pace_max(0.0, stalled - head.stall), now - self.last_ack_at)
-    if quiet < pace_max(2000.0,8.0*self.rtt().unwrap_or(0.0)) { return false }
+    if !self.ack_stalled(now,stalled=stalled) { return false }
     self.outstanding.clear()
   }
   now >= self.due

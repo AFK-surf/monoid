@@ -328,6 +328,7 @@ fn test_screens_parity_live_e2e(w : World, base : String) -> Result[Unit, String
   test_screen_stream_eof_coalesce_prefetch_e2e(w)?
   test_screen_stream_boundary_eof_and_backpressure_e2e(w)?
   test_screen_stream_stall_pacing_e2e(w)?
+  test_screen_wake_e2e_all(w)?
   test_presence_tools_stdin_backpressure_and_ordered_400_e2e(w, base)?
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let home = base + sep + "reveal-home"
