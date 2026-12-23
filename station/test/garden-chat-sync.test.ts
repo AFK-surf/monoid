@@ -1481,6 +1481,7 @@ test("garden chat watches: encoding, semantic hash, silent lifecycle, watch-only
     "chat:parent",
     [
       { id: "job-1", participant_id: "chat:c-1", name: "CI", kind: "process", started_at: 1000 },
+      { id: "job-skip", participant_id: "\0", name: "Skip", kind: "process", started_at: 1500 },
       { id: "job-2", participant_id: "chat:c-1", name: "", kind: "schedule", started_at: 2000 },
     ],
   );

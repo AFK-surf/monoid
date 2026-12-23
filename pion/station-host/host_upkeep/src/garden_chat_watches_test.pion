@@ -34,6 +34,7 @@ test "garden chat watches: pure record encoding, semantic hash, and adopt foldin
   let thread = gct_must_json("{\"title\":\"Ops\",\"home\":\"chat:c-1\"}")
   let watches = [
     GcWatchRow::{ id: "job-1", participant_id: "chat:c-1", name: "CI", kind: "process", started_at: 1000L },
+    GcWatchRow::{ id: "job-skip", participant_id: "\0", name: "Skip", kind: "process", started_at: 1500L },
     GcWatchRow::{ id: "job-2", participant_id: "chat:c-1", name: "", kind: "schedule", started_at: 2000L },
   ]
   let encoded = gc_monoid_meta(thread, "chat:parent", watches=Some(watches))

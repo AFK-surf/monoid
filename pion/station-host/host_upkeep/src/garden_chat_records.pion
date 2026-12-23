@@ -363,11 +363,12 @@ pub fn gc_encode_watches(watches : Array[GcWatchRow]) -> Array[base_codec::Json]
   let out : Array[base_codec::Json] = []
   for w in watches {
     let id = gc_clean(w.id)
-    if id == "" { continue }
+    let participant_id = gc_clean(w.participant_id)
+    if id == "" || participant_id == "" { continue }
     let kind = if w.kind == "schedule" { "schedule" } else { "process" }
     out.push(base_codec::json_obj([
       ("id", base_codec::json_str(id)),
-      ("participant_id", base_codec::json_str(gc_clean(w.participant_id))),
+      ("participant_id", base_codec::json_str(participant_id)),
       ("name", base_codec::json_str(gc_clean_or(w.name, id))),
       ("kind", base_codec::json_str(kind)),
       ("started_at", base_codec::json_str(gc_rfc3339_ms(w.started_at))),

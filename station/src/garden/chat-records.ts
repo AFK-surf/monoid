@@ -433,10 +433,11 @@ export function encodeWatches(watches: readonly WatchLike[]): WatchRecord[] {
   const out: WatchRecord[] = [];
   for (const w of watches) {
     const id = clean(w.id);
-    if (id === "") continue;
+    const participantId = clean(w.participant_id);
+    if (id === "" || participantId === "") continue;
     out.push({
       id,
-      participant_id: clean(w.participant_id),
+      participant_id: participantId,
       name: cleanOr(w.name, id),
       kind: w.kind === "schedule" ? "schedule" : "process",
       started_at: rfc3339Ms(safeNum(w.started_at)),
