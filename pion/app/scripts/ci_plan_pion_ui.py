@@ -87,6 +87,7 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/check-toolchain.sh",
     "pion/app/scripts/ci_build_pion_toolchain.sh",
     "pion/app/scripts/ci_plan_pion_ui.py",
+    "pion/app/scripts/ci_src_hash.py",
     "scripts/pion-fetch-retry.sh",
 })
 
