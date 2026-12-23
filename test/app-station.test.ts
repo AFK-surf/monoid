@@ -1,14 +1,15 @@
 // The station a desktop app carries (scripts/app-station.ts), of a made-up release server signed with a test key.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { crc32, deflateRawSync, gunzipSync, gzipSync, zstdCompressSync } from "node:zlib";
+import { promisify } from "node:util";
+import { crc32, deflateRawSync, gunzipSync, gzip, gzipSync, zstdCompress, zstdCompressSync } from "node:zlib";
 import { STRIPPED_NODE_FILES, repackStationTar, repackStationZip, tarHas, zipHas } from "../scripts/app-station.ts";
 import { makeDelta, storedZip } from "../scripts/delta.ts";
 import { LINUX_INSTALLED } from "../scripts/release-deltas.ts";
@@ -602,15 +603,37 @@ function makeBinaryLike(bytes: number, seed: number): Buffer {
   return out;
 }
 
-test("pure-Pion uncompressed containers shrink bsdiff deltas dramatically on Win, Linux, and macOS", (t) => {
-  const pionV1 = makeBinaryLike(4 * 1024 * 1024, 0x12345678);
+const gzipAsync = promisify(gzip);
+const zstdCompressAsync = promisify(zstdCompress);
+
+function xzCompressAsync(tar: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("xz", ["-6", "-T0", "-c"], { stdio: ["pipe", "pipe", "pipe"] });
+    const chunks: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve(Buffer.concat(chunks));
+      else reject(new Error(`xz exited ${code}: ${Buffer.concat(stderr).toString("utf8")}`));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(tar);
+  });
+}
+
+test("pure-Pion uncompressed containers shrink bsdiff deltas dramatically on Win, Linux, and macOS", async (t) => {
+  // Keep every repackaged archive >= PREFIXED_FROM (1 MiB) so all three "after" deltas exercise delta-fast.c,
+  // while shrinking the synthetic binaries 4x to cut xz compression time.
+  const pionV1 = makeBinaryLike(1024 * 1024, 0x12345678);
   // Insert 128 bytes near the start (simulating a typical 1-build recompile shifting the tail of the binary)
   const inserted = pseudoRandom(128, 0x9abcdef0);
-  const pionV2 = Buffer.concat([pionV1.subarray(0, 512 * 1024), inserted, pionV1.subarray(512 * 1024)]);
-  const launcher = makeBinaryLike(1024 * 1024, 0x2468ace0);
-  const meshNode = makeBinaryLike(2 * 1024 * 1024, 0x13579bdf);
-  const mainJs = makeBinaryLike(512 * 1024, 0xdeadbeef);
-  const rulesWasm = makeBinaryLike(512 * 1024, 0xcafebabe);
+  const pionV2 = Buffer.concat([pionV1.subarray(0, 128 * 1024), inserted, pionV1.subarray(128 * 1024)]);
+  const launcher = makeBinaryLike(256 * 1024, 0x2468ace0);
+  const meshNode = makeBinaryLike(512 * 1024, 0x13579bdf);
+  const mainJs = makeBinaryLike(128 * 1024, 0xdeadbeef);
+  const rulesWasm = makeBinaryLike(128 * 1024, 0xcafebabe);
   const adminJs = Buffer.from("console.log('admin');\n");
   const nodeVer = Buffer.from("24.22.1\n");
 
@@ -641,42 +664,44 @@ test("pure-Pion uncompressed containers shrink bsdiff deltas dramatically on Win
   const winNewBefore = buildWin(pionV2);
   const winOldAfter = repackStationZip(winOldBefore, "win32-x64");
   const winNewAfter = repackStationZip(winNewBefore, "win32-x64");
-  const winOuterBefore = zstdCompressSync(winNewBefore);
-  const winOuterAfter = zstdCompressSync(winNewAfter);
+  const linuxTarV1 = buildTar(pionV1);
+  const linuxTarV2 = buildTar(pionV2);
+  const hasXz = spawnSync("xz", ["--version"]).status === 0;
+  const macInnerBefore = (tar: Buffer) => (hasXz ? xzCompressAsync(tar) : gzipAsync(tar, { level: 6 }));
+
+  // Start all heavy async compressions together so xz runs in parallel with itself and with the sync delta work.
+  const winOuterBeforeP = zstdCompressAsync(winNewBefore);
+  const winOuterAfterP = zstdCompressAsync(winNewAfter);
+  const linuxOldBeforeP = gzipAsync(linuxTarV1, { level: 6 });
+  const linuxNewBeforeP = gzipAsync(linuxTarV2, { level: 6 });
+  const macOldInnerBeforeP = macInnerBefore(linuxTarV1);
+  const macNewInnerBeforeP = macInnerBefore(linuxTarV2);
+
   const winDeltaBefore = makeDelta(winOldBefore, winNewBefore, [], [], []);
   const winDeltaAfter = makeDelta(winOldAfter, winNewAfter, [], [], []);
 
-  const linuxTarV1 = buildTar(pionV1);
-  const linuxTarV2 = buildTar(pionV2);
-  const linuxOldBefore = gzipSync(linuxTarV1, { level: 6 });
-  const linuxNewBefore = gzipSync(linuxTarV2, { level: 6 });
+  const [linuxOldBefore, linuxNewBefore] = await Promise.all([linuxOldBeforeP, linuxNewBeforeP]);
   const linuxOldAfter = repackStationTar(gunzipSync(linuxOldBefore), "linux-x64");
   const linuxNewAfter = repackStationTar(gunzipSync(linuxNewBefore), "linux-x64");
-  const linuxOuterBefore = gzipSync(linuxNewBefore, { level: 6 });
-  const linuxOuterAfter = gzipSync(linuxNewAfter, { level: 6 });
+  const linuxOuterBeforeP = gzipAsync(linuxNewBefore, { level: 6 });
+  const linuxOuterAfterP = gzipAsync(linuxNewAfter, { level: 6 });
   const linuxDeltaBefore = makeDelta(linuxOldBefore, linuxNewBefore, [], [], []);
   const linuxDeltaAfter = makeDelta(linuxOldAfter, linuxNewAfter, [], [], []);
 
-  const hasXz = spawnSync("xz", ["--version"]).status === 0;
-  const macInnerBefore = (tar: Buffer) => {
-    if (!hasXz) return gzipSync(tar, { level: 6 });
-    const r = spawnSync("xz", ["-6", "-T0", "-c"], { input: tar, maxBuffer: 1 << 28 });
-    assert.equal(r.status, 0);
-    return r.stdout;
-  };
-  const macOldInnerBefore = macInnerBefore(linuxTarV1);
-  const macNewInnerBefore = macInnerBefore(linuxTarV2);
   const macOldInnerAfter = repackStationTar(linuxTarV1, "darwin-arm64");
   const macNewInnerAfter = repackStationTar(linuxTarV2, "darwin-arm64");
-  const macExt = hasXz ? "station.tar.xz" : "station.tar.gz";
   const wrapMacZip = (name: string, data: Buffer) =>
     makeZip([{ name: `Still.app/Contents/Resources/station/${name}`, data, method: 8, mode: 0o100644 }]);
-  const macZipOldBefore = wrapMacZip(macExt, macOldInnerBefore);
-  const macZipNewBefore = wrapMacZip(macExt, macNewInnerBefore);
   const macZipOldAfter = wrapMacZip("station.tar", macOldInnerAfter);
   const macZipNewAfter = wrapMacZip("station.tar", macNewInnerAfter);
-  const macDeltaBefore = makeDelta(storedZip(macZipOldBefore), storedZip(macZipNewBefore), [], [], []);
   const macDeltaAfter = makeDelta(storedZip(macZipOldAfter), storedZip(macZipNewAfter), [], [], []);
+
+  const [winOuterBefore, winOuterAfter, linuxOuterBefore, linuxOuterAfter, macOldInnerBefore, macNewInnerBefore] =
+    await Promise.all([winOuterBeforeP, winOuterAfterP, linuxOuterBeforeP, linuxOuterAfterP, macOldInnerBeforeP, macNewInnerBeforeP]);
+  const macExt = hasXz ? "station.tar.xz" : "station.tar.gz";
+  const macZipOldBefore = wrapMacZip(macExt, macOldInnerBefore);
+  const macZipNewBefore = wrapMacZip(macExt, macNewInnerBefore);
+  const macDeltaBefore = makeDelta(storedZip(macZipOldBefore), storedZip(macZipNewBefore), [], [], []);
 
   const pct = (a: number, b: number) => `${(((b - a) / a) * 100).toFixed(1)}%`;
   t.diagnostic(`win inner: before=${winNewBefore.length}B after=${winNewAfter.length}B (${pct(winNewBefore.length, winNewAfter.length)})`);
