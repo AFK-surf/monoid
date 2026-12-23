@@ -4,6 +4,25 @@
 // `UNION ALL` branches.
 
 import "base_codec"
+import "sql"
+
+/// One live row matched by an `apart` key delta, carrying the exact fields needed to update
+/// `counts`, `group_sums`, `workspace_sums`, and the flat window in one covering/key lookup.
+pub struct ChatApartDeltaRow {
+  pub rowid : String
+  pub station : String
+  pub id : String
+  pub thread : Option[Int64]
+  pub session : Option[String]
+  pub project : String
+  pub run : Int
+  pub working : Int
+  pub asks : Int
+  pub done : Int
+  pub alert : Int
+  pub last_active : Int64
+  pub priority : Int
+}
 
 /// Extract the station prefix before the first U+0001 (or `""` if none, matching SQLite
 /// `substr(k, 1, instr(k, char(1)) - 1)`), keeping only keys whose station is in `stations`,
@@ -90,5 +109,79 @@ pub fn sql_chat_counts_apart(has_threads : Bool, has_sessions : Bool) -> String 
     chat_counts_apart_branch(true)
   } else {
     ""
+  }
+}
+
+fn chat_apart_delta_branch(is_session : Bool) -> String {
+  let src = if is_session { "json_each(?9)" } else { "json_each(?8)" }
+  let idx = if is_session { "chat_session" } else { "chat_thread" }
+  let key = if is_session {
+    "AND c.session = substr(k.value, instr(k.value, char(1)) + 1)\n"
+  } else {
+    "AND c.thread = CAST(substr(k.value, instr(k.value, char(1)) + 1) AS INTEGER)\n"
+  }
+  "SELECT CAST(c.rowid AS TEXT), c.station, c.id, c.thread, c.session, coalesce(c.project, ''), (c.state IS 'run'), (CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE coalesce(c.running, 0) = 1 END), coalesce(c.asks = 1, 0), (c.tone IS 'done'), (c.tone IS 'alert'), c.last_active, (CASE WHEN c.state IS NOT NULL OR coalesce(c.asks, 0) = 1 OR c.pinned_at IS NOT NULL OR (c.mine = 1 AND c.unread = 1) THEN 1 ELSE 0 END)\n" +
+  "  FROM " + src + " AS k CROSS JOIN chat AS c INDEXED BY " + idx + "\n" +
+  "  WHERE c.station = substr(k.value, 1, instr(k.value, char(1)) - 1)\n" +
+  "    " + key +
+  "    AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3)\n" +
+  "    AND (?4 = 0 OR c.watched = 1) AND (?7 = 0 OR c.unread = 1)\n" +
+  "    AND (?5 = 0 OR (?5 = 1 AND coalesce(c.project, '') = '') OR (?5 = 2 AND c.project = ?6))"
+}
+
+fn sql_chat_apart_delta_rows(has_threads : Bool, has_sessions : Bool) -> String {
+  if has_threads && has_sessions {
+    chat_apart_delta_branch(false) + " UNION ALL " + chat_apart_delta_branch(true)
+  } else if has_threads {
+    chat_apart_delta_branch(false)
+  } else if has_sessions {
+    chat_apart_delta_branch(true)
+  } else {
+    ""
+  }
+}
+
+/// Read live rows matching the delta `apart` keys under `q` and `f`, deduplicated by `rowid`.
+/// Callers must verify `chat_counts` exists, `chat_thread`/`chat_session` are built, and keys are canonical.
+pub fn read_chat_apart_delta_rows(
+  db : sql::Sql,
+  q : ChatWindowQuery,
+  f : ChatListFilter,
+  delta_threads : Array[String],
+  delta_sessions : Array[String],
+) -> sql::SqlResult[Array[ChatApartDeltaRow]] {
+  let live : Map[String, Bool] = Map::new()
+  for st in q.stations { live.set(st, true) }
+  let ts = filter_apart_for_stations(delta_threads, live)
+  let ss = filter_apart_for_stations(delta_sessions, live)
+  if ts.length() == 0 && ss.length() == 0 { return sql::SqlResult::Ok([]) }
+  let stmt = sql_chat_apart_delta_rows(ts.length() > 0, ss.length() > 0)
+  let q_delta = ChatWindowQuery::{ ..q, apart_threads: ts, apart_sessions: ss }
+  let args = apart_params(q_delta, bucket_params(q_delta, f), ss.length() > 0)
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[ChatApartDeltaRow] = []
+  match db.query_each(stmt, args, fn(c : sql::SqlRow) -> Bool {
+    let rowid = c.col_text(0)
+    if seen.contains(rowid) { return true }
+    seen.set(rowid, true)
+    out.push(ChatApartDeltaRow::{
+      rowid,
+      station: c.col_text(1),
+      id: c.col_text(2),
+      thread: c.col_opt_int64(3),
+      session: c.col_opt_text(4),
+      project: c.col_text(5),
+      run: c.col_int(6),
+      working: c.col_int(7),
+      asks: c.col_int(8),
+      done: c.col_int(9),
+      alert: c.col_int(10),
+      last_active: c.col_int64(11),
+      priority: c.col_int(12),
+    })
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
   }
 }

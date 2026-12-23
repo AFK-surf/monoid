@@ -397,13 +397,19 @@ test "w203 visible_window: canonical apart prefix growth, pinned/unpinned cursor
       let from80 = s.ran.length()
       let p80 = w203_ok(store::query_chat_window_filtered(db, q80, f, counts=Some(counts), prefix=Some(p30), density=Some(d)))
       w203_same_rows(p80, w203_ref_window(db, q80), "p80 mine=" + mine.to_string())
-      // For 2-station canonical apart growth, merge_visible should reuse p30 (seek/OFFSET instead of full read_visible_prefix).
+      // For 2-station canonical apart growth, merge_visible should reuse p30 (seek/seek-batch instead of full read_visible_prefix).
       if sts.length() == 2 {
         let mut saw_prefix_sql = false
+        let mut saw_seek_sql = false
         for i in from80..<s.ran.length() {
-          if s.ran[i].contains("LIMIT ?2)") { saw_prefix_sql = true }
+          let q = s.ran[i]
+          if q.contains("last_active <= CAST(json_extract(j.value, '$[1]') AS INTEGER)") || q.contains("last_active <= ?2") {
+            saw_seek_sql = true
+          } else if q.contains("LIMIT ?2)") {
+            saw_prefix_sql = true
+          }
         }
-        w203_must(!saw_prefix_sql, "2-station canonical apart reuses prefix via merge_visible")
+        w203_must(saw_seek_sql && !saw_prefix_sql, "2-station canonical apart reuses prefix via merge_visible")
       }
       // Non-canonical apart key must still match reference exactly.
       let bad_t = apart_t.copy()

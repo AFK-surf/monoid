@@ -719,9 +719,12 @@ pub fn project_chats(
   let whole_changed = prev_scope_whole != whole_sig
   let listed_prefixes : Map[String, String] = Map::new()
   let slack_keys : Map[String, String] = Map::new()
+  let source_meta_tails : Map[String, String] = Map::new()
   for st in stations {
-    listed_prefixes.set(st.address, memo.listed_key_prefix(st, marks, multi_station, lang, archive_hint, fails_gone=gone_at(fails_gone_by_station, st.address, no_gone)))
+    let st_gone = gone_at(fails_gone_by_station, st.address, no_gone)
+    listed_prefixes.set(st.address, memo.listed_key_prefix(st, marks, multi_station, lang, archive_hint, fails_gone=st_gone))
     slack_keys.set(st.address, marks.slack_by_station.get(st.address).unwrap_or([]).join(","))
+    source_meta_tails.set(st.address, source_meta_tail(st, archive_hint, st_gone))
   }
 
   // Collect moved-away sessions so origin stations never list duplicate rows.
@@ -735,7 +738,7 @@ pub fn project_chats(
 
   // (only moves with a listed row left on their origin are read apart: `chat_list_overlays.pion`)
   list.group_window = None
-  let sides = match read_list_overlays(memo.overlays, db, station_addrs, trusted) {
+  let (sides, changing_parsed) = match read_list_overlays_parsed(memo.overlays, db, station_addrs, trusted) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(o) => o
   }
@@ -753,23 +756,22 @@ pub fn project_chats(
     at.push(row)
     pending_by_station.set(row.station, at)
   }
-  let changing_by_station : Map[String, Array[store::ChangingRow]] = Map::new()
-  for row in sides.changing {
-    if j_bool(parse_json_or_null(row.json), "restoreGuard") { continue }
-    let at = changing_by_station.get(row.station).unwrap_or([])
-    at.push(row)
-    changing_by_station.set(row.station, at)
+  let changing_by_station : Map[String, Array[(store::ChangingRow, base_codec::Json)]] = Map::new()
+  for item in changing_parsed {
+    let at = changing_by_station.get(item.0.station).unwrap_or([])
+    at.push(item)
+    changing_by_station.set(item.0.station, at)
   }
   for station in station_addrs {
     let chs = match changing_by_station.get(station) {
       Some(rows) => rows
       None => continue
     }
-    let (cid_m, cth_m) = collect_changing_overlays(chs)
+    let (cid_m, cth_m) = collect_changing_overlays_parsed(chs)
     changing_id_map.set(station, cid_m)
     changing_th_map.set(station, cth_m)
     // Read changed rows apart from the window by their keys (`local.ts` `overlaid`).
-    changing_apart(station, chs, apart_threads, changed_sessions)
+    changing_apart_parsed(station, chs, apart_threads, changed_sessions)
   }
   if tag_changes.length() > 0 && filter.tag is Some(name) {
     match tag_apart(db, tag_changes, name, apart_threads, changed_sessions) {
@@ -945,9 +947,8 @@ pub fn project_chats(
       Some(prev) if !dirty_set.contains(dk) && (use_explicit_dirty || memo.record_current(prev, wr.station, dk, db, trusted, row_gen)) && prev.index_fp == idx_fp && !whole_changed =>
       if prev.raw_json.length() > 0 {
         if !prev.answered && !row_has_changing_overlay(wr.station, wr.id, prev.session, prev.ov_thread, changing_id_map, changing_th_map) && !moved_set.contains(memo_key(wr.station, prev.session)) &&
-        station_map.get(wr.station) is Some(st) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
-        prev.meta_fp == source_meta(wr, st, prev.db_unread, prev.thread, empty_change_overlay(), marks,
-          slack_keys.get(wr.station).unwrap_or(""), archive_hint, gone_at(fails_gone_by_station, wr.station, no_gone)) {
+        station_map.get(wr.station) is Some(_) && memo.record_current(prev, wr.station, dk, db, trusted, row_gen) &&
+        prev.meta_fp == source_meta_with_tail(wr, prev.db_unread, prev.thread, EMPTY_OVERLAY_FP, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or("")) {
           memo_touch(memo, mk)
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
@@ -1083,7 +1084,7 @@ pub fn project_chats(
         let (ov, row_overlaid) = resolve_row_changing_overlay(wr.station, wr.id, session, changing_thread, changing_id_map, changing_th_map)
 
         let st_fails_gone = gone_at(fails_gone_by_station, wr.station, no_gone)
-        let rfp = source_meta(wr, st_brief, db_unread, thread_opt, ov, marks, slack_keys.get(wr.station).unwrap_or(""), archive_hint, st_fails_gone)
+        let rfp = source_meta_with_tail(wr, db_unread, thread_opt, if row_overlaid { overlay_fingerprint(ov) } else { EMPTY_OVERLAY_FP }, marks, slack_keys.get(wr.station).unwrap_or(""), source_meta_tails.get(wr.station).unwrap_or(""))
         // (what it asks answered from anywhere, as the station settles it: `answered_here.pion`)
         let asked = match held { Some(p) => p.asked; None => answerable_seq(raw) }
         let row_answered_now = match (answered, thread_opt, asked) {
@@ -1207,7 +1208,7 @@ pub fn project_chats(
     let cid_m = changing_id_map.get(st_brief.address).unwrap_or(Map::new())
     let cth_m = changing_th_map.get(st_brief.address).unwrap_or(Map::new())
     for j in 0..<chs.length() {
-      let cj = parse_json_or_null(chs[j].json)
+      let cj = chs[j].1
       let restore_raw = match base_codec::json_get(cj, "restore") {
         Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
         _ => continue

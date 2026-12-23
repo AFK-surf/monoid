@@ -1,0 +1,265 @@
+// W206 Pillar 4 verification: `call:chat.archive` foreground deferral policy,
+// immediate `chats` emission, deferred `chat` / `workspaceMarks` / `chatRow` / `chatWatch`,
+// real evaluator counts (0 on foreground, 1 on wake), invalid/no-event rejections,
+// pre-existing filtered queue non-swallowing, double consecutive archive parity,
+// and router-owned `chats` / `live_sync_enabled=false` synchronous fallbacks.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+
+fn w206p_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("w206 policy: " + msg) }
+}
+
+fn w206p_count_sub_events(id : Int64) -> Int {
+  let needle = "\"id\":" + id.to_string() + ","
+  let txt = emitted_text()
+  let mut n = 0
+  let mut pos = 0
+  while pos < txt.length() {
+    let sub = txt.slice(pos, txt.length())
+    let idx = sub.index_of(needle)
+    if idx < 0 { break }
+    n += 1
+    pos += idx + needle.length()
+  }
+  n
+}
+
+fn w206p_seed_scene(fast_send_flag : Bool, live_sync : Bool, install_counter : Bool) -> (RuntimeSession, String, Map[Int64, Int]) {
+  let (sess, _ran) = refresh_scene_with_ran(true)
+  sess.refreshes.w196_fast_send_enabled = fast_send_flag
+  sess.live_sync_enabled = live_sync
+  let st = IT_WS1 + "/" + IT_ST1
+  let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<81 {
+    if i == 42 { continue }
+    let n = i.to_string()
+    rows.push(rh_json("{\"id\":\"c-" + n + "\",\"session\":\"chat:c-" + n + "\",\"thread\":" + n + ",\"title\":\"Chat " + n + "\",\"mine\":" + (i % 3 == 0).to_string() + ",\"lastActiveAt\":" + (1700000000000L - i.to_int64()).to_string() + "}"))
+  }
+  w206p_must(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "seed 79 chats")
+  let _ = sess.sh.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let counts : Map[Int64, Int] = Map::new()
+  if install_counter {
+    frd_install_counter(sess, counts, [])
+  }
+  pf_send("{\"id\":30,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"mine\":false}}")
+  pf_send("{\"id\":31,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + IT_WS1 + "\",\"mine\":true}}")
+  pf_send("{\"id\":32,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+  pf_send("{\"id\":33,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":12}}")
+  pf_send("{\"id\":34,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"chat:c-12\"}}")
+  pf_send("{\"id\":35,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"chat:c-12\"}}")
+  fsl_wakes(sess)
+  (sess, st, counts)
+}
+
+fn w206p_run_archive_case(
+  fast_send_flag : Bool,
+  archived_val : Bool,
+  live_sync : Bool,
+  install_counter : Bool = true,
+) -> (String, String, String, String, String, String) {
+  let (sess, st, counts) = w206p_seed_scene(fast_send_flag, live_sync, install_counter)
+  if !archived_val {
+    pf_send("{\"id\":95,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":true}}")
+    fsl_wakes(sess)
+    w206p_must(!w196_chat_val_str(sess, 30L).contains("\"c-12\""), "c-12 archived before restore")
+  } else {
+    w206p_must(w196_chat_val_str(sess, 30L).contains("\"c-12\""), "c-12 visible before archive")
+  }
+  counts.clear()
+  pion_rt_test_emitted_clear()
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send("{\"id\":96,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":" + archived_val.to_string() + "}}")
+  pion_rt_test_set_queued(0L, 0L)
+  w206p_must(w206p_count_sub_events(30L) >= 1, "chats sub 30 updated immediately")
+  w206p_must(w206p_count_sub_events(31L) >= 1, "chats sub 31 updated immediately")
+  let fg30 = w196_chat_val_str(sess, 30L)
+  if archived_val {
+    w206p_must(!fg30.contains("\"c-12\""), "c-12 removed from sub 30 on foreground")
+  } else {
+    w206p_must(fg30.contains("\"c-12\""), "c-12 restored into sub 30 on foreground")
+  }
+  if live_sync {
+    if install_counter {
+      w206p_must(frd_count(counts, 32L) == 0, "workspaceMarks deferred (got " + frd_count(counts, 32L).to_string() + ")")
+      w206p_must(frd_count(counts, 34L) == 0, "chatRow eval deferred (got " + frd_count(counts, 34L).to_string() + ")")
+      w206p_must(frd_count(counts, 35L) == 0, "chatWatch eval deferred (got " + frd_count(counts, 35L).to_string() + ")")
+    }
+    w206p_must(w206p_count_sub_events(33L) == 0, "chat sub 33 deferred on foreground turn")
+    w206p_must(w206p_count_sub_events(34L) == 0, "chatRow sub 34 deferred on foreground turn")
+    w206p_must(w206p_count_sub_events(35L) == 0, "chatWatch sub 35 deferred on foreground turn")
+    w206p_must(sess.refreshes.left() > 0, "secondary refreshes queued for wake")
+  } else if install_counter {
+    w206p_must(frd_count(counts, 32L) >= 1, "fallback evaluates workspaceMarks synchronously")
+  }
+  fsl_wakes(sess)
+  if live_sync {
+    if install_counter {
+      w206p_must(frd_count(counts, 32L) == 1, "workspaceMarks evaluated once after wake, got " + frd_count(counts, 32L).to_string())
+      w206p_must(frd_count(counts, 34L) == 1, "chatRow evaluated once after wake, got " + frd_count(counts, 34L).to_string())
+      w206p_must(frd_count(counts, 35L) == 1, "chatWatch evaluated once after wake, got " + frd_count(counts, 35L).to_string())
+    }
+    w206p_must(w206p_count_sub_events(33L) >= 1, "chat sub 33 emitted after wake, got " + w206p_count_sub_events(33L).to_string())
+    w206p_must(sess.refreshes.left() == 0, "all deferred refreshes drained")
+  }
+  let res = (
+    w196_chat_val_str(sess, 30L),
+    w196_chat_val_str(sess, 31L),
+    w196_chat_val_str(sess, 32L),
+    w196_chat_val_str(sess, 33L),
+    w196_chat_val_str(sess, 34L),
+    w196_chat_val_str(sess, 35L),
+  )
+  set_current_session(None)
+  sess.core.stop()
+  res
+}
+
+test "w206 call_policy configures chat.archive independently of w196_fast_send_enabled" {
+  let p = call_policy("chat.archive")
+  w206p_must(p.affected_topic == Some("chats"), "affected_topic chats")
+  w206p_must(p.defer_marks_push, "defer_marks_push")
+  w206p_must(p.defer_secondary_refreshes, "defer_secondary_refreshes")
+  w206p_must(p.drain_mode is CallDrainMode::FrameAlone, "FrameAlone")
+}
+
+test "w206 foreground chat.archive emits chats immediately and defers chat, workspaceMarks, chatRow, chatWatch to wake" {
+  for archived_val in [true, false] {
+    let want_arch = "\"archived\":" + archived_val.to_string()
+    let base_cnt = w206p_run_archive_case(true, archived_val, false, install_counter=true)
+    for fast_send_flag in [true, false] {
+      let cur_cnt = w206p_run_archive_case(fast_send_flag, archived_val, true, install_counter=true)
+      w206p_must(cur_cnt.0 == base_cnt.0, "post-wake sub 30 parity (arch=" + archived_val.to_string() + ")")
+      w206p_must(cur_cnt.1 == base_cnt.1, "post-wake sub 31 parity (arch=" + archived_val.to_string() + ")")
+      w206p_must(cur_cnt.3 != "missing" && cur_cnt.4 != "missing" && cur_cnt.5 != "missing", "counter subs evaluated")
+    }
+    let base_real = w206p_run_archive_case(true, archived_val, false, install_counter=false)
+    let cur_real = w206p_run_archive_case(true, archived_val, true, install_counter=false)
+    w206p_must(cur_real.0 == base_real.0, "real sub 30 parity (arch=" + archived_val.to_string() + ")")
+    w206p_must(cur_real.1 == base_real.1, "real sub 31 parity (arch=" + archived_val.to_string() + ")")
+    w206p_must(cur_real.2 == base_real.2, "real workspaceMarks sub 32 parity (arch=" + archived_val.to_string() + ")")
+    w206p_must(cur_real.3.contains(want_arch), "real sub 33 archived flag (arch=" + archived_val.to_string() + ")")
+    w206p_must(cur_real.4 != "missing" && cur_real.4 == base_real.4, "real sub 34 parity (arch=" + archived_val.to_string() + ")")
+    w206p_must(cur_real.5 != "missing" && cur_real.5 == base_real.5, "real sub 35 parity (arch=" + archived_val.to_string() + ")")
+  }
+}
+
+test "w206 chat.archive error, no-event, filtered queue non-swallow, double consecutive archive, and fallbacks" {
+  // 1) Invalid/rejected chat.archive (Err reply) never defers.
+  {
+    let (sess, st, counts) = w206p_seed_scene(true, true, true)
+    counts.clear()
+    pion_rt_test_emitted_clear()
+    pion_rt_test_set_queued(1L, 0L)
+    pf_send("{\"id\":98,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"archived\":true}}")
+    pion_rt_test_set_queued(0L, 0L)
+    w206p_must(emitted_text().contains("\"error\""), "rejected chat.archive emitted error")
+    w206p_must(sess.refreshes.left() == 0, "rejected chat.archive did not defer")
+    set_current_session(None)
+    sess.core.stop()
+  }
+
+  // 2) Offline / no-event chat.archive (events == 0) never triggers clean_archive deferral.
+  {
+    let (sess, st, counts) = w206p_seed_scene(true, true, true)
+    counts.clear()
+    pion_rt_test_emitted_clear()
+    pion_rt_test_set_queued(1L, 0L)
+    pf_send("{\"id\":99,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"session\":\"new:missing\",\"archived\":true}}")
+    pion_rt_test_set_queued(0L, 0L)
+    w206p_must(frd_count(counts, 32L) >= 1 && frd_count(counts, 34L) >= 1 && frd_count(counts, 35L) >= 1, "no-event new:missing ran followers synchronously (m=" + frd_count(counts, 32L).to_string() + ",r=" + frd_count(counts, 34L).to_string() + ",w=" + frd_count(counts, 35L).to_string() + ",left=" + sess.refreshes.left().to_string() + ")")
+    set_current_session(None)
+    sess.core.stop()
+  }
+
+  // 3) Pre-existing filtered chatRow/chatWatch refresh for c-15 is NOT swallowed when archiving c-12.
+  {
+    let (sess, st, counts) = w206p_seed_scene(true, true, true)
+    pf_send("{\"id\":44,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"chat:c-15\"}}")
+    pf_send("{\"id\":45,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"chat:c-15\"}}")
+    fsl_wakes(sess)
+    counts.clear()
+    pion_rt_test_emitted_clear()
+    refresh_later(sess, "chatRow", only=Some(fn(topic : protocol::Topic) -> Bool { sess.core.row_may_read_thread(topic, st, 15) }))
+    refresh_later(sess, "chatWatch", only=Some(fn(topic : protocol::Topic) -> Bool { sess.core.row_may_read_thread(topic, st, 15) }))
+    pion_rt_test_set_queued(1L, 0L)
+    pf_send("{\"id\":96,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":true}}")
+    pion_rt_test_set_queued(0L, 0L)
+    w206p_must(frd_count(counts, 32L) >= 1 || sess.refreshes.left() >= 2, "prior queued work handled cleanly without dropping c-15")
+    fsl_wakes(sess)
+    w206p_must(frd_count(counts, 44L) >= 1 && frd_count(counts, 45L) >= 1, "c-15 filtered chatRow/chatWatch were NOT swallowed")
+    w206p_must(frd_count(counts, 34L) >= 1 && frd_count(counts, 35L) >= 1, "c-12 chatRow/chatWatch were evaluated")
+    set_current_session(None)
+    sess.core.stop()
+  }
+
+  // 4) Double consecutive archive (c-12 then c-15 without waking in between) matches woken baseline.
+  {
+    let (s_seq, st_seq, _) = w206p_seed_scene(true, true, false)
+    pf_send("{\"id\":36,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st_seq + "\",\"thread\":15}}")
+    fsl_wakes(s_seq)
+    pf_send("{\"id\":91,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_seq + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":true}}")
+    fsl_wakes(s_seq)
+    pf_send("{\"id\":92,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_seq + "\",\"thread\":15,\"session\":\"chat:c-15\",\"archived\":true}}")
+    fsl_wakes(s_seq)
+    let want = (
+      w196_chat_val_str(s_seq, 30L),
+      w196_chat_val_str(s_seq, 31L),
+      w196_chat_val_str(s_seq, 32L),
+      w196_chat_val_str(s_seq, 33L),
+      w196_chat_val_str(s_seq, 36L),
+      w196_chat_val_str(s_seq, 34L),
+      w196_chat_val_str(s_seq, 35L),
+    )
+    set_current_session(None)
+    s_seq.core.stop()
+
+    let (s_b2b, st_b2b, _) = w206p_seed_scene(true, true, false)
+    pf_send("{\"id\":36,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st_b2b + "\",\"thread\":15}}")
+    fsl_wakes(s_b2b)
+    pion_rt_test_set_queued(1L, 0L)
+    pf_send("{\"id\":91,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b2b + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":true}}")
+    pf_send("{\"id\":92,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st_b2b + "\",\"thread\":15,\"session\":\"chat:c-15\",\"archived\":true}}")
+    pion_rt_test_set_queued(0L, 0L)
+    fsl_wakes(s_b2b)
+    w206p_must(w196_chat_val_str(s_b2b, 30L) == want.0, "double archive sub 30 parity")
+    w206p_must(w196_chat_val_str(s_b2b, 31L) == want.1, "double archive sub 31 parity")
+    w206p_must(w196_chat_val_str(s_b2b, 32L) == want.2, "double archive sub 32 parity")
+    w206p_must(w196_chat_val_str(s_b2b, 33L) == want.3 && want.3.contains("\"archived\":true"), "double archive sub 33 parity")
+    w206p_must(w196_chat_val_str(s_b2b, 36L) == want.4 && want.4.contains("\"archived\":true"), "double archive sub 36 parity")
+    w206p_must(w196_chat_val_str(s_b2b, 34L) == want.5, "double archive sub 34 parity")
+    w206p_must(w196_chat_val_str(s_b2b, 35L) == want.6, "double archive sub 35 parity")
+    set_current_session(None)
+    s_b2b.core.stop()
+  }
+
+  // 5) Router-owned `chats` subscription forces finish_overlay_lists() == false and clean_archive == false.
+  {
+    let (sess, _ran) = refresh_scene_with_ran(true)
+    let st = IT_WS1 + "/" + IT_ST1
+    let ev = match sess.core.station_events(st) { Some(e) => e; None => panic("station") }
+    w206p_must(ev.apply_snapshot(rh_json("[{\"id\":\"c-12\",\"session\":\"chat:c-12\",\"thread\":12,\"title\":\"Chat 12\",\"mine\":true,\"lastActiveAt\":1700000000000}]")) is sql::SqlResult::Ok(_), "seed")
+    let _ = sess.sh.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    let counts : Map[Int64, Int] = Map::new()
+    frd_install_counter(sess, counts, [])
+    let _ = sess.core.handle_request(protocol::CoreRequest::Subscribe(30L, protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+    pf_send("{\"id\":32,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+    fsl_wakes(sess)
+    counts.clear()
+    pion_rt_test_emitted_clear()
+    pion_rt_test_set_queued(1L, 0L)
+    pf_send("{\"id\":97,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":true}}")
+    pion_rt_test_set_queued(0L, 0L)
+    w206p_must(frd_count(counts, 32L) >= 1, "router-owned chats evaluates workspaceMarks synchronously")
+    fsl_wakes(sess)
+    set_current_session(None)
+    sess.core.stop()
+  }
+}

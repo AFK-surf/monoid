@@ -75,10 +75,20 @@ fn is_changing_row_kind(kind : String) -> Bool {
 pub fn collect_changing_overlays(
   rows : Array[store::ChangingRow],
 ) -> (Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay]) {
+  let items : Array[(store::ChangingRow, base_codec::Json)] = []
+  for i in 0..<rows.length() {
+    items.push((rows[i], parse_json_or_null(rows[i].json)))
+  }
+  collect_changing_overlays_parsed(items)
+}
+
+fn collect_changing_overlays_parsed(
+  items : Array[(store::ChangingRow, base_codec::Json)],
+) -> (Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay]) {
   let by_id : Map[String, ChatChangeOverlay] = Map::new()
   let by_thread : Map[Int, ChatChangeOverlay] = Map::new()
-  for i in 0..<rows.length() {
-    let j = parse_json_or_null(rows[i].json)
+  for i in 0..<items.length() {
+    let j = items[i].1
     let name = j_str(j, "kind")
     // (a chat deleted for good from here is out of every list as an archived one is, never put back in it: the archive
     // leaves it out apart, by `restoring_of`)
@@ -193,6 +203,34 @@ pub fn collect_changing_overlays(
     }
   }
   (by_id, by_thread)
+}
+
+fn changing_apart_parsed(
+  station : String,
+  items : Array[(store::ChangingRow, base_codec::Json)],
+  threads : Array[String],
+  sessions : Array[String],
+) -> Unit {
+  for i in 0..<items.length() {
+    let j = items[i].1
+    let kind = j_str(j, "kind")
+    if !is_changing_row_kind(kind) {
+      continue
+    }
+    match j_opt_int(j, "thread") {
+      Some(th) => threads.push(station + "\u{01}" + th.to_string())
+      None => match j_opt_str(j, "session") {
+        Some(sess) => sessions.push(station + "\u{01}" + sess)
+        None => match j_opt_str(j, "id") {
+          Some(id) => sessions.push(station + "\u{01}" + id)
+          None => match j_opt_str(j, "chat") {
+            Some(ch) if ch.length() > 0 && !ch.starts_with("thread:") => sessions.push(station + "\u{01}" + ch)
+            _ => ()
+          }
+        }
+      }
+    }
+  }
 }
 
 pub fn merge_overlays(a : ChatChangeOverlay, b : ChatChangeOverlay) -> ChatChangeOverlay {

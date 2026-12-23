@@ -14,18 +14,6 @@ struct GroupIndex {
   pending : Map[String, Bool]
 }
 
-// Source bytes are compared separately, only when the record was actually read again.
-fn source_meta(wr : store::ChatWindowRow, st_brief : StationBrief, db_unread : Option[Int], thread_opt : Option[Int], ov : ChatChangeOverlay, marks : ViewerMarks, slack : String, archive_hint : String, st_fails_gone : Array[String]) -> String {
-  let st_emoji_s = match st_brief.emoji { Some(e) => e; None => "" }
-  let st_icon_s = match st_brief.icon { Some(ic) => ic; None => "" }
-  let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
-  let rfp = db_unread_s + "\u{02}" + overlay_fingerprint(ov) + "\u{02}" +
-  marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread) +
-  "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
-  let rfp = if st_fails_gone.length() > 0 { rfp + "\u{02}" + st_fails_gone.join("\u{03}") } else { rfp }
-  rfp
-}
-
 struct MemoEntry {
   index_fp : String
   meta_fp : String
@@ -1285,7 +1273,7 @@ fn added_apart(old : Array[String], next : Array[String]) -> Option[Array[String
 
 fn ListReads::shrink_window(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, gen : Int64) -> Option[(Array[store::ChatWindowRow], Bool)] {
   if gen < 0L || self.window_gen != gen || self.count_gen != gen || self.told_seen.length() > 0 || self.told_overflow || self.refill.is_some() ||
-  q.limit <= 0 || q.watching || q.hidden != 0 || f.unread || f.tag.is_some() || f.project_mode != 0 { return None }
+  q.limit <= 0 || q.watching || q.hidden != 0 || f.unread || f.tag.is_some() || (f.project_mode != 0 && f.project_mode != 1) { return None }
   let win = match self.window { Some(v) => v; None => return None }
   let old = match self.query { Some(v) => v; None => return None }
   let was = self.filter
@@ -1320,12 +1308,16 @@ fn ListReads::shrink_window(self : ListReads, db : sql::Sql, q : store::ChatWind
   for id in ids { removed.set(memo_key(id.0, id.1), true) }
   let kept : Array[store::ChatWindowRow] = []
   for row in win { if !removed.contains(memo_key(row.station, row.id)) { kept.push(row) } }
-  Some((kept, kept.length() == win.length() || win.length() < q.limit))
+  let complete = kept.length() == win.length() || win.length() < q.limit
+  if complete { Some((kept, true)) } else if f.project_mode == 0 { Some((kept, false)) } else { None }
 }
 
 fn ListReads::begin_with_apart_shrink(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, keys : Option[Array[(String, String)]], gen~ : Int64, tag_gen~ : Int64, held~ : Bool, flat~ : Bool) -> Option[Array[store::ChatWindowRow]] {
   let allow = self.overlay_shrink
   self.overlay_shrink = false
+  if allow && held && self.try_apart_delta_and_shrink(db, q, f, gen, flat) is Some(shrink) {
+    return self.apply_apart_shrink_state(q, f, gen, tag_gen, shrink)
+  }
   let shrink = if allow && held && flat { self.shrink_window(db, q, f, gen) } else { None }
   self.begin(q, f, keys, gen~, tag_gen~, held~)
   match shrink {

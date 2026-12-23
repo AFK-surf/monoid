@@ -509,13 +509,24 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     q
   }
   let apart_win = has_apart(q_win)
+  match prefix {
+    Some(rows) if complete && canonical_apart && rows.length() == total && rows.length() <= n => {
+      return sql::SqlResult::Ok(rows.copy())
+    }
+    _ => ()
+  }
   let sparse_key = window_sparse_key(q.stations, q.mine, q.apart_threads.length(), q.apart_sessions.length())
   let index = if q.mine { "chat_mine" } else { "chat_recent" }
+  let small_merge = match prefix {
+    Some(rows) => complete && canonical_apart && rows.length() > 0 && rows.length() < n && rows.length() < total &&
+    stations.length() <= SPARSE_MERGE_MOST && n - rows.length() <= 4
+    None => false
+  }
   // Many stations' rows after the prefix are read on by key in one statement, where the list is not known to be sparse;
   // a few stations merge theirs below, a seek each.
   match prefix {
     Some(rows) if rows.length() > 0 && rows.length() < n && stations.length() > 1 && !window_sparse(density) &&
-    !db.indexes_later.contains(index) &&
+    !db.indexes_later.contains(index) && !small_merge &&
     (stations.length() >= 4 || !(complete && canonical_apart && rows.length() < total && stations.length() <= n - rows.length())) =>
     match visible_after_prefix(db, q_win, place, stations, rows, if complete && canonical_apart { total } else { -1 }, apart_win, density, sparse_key) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -526,7 +537,8 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   }
   match prefix {
     Some(rows) if complete && canonical_apart &&
-    rows.length() > 0 && rows.length() < n && rows.length() < total && stations.length() <= n - rows.length() => {
+    rows.length() > 0 && rows.length() < n && rows.length() < total &&
+    (stations.length() <= SPARSE_MERGE_MOST || stations.length() <= n - rows.length()) => {
       match merge_visible(db, q_win, counts, stations, place, rows) {
         sql::SqlResult::Ok(out) if out.length() == (if total < n { total } else { n }) => return sql::SqlResult::Ok(out)
         _ => ()

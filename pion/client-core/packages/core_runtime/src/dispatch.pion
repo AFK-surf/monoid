@@ -78,7 +78,8 @@ fn call_policy(call_name : String) -> CallPolicy {
     "decision.close" | "decision.dismiss" => CallPolicy::new(None, defer_marks_push=true, defer_overlay_push=true)
     "inbox.dismiss" | "inbox.snooze" | "inbox.clearRead" => CallPolicy::new(None, defer_marks_push=true)
     "chat.read" => CallPolicy::new(Some("chats"), defer_marks_push=true)
-    "chat.rename" | "chat.pin" | "chat.archive" | "chat.hide" | "chat.mute" | "chat.keep" | "chat.create" => CallPolicy::new(Some("chats"))
+    "chat.archive" => CallPolicy::new(Some("chats"), defer_marks_push=true, defer_secondary_refreshes=true, drain_mode=CallDrainMode::FrameAlone)
+    "chat.rename" | "chat.pin" | "chat.hide" | "chat.mute" | "chat.keep" | "chat.create" => CallPolicy::new(Some("chats"))
     "client.focus" => CallPolicy::new(None, defer_marks_push=true, drain_mode=CallDrainMode::FrameAlone)
     "inbox.keep" => CallPolicy::new(None, defer_marks_push=true, yield_first=true, drain_mode=CallDrainMode::OwnMarkYield)
     _ => DEFAULT_CALL_POLICY
@@ -412,15 +413,21 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   }
   // Leave focus work, notice reads and outbox delivery to the next wake.
   // The reply and any optimistic refresh still belong to this frame.
-  let defer_secondary = sess.refreshes.w196_fast_send_enabled &&
+  let fast_enabled = if req is protocol::CoreRequest::Call(_, "chat.send", _, _) {
+    sess.refreshes.w196_fast_send_enabled
+  } else {
+    true
+  }
+  let call_accepted = call_ok || (reply.is_none() && req is protocol::CoreRequest::Call(_, "chat.archive", _, _) && call is Some(c) && c.events > 0)
+  let defer_secondary = fast_enabled &&
   policy.defer_secondary_refreshes &&
-  call_ok &&
+  call_accepted &&
   sess.live_sync_enabled &&
   sess.telemetry.steps.own_mark >= 0L &&
   frame_refreshes_may(sess) &&
   sess.refreshes.left() < FRAME_REFRESHES_MOST
-  match policy.drain_mode {
-    CallDrainMode::FrameAlone => drain_frame_alone(sess, whole=whole, call=call, defer_refreshes=defer_secondary)
+  let clean_archive = match policy.drain_mode {
+    CallDrainMode::FrameAlone => drain_frame_alone_archive(sess, whole=whole, call=call, defer_refreshes=defer_secondary)
     CallDrainMode::OwnMarkYield => {
       // The reply and marks belong to the call. The next wake carries the record to stations.
       let steps = sess.telemetry.steps
@@ -428,10 +435,15 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       steps.own_mark = sess.sh.rt.ready_mark()
       let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=policy.yield_first)
       steps.own_mark = own
+      false
     }
-    CallDrainMode::Standard if sub_gives_way(req) => drain_giving_way(sess, whole=whole, call=call)
+    CallDrainMode::Standard if sub_gives_way(req) => {
+      drain_giving_way(sess, whole=whole, call=call)
+      false
+    }
     CallDrainMode::Standard => {
       let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=policy.yield_first)
+      false
     }
   }
   // (the workspaces followed or the one in view changed: their stations linked as they now say,
@@ -530,7 +542,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       }
       let prefs_moved = tname == "prefs" && prefs_moves_view_after_drain(req)
       let followers = call_refresh_followers(tname)
-      if defer_clean && tname == "chat" && frame_refreshes_may(sess) {
+      if ((defer_clean && tname == "chat") || (defer_secondary && covered && clean_archive && tname == "chats")) && frame_refreshes_may(sess) {
         for i in 0..<followers.length() {
           if !prefs_moved && made is Some(names) && names.contains(followers[i]) {
             continue
@@ -551,7 +563,21 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
               refresh_later(sess, "workspaceMarks")
             }
           } else if target is Some((station, thread)) && (fname == "chatRow" || fname == "chatWatch") {
-            refresh_later(sess, fname, only=Some(fn(topic : protocol::Topic) -> Bool { sess.core.row_may_read_thread(topic, station, thread) }))
+            let mut dup = false
+            if tname == "chats" {
+              let q = sess.refreshes
+              if q.epoch == sess.core.account_epoch {
+                for j in q.head..<q.waiting.length() {
+                  if q.waiting[j].name == fname && is_unfiltered_whole_refresh(q.waiting[j], fname) {
+                    dup = true
+                    break
+                  }
+                }
+              }
+            }
+            if !dup {
+              refresh_later(sess, fname, only=Some(fn(topic : protocol::Topic) -> Bool { sess.core.row_may_read_thread(topic, station, thread) }))
+            }
           } else {
             refresh_later(sess, fname)
           }
