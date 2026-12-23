@@ -110,6 +110,8 @@ With an agent installed, you can start your first chat in about a minute.
    curl -fsSL https://app.monoid.build/install.sh | sh -s -- <token>
    ```
 
+   Linux requires glibc 2.28 or newer (for example Debian 10+, Ubuntu 20.04+, or RHEL 8+). On older distributions such as CentOS 7 or Debian 9, use a newer host or the Docker image below. See [Operations](docs/operations.md) for details.
+
    **Windows (x64, PowerShell):**
 
    ```powershell

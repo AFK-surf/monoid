@@ -110,6 +110,8 @@
    curl -fsSL https://app.monoid.build/install.sh | sh -s -- <token>
    ```
 
+   Linux 需要 glibc 2.28 或更新版本（例如 Debian 10+、Ubuntu 20.04+、RHEL 8+）。旧发行版（如 CentOS 7、Debian 9）请换用较新的主机，或使用下面的 Docker 镜像。详见[运维文档](docs/operations.md)。
+
    **Windows（x64，PowerShell）：**
 
    ```powershell

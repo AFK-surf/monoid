@@ -41,6 +41,59 @@ test("without a token the installer only updates a station already in a workspac
   assert.match(script, /\{ \[ -z "\$token" \] && \[ -z "\$token_file" \]; \} \|\| joining=yes/);
 });
 
+test("Linux with glibc older than 2.28 stops before downloading and points to the docs; musl and glibc 2.28 pass", () => {
+  const stub = (m: ReturnType<typeof machine>, name: string, body: string) =>
+    writeFileSync(join(m.root, "stub", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const installWith = (setup: (m: ReturnType<typeof machine>) => void) => {
+    const m = machine("linux");
+    try {
+      setup(m);
+      return m.run(["tok"]);
+    } finally {
+      m.done();
+    }
+  };
+
+  // getconf names the glibc version on glibc systems.
+  const old = installWith((m) => stub(m, "getconf", 'echo "glibc 2.17"'));
+  assert.equal(old.status, 1, old.out);
+  assert.match(old.out, /Linux 上的 station 需要 glibc 2\.28 或更新版本，而当前机器是 glibc 2\.17/);
+  assert.match(old.out, /README\.md#get-started/);
+  assert.doesNotMatch(old.said, /\/releases\//, "nothing downloaded");
+
+  // ldd names it when getconf is missing; GNU libc's own ldd and Debian/Ubuntu's both parse.
+  for (const line of ["ldd (GNU libc) 2.17", "ldd (Ubuntu GLIBC 2.27-3ubuntu1) 2.27"]) {
+    const viaLdd = installWith((m) => {
+      stub(m, "getconf", "exit 1");
+      stub(m, "ldd", `echo "${line}"`);
+    });
+    assert.equal(viaLdd.status, 1, `${line}: ${viaLdd.out}`);
+    assert.match(viaLdd.out, /glibc 2\.28/, `${line}: ${viaLdd.out}`);
+    assert.doesNotMatch(viaLdd.said, /\/releases\//, `${line}: nothing downloaded`);
+  }
+
+  // musl is not mistaken for an old glibc.
+  const musl = installWith((m) => {
+    stub(m, "getconf", "exit 1");
+    stub(m, "ldd", 'echo "musl libc (x86_64)"\necho "Version 1.2.4"');
+  });
+  assert.equal(musl.status, 0, musl.out);
+  assert.match(musl.said, /\/releases\/stillfail-station-linux-x64/);
+
+  // glibc 2.28 itself passes.
+  const min = installWith((m) => stub(m, "getconf", 'echo "glibc 2.28"'));
+  assert.equal(min.status, 0, min.out);
+  assert.match(min.said, /\/releases\/stillfail-station-linux-x64/);
+});
+
+test("the glibc-too-old message is in every locale and points to the docs", () => {
+  for (const lang of ["en", "zh", "zh-TW", "ja", "ko"] as const) {
+    const script = installScript("https://ember.test", "stable", lang);
+    assert.match(script, /glibc 2\.28/, lang);
+    assert.match(script, /README\.md#get-started/, lang);
+  }
+});
+
 test("given a pairing code the installer tells the app the machine is here, then enrolls with the code as it was given", () => {
   const m = machine("linux");
   try {

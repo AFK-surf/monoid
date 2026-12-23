@@ -4,6 +4,8 @@
 
 从源码搭建隔离开发环境见 [development.md](development.md)。正式使用时，在 [still.fail web](https://app.still.fail) 的 workspace 设置里添加 station，按页面生成的一次性命令安装并加入 workspace。安装器把发布包放到 `~/.stillfail/app`，把 `stillfail` 链接进 `~/.local/bin`，并注册用户服务（macOS 用 launchd，Linux 用 systemd）。`stillfail update` 更新发布包，`stillfail status` 查看绑定与连接状态。
 
+Linux 上的 station 需要 glibc 2.28 或更新版本（例如 Debian 10+、Ubuntu 20.04+、RHEL 8+）；旧发行版（如 CentOS 7 / RHEL 7、Debian 9）请升级系统，或使用下面的 Docker 镜像。安装器会在下载前检查 glibc 版本，低于 2.28 时直接退出并提示要求与 Docker 选项。
+
 用 Docker 运行：镜像 `ghcr.io/afk-surf/stillfail-station`（x64、arm64）只提供机器（系统、git、编译器等常用工具），发布包不在镜像里。挂一个卷到 `/home/stillfail`，把「添加 station」给的 token 作为参数：
 
 ```sh
