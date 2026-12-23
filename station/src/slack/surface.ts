@@ -351,6 +351,9 @@ export class SlackSurface extends ConnectedSurface {
   private stands = new Map<string, { ts: string; mine: Said; block: Json }>();
   /// One change at a time in each thread, in order.
   private standing = new Map<string, Promise<void>>();
+  /// One post at a time in each thread, in order (a session link queued ahead of turn 1 must land and update
+  /// `this.ends` before turn 1's reply so `standsAt` targets the reply rather than the link).
+  private posting = new Map<string, Promise<unknown>>();
   private onWorking: () => boolean | void | Promise<boolean | void>;
   private models: () => ModelChoice[];
   private modelsFirst: (user: string) => ModelChoice[];
@@ -475,6 +478,19 @@ export class SlackSurface extends ConnectedSurface {
   /// `files:write` fails there, with nothing said), then shared into the thread below the text. In a channel shared
   /// with another organization, an installer or executable Slack Connect refuses goes as `<name>.zip` (zip.ts).
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    if (thread.threadTs === "") return this.postInOrder(thread, message, files, card);
+    const key = `${thread.channel}/${thread.threadTs}`;
+    const prev = this.posting.get(key) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.postInOrder(thread, message, files, card));
+    this.posting.set(key, run);
+    const cleanup = () => {
+      if (this.posting.get(key) === run) this.posting.delete(key);
+    };
+    void run.then(cleanup, cleanup);
+    return run;
+  }
+
+  private async postInOrder(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
     const uploaded: [string, string][] = [];
     const zipped = files.some((f) => connectBlocked(f.name)) && (await this.sharedOut(thread.channel));
     for (const file of files) {

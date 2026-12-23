@@ -15,7 +15,7 @@ struct ThreadPosted {
   weixin_partial : Option[host_connects::WeixinSendOutcome]
 }
 
-fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[String], feishu_base : String = "") -> ThreadPosted {
+fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[String], feishu_base : String = "", slack_ordered~ : Bool = false) -> ThreadPosted {
   let mut begun : Option[BegunThread] = None
   let mut attachments : Option[String] = None
   let mut weixin_partial : Option[host_connects::WeixinSendOutcome] = None
@@ -67,7 +67,7 @@ fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[
       } else if job.is_telegram {
         telegram_post_job_message(w, job, staged_files)
       } else if job.is_slack {
-        match slack_post_with_files(w, job, staged_files) {
+        match slack_post_with_files(w, job, staged_files, slack_ordered=slack_ordered) {
           Ok(ts) => Ok(ts)
           Err(e) if job.connect_id != "" && e.starts_with("no matching enabled ") => Err(format_missing_connect_user_error(job.connect_id, e))
           Err(e) => Err(e)

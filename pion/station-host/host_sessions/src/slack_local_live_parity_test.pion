@@ -211,3 +211,69 @@ test "parity(slack): Working('') clears immediately and suppresses a deferred pr
   })
   debug_assert(slack_thread_serial_count() == before_count, "all thread queues evicted")
 }
+
+test "parity(slack): outbound post queue steals queued station notices ahead of local posts, waits on running head, cancels cleanly, and evicts" {
+  let cid = "sl-post-q-" + host_shim::wall_ms().to_string()
+  let k1 = slack_thread_serial_key(cid, "C1", "10.1")
+  let k2 = slack_thread_serial_key(cid, "C2", "20.1")
+  let before = slack_post_queue_count()
+  let before_ids = slack_post_by_id_count()
+  let owner = wt_test_owner(station_sys::tmpdir() + "/sl-post-q-" + host_shim::wall_ms().to_string())
+  let sayer = StationSayer::{ stop: owner.stop, pool: None, plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
+  let job1 = match station_post_job(owner.poster(), sayer, "ws1", "slack:1", cid, "C1", "10.1", "ws1", "s1", 0L, "view link", mark=true) {
+    Some(j) => j
+    None => panic("expected job1")
+  }
+  let job2 = match station_post_job(owner.poster(), sayer, "ws1", "slack:1", cid, "C1", "10.1", "ws1", "s1", 0L, "second notice", mark=true) {
+    Some(j) => j
+    None => panic("expected job2")
+  }
+
+  // Case 1: queued station ticket ahead of a following local post is stolen inline, then local post runs and evicts.
+  let t_link = slack_post_ticket_enqueue_station(job1, 0L, sayer.pending_said_ts, None)
+  let (t_reply, ready_reply) = slack_post_ticket_enqueue_local(k1)
+  debug_assert(!ready_reply, "local reply must wait behind queued session link")
+
+  // Unrelated thread runs immediately without waiting on k1.
+  let (t_other, ready_other) = slack_post_ticket_enqueue_local(k2)
+  debug_assert(ready_other, "unrelated thread is never blocked")
+  slack_post_ticket_finish(k2, t_other)
+
+  // Local reply steals the queued station link ticket.
+  match slack_post_poll_step(k1, t_reply) {
+    SlackPostStep::Steal(head_id, _) => debug_assert(head_id == t_link, "must steal t_link")
+    _ => panic("expected Steal(t_link)")
+  }
+  // A stale station worker arriving after steal sees Done (never double-posts).
+  debug_assert(slack_post_poll_step(k1, t_link) is SlackPostStep::Done, "stolen ticket is Done for original worker")
+
+  // While stolen t_link is Running, a third local post receives Wait(ch) and wakes on finish.
+  let (t_third, ready_third) = slack_post_ticket_enqueue_local(k1)
+  debug_assert(!ready_third, "third local post waits behind running link")
+  let wait_ch = match slack_post_poll_step(k1, t_third) {
+    SlackPostStep::Wait(ch) => ch
+    _ => panic("expected Wait while head is Running")
+  }
+  slack_post_ticket_finish(k1, t_link)
+  debug_assert(wait_ch.recv() == Some(true), "finishing running head wakes waiter")
+
+  // After t_link finishes, t_reply runs next; t_third still waits until t_reply finishes.
+  debug_assert(slack_post_poll_step(k1, t_reply) is SlackPostStep::RunSelf, "t_reply runs immediately after t_link")
+  let wait_ch2 = match slack_post_poll_step(k1, t_third) {
+    SlackPostStep::Wait(ch) => ch
+    _ => panic("expected t_third to wait while t_reply is Running")
+  }
+  slack_post_ticket_finish(k1, t_reply)
+  debug_assert(wait_ch2.recv() == Some(true), "finishing t_reply wakes t_third")
+  debug_assert(slack_post_poll_step(k1, t_third) is SlackPostStep::RunSelf, "t_third runs after t_reply")
+  slack_post_ticket_finish(k1, t_third)
+  debug_assert(slack_post_queue_count() == before && slack_post_by_id_count() == before_ids, "idle queue evicted after drain")
+
+  // Case 2: cancelled queued head ticket is dropped without blocking a following queued station ticket.
+  let t_drop = slack_post_ticket_enqueue_station(job1, 0L, sayer.pending_said_ts, None)
+  let t_keep = slack_post_ticket_enqueue_station(job2, 0L, sayer.pending_said_ts, None)
+  slack_post_ticket_cancel(k1, t_drop)
+  debug_assert(slack_post_poll_step(k1, t_keep) is SlackPostStep::RunSelf, "t_keep runs after t_drop cancelled")
+  slack_post_ticket_finish(k1, t_keep)
+  debug_assert(slack_post_queue_count() == before && slack_post_by_id_count() == before_ids, "idle queue evicted after cancel and drain")
+}

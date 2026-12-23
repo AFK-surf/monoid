@@ -461,6 +461,8 @@ fn station_post_job(owner : ConnectPoster, sayer : StationSayer, home_ws : Strin
 }
 
 // The pool takes a post of the station's words; one it cannot take is let go, said in the log.
+// Local Slack thread posts pre-enqueue a stealable FIFO ticket before `pool.submit` so a following
+// `chat_post` on the same thread cannot overtake a session link or notice submitted on the actor.
 fn submit_station_post(
   w : World,
   sayer : StationSayer,
@@ -469,7 +471,18 @@ fn submit_station_post(
   expected_ts~ : Option[String] = None,
 ) -> Unit {
   let taken = match sayer.pool {
-    Some(pool) => pool.submit(Job::StationSaysOut(job, notice_n, sayer.pending_said_ts, expected_ts))
+    Some(pool) => {
+      let ticket_id = if slack_post_queue_is_local_slack(job) {
+        slack_post_ticket_enqueue_station(job, notice_n, sayer.pending_said_ts, expected_ts)
+      } else {
+        0L
+      }
+      let ok = pool.submit(Job::StationSaysOut(job, notice_n, sayer.pending_said_ts, expected_ts, ticket_id))
+      if !ok && ticket_id > 0L {
+        slack_post_ticket_cancel(slack_post_key_of(job), ticket_id)
+      }
+      ok
+    }
     None => { run_station_says_out(w, job, notice_n, sayer.pending_said_ts, expected_ts=expected_ts); true }
   }
   if !taken { io_eprintln(w, "station notice not said in its thread: the connect pool is full") }
@@ -536,15 +549,16 @@ fn is_busy_or_locked_sql_err(e : sql_db::SqlError) -> Bool {
 // On the pool: the notice said in its platform thread, or why not in the log; delivers the platform `ts` back to the
 // actor (falling back to the actor-owned `pending` queue if the mailbox is full so receipts are never dropped or mixed
 // across actors).
-fn run_station_says_out(
+fn run_station_says_out_ordered(
   w : World,
   job : ConnectPostJob,
   notice_n : Int64,
   pending : PendingStationSaidTs,
   expected_ts~ : Option[String] = None,
+  slack_ordered~ : Bool = false,
 ) -> Unit {
   if host_runtime::cancelled(job.stop) { return }
-  match post_to_connect_thread(w, job, []).res {
+  match post_to_connect_thread(w, job, [], slack_ordered=slack_ordered).res {
     Ok(platform_ts) => {
       let ts = platform_ts.trim()
       if job.existing_tid > 0L && notice_n > 0L && ts != "" {
@@ -557,6 +571,24 @@ fn run_station_says_out(
       }
     }
     Err(e) => io_eprintln(w, "station notice not said in " + job.to + " (" + job.connect_id + "): " + e)
+  }
+}
+
+fn run_station_says_out(
+  w : World,
+  job : ConnectPostJob,
+  notice_n : Int64,
+  pending : PendingStationSaidTs,
+  expected_ts~ : Option[String] = None,
+  ticket_id~ : Int64 = 0L,
+) -> Unit {
+  if ticket_id > 0L {
+    let key = slack_post_key_of(job)
+    if !slack_post_wait_turn(w, key, ticket_id) { return }
+    run_station_says_out_ordered(w, job, notice_n, pending, expected_ts=expected_ts, slack_ordered=true)
+    slack_post_ticket_finish(key, ticket_id)
+  } else {
+    run_station_says_out_ordered(w, job, notice_n, pending, expected_ts=expected_ts, slack_ordered=false)
   }
 }
 
@@ -783,7 +815,17 @@ fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, desc : ba
     match session_page_for(owner.data, db, key, (now / 1000L).to_double()) {
       Some(link) => {
         let text = if slack { "<" + link + "|" + label + ">" } else { label + ": " + link }
-        if owner.box.try_send(Request::StationSaysOnly(StationSaysOnly::{ connect_id: ev.connect_id, surface: ev.surface, channel: ev.channel, thread_ts: ev.thread_ts, workspace: ev.workspace, session: key, text, marked: true })) { wake() }
+        match owner.sayer {
+          Some(sayer) => {
+            let poster = owner.poster()
+            let home_ws = home_workspace(w, poster.data).unwrap_or("")
+            match station_post_job(poster, sayer, home_ws, ev.surface, ev.connect_id, ev.channel, ev.thread_ts, ev.workspace, key, 0L, text, mark=true) {
+              Some(job) => submit_station_post(w, sayer, job)
+              None => ()
+            }
+          }
+          None => if owner.box.try_send(Request::StationSaysOnly(StationSaysOnly::{ connect_id: ev.connect_id, surface: ev.surface, channel: ev.channel, thread_ts: ev.thread_ts, workspace: ev.workspace, session: key, text, marked: true })) { wake() }
+        }
       }
       None => ()
     }
