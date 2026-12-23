@@ -220,6 +220,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
+    (("scripts/build-ui-pack-seed.sh",), ("ui_check",)),
     # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
     (("scripts/delta.ts",), ("client_core_contract",)),
     # (the root's package.json and pnpm-lock.yaml)
@@ -830,12 +831,12 @@ def job_of(run_name: str) -> str:
 
 
 _JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_SPARSE_LINE = re.compile(r"^          sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
+_SPARSE_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
 
 
 def checkouts(text: str) -> dict[str, list[str]]:
-    """Each job's sparse-checkout entries: the `sparse-checkout: |` block of its checkout step, as written (held to
-    PyYAML's reading of pion-ui.yml by test_ci_plan_pion_ui.py)."""
+    """Each job's sparse-checkout entries: the `sparse-checkout: |` or `INPUT_SPARSE_CHECKOUT: |` block of its checkout
+    step, as written (held to PyYAML's reading of pion-ui.yml by test_ci_plan_pion_ui.py)."""
     out: dict[str, list[str]] = {}
     job = None
     block = None
@@ -852,7 +853,11 @@ def checkouts(text: str) -> dict[str, list[str]]:
                     block.append(e.rstrip("/"))
                 continue
             block = None
-        if job and line.startswith("          sparse-checkout:") and _SPARSE_LINE.match(line):
+        if (
+            job
+            and (line.startswith("          sparse-checkout:") or line.startswith("          INPUT_SPARSE_CHECKOUT:"))
+            and _SPARSE_LINE.match(line)
+        ):
             if job in out:
                 raise ValueError(f"{job}: two sparse checkouts")
             block = out[job] = []

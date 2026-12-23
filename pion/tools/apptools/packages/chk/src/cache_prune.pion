@@ -551,7 +551,7 @@ pub fn family_of(key : String) -> Option[(String, Bool)] {
   if (k.starts_with("pion-station-git-") || k.starts_with("pion-ui-git-")) && n >= 4 && is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
   }
-  if k.starts_with("pion-git-pack-seed-") && n >= 5 && is_version_tag(parts[n - 1]) {
+  if (k.starts_with("pion-git-pack-seed-") || k.starts_with("pion-ui-pack-seed-")) && n >= 5 && is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
   }
   if is_native_cargo(parts) {
@@ -866,7 +866,8 @@ pub fn parse_caches(lines : Array[String]) -> Array[Cache] {
 /// Keep a previous corpus for older branches, a previous web cache for overlapping releases, and a previous Git
 /// object-pack seed so rolling 2h bucket refreshes never drop the active seed mid-run.
 pub fn kept_of(kind : String) -> Int {
-  if kind == "pion-scale-corpus-v1" || kind == "web-br-q11-v1" || kind == "pion-git-pack-seed-v1" {
+  if kind == "pion-scale-corpus-v1" || kind == "web-br-q11-v1" || kind == "pion-git-pack-seed-v1" ||
+  kind == "pion-ui-pack-seed-v1" {
     2
   } else {
     1

@@ -4061,7 +4061,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
           /github\.ref == 'refs\/heads\/main'/,
           `${jobName}: ${step.name} cache save must gate on refs/heads/main`,
         );
-        if ((step.if ?? "").includes("github.event_name")) {
+        if ((step.if ?? "").includes("github.event_name") && step.with?.path !== ".git-pack-seed") {
           assert.match(
             step.if ?? "",
             /github\.event_name == 'schedule'/,
@@ -4336,6 +4336,88 @@ test("pipeline station-host-sessions uses linux-linker before pion-cas and inlin
     String(steps.find((s) => s.id === "checkout-main")!.with?.["sparse-checkout"] ?? "").includes(".github/actions"),
     "sparse-checkout must include .github/actions for linux-linker",
   );
+});
+
+test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with pion-ui-check main push writer", () => {
+  const jobs = docs[".github/workflows/pion-ui.yml"]!.jobs!;
+  const seededJobs = [
+    "pion-ui-check",
+    "pion-ui-cold-cas",
+    "pion-app-sfpages",
+    "pion-app-web-build",
+    "pion-app-pages-test",
+    "pion-app-sfapp-smoke",
+    "pion-app-ui-motion",
+    "pion-app-pages-motion",
+    "pion-app-realsize",
+    "pion-app-fullstack",
+    "pion-app-replay-flows",
+    "pion-app-host-build",
+    "pion-client-core-test",
+    "pion-client-core-contract",
+  ];
+  for (const name of seededJobs) {
+    const steps = jobs[name]!.steps!;
+    const idx = steps.findIndex((s) => s.id === "checkout");
+    assert.ok(idx > 0, name);
+    const restore = steps[idx - 1]!;
+    const seeded = steps[idx]!;
+    const retry = steps[idx + 2]!;
+    assert.equal(restore.id, "pack-seed", name);
+    assert.equal(restore.uses, "actions/cache/restore@v6", name);
+    assert.equal(restore.with?.path, ".git-pack-seed", name);
+    assert.equal(restore.with?.enableCrossOsArchive, true, name);
+    assert.equal(restore.with?.["restore-keys"], "pion-ui-pack-seed-v1-", name);
+    assert.equal(restore["continue-on-error"], true, name);
+    assert.equal(restore["timeout-minutes"], 1, name);
+    assert.equal(restore.if, seeded.if, name);
+    assert.equal(seeded.env?.SEED_DIR, ".git-pack-seed", name);
+    assert.equal(retry.uses, "actions/checkout@v7", name);
+    assert.equal(retry.with?.["sparse-checkout"], seeded.env?.INPUT_SPARSE_CHECKOUT, name);
+  }
+  for (const excluded of ["plan", "pion-rules-sched", "pion-app-host-windows", "pion-app-host-windows-arm64"]) {
+    const steps = jobs[excluded]!.steps!;
+    assert.ok(!steps.some((s) => s.id === "pack-seed" || s.env?.SEED_DIR === ".git-pack-seed"), excluded);
+  }
+
+  const writerSteps = jobs["pion-ui-check"]!.steps!;
+  const mainCheckout = writerSteps.find((s) => s.id === "checkout-main")!;
+  const readerSeed = writerSteps.find((s) => s.id === "pack-seed")!;
+  const readerCheckout = writerSteps.find((s) => s.id === "checkout")!;
+  assert.equal(mainCheckout.uses, "actions/checkout@v7");
+  assert.equal(mainCheckout.if, "github.event_name != 'pull_request' && github.event_name != 'merge_group'");
+  assert.equal(readerSeed.if, "github.event_name == 'pull_request' || github.event_name == 'merge_group'");
+  assert.equal(readerCheckout.if, readerSeed.if);
+  const keyStep = writerSteps.find((s) => s.id === "pack-seed-key")!;
+  const checkStep = writerSteps.find((s) => s.id === "pack-seed-check")!;
+  const buildStep = writerSteps.find((s) => s.id === "pack-seed-build")!;
+  const saveStep = writerSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
+  for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
+    assert.ok(step, `missing ui pack-seed ${label} step`);
+    assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'push'/, label);
+  }
+  assert.equal(checkStep.uses, "actions/cache/restore@v6");
+  assert.equal(checkStep.with?.path, ".git-pack-seed");
+  assert.equal(checkStep.with?.enableCrossOsArchive, true);
+  assert.equal(checkStep.with?.["lookup-only"], true);
+  assert.match(buildStep.if ?? "", /steps\.pack-seed-check\.outputs\.cache-hit != 'true'/);
+  assert.equal(buildStep.run?.trim(), "bash scripts/build-ui-pack-seed.sh");
+  const buildScript = readFileSync(join(import.meta.dirname, "../scripts/build-ui-pack-seed.sh"), "utf8");
+  assert.doesNotMatch(buildScript, /\bgit\s+(?:-C\s+\S+\s+)?gc\b/);
+  assert.match(buildScript, /gc\.auto 0/);
+  assert.doesNotMatch(buildScript, /^\/[^\s]+\/$/m, "non-cone directory rules must use /**, not trailing /");
+  assert.match(saveStep.if ?? "", /steps\.pack-seed-check\.outputs\.cache-hit != 'true'/);
+  assert.match(saveStep.if ?? "", /steps\.pack-seed-build\.outputs\.ok == 'true'/);
+  assert.equal(saveStep.with?.enableCrossOsArchive, true);
+  assert.equal(saveStep.with?.key, "${{ steps.pack-seed-key.outputs.key }}");
+
+  const contractSteps = jobs["pion-client-core-contract"]!.steps!;
+  const contractPin = contractSteps.find((s) => s.id === "pin")!;
+  const contractCasKey = contractSteps.find((s) => s.id === "cas-key")!;
+  assert.match(contractPin.run ?? "", /ci_src_hash\.py\s+\\\s*\n\s*--exclude-wbtests/);
+  assert.match(contractCasKey.run ?? "", /steps\.pin\.outputs\.src_hash/);
+  assert.doesNotMatch(contractCasKey.run ?? "", /hashFiles\(/);
 });
 
 test("darwin-arm64 station-pion builds capture nm symbol maps before strip and upload them as artifacts", () => {

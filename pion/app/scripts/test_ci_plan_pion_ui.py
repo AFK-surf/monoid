@@ -925,7 +925,7 @@ def _code_of(block: str) -> str:
     out = []
     in_sparse = False
     for line in block.split("\n"):
-        if re.match(r"^\s*sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|", line):
+        if re.match(r"^\s*(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|", line):
             in_sparse, indent = True, len(line) - len(line.lstrip())
             continue
         if in_sparse:
@@ -1664,6 +1664,10 @@ class WorkflowTableTest(unittest.TestCase):
                 "python3",
                 ["--keep-tests", "pion/client-core/"],
             ),
+            "pion-client-core-contract": (
+                "python3",
+                ["--exclude-wbtests"],
+            ),
         }
 
         def extract_cmd(job: str) -> tuple[str, list[str], list[str]]:
@@ -1690,11 +1694,13 @@ class WorkflowTableTest(unittest.TestCase):
 
             # Verify every job's sparse-checkout test-package re-inclusions match its ci_src_hash flags.
             block = self.blocks[job]
-            sparse_m = re.search(r"sparse-checkout:(?: &[\w-]+)? \|\n((?:            [^\n]*\n)+)", block)
+            sparse_m = re.search(r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):(?: &[\w-]+)? \|\n((?:            [^\n]*\n)+)", block)
             self.assertIsNotNone(sparse_m, f"{job}: missing sparse-checkout block")
             sparse_lines = [line.strip() for line in sparse_m.group(1).splitlines() if line.strip() and not line.strip().startswith("#")]
             excludes_tests = "!/pion/**/*_test.pion" in sparse_lines or "!*_test.pion" in sparse_lines
-            if job not in ("pion-ui-check", "pion-client-core-test"):
+            if job == "pion-client-core-contract":
+                self.assertIn("!/pion/**/*_wbtest*.pion", sparse_lines, job)
+            elif job not in ("pion-ui-check", "pion-client-core-test"):
                 self.assertIn("--keep-app-target-tests", got_flags, job)
                 if excludes_tests:
                     for target in sh.APP_TARGET_TESTS:
@@ -1720,6 +1726,7 @@ class WorkflowTableTest(unittest.TestCase):
         # Ensure cold-cas writes the exact same src_hash key as ui-motion, and both Windows jobs agree.
         self.assertEqual(seen_invocations["pion-ui-cold-cas"], seen_invocations["pion-app-ui-motion"])
         self.assertEqual(seen_invocations["pion-app-host-windows"], seen_invocations["pion-app-host-windows-arm64"])
+        self.assertEqual(seen_invocations["pion-client-core-contract"][1], seen_invocations["pion-client-core-test"][1])
         # No stale direct `git rev-parse HEAD:pion/...` src_hash blocks remain.
         for job, block in self.blocks.items():
             if "steps.pin.outputs.src_hash" in block:
@@ -1814,6 +1821,35 @@ class WorkflowTableTest(unittest.TestCase):
         # Fail closed when a root is missing.
         with self.assertRaises(ValueError):
             sh.hash_ls_tree_entries(render(base_files), roots=("pion/app", "pion/does-not-exist"))
+
+        # --exclude-wbtests matches basename glob *_wbtest*.pion (including *_wbtest_test.pion), not directory names.
+        wb_files = [
+            ("100644", "a" * 40, "pion/client-core/packages/sync/src/live.pion"),
+            ("100644", "b" * 40, "pion/client-core/packages/sync/src/foo_wbtest.pion"),
+            ("100644", "c" * 40, "pion/client-core/packages/sync/src/bar_wbtest_extra.pion"),
+            ("100644", "d" * 40, "pion/client-core/packages/sync/src/baz_wbtest_test.pion"),
+            ("100644", "e" * 40, "pion/client-core/packages/sync/src/dir_wbtest/keep.pion"),
+        ]
+        wb_h0 = sh.hash_ls_tree_entries(render(wb_files), roots=("pion/client-core",), exclude_wbtests=True)
+        wb_mut = [
+            (m, ("0" * 40 if p.endswith(("_wbtest.pion", "_wbtest_extra.pion", "_wbtest_test.pion")) else s), p)
+            for m, s, p in wb_files
+        ]
+        self.assertEqual(
+            sh.hash_ls_tree_entries(render(wb_mut), roots=("pion/client-core",), exclude_wbtests=True),
+            wb_h0,
+        )
+        wb_dir_mut = [(m, ("0" * 40 if p.endswith("dir_wbtest/keep.pion") else s), p) for m, s, p in wb_files]
+        self.assertNotEqual(
+            sh.hash_ls_tree_entries(render(wb_dir_mut), roots=("pion/client-core",), exclude_wbtests=True),
+            wb_h0,
+        )
+        wb_incl_h0 = sh.hash_ls_tree_entries(render(wb_files), roots=("pion/client-core",), exclude_wbtests=False)
+        wb_incl_mut = [(m, ("0" * 40 if p.endswith("foo_wbtest.pion") else s), p) for m, s, p in wb_files]
+        self.assertNotEqual(
+            sh.hash_ls_tree_entries(render(wb_incl_mut), roots=("pion/client-core",), exclude_wbtests=False),
+            wb_incl_h0,
+        )
 
     def test_pion_ui_check_lpt_nice_10_scheduling(self) -> None:
         block = self.blocks["pion-ui-check"]
@@ -1941,7 +1977,7 @@ class WorkflowTableTest(unittest.TestCase):
     def test_contract_checkout_keeps_inputs_without_station_siblings(self) -> None:
         name = "pion-client-core-contract"
         entries = checkouts(self.text)[name]
-        self.assertEqual(self.blocks[name].count("sparse-checkout-cone-mode: false"), 2)
+        self.assertEqual(self.blocks[name].count("sparse-checkout-cone-mode: false"), 1)
         for path in (
             "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED", "client/delta-apply.ts",
             "station/test/fixtures/vault-vectors.json", "pion/station-host/host_sessions/src/runtime_compat.pion",
@@ -2149,7 +2185,7 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertEqual(set(got), set(self.blocks) - {"pion-ui-gate"})
         for name, entries in got.items():
             block = self.blocks[name]
-            sparse_pat = r"sparse-checkout:\s*(?:&[A-Za-z0-9_-]+\s+)?\|"
+            sparse_pat = r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|"
             self.assertEqual(len(re.findall(sparse_pat, block)), 1, name)
             listed = re.split(sparse_pat, block, maxsplit=1)[1].split("\n")
             body = []
@@ -2597,11 +2633,17 @@ class ClientCoreCasSeedTest(unittest.TestCase):
         test_specs = re.findall(r"HEAD:(pion/[\w/-]+)", re.sub(r"\\\s*\n", " ", core_test_m.group(1)))
         self.assertTrue(test_specs, core_test_m.group(1))
         test_pos = [f"{p}/**" for p in test_specs]
-        contract_steps = re.findall(
-            r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)",
-            blocks["pion-client-core-contract"],
+        contract_block = blocks["pion-client-core-contract"]
+        contract_m = re.search(
+            r'src_hash="\$\(python3 pion/app/scripts/ci_src_hash\.py\s+(.*?)\)"',
+            contract_block,
+            re.DOTALL,
         )
-        self.assertEqual(len(contract_steps), 1)
+        self.assertIsNotNone(contract_m, "pion-client-core-contract must compute src_hash via ci_src_hash.py")
+        contract_raw = re.sub(r"\\\s*\n", " ", contract_m.group(1))
+        self.assertIn("--exclude-wbtests", contract_raw.split())
+        contract_specs = re.findall(r"HEAD:(pion/[\w/-]+)", contract_raw)
+        contract_pos = [f"{p}/**" for p in contract_specs]
         self.assertNotIn("client_core_contract", m.SCHEDULE_CACHE_RUNS)
         self.assertEqual(m.MAIN_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_CACHE_SEED_INPUTS["client_core_test"])
         self.assertEqual(m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_contract"], m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"])
@@ -2610,20 +2652,16 @@ class ClientCoreCasSeedTest(unittest.TestCase):
         soft_seeds = m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"]
         for g in test_pos:
             self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
-        args = contract_steps[0]
-        globs = re.findall(r"'([^']+)'", args)
-        self.assertTrue(globs, args)
-        contract_pos = [g for g in globs if not g.startswith("!")]
-        contract_neg = [g for g in globs if g.startswith("!")]
-        self.assertTrue(contract_pos, args)
         for g in contract_pos:
             self.assertTrue(g.endswith("/**"), g)
             self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
-        md_neg = [f"!{g}/*.md" for g in contract_pos]
-        # pion-client-core-contract excludes unused *_test.pion and *_wbtest*.pion from both checkout and CAS key
-        expected_neg = md_neg + [f"!{g}/*_test.pion" for g in contract_pos] + [f"!{g}/*_wbtest*.pion" for g in contract_pos]
-        self.assertEqual(contract_neg, expected_neg, f"contract negative globs must match positive dirs: {args}")
         self.assertEqual(set(test_pos), set(contract_pos))
+        cas_key_step = re.search(
+            r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,8}?.*inputs=\"\$\{\{ steps\.pin\.outputs\.src_hash \}\}\"",
+            contract_block,
+        )
+        self.assertIsNotNone(cas_key_step, "pion-client-core-contract cas-key must consume steps.pin.outputs.src_hash")
+        self.assertNotIn("hashFiles(", re.search(r"- name: Key the client-core CAS by its sources and pionc\n[\s\S]*?(?=\n      - name: )", contract_block).group(0))
         expected_hard = frozenset({
             "pion/app/TOOLCHAIN",
             "pion/app/TOOLCHAIN_SEED",
