@@ -299,9 +299,19 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let mut made_tid : Option[Int64] = None
   let mut cfg_changed = false
   let mut applied = true
+  let unarchived_parents : Array[String] = []
   match srow {
     Some(row) => {
-      if sql_db::row_val(row, "archived_at") is Num(_, _) { let _ = station_store::unarchive_session(db, key) }
+      if sql_db::row_val(row, "archived_at") is Num(_, _) {
+        match station_store::unarchive_session(db, key) {
+          Ok(outcome) => {
+            for p in outcome.opened_parents {
+              if p != "" && p != key && !unarchived_parents.contains(p) { unarchived_parents.push(p) }
+            }
+          }
+          Err(_) => ()
+        }
+      }
       if sig_changed {
         let (changed, landed) = cmft_converge(w, db, owner, cfg, ws_opt, accounts, key, row, target, now)
         cfg_changed = changed
@@ -390,6 +400,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   // (a new session asked of its first message after the answer: its tier, its listing, a Router's never hidden)
   if !existed { ask_new(w, db, owner, "cmft", key, prompt_text, auto, connect_visibility(cfg, cid, worker), targets, optional(target_ws), tid, effort=msg.effort) }
   told_session(owner, key)
+  for p in unarchived_parents { told_session(owner, p) }
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, "cmft deliver_pending error: " + e); _ => () }
   Ok(ok)
 }

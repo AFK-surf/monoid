@@ -397,6 +397,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
     // (and what was to go to it while it was not, taken for down, goes now: `viewCalls.stationBack`)
     self.local_outbox.flush_station_offline(self.rt, st)
     self.check_restores(st)
+    self.recheck_active_opened(st)
   }
 }
 

@@ -140,6 +140,23 @@ fn tell_removed(copies : Option[host_upkeep::CopiesHandle], db : sql_db::Db, key
   for p in gone.parents { c.session(p) }
 }
 
+fn opened_parent_rows(parent : String) -> Array[base_codec::Json] {
+  let pj = base_codec::json_str(parent)
+  [
+    base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", pj)]),
+    base_codec::json_obj([("type", base_codec::json_str("session")), ("key", pj)]),
+  ]
+}
+
+fn told_opened_parent(owner : TurnOwner, parent : String) -> Unit {
+  if parent == "" { return }
+  match owner.copies { Some(c) => c.session(parent); None => () }
+  match owner.told {
+    Some(f) => f(opened_parent_rows(parent))
+    None => ()
+  }
+}
+
 // A chat's row changed in place here (archived, its settings, its login): told as the store tells it (`session`).
 fn told_session(owner : TurnOwner, key : String) -> Unit {
   match owner.copies { Some(c) => c.session(key); None => () }

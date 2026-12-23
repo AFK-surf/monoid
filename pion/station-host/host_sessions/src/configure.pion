@@ -739,7 +739,7 @@ fn has_non_afresh_change(change : Option[base_codec::Json]) -> Bool {
 
 // chat_configure on this station (chat-configure.ts `chatConfigure` where the chat is here).
 // Says the chat it configured, what it answers, where its leader changed (`lead_changed`), and the `ConfigureEffect`.
-fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker, data~ : String = "", cfg~ : base_codec::Json = base_codec::json_obj([])) -> Result[(String,base_codec::Json,Option[Option[LeadWas]],ConfigureEffect),sql_db::SqlError] {
+fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker, data~ : String = "", cfg~ : base_codec::Json = base_codec::json_obj([]), lead_parents~ : Array[String] = []) -> Result[(String,base_codec::Json,Option[Option[LeadWas]],ConfigureEffect),sql_db::SqlError] {
   let ws = workspace.unwrap_or(field(cloud,"workspace"))
   let mode = match base_codec::json_get(args,"for") {
     None => ""
@@ -774,7 +774,24 @@ fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspa
     let before = describe(t,key)?
     let before_run = run_shown_from_db(t,target,cfg)?
     let warning = match change { Some(c) => apply_session_change(t,target,c,now,picker(ws),infer=true,data~,cfg~)?; None => None }
+    let prev_parent = if mode == "" {
+      None
+    } else {
+      match t.first("SELECT parent_station, parent FROM opened_chats WHERE child_station='' AND child=?1 LIMIT 1",[key])? {
+        Some(r) => Some((text_column(r,"parent_station"),text_column(r,"parent")))
+        None => None
+      }
+    }
     let led = if mode == "" { false } else { lead_here(t,target,caller,mode,now)? }
+    if led {
+      match prev_parent {
+        Some((ps,pp)) if ps == "" && pp != "" && pp != target && !lead_parents.contains(pp) => lead_parents.push(pp)
+        _ => ()
+      }
+      if mode == "me" && caller != "" && caller != target && !lead_parents.contains(caller) {
+        lead_parents.push(caller)
+      }
+    }
     let after = describe(t,key)?
     let after_run = run_shown_from_db(t,target,cfg)?
     Ok((
@@ -824,9 +841,13 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
   if has_classification(args) { return classified_here(w,db,owner,cloud,workspace,caller,args) }
   let now = clock_now_ms(w)
   let cfg = match failover_disk_json(Some(w), owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
-  let (target,out,led,eff) = configure_here_with_effect(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now),data=owner.data,cfg=cfg)?
+  let lead_parents : Array[String] = []
+  let (target,out,led,eff) = configure_here_with_effect(db,cloud,workspace,caller,args,now,fn() -> Array[base_codec::Json] { workspace_presets(w,owner.data,workspace) },profile_picker_at(Some(w),db,owner,field(cloud,"workspace"),now),data=owner.data,cfg=cfg,lead_parents~)?
   match led {
-    Some(was) => remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
+    Some(was) => {
+      remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
+      for p in lead_parents { told_opened_parent(owner,p) }
+    }
     None => ()
   }
   if eff.updated {

@@ -161,7 +161,7 @@ test "sse omissions: a chat made tells its session, its thread and its opener's 
   tc_must(r is Ok(_) && made.length() == 1, "made")
   let s = cct_seen(told)
   let child = made[0]
-  tc_must(s.starts_with(dpe_session(child) + " {\"type\":\"thread\",\"id\":"), s)
+  tc_must(s.starts_with(dpe_session(child) + " " + dpe_session("parent") + " {\"type\":\"thread\",\"id\":"), s)
   tc_must(s.contains("{\"type\":\"chatMark\",\"thread\":null,\"session\":\"parent\",\"opened\":{\"childStation\":\"\",\"child\":\"" + child + "\",\"parent\":\"parent\",\"title\":\"Build\",\"openerTitle\":null,\"createdAt\":6000}}"), s)
   db.close()
 }
@@ -256,7 +256,7 @@ test "sse omissions: a chat opened on another station tells its opener here once
   }
   tc_must(open(7000L) is Ok(_), "opened")
   match owner.box.try_recv() {
-    Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[{\"type\":\"chatMark\",\"thread\":null,\"session\":\"parent-1\",\"opened\":{\"childStation\":\"st-remote\",\"child\":\"child-1\",\"parent\":\"parent-1\",\"title\":\"Remote\",\"openerTitle\":null,\"createdAt\":7000}}]", raw)
+    Ok(Some(Request::SharesChanged(raw))) => tc_must(raw == "[{\"type\":\"chatMark\",\"thread\":null,\"session\":\"parent-1\",\"opened\":{\"childStation\":\"st-remote\",\"child\":\"child-1\",\"parent\":\"parent-1\",\"title\":\"Remote\",\"openerTitle\":null,\"createdAt\":7000}},{\"type\":\"session\",\"key\":\"parent-1\"}]", raw)
     _ => panic("expected the opener told")
   }
   tc_must(open(8000L) is Ok(_), "asked again")

@@ -86,6 +86,7 @@ fn ClientCore::station_confirm_released(self : ClientCore, st : String) -> Unit 
     _ => ()
   }
   self.history_stream_opened(st)
+  self.recheck_active_opened(st)
 }
 
 /// The cloud confirmed workspace `ws` anew: each of its attached stations already let in and confirmed goes on.

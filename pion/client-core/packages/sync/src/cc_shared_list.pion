@@ -291,6 +291,7 @@ fn ClientCore::on_station_connected(
   let rt = self.rt
   let local_outbox = self.local_outbox
   local_outbox.set_online(true)
+  self.recheck_active_opened(station)
   let resumed = events.last_stream_resumed()
   let pending_auth = self.membership.has_pending_auth_confirm(target_ws)
   let chats_confirmed_resume = pending_auth &&

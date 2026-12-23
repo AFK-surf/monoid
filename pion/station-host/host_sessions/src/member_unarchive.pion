@@ -247,7 +247,7 @@ fn thread_ids_json(ids : Array[Int64]) -> Array[base_codec::Json] {
   out
 }
 
-fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders : Array[String]) -> Array[base_codec::Json] {
+fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders : Array[String], opened_parents : Array[String] = []) -> Array[base_codec::Json] {
   let out = thread_ids_json(threads)
   let seen : Map[String, Bool] = Map::new()
   for k in sessions {
@@ -260,6 +260,12 @@ fn archive_change_rows(threads : Array[Int64], sessions : Array[String], leaders
     if l != "" && !seen.contains(l) {
       seen.set(l, true)
       out.push(base_codec::json_obj([("type",base_codec::json_str("session")),("key",base_codec::json_str(l))]))
+    }
+  }
+  for p in opened_parents {
+    if p != "" && !seen.contains(p) {
+      seen.set(p, true)
+      out.push(base_codec::json_obj([("type",base_codec::json_str("session")),("key",base_codec::json_str(p))]))
     }
   }
   out
@@ -289,8 +295,14 @@ fn session_needs_restore(db : sql_db::Db, owner : TurnOwner, key : String) -> Bo
 fn show_again_at(db : sql_db::Db, owner : TurnOwner, events : MemberEvents, key : String, now : Int64) -> Result[Array[String],String] {
   let shown = match host_upkeep::show_session(db,key,now) { Ok(v) => v; Err(e) => return Err(e.message) }
   for k in shown.sessions { told_session(owner,k) }
-  for k in shown.leaders { told_session(owner,k) }
-  events.changed(archive_change_rows(shown.threads,shown.sessions,shown.leaders))
+  let seen_parents : Map[String, Bool] = Map::new()
+  for k in shown.leaders {
+    if k != "" && !seen_parents.contains(k) { seen_parents.set(k, true); told_session(owner,k) }
+  }
+  for k in shown.opened_parents {
+    if k != "" && !seen_parents.contains(k) { seen_parents.set(k, true); told_session(owner,k) }
+  }
+  events.changed(archive_change_rows(shown.threads,shown.sessions,shown.leaders,opened_parents=shown.opened_parents))
   let to_restore : Array[String] = []
   for m in host_upkeep::conversation_members(db,key) {
     owner.rooms.cancel_pack(m)

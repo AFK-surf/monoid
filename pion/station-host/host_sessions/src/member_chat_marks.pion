@@ -90,6 +90,15 @@ fn member_session_title(db : sql_db::Db, events : MemberEvents, key : String, i 
       if key != anchor {
         told.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))]))
       }
+      match db.first("SELECT parent FROM opened_chats WHERE child_station = '' AND child = ?1 AND parent_station = '' AND NULLIF(title, '') IS NULL", [base_codec::json_str(anchor)]) {
+        Ok(Some(r)) => {
+          let parent = text_column(r, "parent")
+          if parent != "" && parent != anchor && parent != key {
+            told.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(parent))]))
+          }
+        }
+        _ => ()
+      }
       for id in ids { told.push(base_codec::json_obj([("type",base_codec::json_str("thread")),("id",id)])) }
       events.changed(told)
     }
