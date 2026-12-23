@@ -1,0 +1,278 @@
+// Bounded per-station `sourced_options` and per-pool `choose_auto_pool_options` caches.
+// Every caller still runs overview read/access checks and `overview_profiles_shown` first,
+// so `physical_equal` on the returned `Json` objects guarantees automatic invalidation on
+// SSE updates, optimistic edits/puts, and rollbacks.
+import "base_codec"
+import "present"
+
+let CHOOSE_SOURCED_CACHE_CAP : Int = 64
+let CHOOSE_AUTO_POOL_CACHE_CAP : Int = 16
+
+struct ChooseSourcedMade {
+  minute : Int64
+  lang : String
+  station : String
+  ws : String
+  raw : base_codec::Json
+  opts : Array[base_codec::Json]
+  mut models_key : String
+  used_stations : Bool
+  stations : Array[present::ChooseStation]
+  options : Array[base_codec::Json]
+}
+
+struct ChooseAutoPoolLive {
+  row : base_codec::Json
+  addr : String
+  joined : Bool
+  raw : base_codec::Json
+}
+
+struct ChooseAutoPoolMade {
+  minute : Int64
+  lang : String
+  raws : Array[base_codec::Json]
+  models_keys : Array[String]
+  models_key_set : Map[String, Bool]
+  models_raws : Array[base_codec::Json]
+  used_stations : Bool
+  stations : Array[present::ChooseStation]
+  options : Array[base_codec::Json]
+  sources : Array[AutoSource]
+  by_key : Map[String, Array[(AutoSource, base_codec::Json)]]
+}
+
+fn same_source_stations(a : Array[present::ChooseStation], b : Array[present::ChooseStation]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].id != b[i].id || a[i].name != b[i].name || a[i].emoji != b[i].emoji || a[i].icon != b[i].icon {
+      return false
+    }
+  }
+  true
+}
+
+fn choose_station_is_joined(stations : Array[present::ChooseStation], addr : String) -> Bool {
+  for i in 0..<stations.length() {
+    if stations[i].station == addr { return stations[i].joined }
+  }
+  false
+}
+
+fn choose_sourced_cache_key(addr : String, ws : String, joined : Bool) -> String {
+  addr + "\u{1}" + ws + "\u{1}" + (if joined { "1" } else { "0" })
+}
+
+fn choose_auto_pool_cache_key(ws : String, live : Array[ChooseAutoPoolLive]) -> String {
+  let parts : Array[String] = [ws]
+  for i in 0..<live.length() {
+    parts.push(live[i].addr + "\u{2}" + (if live[i].joined { "1" } else { "0" }))
+  }
+  present::mn_join(parts, "\u{1}")
+}
+
+fn drop_auto_caches_for_workspace(state : ChooseState, ws : String, of_ws : (String) -> Bool) -> Unit {
+  let drop_sourced = choose_keys_where(state.sourced_made, fn(k : String) -> Bool {
+    let parts = present::mn_split(k, 1)
+    parts.length() >= 2 && (parts[1] == ws || of_ws(parts[0]))
+  })
+  for k in drop_sourced { state.sourced_made.remove(k) }
+  let drop_pools = choose_keys_where(state.auto_pool_made, fn(k : String) -> Bool {
+    let parts = present::mn_split(k, 1)
+    if parts[0] == ws { return true }
+    for i in 1..<parts.length() {
+      let addr = present::mn_split(parts[i], 2)[0]
+      if of_ws(addr) { return true }
+    }
+    false
+  })
+  for k in drop_pools { state.auto_pool_made.remove(k) }
+}
+
+fn ClientCore::choose_cached_sourced_for(
+  self : ClientCore,
+  addr : String,
+  ws : String,
+  joined : Bool,
+  raw : base_codec::Json,
+  minute : Int64,
+  stations : Array[present::ChooseStation],
+) -> Option[(Array[base_codec::Json], Bool, String)] {
+  let key = choose_sourced_cache_key(addr, ws, joined)
+  match self.choose.sourced_made.get(key) {
+    Some(m) if m.models_key != "" && m.minute == minute && m.lang == self.lang && physical_equal(m.raw, raw) && (!m.used_stations || same_source_stations(m.stations, stations)) =>
+    match self.choose.models_made.get(m.models_key) {
+      Some(mm) if mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, m.opts) =>
+      Some((m.options, m.used_stations, m.models_key))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Shared: read-only result array; callers that append borrowed items must copy first.
+fn ClientCore::choose_sourced_options_tracked(
+  self : ClientCore,
+  addr : String,
+  ws : String,
+  joined : Bool,
+  opts : Array[base_codec::Json],
+  raw : base_codec::Json,
+  stations : Array[present::ChooseStation],
+  models_key : String = "",
+) -> (Array[base_codec::Json], Bool) {
+  let minute = self.choose_now() / 60000L
+  let key = choose_sourced_cache_key(addr, ws, joined)
+  match self.choose.sourced_made.get(key) {
+    Some(m) => {
+      if m.minute == minute && m.lang == self.lang && physical_equal(m.raw, raw) && physical_equal(m.opts, opts) && (!m.used_stations || same_source_stations(m.stations, stations)) {
+        if m.models_key == "" && models_key != "" { m.models_key = models_key }
+        return (m.options, m.used_stations)
+      }
+      self.choose.sourced_made.remove(key)
+    }
+    None => ()
+  }
+  let (options, used_stations) = present::sourced_options_tracked(opts, raw, stations, self.lang)
+  if !self.choose.sourced_made.contains(key) && self.choose.sourced_made.length() >= CHOOSE_SOURCED_CACHE_CAP {
+    self.choose.sourced_made.clear()
+  }
+  self.choose.sourced_made.set(key, ChooseSourcedMade::{
+    minute,
+    lang: self.lang,
+    station: addr,
+    ws,
+    raw,
+    opts,
+    models_key,
+    used_stations,
+    stations: if used_stations { stations.copy() } else { [] },
+    options,
+  })
+  (options, used_stations)
+}
+
+/// Shared: read-only result array; callers that append borrowed items must copy first.
+fn ClientCore::choose_sourced_options(
+  self : ClientCore,
+  addr : String,
+  ws : String,
+  joined : Bool,
+  opts : Array[base_codec::Json],
+  raw : base_codec::Json,
+  stations : Array[present::ChooseStation],
+) -> Array[base_codec::Json] {
+  self.choose_sourced_options_tracked(addr, ws, joined, opts, raw, stations).0
+}
+
+fn ClientCore::choose_auto_pool_cache_get(
+  self : ClientCore,
+  pool_key : String,
+  minute : Int64,
+  live : Array[ChooseAutoPoolLive],
+  stations : Array[present::ChooseStation],
+  pool : Array[base_codec::Json],
+  choice : base_codec::Json,
+) -> Option[AutoOptions] {
+  let m = match self.choose.auto_pool_made.get(pool_key) {
+    Some(x) => x
+    None => return None
+  }
+  if m.minute != minute || m.lang != self.lang || m.raws.length() != live.length() {
+    self.choose.auto_pool_made.remove(pool_key)
+    return None
+  }
+  if m.used_stations && !same_source_stations(m.stations, stations) {
+    self.choose.auto_pool_made.remove(pool_key)
+    return None
+  }
+  let mut same_rows = true
+  for i in 0..<live.length() {
+    if !physical_equal(m.raws[i], live[i].raw) {
+      self.choose.auto_pool_made.remove(pool_key)
+      return None
+    }
+    let mk = m.models_keys[i]
+    if mk != "" {
+      match self.choose.models_made.get(mk) {
+        Some(mm) if mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, m.models_raws[i]) => ()
+        _ => {
+          self.choose.auto_pool_made.remove(pool_key)
+          return None
+        }
+      }
+    }
+    if !physical_equal(m.sources[i].row, live[i].row) { same_rows = false }
+  }
+  // `by_key` readers only inspect `.raw` and `.ix`, never `.row`; refresh `sources` alone when a row object moved.
+  let sources = if same_rows {
+    m.sources
+  } else {
+    let next : Array[AutoSource] = []
+    for i in 0..<live.length() {
+      next.push(AutoSource::{ ..m.sources[i], row: live[i].row })
+    }
+    next
+  }
+  Some(AutoOptions::{ options: m.options, sources, pool, choice, by_key: m.by_key })
+}
+
+fn ClientCore::evict_auto_caches_for_models_key(self : ClientCore, models_key : String) -> Unit {
+  if models_key == "" { return }
+  if self.choose.sourced_made.length() > 0 {
+    let parts = present::mn_split(models_key, 1)
+    let st = parts[0]
+    let ws = if parts.length() >= 2 { parts[1] } else { "" }
+    let drop_s = choose_keys_where(self.choose.sourced_made, fn(k : String) -> Bool {
+      match self.choose.sourced_made.get(k) {
+        Some(m) => m.models_key == models_key || (m.models_key == "" && m.station == st && m.ws == ws)
+        None => false
+      }
+    })
+    for k in drop_s { self.choose.sourced_made.remove(k) }
+  }
+  if self.choose.auto_pool_made.length() > 0 {
+    let drop_p = choose_keys_where(self.choose.auto_pool_made, fn(k : String) -> Bool {
+      match self.choose.auto_pool_made.get(k) {
+        Some(m) => m.models_key_set.contains(models_key)
+        None => false
+      }
+    })
+    for k in drop_p { self.choose.auto_pool_made.remove(k) }
+  }
+}
+
+fn ClientCore::choose_auto_pool_cache_put(
+  self : ClientCore,
+  pool_key : String,
+  minute : Int64,
+  raws : Array[base_codec::Json],
+  models_keys : Array[String],
+  models_raws : Array[base_codec::Json],
+  used_stations : Bool,
+  stations : Array[present::ChooseStation],
+  options : Array[base_codec::Json],
+  sources : Array[AutoSource],
+  by_key : Map[String, Array[(AutoSource, base_codec::Json)]],
+) -> Unit {
+  if !self.choose.auto_pool_made.contains(pool_key) && self.choose.auto_pool_made.length() >= CHOOSE_AUTO_POOL_CACHE_CAP {
+    self.choose.auto_pool_made.clear()
+  }
+  let models_key_set : Map[String, Bool] = Map::new()
+  for mk in models_keys {
+    if mk != "" { models_key_set.set(mk, true) }
+  }
+  self.choose.auto_pool_made.set(pool_key, ChooseAutoPoolMade::{
+    minute,
+    lang: self.lang,
+    raws,
+    models_keys,
+    models_key_set,
+    models_raws,
+    used_stations,
+    stations: if used_stations { stations.copy() } else { [] },
+    options,
+    sources,
+    by_key,
+  })
+}
